@@ -235,10 +235,9 @@
     <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
-      <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
-        <option value="ldap">LDAP / Active Directory</option>
+      <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
+        <option value="ldap">LDAP / Active Directory</option><option value="authentik">Authentik</option>
       </select>
-      <span x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-legacy-type">Existing Authentik API provider (legacy)</span>
     </label>
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
@@ -741,7 +740,7 @@
                                     <td class="px-4 py-3 uppercase" x-text="item.type" data-label="Type"></td>
                                     <td class="px-4 py-3 text-gray-300" data-label="Destination"><span class="osw-backup-destination-path" x-effect="renderDestination($el, item)" :title="locationDescription(item)" :aria-label="locationDescription(item)"></span></td>
                                     <td class="px-4 py-3" data-label="Status"><button type="button" @click="toggleLocation(item)" class="osw-admin-status" :aria-pressed="item.enabled" :class="item.enabled ? 'text-green-300' : 'text-gray-500'" x-text="item.enabled ? 'Active' : 'Disabled'" :aria-label="'Toggle ' + item.name"></button></td>
-                                    <td class="px-4 py-3 text-right" data-label="Actions"><div class="flex flex-wrap gap-3 justify-end">
+                                    <td class="px-4 py-3 text-right" data-label="Actions"><div class="osw-backup-location-actions">
                                         <button type="button" class="text-blue-400 hover:text-blue-300" @click="openLocation(item)">Edit</button>
                                         <button type="button" class="text-cyan-300 hover:text-cyan-200 disabled:opacity-40" :disabled="locationTesting !== ''" @click="testLocation(item)">Test Connection</button>
                                         <button type="button" class="text-red-400 hover:text-red-300" @click="deleteLocation(item)">Delete</button>
