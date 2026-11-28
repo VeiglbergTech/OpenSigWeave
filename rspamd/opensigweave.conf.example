@@ -11,7 +11,8 @@ opensigweave {
     # Opt in to domain-aware offline decisions. The JSON snapshot must be
     # installed under Mailcow's mounted data/conf/rspamd/local.d directory.
     # A trusted v2 snapshot remains usable after long outages.
-    # Missing/malformed snapshots and unknown domains still temporarily reject.
+    # In Enabled mode, missing/malformed snapshots and unknown domains reject.
+    # In Disabled mode, all domains permit unsigned delivery on engine failure.
     # Host emergency override, exact domains only:
     # domain_policy_force_required = ["critical.example.org"];
     domain_policy_file = "/etc/rspamd/local.d/opensigweave-domain-policy.json";

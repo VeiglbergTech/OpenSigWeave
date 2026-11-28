@@ -141,8 +141,10 @@ MAILCOW_ARTIFACTS = (
 )
 
 
-def _mailcow_install_commands(engine_url: str) -> tuple[str, str, str]:
+def _mailcow_install_commands(engine_url: str, failure_policy: str = "enabled") -> tuple[str, str, str]:
     """Two commands for the deployed, published release; never use moving branches."""
+    if failure_policy not in ("enabled", "disabled"):
+        raise ValueError("Failure Policy must be enabled or disabled")
     tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
     revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
     if not (re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])(?:-(?:alpha|beta)[1-9]\d*)?", tag)
@@ -169,6 +171,7 @@ def _mailcow_install_commands(engine_url: str) -> tuple[str, str, str]:
         "OSW_TAG=" + shlex.quote(tag),
         "OSW_REV=" + shlex.quote(revision),
         "OSW_ENGINE_URL=" + shlex.quote(engine_url),
+        "OSW_FAILURE_POLICY=" + shlex.quote(failure_policy),
         "# Confirm that the release tag actually resolves to the image's pinned commit.",
         "python3 - \"$OSW_TAG\" \"$OSW_REV\" <<'PY'",
         "import json, sys, urllib.request",
@@ -202,7 +205,7 @@ def _mailcow_install_commands(engine_url: str) -> tuple[str, str, str]:
     lines.extend((
         "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" prepare "
         "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\" "
-        "--engine-url \"$OSW_ENGINE_URL\"",
+        "--engine-url \"$OSW_ENGINE_URL\" --failure-policy \"$OSW_FAILURE_POLICY\"",
         ")",
     ))
     activation = (
@@ -213,10 +216,11 @@ def _mailcow_install_commands(engine_url: str) -> tuple[str, str, str]:
     return "\n".join(lines), activation, ""
 
 
-def adapter_instructions(server: str, engine_url: str = "") -> dict[str, object]:
+def adapter_instructions(server: str, engine_url: str = "",
+                         failure_policy: str = "enabled") -> dict[str, object]:
     """Administrator-only, no-secret release-pinned Mailcow setup instructions."""
     if server == "mailcow_rspamd":
-        commands, verify, issue = _mailcow_install_commands(engine_url)
+        commands, verify, issue = _mailcow_install_commands(engine_url, failure_policy)
         return {
             "supported": True, "title": "Mailcow / Rspamd",
             "description": issue or (
@@ -228,7 +232,10 @@ def adapter_instructions(server: str, engine_url: str = "") -> dict[str, object]
                 "The second validates, activates Rspamd and enables 5-minute "
                 "host-side domain-policy synchronization. You must securely transfer "
                 "the Engine API key from the OpenSigWeave host; it never appears here. "
-                "TLS must be valid; verify a real received SMTP message separately."
+                "The selected Failure Policy is written to the host only when the "
+                "administrator runs preparation and activation. Editing the UI "
+                "does not remotely change Mailcow. TLS must be valid; verify "
+                "a real received SMTP message separately."
             ),
             "commands": commands, "verify": verify, "config": "",
         }

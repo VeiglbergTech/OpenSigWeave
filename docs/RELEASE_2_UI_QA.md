@@ -17,6 +17,12 @@ For every viewport/theme combination:
 - [ ] My Signature: profile panel, CKEditor toolbar, font dropdown, source editor and preview
       remain reachable; at 50% zoom the editor uses the available width.
 - [ ] System / Mail Server: configuration toggles, health badge, errors and action buttons fit.
+- [ ] Mail Server Failure Policy offers only Enabled / Disabled; save and reopen,
+      verify the desired value persists, host instructions contain the chosen
+      policy, and no UI message claims the host changed automatically.
+- [ ] Domains: Signature required On/Off persists independently of Failure Policy.
+      On the isolated Mailcow, verify SMTP 4xx/unsigned outcomes for both switches
+      and confirm unknown/missing offline policy fallback under Enabled.
 - [ ] Identity Providers: both provider tables and two provider editor dialogs fit; buttons
       remain usable and statuses distinguish active, disabled and incomplete configuration.
 - [ ] Domains, Signatures, Signature Groups and Rules: headers align with cells; Action

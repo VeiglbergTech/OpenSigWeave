@@ -111,6 +111,18 @@ class AdapterHealthTests(unittest.TestCase):
         subprocess.run(["bash", "-n"], input=cmd, text=True, check=True,
                        capture_output=True)
         self.assertEqual(info["config"], "")
+        self.assertIn('OSW_FAILURE_POLICY=enabled', cmd)
+        self.assertIn('--failure-policy "$OSW_FAILURE_POLICY"', cmd)
+        with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.11",
+                                     "OSW_RELEASE_SHA": "a" * 40}):
+            disabled = adapter_instructions(
+                "mailcow_rspamd", "https://osw.example.org/api/v1/engine/signatures/",
+                "disabled",
+            )
+        self.assertIn("OSW_FAILURE_POLICY=disabled", disabled["commands"])
+        with self.assertRaises(ValueError):
+            adapter_instructions("mailcow_rspamd", "https://osw.example.org/api/v1/engine/signatures/",
+                                 "strict")
 
 
 if __name__ == "__main__":

@@ -1043,6 +1043,16 @@
                   </label>
                 </div>
                 <p class="text-xs text-gray-400">Use an HTTPS address reachable from the mail server. This works unchanged with the same Docker host, separate Docker networks or separate servers. A trusted TLS certificate and the existing API key are required.</p>
+                <div x-show="mailServer === 'mailcow_rspamd' || mailServer === 'rspamd'" class="space-y-2">
+                  <label class="block text-sm" for="osw-mail-failure-policy">Failure Policy
+                    <select id="osw-mail-failure-policy" x-model="failurePolicy"
+                            class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                      <option value="enabled">Enabled</option>
+                      <option value="disabled">Disabled</option>
+                    </select>
+                  </label>
+                  <p class="text-xs text-gray-400">When OpenSigWeave is unavailable: Enabled requests SMTP 4xx for domains with Signature required On, and permits unsigned mail for confirmed Off domains. Unknown or invalid offline policies reject as a precaution. Disabled permits unsigned mail for all domains. This is the desired configuration only: save here, then apply the generated Mailcow installation steps on the mail server. This page cannot verify the current effective Mailcow setting.</p>
+                </div>
                 <div class="space-y-3 border border-gray-700 rounded-lg p-3">
                   <label class="flex items-center gap-3 text-sm">
                     <input type="checkbox" class="osw-switch" role="switch" x-model="monitoringEnabled">
@@ -1091,7 +1101,7 @@
                     <h5 class="font-semibold text-sm">2. Validate, activate and enable policy synchronization</h5>
                     <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.verify"></code></pre>
                   </div>
-                  <p class="text-xs text-gray-400">All domains are synchronized as trusted local policies: Signature required On (or unknown) temporarily rejects on engine failure; Off may send unsigned. Default technical failure policy is enabled. A successful authenticated API response or rspamadm configtest is not proof of a delivered signature or valid DKIM. Verify the received test message separately.</p>
+                  <p class="text-xs text-gray-400">Mailcow's local domain snapshot is used only while Failure Policy is Enabled. Signature required is configured per domain. Saving a setting here does not update the mail server; run and verify the host instructions. Rspamd/Milter outages are outside this policy. Verify a received test message and DKIM separately.</p>
                 </div>
               </div>
             </section>

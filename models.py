@@ -235,6 +235,8 @@ class SystemSetupDB(Base):
     __tablename__ = "system_setup"
     id = Column(Integer, primary_key=True)
     mail_server = Column(String(32), nullable=False, default="unconfigured")
+    # Desired setting; mailserver-side configuration is applied separately.
+    failure_policy = Column(String(16), nullable=False, default="enabled", server_default="enabled")
     monitoring_enabled = Column(Boolean, nullable=False, default=False)
     monitoring_interval = Column(Integer, nullable=False, default=300)
     controller_url = Column(String(255), nullable=False, default="")

@@ -354,6 +354,8 @@ class BrandingUpdateRequest(BaseModel):
 
 class MailAdapterSystemSettings(BaseModel):
     mail_server: Literal["unconfigured", "mailcow_rspamd", "rspamd", "stalwart", "other"]
+    # Optional on PUT to preserve policies for older API clients.
+    failure_policy: Optional[Literal["enabled", "disabled"]] = None
     monitoring_enabled: bool = False
     monitoring_interval: int = Field(default=300, ge=30, le=3600)
     controller_url: str = Field(default="", max_length=255)
@@ -1830,7 +1832,8 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
     """Admin-only status; controller probes never establish adapter activity."""
     if row is None:
         return {
-            "mail_server": "unconfigured", "monitoring_enabled": False,
+            "mail_server": "unconfigured", "failure_policy": "enabled",
+            "monitoring_enabled": False,
             "monitoring_interval": 300, "controller_url": "", "engine_url": "",
             "setup_completed": False, "last_authenticated_at": None,
             "connection_status": "Unverified",
@@ -1850,6 +1853,7 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         status = "Error"
     return {
         "mail_server": row.mail_server,
+        "failure_policy": row.failure_policy or "enabled",
         "monitoring_enabled": row.monitoring_enabled,
         "monitoring_interval": row.monitoring_interval,
         "controller_url": row.controller_url,
@@ -1869,7 +1873,8 @@ def get_mail_adapter_setup(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=403, detail="Admins only")
     row = db.get(SystemSetupDB, 1)
     result = _public_system_settings(row)
-    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"])
+    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
+                                                  result["failure_policy"])
     return result
 
 
@@ -1888,6 +1893,8 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     changed_probe = (row.controller_url != payload.controller_url or
                      row.monitoring_enabled != payload.monitoring_enabled)
     row.mail_server = payload.mail_server
+    if payload.failure_policy is not None:
+        row.failure_policy = payload.failure_policy
     row.engine_url = payload.engine_url
     row.monitoring_enabled = payload.monitoring_enabled
     row.monitoring_interval = payload.monitoring_interval
@@ -1903,7 +1910,8 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     if changed_adapter:
         reset_activity_cache()
     result = _public_system_settings(row)
-    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"])
+    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
+                                                  result["failure_policy"])
     return result
 
 

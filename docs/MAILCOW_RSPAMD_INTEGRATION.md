@@ -11,6 +11,9 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    deliberately provide no production adapter download commands. Log into
    **Admin → System → Mail Server**, select **Mailcow / Rspamd** and save an
    HTTPS engine endpoint reachable **from inside** the Mailcow Rspamd container.
+   Choose the desired Failure Policy (Enabled or Disabled) before copying commands.
+   The UI stores a desired value; the actual Mailcow policy changes only after
+   explicitly running the host setup commands and verifying SMTP behavior.
    It can be an existing reverse proxy on the same host, another Docker
    network or another host. Use a valid, trusted TLS certificate.
 2. On the Mailcow host, open a terminal **inside the existing Mailcow Compose
@@ -61,11 +64,12 @@ signature-image rewriting remains an **experimental opt-in**. Enable CID only
 after actual Mailcow SMTP, attachment and final DKIM acceptance; installing
 the CID support module alone does not change MIME output.
 
-The managed block uses global failure_policy = "enabled" with
-domain_policy_file set. For unavailable OpenSigWeave (Mailcow/Rspamd healthy),
-Signature required **Off** uses an authenticated local exemption to send
-unsigned. **On**, unknown or invalid/missing local policy requests a temporary
-SMTP 4xx rejection. A stale local Off exemption cannot be revoked while the
+The managed block uses the administrator-selected global Failure Policy
+(`enabled` or `disabled`) with `domain_policy_file` set; the historical
+managed default was `enabled`. Only with Enabled, Signature required **Off**
+uses an authenticated local exemption to send unsigned. **On**, unknown or
+invalid/missing local policy requests a temporary SMTP 4xx rejection.
+With Disabled, all domains send unsigned if OpenSigWeave is unavailable. A stale local Off exemption cannot be revoked while the
 sync path is offline. Inspect changes with the policy status command below
 and compare to Admin → Domains' desired policy_version before relying on
 any changed requirement.

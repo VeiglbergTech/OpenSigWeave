@@ -1,50 +1,73 @@
 # Mailcow failure policy and module health checks
 
-> **Domain-specific policy v2:** A trusted local Off exemption remains
-> usable beyond 24 hours and overrides global enabled when OpenSigWeave is
-> unreachable. Required/unknown/invalid policy temporarily rejects even
-> with global disabled, when domain-policy opt-in is configured. A saved
-> Off → On change is **pending** until each mailserver acknowledges the
-> desired version using the host helper --expect-version; use the local
-> domain_policy_force_required override if immediate strictness is needed.
-> See [durable offline policy](MAILCOW_DOMAIN_FAILURE_POLICIES.md).
+**Scope:** OpenSigWeave application/API unavailable while Mailcow, Rspamd and
+the existing Milter keep working. This is not Rspamd-wide failure handling.
 
+## Two settings, one decision
 
-> Domain-specific offline enforcement is **opt-in**. Configure the local
-> policy file and synchronize it on the mailserver before relying on
-> per-domain exemptions. See [Domain-specific offline policy](MAILCOW_DOMAIN_FAILURE_POLICIES.md).
-> The global `enabled`/`disabled` mode remains compatible with existing
-> installations that have not enabled a local snapshot.
+The Mail Server **Failure Policy** has exactly two user-facing choices:
 
+| Failure Policy | Domain: Signature required | OpenSigWeave unavailable |
+| --- | --- | --- |
+| Enabled | On | Request SMTP 4xx temporary rejection |
+| Enabled | Off | Accept unsigned if a verified local Off entry exists |
+| Disabled | On | Accept unsigned |
+| Disabled | Off | Accept unsigned |
 
-OpenSigWeave supports two Rspamd failure policies.
+Healthy OpenSigWeave continues normal signature processing in both modes.
+`Signature required` is configured **for each domain**, independently of
+the global Failure Policy. With Enabled, an unknown sender domain, unavailable
+local snapshot, invalid digest or expired v1 snapshot **temporarily rejects**:
+without trusted data, a mandatory domain cannot safely be classified optional.
+Disabled always permits unsigned delivery for OpenSigWeave-specific outages,
+even if a local snapshot exists and marks a domain On.
 
-| Policy | Technical injection failure | Missing injector while guard loads | Both Rspamd modules missing |
-| --- | --- | --- | --- |
-| `disabled` | No OpenSigWeave-specific SMTP rejection | Guard intentionally disabled | Can silently accept unsigned |
-| `enabled` (recommended) | SMTP temporary rejection | Guard requests SMTP temporary rejection | Can silently accept unsigned |
+The administrator-facing Mail Server UI stores the **desired** Failure Policy.
+It does not remotely change Mailcow. The release-pinned Mailcow preparation
+command includes `--failure-policy enabled|disabled`; after running preparation,
+run activation and perform a real authenticated SMTP test. The Mailcow-local
+`rspamd.conf.local` and managed installation state determine the actual policy.
+Preexisting managed Mailcow deployments defaulted to Enabled; manual older
+integrations may have Disabled and must be inspected before applying any update.
 
-The default remains `disabled` for existing configurations. To enable
-temporary rejection, configure these sections in Mailcow's existing
-`data/conf/rspamd/rspamd.conf.local`:
+Legacy `strict`, `standard`, `light`, `tempfail` resolve to Enabled and
+`none`, `fail_open` resolve to Disabled in the Lua adapter for upgrade
+compatibility only. The UI never exposes these names. An invalid unrelated
+value is refused rather than silently interpreted. Old managed installer state
+without a policy field retains its historical Enabled setting.
+
+The secure v2 domain-policy snapshot is a protected local copy installed
+through authenticated HTTPS sync; see
+[domain-specific offline behavior](MAILCOW_DOMAIN_FAILURE_POLICIES.md).
+The digest is a consistency check, **not** a digital signature. Local required
+overrides apply only in Enabled mode. An Off → On change is **pending** until
+every relevant Mailcow host synchronizes and acknowledges the new policy
+version. Earlier Off entries remain valid during a complete API outage.
+
+The optional missing-injector guard obeys the same global switch: it does not
+register a rejecting symbol in Disabled mode, even with a configured domain
+policy file. Neither guard nor injector can guarantee policy enforcement if
+Rspamd itself is down, its modules are both absent, or the Milter is bypassed.
+An error after **partial MIME/message mutation** is a separate integrity case
+which may still require temporary rejection to avoid delivering corrupted mail.
+
+### Configured Rspamd example (manual integration)
 
 ~~~ucl
 opensigweave {
     api_url = "https://signature.example.test/api/v1/engine/signatures/";
     engine_api_key = "<your-existing-engine-key>";
     failure_policy = "enabled";
+    domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";
 }
 opensigweave_guard {
     enabled = true;
 }
 ~~~
 
-Do not replace your real API URL or key with the sample values. Legacy
-`standard` and `tempfail` are accepted aliases for `enabled`; `fail_open`
-aliases `disabled`. The former `strict` value has been **removed** and must
-be replaced with `enabled`. If a standalone strict gate and strict Postfix
-Milter were installed, remove them from Mailcow's authenticated submission
-Milter chain as part of the migration, leaving Rspamd and other Milters intact.
+Do not replace real URLs or keys with placeholders. Managed Mailcow installs
+use the host setup helper, rather than copying this fragment over existing
+configuration.
 
 ## Host-side module health checks
 

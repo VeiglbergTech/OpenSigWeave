@@ -122,10 +122,13 @@ local function emergency_requires(domain, options)
 end
 
 function M.must_tempfail(task, global_failure_policy, options)
+    -- Global Disabled allows unsigned delivery regardless of per-domain state,
+    -- unknown domains, or snapshot corruption. This switch is authoritative.
+    if global_failure_policy == "disabled" then return false end
     local file = options and options.domain_policy_file
     if file == nil then
-        -- No opt-in keeps historical enabled/disabled behavior.
-        return global_failure_policy ~= "disabled"
+        -- With no local snapshot, Enabled retains legacy global rejection.
+        return true
     end
     local domain = sender_domain(task)
     if not domain then return true end

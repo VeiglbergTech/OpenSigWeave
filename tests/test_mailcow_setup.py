@@ -75,6 +75,30 @@ class MailcowSetupTests(unittest.TestCase):
             setup.prepare(self.root, self.source, "a" * 40,
                           "https://sig.example.test/api/v1/engine/signatures/")
 
+    def test_failure_policy_is_explicit_and_preserved_on_reprepare(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url, "disabled")
+        self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
+        self.assertEqual(setup.load_state()["failure_policy"], "disabled")
+        # A caller that omits the option must not silently revert Disabled.
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
+        setup.prepare(self.root, self.source, "a" * 40, url, "enabled")
+        self.assertIn('failure_policy = "enabled"', self.config_path.read_text())
+        self.assertEqual(setup.load_state()["failure_policy"], "enabled")
+        # Prior managed state had no policy field; its generated block was Enabled.
+        state = setup.load_state()
+        state.pop("failure_policy")
+        setup.atomic(setup.STATE, (setup.json.dumps(state) + "\n").encode(), 0o600)
+        self.assertEqual(setup.load_state().get("failure_policy", "enabled"), "enabled")
+        setup.status(self.root)
+
+    def test_invalid_policy_rejected_without_overwriting_configuration(self):
+        with self.assertRaisesRegex(ValueError, "Failure Policy"):
+            setup.prepare(self.root, self.source, "a" * 40,
+                          "https://sig.example.test/api/v1/engine/signatures/", "strict")
+        self.assertNotIn(setup.BEGIN, self.config_path.read_text())
+
     def test_no_overwrite_of_unmanaged_module(self):
         (self.conf / "lua/opensigweave_cid.lua").write_text("-- administrator customization")
         with self.assertRaisesRegex(ValueError, "Unmanaged"):

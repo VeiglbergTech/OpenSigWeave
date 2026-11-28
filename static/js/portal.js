@@ -2709,7 +2709,7 @@ function systemStatusManager() {
         records: [],
         loadingAdapterSettings: false, savingAdapterSettings: false,
         adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
-        mailServer: "unconfigured", monitoringEnabled: false,
+        mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
         lastAuthenticatedAt: null, lastMonitorStatus: "not_checked", lastMonitorAt: null,
         statusClock: Date.now(), relativeClockTimer: null,
@@ -2821,6 +2821,7 @@ function systemStatusManager() {
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.detail || "Failed to fetch adapter configuration");
                 this.mailServer = data.mail_server;
+                this.failurePolicy = data.failure_policy || "enabled";
                 this.engineUrl = data.engine_url || (window.location.protocol === "https:"
                     ? window.location.origin + "/api/v1/engine/signatures/" : "");
                 this.monitoringEnabled = !!data.monitoring_enabled;
@@ -2844,6 +2845,7 @@ function systemStatusManager() {
                     credentials: "same-origin",
                     body: JSON.stringify({
                         mail_server: this.mailServer,
+                        failure_policy: this.failurePolicy,
                         monitoring_enabled: this.monitoringEnabled,
                         monitoring_interval: Number(this.monitoringInterval),
                         controller_url: this.controllerUrl,
@@ -2853,6 +2855,7 @@ function systemStatusManager() {
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
                 this.engineUrl = data.engine_url || this.engineUrl;
+                this.failurePolicy = data.failure_policy || this.failurePolicy;
                 this.adapterInstructions = data.instructions || {};
                 this.setAdapterMonitorState(data);
                 this.adapterSettingsError = "";

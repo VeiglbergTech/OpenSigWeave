@@ -214,6 +214,29 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertEqual(updated.json()["connection_status"], "Unverified")
         self.assertEqual(updated.json()["last_authenticated_at"], None)
 
+    def test_failure_policy_choices_persist_and_legacy_api_clients_preserve_selection(self):
+        csrf, payload = self._login_and_configure_for_activity()
+        self.assertEqual(self.client.get("/api/admin/mail-adapter-setup").json()
+                         ["failure_policy"], "enabled")
+        payload["failure_policy"] = "disabled"
+        saved = self.client.put("/api/admin/mail-adapter-setup", json=payload,
+                                headers={"X-CSRF-Token": csrf})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["failure_policy"], "disabled")
+        self.assertEqual(self.client.get("/api/admin/mail-adapter-setup").json()
+                         ["failure_policy"], "disabled")
+        payload.pop("failure_policy")
+        old_client = self.client.put("/api/admin/mail-adapter-setup", json=payload,
+                                     headers={"X-CSRF-Token": csrf})
+        self.assertEqual(old_client.status_code, 200)
+        self.assertEqual(old_client.json()["failure_policy"], "disabled")
+        payload["failure_policy"] = "strict"
+        invalid = self.client.put("/api/admin/mail-adapter-setup", json=payload,
+                                  headers={"X-CSRF-Token": csrf})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(self.client.get("/api/admin/mail-adapter-setup").json()
+                         ["failure_policy"], "disabled")
+
     def test_remote_https_endpoint_validation_and_advanced_status(self):
         csrf, payload = self._login_and_configure_for_activity()
         payload["engine_url"] = "http://remote.example.org/api/v1/engine/signatures/"

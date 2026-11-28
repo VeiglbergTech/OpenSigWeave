@@ -40,13 +40,17 @@ local MAX_RESPONSE_SIZE = tonumber(module_options.max_response_size)
 -- Enabled rejects technical failures; disabled allows them. Historical
 -- standard and tempfail names remain accepted for existing installations.
 local FAILURE_POLICY = module_options.failure_policy or "disabled"
-if FAILURE_POLICY == "fail_open" then FAILURE_POLICY = "disabled" end
-if FAILURE_POLICY == "tempfail" or FAILURE_POLICY == "standard" then FAILURE_POLICY = "enabled" end
+-- Legacy names are accepted for upgrades only; the UI exposes Enabled/Disabled.
+if FAILURE_POLICY == "fail_open" or FAILURE_POLICY == "none" then FAILURE_POLICY = "disabled" end
+if FAILURE_POLICY == "tempfail" or FAILURE_POLICY == "standard"
+    or FAILURE_POLICY == "strict" or FAILURE_POLICY == "light" then FAILURE_POLICY = "enabled" end
 if FAILURE_POLICY ~= "disabled" and FAILURE_POLICY ~= "enabled" then
     rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid failure_policy; use enabled or disabled")
     return
 end
 local function should_tempfail(task)
+    -- Disabled wins even when the optional domain snapshot is missing or corrupt.
+    if FAILURE_POLICY == "disabled" then return false end
     if domain_policy_unavailable then return true end
     if not domain_policy then return FAILURE_POLICY ~= "disabled" end
     -- An invalid/unexpected policy implementation must never create an exemption.

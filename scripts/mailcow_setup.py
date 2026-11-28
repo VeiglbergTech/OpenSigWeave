@@ -110,10 +110,12 @@ def load_state() -> dict | None:
     if data is None:
         return None
     value = json.loads(data)
-    if (not isinstance(value, dict) or set(value) != {"root", "revision", "engine_url", "files", "sync_hash"}
+    if (not isinstance(value, dict) or set(value) not in ({"root", "revision", "engine_url", "files", "sync_hash"},
+                                     {"root", "revision", "engine_url", "files", "sync_hash", "failure_policy"})
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
+            or ("failure_policy" in value and value["failure_policy"] not in ("enabled", "disabled"))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
             or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
                        for v in value["files"].values())):
@@ -121,13 +123,15 @@ def load_state() -> dict | None:
     return value
 
 
-def managed_block(url: str, secret: str) -> str:
+def managed_block(url: str, secret: str, failure_policy: str = "enabled") -> str:
+    if failure_policy not in ("enabled", "disabled"):
+        raise ValueError("Failure Policy must be enabled or disabled")
     # JSON string quoting is valid UCL quoting and cannot inject a new section.
     return (BEGIN + "\n"
             + "opensigweave {\n"
             + "  api_url = " + json.dumps(url) + ";\n"
             + "  engine_api_key = " + json.dumps(secret) + ";\n"
-            + '  failure_policy = "enabled";\n'
+            + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
             + '  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";\n'
             + '  inline_images = "external";\n'
             + "  max_response_size = 6291456;\n"
@@ -150,7 +154,7 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
             key = _key()
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
-        if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key)):
+        if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -203,11 +207,18 @@ def status(root: Path) -> None:
     print("Configured files, managed block, and local policy validated; SMTP delivery NOT tested")
 
 
-def prepare(root: Path, source: Path, revision: str, url: str) -> None:
+def prepare(root: Path, source: Path, revision: str, url: str,
+            failure_policy: str | None = None) -> None:
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
     url = engine_url(url)
     previous = load_state()
+    if failure_policy is None:
+        # Legacy managed installations always generated Enabled. A repeat
+        # prepare must preserve the saved choice rather than reset Disabled.
+        failure_policy = previous.get("failure_policy", "enabled") if previous else "enabled"
+    if failure_policy not in ("enabled", "disabled"):
+        raise ValueError("Failure Policy must be enabled or disabled")
     if previous and previous["root"] != str(root):
         raise ValueError("Existing installer state refers to another Mailcow installation")
     values = {}
@@ -251,7 +262,7 @@ def prepare(root: Path, source: Path, revision: str, url: str) -> None:
         else:
             atomic(local_sync, existing_sync, 0o644)
         raise
-    block = managed_block(url, key)
+    block = managed_block(url, key, failure_policy)
     new_config = (rest + "\n\n" if rest else "") + block + "\n"
     if original_conf == new_config and previous and previous["revision"] == revision:
         print("Already prepared at the same revision; configuration left unchanged")
@@ -269,6 +280,7 @@ def prepare(root: Path, source: Path, revision: str, url: str) -> None:
         atomic(RUNTIME / "mailcow_setup.py", values["scripts/mailcow_setup.py"], 0o755)
         next_state = {
             "root": str(root), "revision": revision, "engine_url": url,
+            "failure_policy": failure_policy,
             "files": {src: digest(values[src]) for src in FILES},
             "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
         }
@@ -363,6 +375,8 @@ def main(argv=None) -> int:
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
+    parser.add_argument("--failure-policy", choices=("enabled", "disabled"),
+                        default=None, help="Desired Mailcow failure policy; omitted preserves existing setting")
     args = parser.parse_args(argv)
     try:
         root_only()
@@ -370,7 +384,7 @@ def main(argv=None) -> int:
         if args.action == "prepare":
             if args.source is None:
                 raise ValueError("--source is required")
-            prepare(root, args.source, args.revision, args.engine_url)
+            prepare(root, args.source, args.revision, args.engine_url, args.failure_policy)
         elif args.action == "activate":
             activate(root)
         elif args.action == "status":
