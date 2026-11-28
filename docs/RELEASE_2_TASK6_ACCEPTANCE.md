@@ -5,6 +5,25 @@ document is a checklist, not evidence that any step was executed. Do not remove
 a deployment or publish Release 2 merely because CI passes. Record the exact
 `dev` SHA, installed image digest, mailserver adapter revision and timestamps.
 
+## CI / beta promotion verification
+
+- [ ] Record the exact candidate `dev` SHA and confirm its **push** workflow
+      runs `Tests` and `Security scan` both finished successfully, including
+      CodeQL's open-alert gate. When the changed paths require it, also verify
+      `Postfix Milter Compatibility`.
+- [ ] Confirm the `Auto-promote verified dev to beta` workflow accepted **that
+      exact SHA** and performed only a non-forced fast-forward of `beta`.
+- [ ] Confirm `beta` and the verified `dev` candidate have identical 40-character
+      commit SHAs. If `dev` advanced meanwhile, treat this check as superseded
+      and validate the new candidate separately.
+- [ ] Confirm the separate **beta push** `Tests` and `Security scan` runs
+      finished successfully on that same SHA. Do not mistake successful
+      `dev` checks for the separate `beta` checks.
+- [ ] If any required check fails, stays pending, or cannot be verified,
+      **do not** manually force `beta`. Repair the failure on `dev` and rerun
+      all required gates. Promoting to `beta` never approves a release,
+      production deployment or clean-install acceptance.
+
 ## Prerequisites and safeguards
 
 - [ ] Freeze the candidate `dev` commit and document it; do not promote
