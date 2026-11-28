@@ -1903,9 +1903,35 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
 .osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
 
 
+/* Backup Locations: preserve a single action row, using intrinsic column width
+   instead of a fixed fraction. Responsive card layouts remain intact. */
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table { table-layout: auto; }
+@media (min-width: 1251px) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > :is(thead,tbody) > tr > :last-child {
+        width: 1%;
+        white-space: nowrap;
+    }
+}
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > tbody td > .osw-backup-location-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: clamp(.375rem, .7vw, .75rem);
+    width: max-content;
+    min-width: 0;
+    max-width: 100%;
+}
+.osw-backup-location-actions > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+@media (max-width: 1250px) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > tbody td > .osw-backup-location-actions {
+        justify-content: flex-start;
+    }
+}
 /* Backup paths are real text nodes separated by <wbr>, never break-all strings. */
-.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table { table-layout: fixed; }
-.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table thead th:nth-child(3) { width: 36%; }
 .osw-backup-destination-path {
     display: block; min-width: 0; max-width: 100%; overflow: hidden;
     white-space: normal; word-break: normal; overflow-wrap: normal;
