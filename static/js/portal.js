@@ -619,7 +619,7 @@ function identityProviderManager() { return {
         return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));
     },
     providerTypeLabel(provider) {
-        return ({oidc:'Generic OIDC', authentik:'Authentik (legacy)', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
+        return ({oidc:'Generic OIDC', authentik:'Authentik', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
     },
     webProviderReady(provider) {
         if (!provider.configured || !provider.is_enabled) return false;
@@ -672,7 +672,7 @@ function identityProviderManager() { return {
     },
     changeType(event) {
         const providerType = event && event.target && event.target.value ? event.target.value : this.form.provider_type;
-        const allowed = this.editorSection==='web' ? ['oidc','ldap'] : ['ldap'];
+        const allowed = this.editorSection==='web' ? ['oidc','ldap'] : ['authentik','ldap'];
         if (!allowed.includes(providerType)) return;
         this.form.provider_type=providerType;
         this.form.settings=this.defaultsForType(providerType);
