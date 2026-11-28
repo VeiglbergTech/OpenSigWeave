@@ -2697,7 +2697,8 @@ async function main() {
 
     checkpoint("provider assignment and persistence: complete");
     // Disable and re-enable the domain through the confirmation dialog.
-    const domainStatus = domainRow.locator("td").nth(1).locator("span");
+    const domainStatus = domainRow.locator("td").nth(1).getByRole("button",
+      { name: "Disable domain browser-smoke-domain.test", exact: true });
     await domainStatus.waitFor({ state: "visible" });
     await domainStatus.click();
     const confirmDialog = page.locator('[x-data="confirmModal"]');
@@ -2713,7 +2714,8 @@ async function main() {
     await page.getByRole("button", { name: "Domains", exact: true }).click();
     await domainPanel.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     domainRow = domainPanel.locator("tbody tr").filter({ hasText: "browser-smoke-domain.test" });
-    await domainRow.locator("td").nth(1).locator("span").click();
+    await domainRow.locator("td").nth(1).getByRole("button",
+      { name: "Enable domain browser-smoke-domain.test", exact: true }).click();
     const enableDomainResponse = page.waitForResponse(response =>
       response.request().method() === "PUT"
       && response.url().endsWith("/domains/" + createdDomain.id)
