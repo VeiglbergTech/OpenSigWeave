@@ -611,9 +611,16 @@ function identityProviderManager() { return {
     providers: [], editing: false, editorSection: null, saving: false,
     form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
     webProviders() {
-        // Capabilities, not current configuration: an Authentik provider can
-        // gain optional OIDC login later, and LDAP serves both roles.
-        return this.providers.filter(item => ['oidc', 'authentik', 'ldap'].includes(item.provider_type));
+        // New Authentik API-only provisioning providers are not web logins.
+        // Keep previously configured combined Authentik OIDC logins visible
+        // for safe management and backward compatibility.
+        return this.providers.filter(item => {
+            if (item.provider_type === 'oidc' || item.provider_type === 'ldap') return true;
+            if (item.provider_type !== 'authentik') return false;
+            const settings = item.settings || {};
+            return !!(settings.OIDC_DISCOVERY_URL || settings.OIDC_CLIENT_ID ||
+                item.oidc_secret_configured);
+        });
     },
     provisioningProviders() {
         return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));
