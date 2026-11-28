@@ -82,7 +82,15 @@ Rspamd/Milter outages or bypasses.
 ## Changes, version acknowledgment and emergency strictness
 
 1. Save a domain change, then obtain the **desired version** from Admin → Domains (or Download mailserver policy).
-2. On **each Mailcow host**, perform authenticated synchronization using the command above plus **--expect-version FULL_64_CHARACTER_HASH**. Verify an ACK with exit code 0. For a purely offline read of installed state, use **--status --expect-version FULL_64_CHARACTER_HASH**.
+2. On **each Mailcow host**, perform authenticated synchronization using the
+   `mailcow_setup.py sync` command above and verify the displayed ACK. Then,
+   from the Mailcow Compose directory, inspect the installed version with:
+   `sudo python3 /usr/local/lib/opensigweave-mailcow/sync_domain_policy.py
+   --status --output "$PWD/data/conf/rspamd/local.d/opensigweave-policy/policy.json"
+   --expect-version "$DESIRED_POLICY_VERSION"`. Set
+   `DESIRED_POLICY_VERSION` to the exact 64-character desired digest first.
+   Do not add `--expect-version` to `mailcow_setup.py sync`, which does not
+   support that flag.
 3. If the desired version is not served or installed, the helper reports a prominent WARNING and exit code 3. Treat the stricter change as **pending**, not enforced. Archive the host-side version/ACK and review scheduled sync failures.
 4. Only regard the new policy as operational after every affected mailserver acknowledges the intended version. A version is content-based and can recur if toggles are reversed; compare to the current desired map.
 

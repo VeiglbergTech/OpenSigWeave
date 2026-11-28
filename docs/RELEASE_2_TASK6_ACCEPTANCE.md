@@ -75,12 +75,14 @@ a deployment or publish Release 2 merely because CI passes. Record the exact
       unexpected reject in Disabled mode, or accepted optional mail blocked
       with a valid snapshot. These are release blockers.
 
-Read-only local snapshot inspection on the Mailcow host (adjust path):
+Read-only local snapshot inspection on the Mailcow host (run from
+the Mailcow Compose checkout):
 ```bash
+read -r -p "Desired policy_version (64 hexadecimal characters): " DESIRED_POLICY_VERSION
 sudo python3 /usr/local/lib/opensigweave-mailcow/sync_domain_policy.py \
   --status \
   --output "$PWD/data/conf/rspamd/local.d/opensigweave-policy/policy.json" \
-  --expect-version <expected-64-character-policy-version>
+  --expect-version "$DESIRED_POLICY_VERSION"
 ```
 Exit 3 means the desired version is still pending. Do not copy any actual
 Engine API key into screenshots, terminal history or test reports.
