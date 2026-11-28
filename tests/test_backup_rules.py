@@ -121,6 +121,63 @@ class BackupRuleTests(unittest.TestCase):
         self.assertEqual(self.send("DELETE", url + "/" + rule["id"]).status_code, 200)
         self.assertEqual(self.send("GET", url).json(), [])
 
+    def test_paged_history_and_legacy_response(self):
+        self.auth(["signature-admins"])
+        endpoint = "/api/admin/backups/history"
+        empty = self.send("GET", endpoint + "?page=1&page_size=7").json()
+        self.assertEqual(empty, {"items": [], "total": 0, "page": 1, "page_size": 7})
+        location = self.location()
+        rule = self.create_rule(location["id"])
+        start = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+
+        def seed(from_index, through_index):
+            with self.Session.begin() as db:
+                for index in range(from_index, through_index):
+                    db.add(BackupRunDB(
+                        id=f"{index + 1:032x}", rule_id=rule["id"], rule_name="Nightly",
+                        location_id=location["id"], location_name="Location A", trigger="manual",
+                        content="full", status="success" if index % 2 == 0 else "failed",
+                        requested_at=start + timedelta(minutes=index),
+                    ))
+
+        seed(0, 7)
+        seven = self.send("GET", endpoint + "?page=1&page_size=7").json()
+        self.assertEqual(seven["total"], 7)
+        self.assertEqual(len(seven["items"]), 7)
+        self.assertEqual(self.send("GET", endpoint + "?page=2&page_size=7").json()["items"], [])
+        seed(7, 8)
+        second = self.send("GET", endpoint + "?page=2&page_size=7").json()
+        self.assertEqual(second["total"], 8)
+        self.assertEqual(len(second["items"]), 1)
+        seed(8, 18)
+        pages = [self.send("GET", endpoint + f"?page={p}&page_size=7").json()
+                 for p in (1, 2, 3)]
+        self.assertEqual([len(p["items"]) for p in pages], [7, 7, 4])
+        self.assertEqual(pages[0]["items"][0]["id"], f"{18:032x}")
+        oldest = self.send("GET", endpoint + "?page=1&page_size=7&order=oldest").json()
+        self.assertEqual(oldest["items"][0]["id"], f"{1:032x}")
+        self.assertEqual(oldest["items"][-1]["id"], f"{7:032x}")
+        filtered = self.send("GET", endpoint + "?page=2&page_size=7&status=success").json()
+        self.assertEqual(filtered["total"], 9)
+        self.assertEqual(len(filtered["items"]), 2)
+        self.assertTrue(all(i["status"] == "success" for i in filtered["items"]))
+        self.assertEqual(self.send("GET", endpoint + f"?page=1&rule_id={rule['id']}").json()["total"], 18)
+        self.assertEqual(len(self.send("GET", endpoint + "?limit=7").json()), 7)
+        self.assertEqual(len(self.send("GET", endpoint).json()), 18)
+
+        # A concurrent cleanup can invalidate the last page; the UI moves back.
+        with self.Session.begin() as db:
+            for index in range(14, 18):
+                db.delete(db.get(BackupRunDB, f"{index + 1:032x}"))
+        last = self.send("GET", endpoint + "?page=3&page_size=7").json()
+        self.assertEqual(last["total"], 14)
+        self.assertEqual(last["items"], [])
+        self.assertEqual(len(self.send("GET", endpoint + "?page=2&page_size=7").json()["items"]), 7)
+        for query in ("page=0", "page_size=0&page=1", "order=invalid&page=1",
+                      "status=invalid&page=1", "rule_id=invalid&page=1"):
+            with self.subTest(query=query):
+                self.assertEqual(self.send("GET", endpoint + "?" + query).status_code, 422)
+
     def test_input_validation_and_retention_configuration(self):
         self.auth(["signature-admins"])
         loc = self.location()

@@ -2325,10 +2325,18 @@ def run_backup_rule_now(rule_id: str, request: Request, db: Session = Depends(ge
 @app.get("/api/admin/backups/history")
 def list_backup_history(request: Request, rule_id: Optional[str] = None,
                         status: Optional[str] = None, limit: int = 100,
-                        db: Session = Depends(get_db)):
+                        page: Optional[int] = None, page_size: int = 7,
+                        order: str = "newest", db: Session = Depends(get_db)):
+    """Paged history for the UI; retain the legacy list response for API clients."""
     _require_backup_location_admin(request)
     if limit < 1 or limit > 500:
         raise HTTPException(status_code=422, detail="History limit must be between 1 and 500")
+    if page is not None and (page < 1 or page > 10000000):
+        raise HTTPException(status_code=422, detail="History page must be positive")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=422, detail="History page size must be between 1 and 100")
+    if order not in {"newest", "oldest"}:
+        raise HTTPException(status_code=422, detail="Invalid history ordering")
     if status is not None and status not in {"pending", "running", "success", "failed"}:
         raise HTTPException(status_code=422, detail="Invalid history status")
     query = db.query(BackupRunDB)
@@ -2338,9 +2346,16 @@ def list_backup_history(request: Request, rule_id: Optional[str] = None,
         query = query.filter(BackupRunDB.rule_id == rule_id)
     if status:
         query = query.filter(BackupRunDB.status.in_(["running", "transferring"] if status == "running" else [status]))
-    return [public_run(row) for row in query.order_by(
+    sort_columns = (BackupRunDB.requested_at.asc(), BackupRunDB.id.asc()) if order == "oldest" else (
         BackupRunDB.requested_at.desc(), BackupRunDB.id.desc()
-    ).limit(limit).all()]
+    )
+    ordered = query.order_by(*sort_columns)
+    if page is None:
+        return [public_run(row) for row in ordered.limit(limit).all()]
+    total = query.count()
+    rows = ordered.offset((page - 1) * page_size).limit(page_size).all()
+    return {"items": [public_run(row) for row in rows], "total": total,
+            "page": page, "page_size": page_size}
 
 
 @app.get("/api/admin/backups/history/{run_id}")

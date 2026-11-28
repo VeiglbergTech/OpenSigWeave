@@ -730,7 +730,7 @@
                     <button type="button" @click="openLocation()" class="rounded bg-blue-600 px-4 py-2 text-sm font-medium hover:bg-blue-500">+ Add Backup Location</button>
                 </div>
                 <div class="osw-table-scroll border border-gray-700 rounded">
-                    <table class="w-full min-w-[38rem] text-left text-sm osw-data-table">
+                    <table class="w-full min-w-[38rem] text-left text-sm osw-data-table osw-backup-locations-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
                             <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Destination</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
                         </thead>
@@ -739,7 +739,7 @@
                                 <tr class="hover:bg-gray-750">
                                     <td class="px-4 py-3 font-medium" x-text="item.name" data-label="Name"></td>
                                     <td class="px-4 py-3 uppercase" x-text="item.type" data-label="Type"></td>
-                                    <td class="px-4 py-3 break-all text-gray-300" x-text="locationDescription(item)" data-label="Destination"></td>
+                                    <td class="px-4 py-3 text-gray-300" data-label="Destination"><span class="osw-backup-destination-path" x-effect="renderDestination($el, item)" :title="locationDescription(item)" :aria-label="locationDescription(item)"></span></td>
                                     <td class="px-4 py-3" data-label="Status"><button type="button" @click="toggleLocation(item)" class="osw-admin-status" :aria-pressed="item.enabled" :class="item.enabled ? 'text-green-300' : 'text-gray-500'" x-text="item.enabled ? 'Active' : 'Disabled'" :aria-label="'Toggle ' + item.name"></button></td>
                                     <td class="px-4 py-3 text-right" data-label="Actions"><div class="flex flex-wrap gap-3 justify-end">
                                         <button type="button" class="text-blue-400 hover:text-blue-300" @click="openLocation(item)">Edit</button>
@@ -933,13 +933,16 @@
                     <button type="button" @click="fetchHistory()" class="rounded bg-gray-700 px-4 py-2 text-sm hover:bg-gray-600">Refresh</button>
                 </div>
                 <div class="flex flex-wrap gap-3">
-                    <select x-model="historyStatus" aria-label="Filter history status" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                    <select x-model="historyStatus" @change="refreshHistoryFirstPage()" aria-label="Filter history status" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
                         <option value="">All statuses</option><option value="pending">Pending</option>
                         <option value="running">Running</option><option value="success">Success</option><option value="failed">Failed</option>
                     </select>
-                    <select x-model="historyRule" aria-label="Filter history rule" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                    <select x-model="historyRule" @change="refreshHistoryFirstPage()" aria-label="Filter history rule" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
                         <option value="">All rules</option>
                         <template x-for="item in rules" :key="item.id"><option :value="item.id" x-text="item.name"></option></template>
+                    </select>
+                    <select x-model="historyOrder" @change="refreshHistoryFirstPage()" aria-label="Sort backup history" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
                     </select>
                 </div>
                 <div class="osw-table-scroll rounded border border-gray-700">
@@ -962,6 +965,13 @@
                             <tr x-show="filteredHistory.length === 0"><td colspan="7" class="px-4 py-6 text-center text-gray-400">No backup runs found.</td></tr>
                         </tbody>
                     </table>
+                </div>
+                <div class="osw-actions flex-wrap justify-between gap-3 text-sm text-gray-400" role="navigation" aria-label="Backup history pages">
+                    <span role="status" x-text="historyTotal + ' backup run(s) · page ' + historyPage + ' of ' + historyPageCount"></span>
+                    <div class="osw-actions">
+                        <button type="button" @click="previousHistoryPage()" :disabled="historyPage <= 1" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Previous</button>
+                        <button type="button" @click="nextHistoryPage()" :disabled="historyPage >= historyPageCount" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Next</button>
+                    </div>
                 </div>
             </section>
             <template x-teleport="body">

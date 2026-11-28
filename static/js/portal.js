@@ -2333,6 +2333,18 @@ function backupManager() {
             const path = item.directory ? "\\" + item.directory.replaceAll("/", "\\") : "";
             return "\\\\" + item.server + "\\" + item.share + path;
         },
+        renderDestination(element, item) {
+            // Text nodes keep the source path and clipboard value unchanged.
+            // <wbr> only introduces a visual break opportunity after a separator.
+            const path = this.locationDescription(item) || "—";
+            if (element.textContent === path) return;
+            const fragment = document.createDocumentFragment();
+            for (const part of path.match(/[^\\/]*[\\/]|[^\\/]+$/g) || []) {
+                fragment.appendChild(document.createTextNode(part));
+                if (/[\\/]$/.test(part)) fragment.appendChild(document.createElement("wbr"));
+            }
+            element.replaceChildren(fragment);
+        },
         async fetchLocations() {
             try {
                 const response = await fetch(endpoint + "/locations", { credentials: "same-origin", cache: "no-store" });
@@ -2431,7 +2443,8 @@ function backupManager() {
 
 
         rules: [], history: [], ruleModal: false, ruleEditingId: null, ruleSaving: false,
-        ruleFilter: "", historyStatus: "", historyRule: "", historyDetail: null,
+        ruleFilter: "", historyStatus: "", historyRule: "", historyOrder: "newest", historyDetail: null,
+        historyPage: 1, historyPageSize: 7, historyTotal: 0, historyRequestId: 0,
         ruleForm: { name: "", description: "", enabled: true, location_id: "", content: "full",
             schedule_kind: "daily", hour: 2, minute: 0, weekday: 0, monthday: 1,
             interval_minutes: 1440, timezone: "UTC", retention_count: 14, retention_days: null },
@@ -2483,8 +2496,27 @@ function backupManager() {
             return limits.join(" · ") || "—";
         },
         get filteredHistory() {
-            return this.history.filter(item => (!this.historyStatus || item.status === this.historyStatus)
-                && (!this.historyRule || item.rule_id === this.historyRule));
+            // Filters and ordering are applied by the server before pagination.
+            return this.history;
+        },
+        get historyPageCount() {
+            return Math.max(1, Math.ceil(this.historyTotal / this.historyPageSize));
+        },
+        refreshHistoryFirstPage() {
+            this.historyPage = 1;
+            return this.fetchHistory();
+        },
+        previousHistoryPage() {
+            if (this.historyPage > 1) {
+                this.historyPage--;
+                return this.fetchHistory();
+            }
+        },
+        nextHistoryPage() {
+            if (this.historyPage < this.historyPageCount) {
+                this.historyPage++;
+                return this.fetchHistory();
+            }
         },
         async fetchRules() {
             try {
@@ -2497,13 +2529,33 @@ function backupManager() {
             }
         },
         async fetchHistory() {
+            const requestId = ++this.historyRequestId;
+            const params = new URLSearchParams({
+                page: String(this.historyPage),
+                page_size: String(this.historyPageSize),
+                order: this.historyOrder
+            });
+            if (this.historyStatus) params.set("status", this.historyStatus);
+            if (this.historyRule) params.set("rule_id", this.historyRule);
             try {
-                const response = await fetch(endpoint + "/history?limit=200", { credentials: "same-origin", cache: "no-store" });
+                const response = await fetch(endpoint + "/history?" + params, {
+                    credentials: "same-origin", cache: "no-store"
+                });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.detail || "Could not load backup history.");
-                this.history = Array.isArray(data) ? data : [];
+                if (requestId !== this.historyRequestId) return;
+                if (!Array.isArray(data.items) || !Number.isSafeInteger(data.total) || data.total < 0)
+                    throw new Error("Invalid backup history response.");
+                this.historyTotal = data.total;
+                const lastPage = this.historyPageCount;
+                if (this.historyPage > lastPage) {
+                    this.historyPage = lastPage;
+                    return await this.fetchHistory();
+                }
+                this.history = data.items;
             } catch (error) {
-                this.error = error.message || "Could not load backup history.";
+                if (requestId === this.historyRequestId)
+                    this.error = error.message || "Could not load backup history.";
             }
         },
         defaultRule() {

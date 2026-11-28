@@ -168,7 +168,13 @@ body.osw-application-page, body.osw-auth-page {
 /* Shared form and responsive spacing rules for administrators and mobile clients. */
 .osw-domain-modal-header > div { min-width: 0; flex-wrap: wrap; }
 .osw-user-controls label { min-width: 0; max-width: 100%; }
-.osw-user-controls input, .osw-user-controls select { max-width: 100%; width: 100%; }
+.osw-user-controls input:not([type="checkbox"]):not([type="radio"]), .osw-user-controls select {
+    max-width: 100%; width: 100%; min-width: 0; box-sizing: border-box;
+}
+.osw-user-controls input[type="checkbox"], .osw-user-controls input[type="radio"] {
+    flex: 0 0 1.125rem; width: 1.125rem; min-width: 1.125rem;
+    max-width: 1.125rem; height: 1.125rem; margin: 0;
+}
 label > input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
 label > select, label > textarea { margin-top: .375rem; }
 .osw-actions > button { flex-shrink: 0; }
@@ -1871,3 +1877,28 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
     }
 }
 .osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+
+
+/* Backup paths are real text nodes separated by <wbr>, never break-all strings. */
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table { table-layout: fixed; }
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table thead th:nth-child(3) { width: 36%; }
+.osw-backup-destination-path {
+    display: block; min-width: 0; max-width: 100%; overflow: hidden;
+    white-space: normal; word-break: normal; overflow-wrap: normal;
+}
+/* Native select controls must reserve space for their arrow and long values.
+   Restrict the rule to the Domain Management dialog to avoid editor overrides. */
+[x-data="domainSettingsModal"] select {
+    box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 2.5rem;
+    line-height: 1.4; padding-right: 2.25rem; text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.osw-user-controls label:has(> input[type="checkbox"]) {
+    display: inline-flex; flex: 0 0 auto; align-items: center; gap: .5rem;
+    white-space: nowrap;
+}
+@media (max-width: 640px) {
+    .osw-user-controls label:not(:has(> input[type="checkbox"])) {
+        flex: 1 1 100%;
+    }
+}
