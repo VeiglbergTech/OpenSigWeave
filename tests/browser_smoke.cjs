@@ -3237,6 +3237,85 @@ async function main() {
     const normalSignature = await normalPage.request.get(baseURL + "/api/my-signature");
     assert.equal(normalSignature.status(), 200, "regular user can read only their personal signature");
     assert.equal((await normalSignature.json()).html_content, "");
+    // Authorized personal editors must support the same real CKEditor image
+    // chooser as administrator templates, not only an HTML-source workaround.
+    const normalEditor = normalPage.locator("#user-rich-editor .ck-editor__editable");
+    await normalEditor.waitFor({ state: "visible" });
+    const normalToolbar = normalPage.locator("#user-rich-editor .ck-toolbar");
+    const personalUploadButton = normalToolbar.getByRole("button", { name: /image/i }).first();
+    await personalUploadButton.waitFor({ state: "visible" });
+    const normalChooserPromise = normalPage.waitForEvent("filechooser");
+    const normalUploadPromise = normalPage.waitForResponse(response =>
+      response.request().method() === "POST"
+      && response.url().endsWith("/api/signature-assets")
+      && response.status() === 201
+    );
+    await normalEditor.fill("Personal image round trip");
+    await personalUploadButton.click();
+    const normalChooser = await normalChooserPromise;
+    await normalChooser.setFiles({
+      name: imageFixtures.png.name,
+      mimeType: imageFixtures.png.type,
+      buffer: Buffer.from(imageFixtures.png.base64, "base64")
+    });
+    const normalAsset = (await (await normalUploadPromise).json()).url;
+    await normalPage.waitForFunction(path =>
+      document.querySelector("#raw-html-editor").value.includes(path), normalAsset);
+    const normalSavePromise = normalPage.waitForResponse(response =>
+      response.request().method() === "POST" && response.url().endsWith("/api/my-signature")
+    );
+    await normalPage.locator("#save-user-signature").click();
+    assert.equal((await normalSavePromise).status(), 200,
+      "personal editor must save signatures containing managed images");
+    await normalPage.reload();
+    await normalEditor.waitFor({ state: "visible" });
+    assert.ok((await normalPage.locator("#raw-html-editor").inputValue()).includes(normalAsset),
+      "personal image URL must survive saving and reopening");
+    assert.ok(await normalEditor.locator('img[src*="/signature-assets/"]').count() >= 1,
+      "saved personal image must render in CKEditor on reopen");
+    const rows = await normalPage.locator(".osw-profile-row").evaluateAll(elements => elements.map(row => {
+      const dt = row.querySelector("dt");
+      const dd = row.querySelector("dd");
+      const labelRect = dt.getBoundingClientRect();
+      const valueRect = dd.getBoundingClientRect();
+      return {
+        label: dt.textContent.trim(),
+        sameLine: Math.abs(labelRect.top - valueRect.top) <= 3,
+        hasTooltip: dd.title === dd.textContent,
+        nowrap: getComputedStyle(dd).whiteSpace === "nowrap"
+      };
+    }));
+    assert.equal(rows.length, 4, "Your Profile must render one row per attribute");
+    assert.ok(rows.every(row => row.sameLine && row.hasTooltip && row.nowrap),
+      "profile values must align with labels and remain accessible: " + JSON.stringify(rows));
+    // Exercise effective viewport layouts at the requested 50–150% scaling.
+    // CSS zoom is a layout regression surrogate; manual browser UI zoom still
+    // needs confirmation outside the headless test runner.
+    for (const zoom of [0.5, 0.75, 1, 1.25, 1.5]) {
+      const bounds = await normalPage.evaluate(async factor => {
+        document.documentElement.style.zoom = String(factor);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const host = document.querySelector("#user-rich-editor").getBoundingClientRect();
+        const fieldRects = [...document.querySelectorAll("#user-rich-editor .osw-ckeditor-font-input input")]
+          .map(field => field.getBoundingClientRect());
+        return {
+          documentWidth: document.documentElement.scrollWidth,
+          viewport: document.documentElement.clientWidth,
+          editorLeft: host.left,
+          editorRight: host.right,
+          fieldsVisible: fieldRects.every(rect => rect.left >= -2 && rect.right <= innerWidth + 2)
+        };
+      }, zoom);
+      assert.ok(bounds.documentWidth <= bounds.viewport + 3 && bounds.fieldsVisible,
+        "personal editor must not overflow at zoom " + zoom + ": " + JSON.stringify(bounds));
+    }
+    await normalPage.evaluate(() => { document.documentElement.style.zoom = ""; });
+    await normalPage.locator(".osw-editor-import-fallback").click();
+    const overrideImport = normalPage.locator('[x-data="overrideImageImporter"] .osw-modal-shell');
+    await overrideImport.waitFor({ state: "visible" });
+    await overrideImport.getByRole("button", { name: "Cancel" }).click();
+    await overrideImport.waitFor({ state: "hidden" });
+    checkpoint("normal-user CKEditor image lifecycle and zoom: complete");
     const deniedAdminApi = await normalPage.request.get(baseURL + "/api/admin/signatures");
     assert.equal(deniedAdminApi.status(), 403, "regular user must be denied administrator APIs");
     assert.equal((await normalPage.request.get(baseURL + "/admin/signatures")).status(), 403,
@@ -3299,6 +3378,14 @@ async function main() {
     });
     assert.equal(deniedOverrideSave.status(), 403,
       "domain override policy must also be enforced by the API");
+    const deniedImageUpload = await restrictedPage.request.post(baseURL + "/api/signature-assets", {
+      headers: { "X-CSRF-Token": "ci-restricted-user-csrf-token", "Content-Type": "image/png" },
+      data: Buffer.from(imageFixtures.png.base64, "base64"),
+    });
+    assert.equal(deniedImageUpload.status(), 403,
+      "restricted domain may not upload signature images");
+    assert.equal(await restrictedPage.locator("#user-rich-editor .ck-toolbar").getByRole("button", { name: /image/i }).count(), 0,
+      "restricted editor must not expose image upload controls");
     await restrictedContext.close();
 
     assert.deepEqual(pageErrors, [], "browser runtime must not raise uncaught JavaScript errors");
