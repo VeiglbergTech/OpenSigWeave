@@ -3310,7 +3310,7 @@ async function main() {
         "personal editor must not overflow at zoom " + zoom + ": " + JSON.stringify(bounds));
     }
     await normalPage.evaluate(() => { document.documentElement.style.zoom = ""; });
-    await normalPage.locator(".osw-editor-import-fallback").click();
+    await normalPage.locator("#user-rich-editor .osw-editor-import-url-button").click();
     const overrideImport = normalPage.locator('[x-data="overrideImageImporter"] .osw-modal-shell');
     await overrideImport.waitFor({ state: "visible" });
     await overrideImport.getByRole("button", { name: "Cancel" }).click();

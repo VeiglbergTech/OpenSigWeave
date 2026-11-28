@@ -1846,8 +1846,15 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 }
 .osw-rich-editor .osw-editor-import-url-button .ck-button__label { display: none; }
 .osw-editor-import-fallback {
+    display: none;
     color: var(--osw-link);
     text-decoration: underline;
     text-underline-offset: .15em;
+}
+@media (max-width: 640px) {
+    .osw-editor-import-fallback { display: inline-flex; }
+    .osw-rich-editor:not(#signature-template-editor) .osw-editor-import-url-button {
+        display: none !important;
+    }
 }
 .osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
