@@ -128,7 +128,7 @@
             </div>
         <div x-show="adminTab === 'identity-providers'" x-cloak x-data="identityProviderManager" x-init="fetchAll()" @osw-live-providers.window="fetchAll()" class="osw-admin-section">
   <div class="osw-section-header mb-6"><h1 class="text-2xl font-semibold">Identity Providers</h1></div>
-  <div class="space-y-8">
+  <div class="osw-idp-sections">
     <section class="osw-idp-section osw-card" aria-label="Web Interface">
   <div class="osw-section-header mb-3">
     <div><h2 class="text-xl font-semibold">Web Interface</h2><p class="mt-1 text-sm text-gray-400">Configure Generic OIDC login or LDAP / Active Directory sign-in.</p></div>
@@ -136,7 +136,7 @@
   </div>
   <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
     <table class="w-full text-left osw-data-table osw-idp-table">
-      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="">Actions</th></tr></thead>
       <tbody class="divide-y divide-gray-700">
         <template x-for="provider in webProviders()" :key="provider.id">
           <tr>
@@ -162,7 +162,7 @@
   </div>
   <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
     <table class="w-full text-left osw-data-table osw-idp-table">
-      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="">Actions</th></tr></thead>
       <tbody class="divide-y divide-gray-700">
         <template x-for="provider in provisioningProviders()" :key="provider.id">
           <tr>
@@ -278,12 +278,12 @@
             </p>
             <div class="bg-gray-800 rounded-lg shadow osw-table-scroll border border-gray-700">
                 <table class="w-full text-left border-collapse osw-data-table">
-                    <thead><tr class="bg-gray-900 text-gray-400 text-sm uppercase tracking-wider border-b border-gray-700"><th class="px-6 py-4 font-medium">Domain Name</th><th class="px-6 py-4 font-medium">Status</th><th class="px-6 py-4 font-medium">Profile Provider</th><th class="px-6 py-4 font-medium">Login Provider</th><th class="px-6 py-4 font-medium text-right">Actions</th></tr></thead>
+                    <thead><tr class="bg-gray-900 text-gray-400 text-sm uppercase tracking-wider border-b border-gray-700"><th class="px-6 py-4 font-medium">Domain Name</th><th class="px-6 py-4 font-medium">Status</th><th class="px-6 py-4 font-medium">Profile Provider</th><th class="px-6 py-4 font-medium">Login Provider</th><th class="px-6 py-4 font-medium">Actions</th></tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="domain in domains" :key="domain.id">
                             <tr class="hover:bg-gray-750 transition duration-150">
                                 <td class="px-6 py-4 font-medium text-white" x-text="domain.domain_name" data-label="Domain Name"></td>
-                                <td class="px-6 py-4" data-label="Status"><span class="px-2 py-1 text-xs font-semibold rounded-full cursor-pointer" @click="confirmDomainToggle(domain)" :class="domain.is_active ? 'bg-green-900 text-green-300' : 'bg-red-900 text-red-300'" x-text="domain.is_active ? 'Active' : 'Disabled'"></span></td>
+                                <td class="px-6 py-4" data-label="Status"><button type="button" class="osw-admin-status cursor-pointer" :aria-pressed="domain.is_active" :aria-label="(domain.is_active ? 'Disable domain ' : 'Enable domain ') + domain.domain_name" @click="confirmDomainToggle(domain)" :class="domain.is_active ? 'text-green-400' : 'text-gray-500'" x-text="domain.is_active ? 'Active' : 'Disabled'"></button></td>
                                 <td class="px-6 py-4 text-sm" data-label="Profile Provider"><span class="osw-admin-status" x-text="providerLabel(domain.identity_provider_id, 'profile')"></span></td>
                                 <td class="px-6 py-4 text-sm" data-label="Login Provider"><span class="osw-admin-status" x-text="providerLabel(domain.authentication_provider_id, 'login')"></span></td>
                                 <td class="px-6 py-4 text-right space-x-3" data-label="Actions">
@@ -320,7 +320,7 @@
                         <th class="px-6 py-4 font-medium">Name &amp; Marker</th>
                         <th class="px-6 py-4 font-medium">Versions</th>
                         <th class="px-6 py-4 font-medium">Status</th>
-                        <th class="px-6 py-4 font-medium text-right">Actions</th>
+                        <th class="px-6 py-4 font-medium">Actions</th>
                     </tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="signature in filteredSignatures" :key="signature.id">
@@ -430,7 +430,7 @@
             <p class="mb-4 text-sm text-gray-400">Assign signatures to a group and adjust their rotation weights. Previews never advance rotation history. When several domains are eligible, Preview lets you choose one.</p>
             <div class="osw-table-scroll osw-table-scroll--wide osw-group-table-container">
                 <table class="w-full text-left text-sm osw-data-table osw-groups-table">
-                    <thead><tr><th>Name</th><th>Signatures and rotation</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+                    <thead><tr><th>Name</th><th>Signatures and rotation</th><th>Status</th><th class="">Actions</th></tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="group in groups" :key="group.id">
                             <tr class="osw-group-row">
@@ -533,7 +533,7 @@
             <div class="bg-gray-800 rounded-lg border border-gray-700 osw-table-scroll">
                 <table class="w-full text-left osw-data-table">
                     <thead class="bg-gray-900 text-gray-400 text-xs uppercase">
-                        <tr><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Priority</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Conditions</th><th class="px-4 py-3">Time window</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                        <tr><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Priority</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Conditions</th><th class="px-4 py-3">Time window</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                     </thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="rule in combinedRules" :key="rule.source + ':' + rule.id">
@@ -732,7 +732,7 @@
                 <div class="osw-table-scroll border border-gray-700 rounded">
                     <table class="w-full min-w-[38rem] text-left text-sm osw-data-table osw-backup-locations-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
-                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Destination</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Destination</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                         </thead>
                         <tbody class="divide-y divide-gray-700">
                             <template x-for="item in locations" :key="item.id">
@@ -805,7 +805,7 @@
                 <div class="osw-table-scroll osw-backup-table-container rounded border border-gray-700">
                     <table class="w-full text-left text-sm osw-data-table osw-backup-rules-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
-                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Location</th><th class="px-4 py-3">Schedule</th><th class="px-4 py-3">Retention</th><th class="px-4 py-3">Next Run (Local Time)</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Location</th><th class="px-4 py-3">Schedule</th><th class="px-4 py-3">Retention</th><th class="px-4 py-3">Next Run (Local Time)</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                         </thead>
                         <tbody class="divide-y divide-gray-700">
                             <template x-for="item in filteredRules" :key="item.id">
@@ -1355,7 +1355,7 @@
                             <div class="rounded border border-gray-700 osw-table-scroll">
                                 <table class="w-full text-left text-sm osw-data-table osw-overrides-table">
                                     <thead class="bg-gray-900 text-gray-300 text-xs uppercase">
-                                        <tr><th class="osw-override-select-column"><span class="sr-only">Select</span></th><th>Email</th><th>Status</th><th class="text-right">Actions</th></tr>
+                                        <tr><th class="osw-override-select-column"><span class="sr-only">Select</span></th><th>Email</th><th>Status</th><th class="">Actions</th></tr>
                                     </thead>
                                     <tbody class="divide-y divide-gray-700">
                                         <template x-for="item in displayedOverrides()" :key="item.id">
