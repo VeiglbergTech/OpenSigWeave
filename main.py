@@ -577,6 +577,7 @@ app.add_middleware(
         # above the combined validated binary logo/favicon limits.
         "/api/admin/branding": 51 * 1024 * 1024,
         "/api/admin/signature-assets": MAX_SIGNATURE_IMAGE_BYTES,
+        "/api/signature-assets": MAX_SIGNATURE_IMAGE_BYTES,
         # MTA hooks carry the complete message, including MIME attachments.
         "/api/v1/adapters/stalwart/mta-hook": 20 * 1024 * 1024,
     },
@@ -2583,33 +2584,70 @@ def _signature_image_upload_limit(db: Session) -> int:
     return DEFAULT_SIGNATURE_IMAGE_BYTES
 
 
+def require_personal_signature_asset_editor(request: Request, db: Session) -> str:
+    """Personal image writes must obey the same restrictions as override saves."""
+    email = normalized_user_email(require_signature_user(request))
+    domain_name = email.rsplit("@", 1)[-1]
+    domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_name).first()
+    if not domain or not domain.is_active or not domain.allow_overrides:
+        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain")
+    override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
+    if override and override.is_disabled:
+        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator")
+    return email
+
+
+async def _write_signature_image(request: Request, db: Session) -> dict:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    try:
+        filename = signature_file_store.write_image(
+            await request.body(), content_type, max_bytes=_signature_image_upload_limit(db)
+        )
+    except (SignatureStorageError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"url": f"/signature-assets/{filename}"}
+
+
 @app.post("/api/admin/signature-assets", status_code=201)
 async def upload_signature_asset(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    image_limit = _signature_image_upload_limit(db)
-    try:
-        filename = signature_file_store.write_image(await request.body(), content_type, max_bytes=image_limit)
-    except (SignatureStorageError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return {"url": f"/signature-assets/{filename}"}
+    return await _write_signature_image(request, db)
+
+
+@app.post("/api/signature-assets", status_code=201)
+async def upload_personal_signature_asset(request: Request, db: Session = Depends(get_db)):
+    require_personal_signature_asset_editor(request, db)
+    return await _write_signature_image(request, db)
 
 
 class ImageUrlImportRequest(BaseModel):
     url: str = Field(min_length=12, max_length=2048)
 
 
+def _import_signature_image_url(payload: ImageUrlImportRequest, db: Session) -> dict:
+    try:
+        filename = import_image_from_url(
+            signature_file_store, payload.url, max_bytes=_signature_image_upload_limit(db)
+        )
+    except SignatureImageImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"url": f"/signature-assets/{filename}"}
+
+
 @app.post("/api/admin/signature-assets/import-url", status_code=201)
 def import_signature_asset_url(request: Request, payload: ImageUrlImportRequest, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    try:
-        image_limit = _signature_image_upload_limit(db)
-        filename = import_image_from_url(signature_file_store, payload.url, max_bytes=image_limit)
-    except SignatureImageImportError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return {"url": f"/signature-assets/{filename}"}
+    return _import_signature_image_url(payload, db)
+
+
+@app.post("/api/signature-assets/import-url", status_code=201)
+def import_personal_signature_asset_url(
+    request: Request, payload: ImageUrlImportRequest, db: Session = Depends(get_db)
+):
+    require_personal_signature_asset_editor(request, db)
+    return _import_signature_image_url(payload, db)
 
 
 @app.get("/api/admin/signatures")
