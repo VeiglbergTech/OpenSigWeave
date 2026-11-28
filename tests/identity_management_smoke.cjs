@@ -38,6 +38,22 @@ async function main() {
     assert.equal(provider.editorSection,'provisioning');
     assert.equal(provider.form.provider_type,'ldap');
     assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,true);
+    provider.changeType({target:{value:'authentik'}});
+    assert.equal(provider.form.provider_type,'authentik');
+    assert.equal(provider.form.settings.AUTHENTIK_URL,'');
+    assert.equal(provider.form.settings.AUTHENTIK_API_TOKEN,'');
+    assert.equal(provider.form.settings.AUTHENTIK_TIMEOUT,'5');
+    provider.changeType({target:{value:'oidc'}});
+    assert.equal(provider.form.provider_type,'authentik',
+        'Generic OIDC must not be selectable for provisioning');
+    provider.editProvider(provider.providers[1], 'provisioning');
+    assert.equal(provider.form.provider_type,'authentik');
+    assert.equal(provider.form.settings.AUTHENTIK_API_TOKEN,'',
+        'An existing Authentik API token must not populate the browser');
+    provider.newWebProvider();
+    provider.changeType({target:{value:'authentik'}});
+    assert.equal(provider.form.provider_type,'oidc',
+        'Authentik must not be offered as a new Web Interface provider type');
     provider.editProvider(provider.providers[2], 'provisioning');
     assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,true);
     assert.equal(provider.form.settings.LDAP_BIND_PASSWORD,'');
