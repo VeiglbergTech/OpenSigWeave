@@ -23,6 +23,7 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn('uploadUrl: "/api/signature-assets"', PORTAL)
         self.assertIn('uploadUrl: "/api/admin/signature-assets"', PORTAL)
         self.assertIn("overrideImageImporter", PORTAL)
+        self.assertIn('Alpine.data("overrideImageImporter", overrideImageImporter)', PORTAL)
         self.assertIn("sourceHtml = editorConfig.initialData", EDITOR)
         self.assertIn("normalized === normalizedBaseline ? sourceHtml : normalized", EDITOR)
 

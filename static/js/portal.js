@@ -2903,6 +2903,7 @@ document.addEventListener("alpine:init", () => {
     Alpine.data("systemStatusManager", systemStatusManager);
     Alpine.data("toastManager", toastManager);
     Alpine.data("sanitizerModal", sanitizerModal);
+    Alpine.data("overrideImageImporter", overrideImageImporter);
     Alpine.data("previewModal", previewModal);
     Alpine.data("addDomainModal", addDomainModal);
     Alpine.data("confirmModal", confirmModal);
