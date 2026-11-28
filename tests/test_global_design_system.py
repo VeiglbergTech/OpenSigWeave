@@ -1,5 +1,6 @@
 """Static Release 2 regressions for shared layout, badges and modal design."""
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,27 @@ class GlobalDesignSystemTests(unittest.TestCase):
         self.assertNotIn("a, a:hover, a:focus-visible,", CSS)
         self.assertIn("osw-backup-rules-table", HTML)
         self.assertIn("osw-groups-table", HTML)
+
+    def test_identity_provider_cards_have_independent_vertical_spacing(self):
+        self.assertIn('<div class="osw-idp-sections">', HTML)
+        rules = CSS.split(".osw-idp-sections {", 1)[1].split("}", 1)[0]
+        self.assertIn("display: grid;", rules)
+        self.assertRegex(rules, r"gap:\\s*clamp\\(")
+        self.assertEqual(HTML.count('class="osw-idp-section osw-card"'), 2)
+
+    def test_domain_status_reuses_accessible_shared_badge(self):
+        domain_row = HTML.split('<template x-for="domain in domains"', 1)[1].split("</template>", 1)[0]
+        self.assertIn('class="osw-admin-status cursor-pointer"', domain_row)
+        self.assertIn(':aria-pressed="domain.is_active"', domain_row)
+        self.assertIn(':aria-label="(domain.is_active ?', domain_row)
+        self.assertNotIn('rounded-full cursor-pointer', domain_row)
+
+    def test_actions_headers_left_aligned_across_tables(self):
+        headers = re.findall(r'<th\\b[^>]*>\\s*Actions\\s*</th>', HTML)
+        self.assertGreaterEqual(len(headers), 9)
+        self.assertTrue(all('text-right' not in header for header in headers))
+        self.assertIn('table.osw-data-table > thead th {\\n    text-align: left;', CSS)
+        self.assertNotIn('> thead th.text-right,', CSS)
 
 
 if __name__ == "__main__":
