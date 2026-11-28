@@ -248,6 +248,7 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
 .osw-modal-width-small { --osw-dialog-width: 30rem; }
 .osw-modal-width-medium { --osw-dialog-width: 54rem; }
 .osw-modal-width-large { --osw-dialog-width: 64rem; }
+.osw-modal-width-editor { --osw-dialog-width: 90rem; width: min(96vw, 90rem); }
 .osw-modal-header {
     display: flex; align-items: center; justify-content: space-between;
     flex: 0 0 auto; gap: 1rem; min-width: 0; padding: 1rem 1.5rem;
@@ -1682,8 +1683,24 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     .osw-overrides-table .osw-idp-actions { gap: .35rem; }
 }
 
-/* User override gets a genuinely usable canvas on desktops while profile
-   details stay readable. The CKEditor toolbar can wrap at tablet/phone widths. */
+/* Personal signatures and the catalog editor use the page width. Profile
+   details remain compact, with one label/value pair per row. */
+.osw-personal-layout { grid-template-columns: minmax(0, 1fr); }
+.osw-personal-info-column {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 1.5rem;
+    min-width: 0;
+}
+.osw-personal-info-column > :not([hidden]) ~ :not([hidden]) { margin-top: 0; }
+.osw-profile-fields { display: grid; gap: .75rem; min-width: 0; }
+.osw-profile-row { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: .75rem; min-width: 0; }
+.osw-profile-row dt { font-weight: 600; color: var(--osw-muted); }
+.osw-profile-row dd { min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--osw-text); }
+.osw-profile-row dd:focus-visible { white-space: normal; overflow-wrap: anywhere; outline: 2px solid var(--osw-focus); outline-offset: 2px; }
+@media (max-width: 800px) { .osw-personal-info-column { grid-template-columns: minmax(0, 1fr); } }
+/* The CKEditor toolbar can wrap at tablet/phone widths. */
 .osw-personal-layout > div,
 .osw-personal-editor-column,
 .osw-rich-editor,
@@ -1710,9 +1727,7 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     max-width: calc(100vw - 1rem);
 }
 @media (min-width: 1024px) {
-    .osw-personal-layout {
-        grid-template-columns: minmax(14rem, 1fr) minmax(0, 3.25fr);
-    }
+    .osw-personal-layout { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
     .osw-personal-editor-column .osw-editor-host,
@@ -1823,3 +1838,16 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 @container osw-groups (max-width: 70rem) {
     .osw-groups-table .osw-group-actions { justify-content: flex-start; }
 }
+
+/* Same CKEditor URL-import affordance for catalog and both override editors. */
+.osw-rich-editor .osw-editor-import-url-button {
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+.osw-rich-editor .osw-editor-import-url-button .ck-button__label { display: none; }
+.osw-editor-import-fallback {
+    color: var(--osw-link);
+    text-decoration: underline;
+    text-underline-offset: .15em;
+}
+.osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }

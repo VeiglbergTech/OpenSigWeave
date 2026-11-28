@@ -9,10 +9,10 @@
     <link href="/static/css/tailwind.css" rel="stylesheet">
     <link href="/static/vendor/ckeditor5/49.1.0/ckeditor5.css" rel="stylesheet">
     <script src="/static/vendor/ckeditor5/49.1.0/ckeditor5.js?v=font-fields-20261124b"></script>
-    <script src="/static/js/rich-editor.js?v=responsive-editor-20261128"></script>
+    <script src="/static/js/rich-editor.js?v=unified-editor-20261128"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.17.5/dist/cdn.min.js" integrity="sha384-Q4UOujiwqAb/jTt3ki4pdkETk4I3rIFQX8h271PLI41okj/YIKY7IQQFMw73wkrX" crossorigin="anonymous"></script>
 
-    <link href="/static/css/portal.css?v=release2-design-20261128" rel="stylesheet">
+    <link href="/static/css/portal.css?v=unified-editor-20261128" rel="stylesheet">
     <script src="/static/js/theme.js?v=branding-reset-20261122"></script>
     <script defer src="/static/js/branding.js?v=ui-unification-20261127"></script>
 </head>
@@ -46,12 +46,16 @@
     <div class="osw-app-content mx-auto mt-4">
 
         <div x-show="tab === 'personal'" x-cloak class="osw-personal-layout grid grid-cols-1 gap-6">
-            <div class="space-y-6">
+            <div class="osw-personal-info-column">
                 <div class="bg-gray-800 rounded-lg p-5 shadow border border-gray-700">
                     <h2 class="text-lg font-semibold text-white mb-4">Your Profile</h2>
-                    <div class="space-y-3 text-sm text-gray-300 mb-6">
-                        <p><span class="font-medium text-gray-400 w-16 inline-block">Name:</span> {{ user.name }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Email:</span> {{ user.email }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Title:</span> {{ title }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Phone:</span> {{ phone }}</p>
-                    </div></div>
+                    <dl class="osw-profile-fields text-sm">
+                        <div class="osw-profile-row"><dt>Name</dt><dd tabindex="0" title="{{ user.name }}">{{ user.name }}</dd></div>
+                        <div class="osw-profile-row"><dt>Email</dt><dd tabindex="0" title="{{ user.email }}">{{ user.email }}</dd></div>
+                        <div class="osw-profile-row"><dt>Title</dt><dd tabindex="0" title="{{ title }}">{{ title }}</dd></div>
+                        <div class="osw-profile-row"><dt>Phone</dt><dd tabindex="0" title="{{ phone }}">{{ phone }}</dd></div>
+                    </dl>
+                </div>
                 <div class="bg-gray-800 rounded-lg p-5 shadow border border-gray-700">
                     <h2 class="text-lg font-semibold text-white mb-4">Available Variables</h2>
                     <ul class="space-y-2 text-sm font-mono text-blue-300 bg-gray-900 p-3 rounded border border-gray-700">
@@ -85,6 +89,10 @@
                             <p class="text-xs text-gray-500 mt-4">Use the Advanced HTML editor below to make changes.</p>
                         </div>
                         <div id="user-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
+                        {% if can_edit %}
+                        <button type="button" class="osw-editor-import-fallback mt-2 text-sm" @click="$dispatch('osw-open-override-image-import', {target: 'personal'})">Import image from URL</button>
+                        <p class="mt-2 text-xs text-gray-400">Paste or drop PNG, JPEG, WebP or GIF images (6 MiB by default; up to 12 MiB if enabled in Branding).</p>
+                        {% endif %}
                     </div>
                     
                     <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700">
@@ -334,7 +342,7 @@
 
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
-                    <div x-show="editing" x-cloak role="dialog" aria-label="Signature editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-large">
+                    <div x-show="editing" x-cloak role="dialog" aria-label="Signature editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-editor">
                         <div class="osw-modal-header osw-domain-modal-header"><div><h3 class="text-lg font-bold text-white" x-text="form.id ? 'Edit Signature' : 'Create Signature'"></h3><p x-show="form.id" class="text-sm text-blue-400" x-text="form.name"></p></div><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
                         <div class="osw-modal-body">
                         <section class="bg-gray-900 p-4 rounded-lg border border-gray-700">
@@ -1280,6 +1288,7 @@
                                     <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains Outlook-specific markup that cannot be safely edited visually.</p>
                                 </div>
                                 <div id="admin-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
+                                <button type="button" class="osw-editor-import-fallback mt-2 text-sm" @click="$dispatch('osw-open-override-image-import', {target: 'admin'})">Import image from URL</button>
                             </div>
                             <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
@@ -1409,6 +1418,32 @@
         </div>
     </div>
 
+    <div x-data="overrideImageImporter" @osw-open-override-image-import.window="open($event)"
+         x-show="show" x-cloak class="osw-modal-root osw-modal-root--image-import">
+        <div class="osw-modal-placement">
+            <div role="dialog" aria-modal="true" aria-labelledby="osw-override-image-import-title"
+                 class="osw-modal-shell osw-modal-width-small">
+                <div class="osw-modal-header">
+                    <h3 id="osw-override-image-import-title" class="text-lg font-semibold">Import Image from URL</h3>
+                    <button type="button" class="osw-modal-dismiss" @click="close()" aria-label="Close dialog">&times;</button>
+                </div>
+                <div class="osw-modal-body">
+                    <label class="block text-sm" for="osw-override-image-url">Image URL</label>
+                    <input id="osw-override-image-url" type="url" x-model.trim="url" :disabled="busy"
+                           maxlength="2048" placeholder="https://example.com/logo.png" autocomplete="url"
+                           @keydown.enter.prevent="importUrl()" class="mt-2 w-full min-w-0 bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white">
+                    <p class="mt-2 text-xs text-gray-400">HTTPS images only. Private-network addresses and redirects to them are blocked.</p>
+                </div>
+                <div class="osw-modal-footer">
+                    <button type="button" @click="close()" class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button>
+                    <button type="button" @click="importUrl()" :disabled="busy || !url.trim()"
+                            class="bg-blue-600 px-4 py-2 rounded text-sm text-white"
+                            x-text="busy ? 'Importing…' : 'Import image'"></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div x-data="previewModal" 
          @open-preview.window="open($event)" x-show="show" x-cloak class="osw-modal-root osw-modal-root--preview">
         <div class="osw-modal-placement">
@@ -1456,6 +1491,6 @@
 
 
     <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
-    <script src="/static/js/portal.js?v=mail-status-20261128c"></script>
+    <script src="/static/js/portal.js?v=unified-editor-20261128"></script>
 </body>
 </html>

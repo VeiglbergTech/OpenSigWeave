@@ -20,6 +20,9 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn("OpenSigWeaveEditor.create(target", PORTAL)
         self.assertIn('readOnly: document.body.dataset.canEdit !== "true"', PORTAL)
         self.assertIn("imageUpload: !!options.imageUpload", PORTAL)
+        self.assertIn('uploadUrl: "/api/signature-assets"', PORTAL)
+        self.assertIn('uploadUrl: "/api/admin/signature-assets"', PORTAL)
+        self.assertIn("overrideImageImporter", PORTAL)
         self.assertIn("sourceHtml = editorConfig.initialData", EDITOR)
         self.assertIn("normalized === normalizedBaseline ? sourceHtml : normalized", EDITOR)
 
@@ -29,7 +32,9 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         rule = CSS.split(".osw-rich-editor .ck-toolbar__items {", 1)[1].split("}", 1)[0]
         self.assertIn("flex-wrap: wrap", rule)
         self.assertNotIn("nowrap", rule)
-        self.assertIn("grid-template-columns: minmax(14rem, 1fr) minmax(0, 3.25fr)", CSS)
+        self.assertIn(".osw-personal-layout { grid-template-columns: minmax(0, 1fr); }", CSS)
+        self.assertIn(".osw-modal-width-editor { --osw-dialog-width: 90rem;", CSS)
+        self.assertIn("osw-profile-row", CSS)
         self.assertIn('class="osw-personal-editor-column space-y-6"', HTML)
         self.assertIn("max-width: calc(100vw - 1rem)", CSS)
         self.assertIn("overflow-x: auto", CSS)

@@ -316,7 +316,11 @@ const portalRealtime = (() => {
             const userRawEditor = document.getElementById('raw-html-editor');
             if (!document.getElementById('user-rich-editor') || !userRawEditor) return;
             userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
-                readOnly: document.body.dataset.canEdit !== "true"
+                readOnly: document.body.dataset.canEdit !== "true",
+                imageUpload: document.body.dataset.canEdit === "true",
+                uploadUrl: "/api/signature-assets",
+                csrfToken: opensigweaveCsrfToken,
+                onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
             });
             try {
                 await reloadPersonalEffective();
@@ -353,6 +357,80 @@ const portalRealtime = (() => {
                 await reloadPersonalEffective();
                 notify("Signature saved.");
             } else notify("Could not save signature.", "error");
+        }
+
+        // Shared import dialog for personal and administrator user overrides.
+        // Signature catalog retains its existing version-aware import workflow.
+        function overrideImageImporter() {
+            return {
+                show: false,
+                busy: false,
+                url: "",
+                target: "",
+                controller: null,
+                open(event) {
+                    const target = event.detail && event.detail.target;
+                    if (target !== "personal" && target !== "admin") return;
+                    if (target === "personal" && document.body.dataset.canEdit !== "true") return;
+                    if (target === "admin" && document.body.dataset.isAdmin !== "true") return;
+                    const editor = target === "personal" ? userRichEditor : adminRichEditor;
+                    if (!editor) return;
+                    editor.saveImageImportSelection();
+                    this.target = target;
+                    this.url = "";
+                    this.show = true;
+                },
+                close() {
+                    if (this.controller) this.controller.abort();
+                    if (this.target === "personal" && userRichEditor) userRichEditor.clearImageImportSelection();
+                    if (this.target === "admin" && adminRichEditor) adminRichEditor.clearImageImportSelection();
+                    this.controller = null;
+                    this.busy = false;
+                    this.url = "";
+                    this.target = "";
+                    this.show = false;
+                },
+                async importUrl() {
+                    if (!this.show || this.busy) return;
+                    const editor = this.target === "personal" ? userRichEditor : adminRichEditor;
+                    if (!editor) return;
+                    let source;
+                    try { source = new URL(this.url.trim()); }
+                    catch (_) { notify("Enter a valid HTTPS image URL.", "error"); return; }
+                    if (source.protocol !== "https:" || !source.hostname || source.username || source.password) {
+                        notify("Enter an HTTPS image URL without credentials.", "error");
+                        return;
+                    }
+                    const controller = new AbortController();
+                    this.controller = controller;
+                    this.busy = true;
+                    const target = this.target;
+                    try {
+                        const endpoint = target === "personal"
+                            ? "/api/signature-assets/import-url" : "/api/admin/signature-assets/import-url";
+                        const response = await fetch(endpoint, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ url: source.href }),
+                            signal: controller.signal
+                        });
+                        const result = await response.json();
+                        if (controller.signal.aborted || !this.show || this.target !== target) return;
+                        if (!response.ok || !result.url) throw new Error(result.detail || "Image import failed.");
+                        editor.insertImage(result.url);
+                        this.close();
+                        notify("Image added to the signature.");
+                    } catch (error) {
+                        if (!controller.signal.aborted)
+                            notify(error && error.message ? error.message : "Image import failed.", "error");
+                    } finally {
+                        if (this.controller === controller) {
+                            this.controller = null;
+                            this.busy = false;
+                        }
+                    }
+                }
+            };
         }
 
         function portalShell() {
@@ -1928,7 +2006,12 @@ function identityProviderManager() { return {
                         this.editingUserDisabled = existingUser ? existingUser.is_disabled : false;
                     }
                     await this.$nextTick();
-                    adminRichEditor = await mountRichEditor('admin-rich-editor', 'admin-raw-html-editor');
+                    adminRichEditor = await mountRichEditor('admin-rich-editor', 'admin-raw-html-editor', {
+                        imageUpload: true,
+                        uploadUrl: "/api/admin/signature-assets",
+                        csrfToken: opensigweaveCsrfToken,
+                        onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "admin" } }))
+                    });
                     if (adminRichEditor) adminRichEditor.setData(document.getElementById('admin-raw-html-editor').value);
                     checkAllLocks();
                 },
