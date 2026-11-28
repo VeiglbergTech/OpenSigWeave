@@ -48,7 +48,7 @@ class GlobalDesignSystemTests(unittest.TestCase):
         self.assertIn("max-height: calc(100dvh - 2rem)", CSS)
 
     def test_table_alignment_and_link_visibility(self):
-        self.assertIn("> table.osw-data-table > thead th.text-right", CSS)
+        self.assertIn("> table.osw-data-table > thead th {", CSS)
         self.assertIn("table-layout: auto;", CSS)
         self.assertIn(".osw-idp-actions {", CSS)
         self.assertIn("text-decoration: underline !important", CSS)
@@ -60,7 +60,7 @@ class GlobalDesignSystemTests(unittest.TestCase):
         self.assertIn('<div class="osw-idp-sections">', HTML)
         rules = CSS.split(".osw-idp-sections {", 1)[1].split("}", 1)[0]
         self.assertIn("display: grid;", rules)
-        self.assertRegex(rules, r"gap:\\s*clamp\\(")
+        self.assertRegex(rules, r"gap:\s*clamp\(")
         self.assertEqual(HTML.count('class="osw-idp-section osw-card"'), 2)
 
     def test_domain_status_reuses_accessible_shared_badge(self):
@@ -71,10 +71,10 @@ class GlobalDesignSystemTests(unittest.TestCase):
         self.assertNotIn('rounded-full cursor-pointer', domain_row)
 
     def test_actions_headers_left_aligned_across_tables(self):
-        headers = re.findall(r'<th\\b[^>]*>\\s*Actions\\s*</th>', HTML)
+        headers = re.findall(r'<th\b[^>]*>\s*Actions\s*</th>', HTML)
         self.assertGreaterEqual(len(headers), 9)
         self.assertTrue(all('text-right' not in header for header in headers))
-        self.assertIn('table.osw-data-table > thead th {\\n    text-align: left;', CSS)
+        self.assertIn('table.osw-data-table > thead th {\n    text-align: left;', CSS)
         self.assertNotIn('> thead th.text-right,', CSS)
 
 
