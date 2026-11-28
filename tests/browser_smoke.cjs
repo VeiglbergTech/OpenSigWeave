@@ -759,6 +759,32 @@ async function main() {
               actions: boxes,
             };
           });
+          const locationLayout = await backupLocationRow.evaluate(row => {
+            const cell = row.querySelector('td[data-label="Actions"]');
+            const actions = [...cell.querySelectorAll(".osw-backup-location-actions > button")];
+            const boxes = actions.map(button => {
+              const r = button.getBoundingClientRect();
+              return { name: button.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+            });
+            const container = row.closest(".osw-table-scroll");
+            return {
+              viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+              tableOverflow: container.scrollWidth - container.clientWidth,
+              wrap: getComputedStyle(cell.querySelector(".osw-backup-location-actions")).flexWrap,
+              actions: boxes,
+            };
+          });
+          assert.equal(locationLayout.wrap, "nowrap",
+            "backup location actions must not wrap: " + JSON.stringify(locationLayout));
+          assert.deepEqual(locationLayout.actions.map(action => action.name),
+            ["Edit", "Test Connection", "Delete"]);
+          assert.ok(locationLayout.documentWidth <= locationLayout.viewport + 2 && locationLayout.tableOverflow <= 2,
+            "backup locations must not cause horizontal scrolling: " + JSON.stringify(locationLayout));
+          for (let i = 1; i < locationLayout.actions.length; i++) {
+            assert.ok(Math.abs(locationLayout.actions[i].top - locationLayout.actions[0].top) <= 2
+              && locationLayout.actions[i].left >= locationLayout.actions[i - 1].right + 1,
+              "backup location actions must remain on one horizontal row: " + JSON.stringify(locationLayout));
+          }
           assert.equal(layout.wrap, "nowrap", "backup action flex row must not wrap: " + JSON.stringify(layout));
           assert.deepEqual(layout.actions.map(action => action.name), ["Run Backup", "Edit", "Delete"]);
           assert.ok(layout.documentWidth <= layout.viewport + 2 && layout.tableOverflow <= 2,
