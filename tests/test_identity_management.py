@@ -163,7 +163,10 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertNotIn('CA Certificate File', page)
         self.assertEqual(page.count('<option value="oidc">Generic OIDC</option>'), 1)
         self.assertEqual(page.count('<option value="ldap">LDAP / Active Directory</option>'), 2)
-        self.assertNotIn('<option value="authentik">', page)
+        web_editor, provisioning_editor = page.split('aria-label="User Provisioning provider editor"', 1)
+        self.assertNotIn('<option value="authentik">', web_editor)
+        self.assertIn('<option value="authentik">Authentik</option>', provisioning_editor)
+        self.assertIn("['authentik','ldap']", js)
 
     def test_overlays_and_selection_keep_shared_accessible_design(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
