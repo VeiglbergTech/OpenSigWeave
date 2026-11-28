@@ -41,6 +41,15 @@ class AdminTableLayoutTests(unittest.TestCase):
         self.assertIn("@container osw-backup-rules (max-width: 70rem)", CSS)
         self.assertIn("@container osw-backup-rules (max-width: 33rem)", CSS)
 
+    def test_group_status_badge_does_not_wrap_or_clip(self):
+        status_cell = CSS.split('table.osw-groups-table > tbody td[data-label="Status"] {', 1)[1].split("}", 1)[0]
+        badge = CSS.split('.osw-groups-table td[data-label="Status"] .osw-admin-status {', 1)[1].split("}", 1)[0]
+        self.assertIn("white-space: nowrap !important;", status_cell)
+        self.assertIn("min-width: max-content;", status_cell)
+        self.assertIn("max-width: none;", badge)
+        self.assertIn("white-space: nowrap;", badge)
+        self.assertIn("overflow-wrap: normal;", badge)
+
 
 if __name__ == "__main__":
     unittest.main()
