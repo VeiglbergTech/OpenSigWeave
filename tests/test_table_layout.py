@@ -41,6 +41,17 @@ class AdminTableLayoutTests(unittest.TestCase):
         self.assertIn("@container osw-backup-rules (max-width: 70rem)", CSS)
         self.assertIn("@container osw-backup-rules (max-width: 33rem)", CSS)
 
+    def test_backup_location_actions_use_a_single_horizontal_row(self):
+        locations = HTML.split('osw-backup-locations-table', 1)[1].split('</table>', 1)[0]
+        self.assertIn('class="osw-backup-location-actions"', locations)
+        self.assertNotIn('class="flex flex-wrap gap-3 justify-end"', locations)
+        rule = CSS.split('table.osw-backup-locations-table > tbody td > .osw-backup-location-actions {', 1)[1].split('}', 1)[0]
+        self.assertIn('display: flex;', rule)
+        self.assertIn('flex-wrap: nowrap;', rule)
+        self.assertIn('width: max-content;', rule)
+        self.assertIn('table.osw-backup-locations-table { table-layout: auto; }', CSS)
+        self.assertIn('.osw-backup-location-actions > button {', CSS)
+
     def test_group_status_badge_does_not_wrap_or_clip(self):
         status_cell = CSS.split('table.osw-groups-table > tbody td[data-label="Status"] {', 1)[1].split("}", 1)[0]
         badge = CSS.split('.osw-groups-table td[data-label="Status"] .osw-admin-status {', 1)[1].split("}", 1)[0]
