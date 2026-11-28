@@ -31,6 +31,14 @@ async function main() {
     assert.equal(provider.webProviderReady(provider.providers[1]), false);
     assert.equal(provider.provisioningProviderReady(provider.providers[1]), true);
     assert.equal(provider.provisioningProviders().some(item=>item.id==='oidc'), false);
+    const provisioningOnly = {id:'auth-api-only', provider_type:'authentik', is_enabled:true,
+        configured:true, authentik_api_secret_configured:true, oidc_secret_configured:false,
+        settings:{AUTHENTIK_URL:'https://auth-provision.example'}};
+    provider.providers.push(provisioningOnly);
+    assert.equal(provider.webProviders().some(item=>item.id==='auth-api-only'), false,
+        'Authentik API-only provisioning must not appear as an unconfigured web login');
+    assert.equal(provider.provisioningProviders().some(item=>item.id==='auth-api-only'), true);
+    provider.providers.pop();
     provider.newWebProvider();
     assert.equal(provider.editorSection,'web');
     assert.equal(provider.form.provider_type,'oidc');
