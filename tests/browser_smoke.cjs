@@ -2467,10 +2467,10 @@ async function main() {
     await ssoProviderDialog.getByLabel("Display Name").fill("Browser Smoke Login Provider");
     await ssoProviderDialog.getByLabel("Provider Type").selectOption("oidc");
     const oidcFields = ssoProviderDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
-    await oidcFields.getByLabel("OIDC Discovery URL").fill("https://idp.example.org/.well-known/openid-configuration");
-    await oidcFields.getByLabel("OIDC Client ID").fill("browser-smoke-client");
-    await oidcFields.getByLabel("OIDC Client Secret").fill("browser-smoke-secret");
-    await oidcFields.getByLabel("OIDC Scopes").fill("openid email profile groups");
+    await oidcFields.getByLabel("Discovery URL", { exact: true }).fill("https://idp.example.org/.well-known/openid-configuration");
+    await oidcFields.getByLabel("Client ID", { exact: true }).fill("browser-smoke-client");
+    await oidcFields.getByLabel("Client Secret", { exact: true }).fill("browser-smoke-secret");
+    await oidcFields.getByLabel("Scope", { exact: true }).fill("openid email profile groups");
     await oidcFields.getByLabel("OIDC Callback / Redirect URI").fill("https://signatures.example.org/auth/browser-smoke-login-provider");
     // Assert Alpine persisted non-secret x-model values before submitting.
     // Do not log the client secret or raw request/response bodies.
@@ -2503,7 +2503,7 @@ async function main() {
         const state = window.Alpine?.$data(el);
         return { id: state?.form?.id, display_name: state?.form?.display_name,
           provider_type: state?.form?.provider_type,
-          oidc_field_count: el.querySelectorAll('div[x-show="form.provider_type === \'oidc\'"] input').length };
+          oidc_field_count: el.querySelectorAll('input[x-model^="form.settings.OIDC_"]').length };
       });
       throw new Error("No identity-provider POST after Save. Non-secret form state: "
         + JSON.stringify(diagnostic), { cause: error });
@@ -2536,18 +2536,18 @@ async function main() {
     await reloadedSsoDialog.waitFor({ state: "visible" });
     const reloadedOidcFields = reloadedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
     await reloadedOidcFields.waitFor({ state: "visible" });
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Discovery URL").inputValue(),
+    assert.equal(await reloadedOidcFields.getByLabel("Discovery URL", { exact: true }).inputValue(),
       "https://idp.example.org/.well-known/openid-configuration");
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Client ID").inputValue(), "browser-smoke-client");
+    assert.equal(await reloadedOidcFields.getByLabel("Client ID", { exact: true }).inputValue(), "browser-smoke-client");
     assert.equal(await reloadedOidcFields.getByLabel("OIDC Callback / Redirect URI").inputValue(),
       "https://signatures.example.org/auth/browser-smoke-login-provider");
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Client Secret").inputValue(), "",
+    assert.equal(await reloadedOidcFields.getByLabel("Client Secret", { exact: true }).inputValue(), "",
       "saved OIDC secrets must remain write-only in the browser");
 
     // Updating an existing OIDC provider intentionally leaves the write-only
     // client-secret input blank. The existing credential must be retained before
     // validation while changed non-secret settings persist across another reload.
-    await reloadedOidcFields.getByLabel("OIDC Scopes").fill("openid email profile groups offline_access");
+    await reloadedOidcFields.getByLabel("Scope", { exact: true }).fill("openid email profile groups offline_access");
     // Attach the response waiter and click together. If the click fails,
     // no orphaned waitForRequest/Response promise can hide the real error.
     const [scopeResponse] = await Promise.all([
@@ -2579,9 +2579,9 @@ async function main() {
     await updatedSsoDialog.waitFor({ state: "visible" });
     const updatedOidcFields = updatedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
     await updatedOidcFields.waitFor({ state: "visible" });
-    assert.equal(await updatedOidcFields.getByLabel("OIDC Scopes").inputValue(),
+    assert.equal(await updatedOidcFields.getByLabel("Scope", { exact: true }).inputValue(),
       "openid email profile groups offline_access");
-    assert.equal(await updatedOidcFields.getByLabel("OIDC Client Secret").inputValue(), "",
+    assert.equal(await updatedOidcFields.getByLabel("Client Secret", { exact: true }).inputValue(), "",
       "OIDC client secret must remain write-only after update and reload");
     await updatedSsoDialog.press("Escape");
     await updatedSsoDialog.waitFor({ state: "hidden" });
