@@ -131,7 +131,7 @@
   <div class="space-y-8">
     <section class="osw-idp-section osw-card" aria-label="Web Interface">
   <div class="osw-section-header mb-3">
-    <div><h2 class="text-xl font-semibold">Web Interface</h2><p class="mt-1 text-sm text-gray-400">Login providers for the web interface. LDAP also supports password sign-in; Authentik uses optional OIDC settings.</p></div>
+    <div><h2 class="text-xl font-semibold">Web Interface</h2><p class="mt-1 text-sm text-gray-400">Configure Generic OIDC login or LDAP / Active Directory sign-in.</p></div>
     <button type="button" @click="newWebProvider()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Login Provider</button>
   </div>
   <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
@@ -157,7 +157,7 @@
 </section>
     <section class="osw-idp-section osw-card" aria-label="User Provisioning">
   <div class="osw-section-header mb-3">
-    <div><h2 class="text-xl font-semibold">User Provisioning</h2><p class="mt-1 text-sm text-gray-400">Sources of identity attributes and user-directory synchronization. LDAP and Authentik can also be used for web sign-in when configured.</p></div>
+    <div><h2 class="text-xl font-semibold">User Provisioning</h2><p class="mt-1 text-sm text-gray-400">Directory attributes and provisioning. Existing Authentik API providers remain supported.</p></div>
     <button type="button" @click="newProvisioningProvider()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Provisioning Provider</button>
   </div>
   <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
@@ -192,28 +192,32 @@
     <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
-      <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
-        <option value="oidc">OpenID Connect</option><option value="ldap">LDAP / Active Directory</option><option value="authentik">Authentik (OIDC login)</option>
+      <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
+        <option value="oidc">Generic OIDC</option><option value="ldap">LDAP / Active Directory</option>
       </select>
+      <span x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-legacy-type">Existing Authentik provider (legacy)</span>
     </label>
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
-        <p class="osw-idp-help">Web sign-in settings. For an Authentik provider, the API integration is managed separately under User Provisioning. LDAP uses the same connection for login and profile lookups.</p>
+        <p class="osw-idp-help">LDAP can also be assigned for directory provisioning. Existing Authentik providers retain their API settings.</p>
   <div x-show="form.provider_type === 'oidc' || form.provider_type === 'authentik'" class="osw-idp-form-grid">
-    <label class="osw-idp-field">OIDC Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example.org/.well-known/openid-configuration" class="osw-idp-input"></label>
-    <label class="osw-idp-field">OIDC Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="osw-idp-input"></label>
-    <label class="osw-idp-field">OIDC Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
-    <label class="osw-idp-field">OIDC Scopes<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example.org/.well-known/openid-configuration" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Scope<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="osw-idp-input"></label>
     <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label></div>
     <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Post-logout Redirect URI (optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="osw-idp-input"></label></div>
   </div>
   <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">
     <label class="osw-idp-field">LDAPS URL<input x-model="form.settings.LDAP_URL" placeholder="ldaps://dc.example.org:636" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
-    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
+    <div class="osw-idp-span-all osw-idp-verify">
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch"><span>Verify Certificate</span></label>
+      <p x-show="form.settings.LDAP_VERIFY_CERTIFICATE === false" x-cloak role="alert" class="osw-idp-warning">Certificate verification is disabled. This connection is vulnerable to interception.</p>
+    </div>
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
-    <label class="osw-idp-field">CA Certificate File<input x-model="form.settings.LDAP_CA_CERT_FILE" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
   </div>
       </div>
@@ -231,13 +235,14 @@
     <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
-      <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
-        <option value="authentik">Authentik API</option><option value="ldap">LDAP / Active Directory</option>
+      <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
+        <option value="ldap">LDAP / Active Directory</option>
       </select>
+      <span x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-legacy-type">Existing Authentik API provider (legacy)</span>
     </label>
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
-        <p class="osw-idp-help">Directory/profile lookup settings. Shared LDAP connections also support web password login.</p>
+        <p class="osw-idp-help">LDAP connections can also serve web password sign-in.</p>
         <div x-show="form.provider_type === 'authentik'" class="osw-idp-form-grid">
           <label class="osw-idp-field">Authentik URL<input x-model="form.settings.AUTHENTIK_URL" placeholder="https://auth.example.org" class="osw-idp-input"></label>
           <label class="osw-idp-field">API Token<input x-model="form.settings.AUTHENTIK_API_TOKEN" type="password" placeholder="Leave empty to keep the existing token" autocomplete="new-password" class="osw-idp-input"></label>
@@ -245,11 +250,14 @@
         </div>
   <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">
     <label class="osw-idp-field">LDAPS URL<input x-model="form.settings.LDAP_URL" placeholder="ldaps://dc.example.org:636" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
-    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
+    <div class="osw-idp-span-all osw-idp-verify">
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch"><span>Verify Certificate</span></label>
+      <p x-show="form.settings.LDAP_VERIFY_CERTIFICATE === false" x-cloak role="alert" class="osw-idp-warning">Certificate verification is disabled. This connection is vulnerable to interception.</p>
+    </div>
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
-    <label class="osw-idp-field">CA Certificate File<input x-model="form.settings.LDAP_CA_CERT_FILE" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
   </div>
       </div>

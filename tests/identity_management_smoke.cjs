@@ -36,7 +36,11 @@ async function main() {
     assert.equal(provider.form.provider_type,'oidc');
     provider.newProvisioningProvider();
     assert.equal(provider.editorSection,'provisioning');
-    assert.equal(provider.form.provider_type,'authentik');
+    assert.equal(provider.form.provider_type,'ldap');
+    assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,true);
+    provider.editProvider(provider.providers[2], 'provisioning');
+    assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,true);
+    assert.equal(provider.form.settings.LDAP_BIND_PASSWORD,'');
     provider.editProvider(provider.providers[1], 'web');
     assert.equal(provider.form.settings.AUTHENTIK_URL,'https://auth.example');
     assert.equal(provider.form.settings.AUTHENTIK_API_TOKEN,'');

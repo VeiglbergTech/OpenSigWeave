@@ -158,6 +158,12 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertIn('x-model="form.settings.OIDC_CLIENT_SECRET"', page)
         self.assertIn('x-model="form.settings.LDAP_BIND_PASSWORD"', page)
         self.assertIn('x-model="form.settings.AUTHENTIK_API_TOKEN"', page)
+        self.assertIn('x-model="form.settings.LDAP_VERIFY_CERTIFICATE"', page)
+        self.assertEqual(page.count('>Verify Certificate</span>'), 2)
+        self.assertNotIn('CA Certificate File', page)
+        self.assertEqual(page.count('<option value="oidc">Generic OIDC</option>'), 1)
+        self.assertEqual(page.count('<option value="ldap">LDAP / Active Directory</option>'), 2)
+        self.assertNotIn('<option value="authentik">', page)
 
     def test_overlays_and_selection_keep_shared_accessible_design(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")

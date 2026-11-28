@@ -35,6 +35,28 @@ login rules, LDAP authentication, provisioning and cached OIDC claims remain
 unchanged. A legacy Authentik provider that has API credentials but no OIDC
 client secret is **not** displayed as ready for web login.
 
+## Release 2 provider editor and certificate verification
+
+New **Web Interface** providers offer **Generic OIDC** or **LDAP / Active
+Directory**. New **User Provisioning** providers offer LDAP only: generic
+OIDC does not support directory enumeration. Previously saved Authentik API
+providers remain editable and usable as legacy providers; no backend provider
+type is removed or silently converted. Legacy OIDC settings remain valid.
+
+The OIDC editor places Client ID / Client Secret above Discovery URL / Scope.
+LDAP uses LDAPS URL / Base DN, then Bind DN / Bind Password, followed by
+**Verify Certificate**. New LDAP providers default to verification enabled
+using the container's trusted certificate authorities. Disabling it explicitly
+relaxes peer-certificate checking for LDAP search, user sign-in, and user
+enumeration; LDAPS encryption remains required. This is unsafe on untrusted
+networks. OIDC discovery and Authentik HTTP connections continue verifying TLS.
+
+Older `LDAP_CA_CERT_FILE` values remain in private provider configuration
+and are honored if verification is enabled, but are omitted from API responses
+and the UI. The UI neither uploads nor replaces custom CA files. Existing
+passwords, OIDC client secrets and Authentik API tokens remain private and
+are retained on blank form submissions. No database migration is needed.
+
 ## Managing user overrides
 
 In Domain Management > Users & Overrides, administrators can filter and page

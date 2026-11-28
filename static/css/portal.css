@@ -1655,6 +1655,19 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 .osw-idp-dialog .osw-idp-input:disabled { opacity: .65; cursor: not-allowed; }
 .osw-idp-enabled { display: flex; gap: .75rem; align-items: center; min-height: 2.75rem; align-self: end; font-size: .875rem; }
 .osw-idp-help { font-size: .8125rem; color: var(--osw-muted); line-height: 1.5; margin: 0; }
+.osw-idp-legacy-type {
+    display: flex; align-items: center; min-height: 2.75rem;
+    color: var(--osw-text); border: 1px solid var(--osw-border);
+    border-radius: .375rem; padding: .65rem .875rem;
+    background: var(--osw-input-bg); overflow-wrap: anywhere;
+}
+.osw-idp-verify { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
+.osw-idp-switch {
+    display: inline-flex; align-items: center; gap: .75rem; min-height: 2.75rem;
+    width: fit-content; color: var(--osw-text); font-size: .875rem; cursor: pointer;
+}
+.osw-idp-warning { color: #fbbf24; font-size: .8125rem; line-height: 1.45; margin: 0; }
+html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
 .osw-idp-dialog .osw-modal-body { overflow-y: auto; overflow-x: hidden; min-height: 0; }
 .osw-idp-dialog .osw-modal-footer, .osw-idp-dialog .osw-modal-header { flex-shrink: 0; }
 

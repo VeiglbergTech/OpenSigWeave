@@ -619,7 +619,7 @@ function identityProviderManager() { return {
         return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));
     },
     providerTypeLabel(provider) {
-        return ({oidc:'OpenID Connect', authentik:'Authentik', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
+        return ({oidc:'Generic OIDC', authentik:'Authentik (legacy)', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
     },
     webProviderReady(provider) {
         if (!provider.configured || !provider.is_enabled) return false;
@@ -650,7 +650,7 @@ function identityProviderManager() { return {
         else notify('Could not load identity providers.', 'error');
     },
     defaultsForType(type) {
-        if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))'};
+        if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
         // All x-model keys must exist before Alpine CSP attaches the editor.
         // Otherwise new OIDC providers may POST incomplete settings (422).
         const oidc = {
@@ -665,14 +665,14 @@ function identityProviderManager() { return {
     newProvisioningProvider() { this.newProvider('provisioning'); },
     newProvider(section) {
         this.editorSection=section;
-        const type=section==='provisioning'?'authentik':'oidc';
+        const type=section==='provisioning'?'ldap':'oidc';
         this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,
             settings:this.defaultsForType(type)};
         this.editing=true;
     },
     changeType(event) {
         const providerType = event && event.target && event.target.value ? event.target.value : this.form.provider_type;
-        const allowed = this.editorSection==='web' ? ['oidc','authentik','ldap'] : ['authentik','ldap'];
+        const allowed = this.editorSection==='web' ? ['oidc','ldap'] : ['ldap'];
         if (!allowed.includes(providerType)) return;
         this.form.provider_type=providerType;
         this.form.settings=this.defaultsForType(providerType);
@@ -685,7 +685,12 @@ function identityProviderManager() { return {
             settings.OIDC_CLIENT_SECRET='';
         }
         if(provider.provider_type==='oidc') settings.OIDC_CLIENT_SECRET='';
-        if(provider.provider_type==='ldap') settings.LDAP_BIND_PASSWORD='';
+        if(provider.provider_type==='ldap') {
+            settings.LDAP_BIND_PASSWORD='';
+            // Old configs predate the switch. New and legacy configs verify by default.
+            settings.LDAP_VERIFY_CERTIFICATE = settings.LDAP_VERIFY_CERTIFICATE !== false;
+            delete settings.LDAP_CA_CERT_FILE;
+        }
         this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,
             provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings};
         this.editorSection=section;
