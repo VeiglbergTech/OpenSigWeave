@@ -38,10 +38,13 @@ client secret is **not** displayed as ready for web login.
 ## Release 2 provider editor and certificate verification
 
 New **Web Interface** providers offer **Generic OIDC** or **LDAP / Active
-Directory**. New **User Provisioning** providers offer LDAP only: generic
-OIDC does not support directory enumeration. Previously saved Authentik API
-providers remain editable and usable as legacy providers; no backend provider
-type is removed or silently converted. Legacy OIDC settings remain valid.
+Directory**. Authentik login can use Generic OIDC without a separate provider
+type in the Web Interface editor. New **User Provisioning** providers offer
+**Authentik** (via Authentik API) or **LDAP / Active Directory**; generic
+OIDC does not provide directory enumeration. New and existing Authentik API
+providers share the established secure credentials handling and API integration.
+Existing combined Authentik providers retain optional OIDC settings for
+backward compatibility; no provider type is removed or silently converted.
 
 The OIDC editor places Client ID / Client Secret above Discovery URL / Scope.
 LDAP uses LDAPS URL / Base DN, then Bind DN / Bind Password, followed by
