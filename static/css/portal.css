@@ -1621,6 +1621,13 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 
 /* Identity management: two capability-specific tables share the global design
    system, but their forms have dedicated, comfortably padded fields. */
+/* Identity Provider cards need their own gap: do not rely on optional
+   Tailwind space-y utilities, which may be absent from the bundled CSS. */
+.osw-idp-sections {
+    display: grid;
+    gap: clamp(1.25rem, 2vw, 2rem);
+    align-content: start;
+}
 .osw-idp-section { min-width: 0; }
 .osw-idp-section .osw-section-header { gap: 1rem; }
 .osw-admin-section .osw-table-scroll > table.osw-idp-table { table-layout: auto; }
@@ -1779,7 +1786,11 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
     line-height: 1.5rem;
     font-weight: 600 !important;
 }
-.osw-admin-section .osw-table-scroll > table.osw-data-table > thead th.text-right,
+/* All column headings, including Actions, are left-aligned. Keep
+   right-aligned action contents intact where the table uses them. */
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead th {
+    text-align: left;
+}
 .osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td.text-right {
     text-align: right;
 }
@@ -1856,6 +1867,19 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
 }
 @container osw-groups (max-width: 70rem) {
     .osw-groups-table .osw-group-actions { justify-content: flex-start; }
+}
+
+/* Compact Status column must preserve the whole badge on one line.
+   This applies in both the desktop table and the responsive group grid. */
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody td[data-label="Status"] {
+    white-space: nowrap !important;
+    overflow-wrap: normal;
+    min-width: max-content;
+}
+.osw-groups-table td[data-label="Status"] .osw-admin-status {
+    max-width: none;
+    white-space: nowrap;
+    overflow-wrap: normal;
 }
 
 /* Same CKEditor URL-import affordance for catalog and both override editors. */
