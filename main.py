@@ -546,6 +546,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        # Enforce a strict script policy on password and first-run setup pages.
+        # The interactive CKEditor/Alpine portal stays report-only until its
+        # dynamic styles and CSP-compatible controls are regression-tested.
+        if request.url.path in {"/login", "/setup"}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; script-src-attr 'none'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "font-src 'self' data:; connect-src 'self'; "
+                "form-action 'self'; base-uri 'none'; "
+                "frame-ancestors 'none'; object-src 'none'"
+            )
         if is_management_api_path(request.url.path) or request.url.path == "/login" or (
             "session" in request.scope
             and request.session.get("user")

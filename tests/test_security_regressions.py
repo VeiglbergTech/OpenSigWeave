@@ -84,6 +84,12 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn('@app.get("/logout")', self.source)
         self.assertIn('fetch("/logout"', (ROOT / "static" / "js" / "logout.js").read_text(encoding="utf-8"))
 
+    def test_login_and_first_run_setup_enforce_script_csp(self):
+        self.assertIn('if request.url.path in {"/login", "/setup"}:', self.source)
+        self.assertIn('response.headers["Content-Security-Policy"]', self.source)
+        self.assertIn('"default-src \'none\'; script-src \'self\'; script-src-attr \'none\'; "', self.source)
+        self.assertIn('"form-action \'self\'; base-uri \'none\'; "', self.source)
+
     def test_html_import_uses_dom_nodes_instead_of_regex_tag_filter(self):
         portal = (ROOT / "static" / "js" / "portal.js").read_text(encoding="utf-8")
         self.assertIn("doc.querySelectorAll('script')", portal)

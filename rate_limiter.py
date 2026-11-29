@@ -139,7 +139,9 @@ def _policy_for_path(path: str):
         return ("auth-callback", int(os.environ.get("AUTH_CALLBACK_RATE_LIMIT", "20")), 300)
     if path == "/api/admin/exports":
         return ("admin-export", int(os.environ.get("ADMIN_EXPORT_RATE_LIMIT", "5")), 60)
-    if path.startswith("/api/signature/"):
+    # Both canonical v1 engine requests and the legacy alias must share the
+    # same bucket. A prefix matching only /api/signature/ left v1 unprotected.
+    if path.startswith(("/api/v1/engine/signatures/", "/api/signature/")):
         return ("engine", int(os.environ.get("ENGINE_RATE_LIMIT", "1800")), 60)
     return None
 

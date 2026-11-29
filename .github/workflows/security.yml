@@ -35,6 +35,32 @@ jobs:
           python -m pip install --disable-pip-version-check bandit
           bandit -r . -x ./tests,./.git,./.venv -ll
 
+  javascript-audit:
+    name: Audit production CKEditor JavaScript dependency tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit exactly the pinned frontend build packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+\.[0-9]+\.[0-9]+) esbuild@.*/\1/p' Dockerfile)"
+          esbuild_version="$(sed -nE 's/.*esbuild@([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Dockerfile)"
+          test -n "$ckeditor_version" && test -n "$esbuild_version"
+          audit_dir="$(mktemp -d "$RUNNER_TEMP/ckeditor-audit.XXXXXX")"
+          cd "$audit_dir"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-fund --no-audit \
+            "ckeditor5@$ckeditor_version" "esbuild@$esbuild_version"
+          npm audit --omit=dev --audit-level=high
+          {
+            echo '### CKEditor dependency audit'
+            echo "Audited CKEditor $ckeditor_version and esbuild $esbuild_version, including transitive dependencies."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   secret-history:
     name: Gitleaks full history secret scan
     runs-on: ubuntu-latest

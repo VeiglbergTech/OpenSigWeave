@@ -3,7 +3,7 @@ FROM node:26.13.1-alpine3.24 AS ckeditor
 
 WORKDIR /build
 COPY static/js/ckeditor-entry.js ./ckeditor-entry.js
-RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock ckeditor5@49.1.0 esbuild@0.24.2 \
+RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock ckeditor5@49.1.0 esbuild@0.28.2 \
     && mkdir -p /assets \
     && ln -s /tmp/ckeditor5/node_modules /build/node_modules \
     && /tmp/ckeditor5/node_modules/.bin/esbuild /build/ckeditor-entry.js --bundle --format=iife --outfile=/assets/ckeditor5.js \
