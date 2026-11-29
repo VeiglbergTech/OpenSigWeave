@@ -27,6 +27,10 @@ async function main() {
     ];
     assert.deepEqual(Array.from(provider.webProviders(), item=>item.id), ['oidc','auth','ldap']);
     assert.deepEqual(Array.from(provider.provisioningProviders(), item=>item.id), ['auth','ldap']);
+    assert.equal(provider.providerTypeLabel(provider.providers[1], 'web'), 'Generic OIDC');
+    assert.equal(provider.providerTypeLabel(provider.providers[1], 'provisioning'), 'Authentik');
+    assert.equal(provider.providers[1].provider_type, 'authentik',
+        'The capability-specific label must not migrate or mutate provider data');
     assert.equal(provider.webProviderReady(provider.providers[0]), true);
     assert.equal(provider.webProviderReady(provider.providers[1]), false);
     assert.equal(provider.provisioningProviderReady(provider.providers[1]), true);

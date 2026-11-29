@@ -195,7 +195,7 @@
       <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
         <option value="oidc">Generic OIDC</option><option value="ldap">LDAP / Active Directory</option>
       </select>
-      <input x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-input" type="text" value="Generic OIDC" readonly aria-label="OIDC login provider type">
+      <span x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-legacy-type">Generic OIDC</span>
     </label>
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>

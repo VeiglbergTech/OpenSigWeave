@@ -172,7 +172,10 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertNotIn("Existing Authentik provider (legacy)", page)
         self.assertIn('x-text="providerTypeLabel(provider, \'web\')"', page)
         self.assertIn('x-text="providerTypeLabel(provider, \'provisioning\')"', page)
-        self.assertIn('value="Generic OIDC" readonly', web_editor)
+        self.assertIn('class="osw-idp-legacy-type">Generic OIDC</span>', web_editor)
+        self.assertNotIn('aria-label="OIDC login provider type"', web_editor)
+        # Keep the existing unique associated select for Playwright getByLabel.
+        self.assertEqual(web_editor.count('x-model="form.provider_type"'), 1)
         self.assertIn("section === 'web' && provider.provider_type === 'authentik'", js)
         self.assertIn("return 'Generic OIDC';", js)
         self.assertIn("return ({oidc:'Generic OIDC', authentik:'Authentik'", js)
