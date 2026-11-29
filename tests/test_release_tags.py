@@ -80,6 +80,8 @@ class VersionTests(unittest.TestCase):
         self.assertIn("ref: main", verify)
         self.assertIn("merge-base", verify)
         self.assertIn("GH_TOKEN: ${{ github.token }}", verify)
+        self.assertIn("REVISION: ${{ steps.gate.outputs.revision }}", verify)
+        self.assertNotIn('REVISION="$(git rev-parse HEAD)"', verify)
         self.assertIn("environment: ghcr-release", publish)
         self.assertIn("    needs: verify", publish)
         self.assertIn("contents: write", publish)
