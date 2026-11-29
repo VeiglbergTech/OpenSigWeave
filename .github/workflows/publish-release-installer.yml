@@ -1,9 +1,9 @@
 name: Attach verified minimal installer to approved GitHub Release
 
-# This workflow never creates a Git tag, GitHub Release, Docker image or branch.
-# A manually approved PUBLISHED STABLE release and its existing GHCR image
-# must both be verified before an installer is attached. If the image was still
-# building when the release event fired, a maintainer may retry explicitly.
+# This workflow cannot create or modify release tags, branches, images or releases.
+# It verifies stable release provenance and the existing GHCR image with read-only
+# credentials before an environment-protected job can upload a new installer.
+# A maintainer can retry a published stable release from main if needed.
 on:
   release:
     types: [published]
@@ -15,7 +15,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   packages: read
 
 concurrency:
@@ -23,18 +23,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    if: github.repository == 'VeiglbergTech/OpenSigWeave'
+  verify:
+    name: Verify stable release using protected main
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      revision: ${{ steps.gate.outputs.revision }}
     steps:
-      - name: Check out approved release tag
+      - name: Check out protected main release verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          ref: main
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify published stable release and main ancestry
+      - name: Validate published stable tag and its ancestry on main
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -42,27 +50,102 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$VERSION^{}")"
           python3 - <<'PY'
-          import json, os, subprocess
+          import json
+          import os
+          import subprocess
           from scripts.release_bundle import TAG
+
           version = os.environ["VERSION"]
           if not TAG.fullmatch(version):
-              raise SystemExit("Only approved stable YYYY.MM releases may receive an installer")
+              raise SystemExit("Only stable YYYY.MM releases may receive an installer")
           row = json.loads(subprocess.check_output(
-              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"]))
+              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"],
+              text=True,
+          ))
           if (row.get("draft") or row.get("prerelease") is not False or
               row.get("tag_name") != version or not row.get("published_at")):
-              raise SystemExit("Published stable release metadata does not match the tag")
-          main = subprocess.check_output(["git", "rev-parse", "origin/main"], text=True).strip()
-          rev = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          if subprocess.check_output(["git", "merge-base", rev, main], text=True).strip() != rev:
-              raise SystemExit("Stable release must be an ancestor of approved main")
+              raise SystemExit("Only a published, non-prerelease stable release is eligible")
+          revision = subprocess.check_output(
+              ["git", "rev-parse", "--verify", f"refs/tags/{version}^{{}}"],
+              text=True,
+          ).strip()
+          if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+              raise SystemExit("Invalid release commit")
+          subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\nrevision={revision}\n")
+          PY
+
+      - name: Verify the already-published version-specific GHCR image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.gate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/veiglbergtech/opensigweave:$VERSION"
+          REVISION="$(git rev-parse HEAD)"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Never publish an installer for a not-yet-built or unrelated image.
+          docker pull "$IMAGE"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$REVISION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$VERSION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
+
+  package:
+    name: Attach approved stable installer
+    needs: verify
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: ghcr-release
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Check out the exact verified stable release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reconfirm approved tag, published release and main ancestry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse "refs/tags/$VERSION^{}")" = "$REVISION"
+          git merge-base --is-ancestor "$REVISION" origin/main
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          version = os.environ["VERSION"]
+          if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", version):
+              raise SystemExit("Invalid stable version")
+          row = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"],
+              text=True,
+          ))
+          if (row.get("draft") or row.get("prerelease") is not False or
+              row.get("tag_name") != version or not row.get("published_at")):
+              raise SystemExit("Release no longer eligible for installer publication")
           PY
       - name: Verify the already-published version-specific GHCR image
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -86,7 +169,7 @@ jobs:
           python3 -m unittest discover -s tests -p test_release_target.py -v
       - name: Build deterministic minimal host-side package
         env:
-          VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -99,7 +182,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail

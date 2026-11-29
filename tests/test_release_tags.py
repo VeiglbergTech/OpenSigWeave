@@ -71,6 +71,23 @@ class VersionTests(unittest.TestCase):
         self.assertIn("pull_policy: never", overlay)
         self.assertIn("org.opencontainers.image.revision:", overlay)
 
+    def test_installer_publish_has_read_only_verifier_before_scoped_write_job(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    ".github/workflows/publish-release-installer.yml").read_text()
+        verify, publish = workflow.split("  package:", 1)
+        self.assertIn("  verify:", verify)
+        self.assertNotIn("contents: write", verify)
+        self.assertIn("ref: main", verify)
+        self.assertIn("merge-base", verify)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", verify)
+        self.assertIn("environment: ghcr-release", publish)
+        self.assertIn("    needs: verify", publish)
+        self.assertIn("contents: write", publish)
+        self.assertIn("ref: ${{ needs.verify.outputs.revision }}", publish)
+        self.assertIn("Reconfirm approved tag", publish)
+        self.assertIn("Verify the already-published version-specific GHCR image", publish)
+        self.assertNotIn("self-hosted", workflow)
+
     def test_release_publish_uses_separate_ephemeral_runner_and_approval(self):
         workflow = (Path(__file__).resolve().parents[1] /
                     ".github/workflows/publish-ghcr.yml").read_text()
