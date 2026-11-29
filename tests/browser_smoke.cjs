@@ -1026,6 +1026,22 @@ async function main() {
     await signaturePanel.getByRole("button", { name: "+ Add Signature" }).click();
     const signatureDialog = signaturePanel.locator('[x-show="editing"][role="dialog"]');
     await assertFloatingDialog(signatureDialog, "signature editor");
+    // Signature editing should fill most of the available screen on desktop
+    // without clipping the dialog or sending Save below the viewport.
+    const signatureViewport = page.viewportSize();
+    const signatureBounds = await signatureDialog.boundingBox();
+    const signatureFooter = await signatureDialog.locator(".osw-modal-footer").boundingBox();
+    assert.ok(signatureBounds && signatureFooter, "signature dialog and footer must be visible");
+    if (signatureViewport.height >= 720) {
+      assert.ok(signatureBounds.height >= signatureViewport.height * 0.88,
+        "signature dialog should use most of desktop viewport height");
+    }
+    assert.ok(signatureBounds.y >= -1
+      && signatureBounds.y + signatureBounds.height <= signatureViewport.height + 1,
+      "signature dialog must fit vertically in the viewport");
+    assert.ok(signatureFooter.y >= signatureBounds.y
+      && signatureFooter.y + signatureFooter.height <= signatureViewport.height + 1,
+      "signature editor Save actions must remain inside the screen");
     assert.equal(await signatureDialog.getByLabel("Mode").count(), 0,
       "signature editor must not expose the retired mode selector");
     assert.equal(await signatureDialog.getByRole("option", {

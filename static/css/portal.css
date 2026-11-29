@@ -1050,6 +1050,26 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 .osw-modal-body { flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 .osw-modal-placement { min-height: 0; max-height: 100%; }
 .osw-modal-root { overflow: hidden; }
+/* Use more of the screen for the signature editor, never exceed the shared
+   viewport/safe-area cap. Keep the header and action footer outside scrolling. */
+.osw-modal-shell.osw-modal-width-editor { height: min(94dvh, 68rem); }
+.osw-modal-shell.osw-modal-width-editor > .osw-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+/* Make the CKEditor canvas taller too, not just its surrounding dialog. */
+.osw-modal-width-editor #signature-template-editor .ck.ck-editor__main > .ck-editor__editable {
+    min-height: clamp(14rem, 34dvh, 25rem);
+    max-height: min(32rem, 48dvh);
+    overflow-y: auto;
+}
+@media (max-height: 700px) {
+    .osw-modal-width-editor #signature-template-editor .ck.ck-editor__main > .ck-editor__editable {
+        min-height: min(12rem, 28dvh);
+        max-height: 40dvh;
+    }
+}
 .osw-modal-shell .osw-editor-host { flex: 0 1 auto; min-height: 0; }
 .osw-editor-host .ck-editor__editable {
     min-height: min(18rem, 40dvh) !important;
