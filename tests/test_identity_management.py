@@ -151,8 +151,8 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertIn("provisioningProviders()", page)
         self.assertEqual(page.count('class="form-dialog osw-modal-shell'), 2)
         self.assertNotIn('x-text="provider.id"', page)
-        self.assertIn("['oidc', 'authentik', 'ldap']", js)
-        self.assertIn("['authentik', 'ldap']", js)
+        self.assertIn("this.editorSection==='web' ? ['oidc','ldap'] : ['authentik','ldap']", js)
+        self.assertIn("return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));", js)
         self.assertIn("provider.oidc_secret_configured", js)
         self.assertIn("provider.authentik_api_secret_configured", js)
         self.assertIn('x-model="form.settings.OIDC_CLIENT_SECRET"', page)
@@ -166,7 +166,7 @@ class ProviderClassificationTests(unittest.TestCase):
         web_editor, provisioning_editor = page.split('aria-label="User Provisioning provider editor"', 1)
         self.assertNotIn('<option value="authentik">', web_editor)
         self.assertIn('<option value="authentik">Authentik</option>', provisioning_editor)
-        self.assertIn("['authentik','ldap']", js)
+        self.assertIn("if (item.provider_type !== 'authentik') return false;", js)
 
     def test_overlays_and_selection_keep_shared_accessible_design(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
