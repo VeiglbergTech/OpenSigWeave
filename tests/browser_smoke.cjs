@@ -1125,6 +1125,29 @@ async function main() {
         "resizing the browser must not alter preview text formatting");
       await assertFloatingDialog(signatureDialog, "signature editor resized");
       await assertFloatingDialog(previewDialog, "signature preview resized");
+
+      // Browser zoom below 50% can expose 3,840+ CSS-pixel viewports.
+      // No fixed rem cap may strand the dialog in a small center island.
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      const expandedSignature = await signatureDialog.boundingBox();
+      const expandedPreview = await previewDialog.boundingBox();
+      const expandedEditorCanvas = await signatureDialog.locator(
+        "#signature-template-editor .osw-email-canvas").boundingBox();
+      const expandedFooter = await signatureDialog.locator(".osw-modal-footer").boundingBox();
+      assert.ok(expandedSignature && expandedPreview && expandedEditorCanvas && expandedFooter,
+        "expanded dialogs, editor canvas and footer must have visible bounds");
+      assert.ok(expandedSignature.width >= 3840 * 0.94,
+        "signature dialog must use the wide viewport instead of a fixed rem width cap");
+      assert.ok(expandedSignature.height >= 2160 * 0.91,
+        "signature dialog must use the tall viewport instead of a fixed rem height cap");
+      assert.ok(expandedPreview.width >= 3840 * 0.94,
+        "signature preview must match the wide editor dialog instead of a rem cap");
+      assert.ok(expandedEditorCanvas.width >= expandedSignature.width * 0.85,
+        "editable white canvas must expand with its outer dialog");
+      assert.ok(expandedFooter.y + expandedFooter.height <= 2160 + 1,
+        "save and cancel controls must remain visible in an expanded viewport");
+      await assertFloatingDialog(signatureDialog, "signature editor at 50% zoom-equivalent viewport");
+      await assertFloatingDialog(previewDialog, "signature preview at 50% zoom-equivalent viewport");
     } finally {
       await page.setViewportSize(emailViewportBeforeResize);
       await previewDialog.getByRole("button", { name: "Close", exact: true }).click();

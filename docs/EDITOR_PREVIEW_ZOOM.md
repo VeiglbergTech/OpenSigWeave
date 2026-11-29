@@ -39,7 +39,12 @@ dimensions and server rendering.
 ## Acceptance checks
 
 - At wide desktop widths, the white editor fills the HTML-template panel and
-  the preview uses the same content width.
+  the preview uses the same content width. The floating editor and preview
+  dialogs use a viewport-relative width (`96vw`) without a hard `rem` cap.
+  The editor dialog uses a viewport-relative height (`94dvh`) with safe
+  viewport margins. This also applies to 50% or lower browser zoom, where
+  the CSS viewport becomes very large. The editor body scrolls internally,
+  while Save/Cancel remain within the screen.
 - Resizing the browser narrows/widens the canvases but never changes the
   specified `font-size` or `line-height` of the signature's text.
 - After calibration at 100%, page zoom from 50% to 100% or above is

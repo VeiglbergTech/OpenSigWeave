@@ -254,7 +254,10 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
 .osw-modal-width-small { --osw-dialog-width: 30rem; }
 .osw-modal-width-medium { --osw-dialog-width: 54rem; }
 .osw-modal-width-large { --osw-dialog-width: 64rem; }
-.osw-modal-width-editor { --osw-dialog-width: 90rem; width: min(96vw, 90rem); }
+/* Signature dialogs must follow the viewport even at 50% / 25% page zoom.
+   Do not cap their width in rem: at low browser zoom those rem caps leave
+   large unused areas on every side of the window. */
+.osw-modal-width-editor { --osw-dialog-width: 96vw; width: 96vw; }
 .osw-modal-header {
     display: flex; align-items: center; justify-content: space-between;
     flex: 0 0 auto; gap: 1rem; min-width: 0; padding: 1rem 1.5rem;
@@ -1054,8 +1057,13 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
    viewport/safe-area cap. Keep the header and action footer outside scrolling. */
 /* Signature editing grows vertically; preview uses the same content width
    but does not inherit the editor's large minimum dialog height. */
-.osw-modal-shell.osw-modal-width-editor[aria-label="Signature editor"] { height: min(94dvh, 68rem); }
-.osw-modal-width-email-preview { --osw-dialog-width: 90rem; width: min(96vw, 90rem); }
+/* The shell, including its fixed footer, stays inside the viewport.
+   Height caps in rem have the same low-zoom issue as width caps. */
+.osw-modal-shell.osw-modal-width-editor[aria-label="Signature editor"] {
+    height: 94dvh;
+    max-height: calc(100dvh - 2rem);
+}
+.osw-modal-width-email-preview { --osw-dialog-width: 96vw; width: 96vw; }
 .osw-modal-shell.osw-modal-width-editor > .osw-modal-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -1063,8 +1071,8 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 }
 /* Make the CKEditor canvas taller too, not just its surrounding dialog. */
 .osw-modal-width-editor #signature-template-editor .ck.ck-editor__main > .ck-editor__editable {
-    min-height: clamp(14rem, 34dvh, 25rem);
-    max-height: min(32rem, 48dvh);
+    min-height: 34dvh;
+    max-height: 48dvh;
     overflow-y: auto;
 }
 @media (max-height: 700px) {

@@ -47,6 +47,14 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertNotIn("transform: scale(", css)
         self.assertIn("osw-modal-width-email-preview", portal_css)
         self.assertIn("osw-modal-width-email-preview", (ROOT / "templates/index.html").read_text(encoding="utf-8"))
+        # Low browser zoom expands the CSS viewport. A rem size cap would
+        # leave most of the real monitor unused despite the fluid canvas.
+        self.assertIn("--osw-dialog-width: 96vw; width: 96vw;", portal_css)
+        self.assertEqual(portal_css.count("--osw-dialog-width: 96vw; width: 96vw;"), 2)
+        self.assertIn("height: 94dvh;", portal_css)
+        self.assertNotIn("width: min(96vw, 90rem)", portal_css)
+        self.assertNotIn("height: min(94dvh, 68rem)", portal_css)
+        self.assertIn("max-height: 48dvh;", portal_css)
 
     def test_browser_zoom_calibration_is_explicit_and_persistent(self):
         template = (ROOT / "templates/index.html").read_text(encoding="utf-8")
@@ -68,6 +76,9 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn("editor and preview must use exactly the same computed font metrics", browser)
         self.assertIn("fluid email canvas must expand and contract with the dialog", browser)
         self.assertIn("the signature must compensate for an increased browser DPR", browser)
+        self.assertIn("signature dialog must use the wide viewport instead of a fixed rem width cap", browser)
+        self.assertIn("signature dialog must use the tall viewport instead of a fixed rem height cap", browser)
+        self.assertIn("signature preview must match the wide editor dialog instead of a rem cap", browser)
 
 
 if __name__ == "__main__":
