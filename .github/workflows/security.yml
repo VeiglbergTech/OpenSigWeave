@@ -230,6 +230,10 @@ jobs:
           set -euo pipefail
           docker build --pull --tag opensigweave:security-scan .
           docker image inspect opensigweave:security-scan --format '{{.Id}}'
+          image_user="$(docker image inspect opensigweave:security-scan --format '{{.Config.User}}')"
+          test "$image_user" = '10001:10001' || { echo "::error::Application image must run as non-root UID:GID 10001:10001 (got: $image_user)"; exit 1; }
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python opensigweave:security-scan -c 'import os; assert os.geteuid() == 10001 and os.getegid() == 10001'
       - name: Capture the exact locally-built image identity
         shell: bash
         run: |

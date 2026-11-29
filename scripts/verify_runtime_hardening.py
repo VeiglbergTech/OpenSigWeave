@@ -13,6 +13,11 @@ def validate_compose(config: dict) -> None:
     service = config.get("services", {}).get("opensigweave")
     if not isinstance(service, dict):
         raise ValueError("Missing OpenSigWeave service")
+    env = service.get("environment") or {}
+    if not isinstance(env, dict) or not str(env.get("DATABASE_URL", "")).startswith("postgresql+psycopg://"):
+        raise ValueError("The audited default deployment must use PostgreSQL, not SQLite")
+    if service.get("user") in ("0", "root", "0:0", "root:root"):
+        raise ValueError("Running as root is prohibited")
     if service.get("read_only") is not True:
         raise ValueError("OpenSigWeave must have a read-only root filesystem")
     if service.get("cap_drop") != ["ALL"]:

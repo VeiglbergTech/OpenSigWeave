@@ -66,3 +66,43 @@ registry-published image.
 
 Sources: [Debian Security Tracker](https://security-tracker.debian.org/),
 [CI evidence](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46308185712).
+
+## Final scope and severity interpretation (post-review)
+
+The 13 HIGH severities are **inventory-level scanner severities**, not claims
+that OpenSigWeave exposes a corresponding remotely exploitable API. CVE details
+were rechecked with the Debian Security Tracker on 2026-11-29. No currently
+available Trixie fixes were identified for these 13 in the scanned image.
+
+The remaining scenarios are limited by these *explicit and tested* defaults:
+
+- Linux privileges: `docker compose config --format json` must resolve to
+  `cap_drop: [ALL]`, `no-new-privileges`, read-only root filesystem, no host
+  namespaces or Docker socket, and no explicit root user. The built image's
+  `Config.User` must be `10001:10001`, validated through an actual non-root
+  Python process inside the built image. The mount/nsenter/ACL/homed local
+  privilege escalation primitives therefore lack their required operator
+  privilege or daemon in the supported deployment.
+- Database: Compose must resolve `DATABASE_URL` to PostgreSQL. SQLite is
+  still available as a **legacy or custom configuration**, not included in
+  the default Compose security assurance. SQLite exploitation requires
+  specifically constructed FTS5 indexes/prefix MATCH activity or an
+  attacker-controlled session changeset, which the OpenSigWeave HTTP API does
+  not offer. **Do not describe custom/SQLite deployment as formally cleared.**
+- Network: the OpenSigWeave app runs Uvicorn/HTTP over TCP. It does not expose
+  an OpenSSL QUIC client/server endpoint; reverse proxies are out of scope.
+- File parsers: the application uses Python `tarfile`, not Perl
+  `Archive::Tar`; the vulnerable `infocmp` CLI is not used by the app.
+
+None of these facts imply patched Debian library versions. The intended issue
+closure, if approved, is a **scoped risk disposition for the supported Compose
+deployment**, not a claim that Trivy has zero HIGH findings. Never use blanket
+Trivy exceptions. Reopen this triage if an upstream advisory changes, new
+interfaces use the affected library APIs, a supported deployment uses SQLite,
+or the container is given host privileges.
+
+**Release artifact validation is a separate hard prerequisite:** before
+publishing Release 2, the GHCR manifest digest actually published must be
+scanned and the report reconciled against this baseline. That cannot be
+demonstrated before a real release image exists and must not be retroactively
+claimed complete by a local CI image scan.

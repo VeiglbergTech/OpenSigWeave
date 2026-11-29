@@ -6,6 +6,7 @@ from scripts.verify_runtime_hardening import validate_compose
 def base():
     return {"services": {"opensigweave": {
         "read_only": True, "cap_drop": ["ALL"],
+        "environment": {"DATABASE_URL": "postgresql+psycopg://user:password@postgres:5432/opensigweave"},
         "security_opt": ["no-new-privileges:true"],
         "volumes": [{"type": "volume", "source": "data", "target": "/data/signatures"}],
     }}}
@@ -18,6 +19,20 @@ class RuntimeHardeningTests(unittest.TestCase):
     def test_privileged_mode(self):
         obj = base()
         obj["services"]["opensigweave"]["privileged"] = True
+        with self.assertRaises(ValueError):
+            validate_compose(obj)
+
+    def test_sqlite_or_missing_db_scope_is_rejected(self):
+        for value in ("sqlite:///./opensigweave.db", ""):
+            with self.subTest(value=value):
+                obj = base()
+                obj["services"]["opensigweave"]["environment"]["DATABASE_URL"] = value
+                with self.assertRaises(ValueError):
+                    validate_compose(obj)
+
+    def test_explicit_root_user_is_rejected(self):
+        obj = base()
+        obj["services"]["opensigweave"]["user"] = "0:0"
         with self.assertRaises(ValueError):
             validate_compose(obj)
 
