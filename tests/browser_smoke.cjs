@@ -1571,9 +1571,14 @@ async function main() {
         await route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "Unsupported remote image type" }) });
       }
     });
-    await signatureEditEditor.click();
+    // The 720px fixed canvas may put a tiny image directly under a center
+    // click. Focusing the editing host without clicking avoids selecting and
+    // replacing an existing image while positioning the insertion caret.
+    await signatureEditEditor.focus();
     await page.keyboard.press("Control+End");
     await page.keyboard.type("BEFOREAFTER");
+    assert.equal(await signatureEditEditor.locator('img[src*="/signature-assets/"]').count(), 3,
+      "placing the URL-import caret must preserve the three existing images");
     for (let index = 0; index < 5; index++) await page.keyboard.press("ArrowLeft");
     await urlImportToolbarButton.click();
     const imageImportDialog = signaturePanel.getByRole("dialog", { name: "Import Image from URL" });
