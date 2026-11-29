@@ -30,8 +30,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./
+# Upgrade the build-time package installer; it bundles third-party libraries.
+# After installing all pinned dependencies, remove pip from the production
+# filesystem. OpenSigWeave does not need a package installer at runtime.
 RUN python -c 'import sys; assert sys.version_info[:3] == (3, 15, 2), sys.version' \
-    && python -m pip install --no-cache-dir -r requirements.txt
+    && python -m pip install --no-cache-dir --upgrade pip==26.3 \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+    && python -m pip check \
+    && python -m pip uninstall -y pip \
+    && test ! -d /usr/local/lib/python3.15/site-packages/pip
 
 COPY . .
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.1.0/ckeditor5.js
