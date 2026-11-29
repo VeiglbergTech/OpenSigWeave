@@ -149,6 +149,8 @@ jobs:
           }
           trap cleanup EXIT
           docker compose config --quiet
+          docker compose config --format json > /tmp/osw-compose-effective.json
+          python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
