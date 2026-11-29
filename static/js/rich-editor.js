@@ -448,25 +448,25 @@
         button.setAttribute("aria-label", "Import Image from URL");
         button.title = "Import Image from URL";
 
+        // CKEditor 5 official image-url.svg (the user's chosen toolbar icon).
+        // Copyright (c) 2003–2026 CKSource Holding sp. z o.o.
+        // Licensed under GPL-2.0-or-later (compatible with OpenSigWeave GPLv3).
+        // Source: https://github.com/ckeditor/ckeditor5/blob/master/packages/ckeditor5-icons/theme/icons/image-url.svg
         const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         for (const [name, value] of Object.entries({
-            viewBox: "0 0 24 24", width: "20", height: "20",
-            fill: "none", stroke: "currentColor", "stroke-width": "1.7",
-            "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"
+            viewBox: "0 0 20 20", width: "20", height: "20",
+            fill: "currentColor", "aria-hidden": "true"
         })) icon.setAttribute(name, value);
-        const addShape = (tag, attributes) => {
-            const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
-            for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value);
-            icon.appendChild(shape);
-        };
-        // Distinguish importing by URL from the adjacent local-image upload:
-        // a picture frame combined with a chain link, not another plain image.
-        addShape("rect", { x: "2", y: "6", width: "15", height: "14", rx: "2" });
-        addShape("circle", { cx: "6.5", cy: "10", r: "1.25" });
-        addShape("path", { d: "m3 17 3.5-4 3 3 2-2 3 3" });
-        addShape("path", { d: "m16 5 1.5-1.5a3 3 0 0 1 4.25 4.25L20.25 9.25" });
-        addShape("path", { d: "m16 12-1.5 1.5a3 3 0 0 1-4.25-4.25L11.75 7.75" });
-        addShape("path", { d: "m14.25 10.75 4-4" });
+        const ckeditorImageUrlPaths = [
+            "M1.201 1C.538 1 0 1.47 0 2.1v14.363c0 .64.534 1.037 1.186 1.037h7.029a5.4 5.4 0 0 1 .615-4.338l.762-1.232-2.975-2.78a.696.696 0 0 0-.957-.033L1.5 13.6V2.5h15v6.023q.675.195 1.307.573l.058.033q.068.042.135.086V2.1c0-.63-.547-1.1-1.2-1.1zm11.713 2.803a2.15 2.15 0 0 0-1.611.834 2.1 2.1 0 0 0-.438 1.158 2.14 2.14 0 0 0 1.277 2.096 2.132 2.132 0 0 0 2.645-3.11 2.13 2.13 0 0 0-1.873-.978",
+            "M16.63 10.294a3.003 3.003 0 0 0-4.142.887l-.117.177a.65.65 0 0 0-.096.492.66.66 0 0 0 .278.418.7.7 0 0 0 .944-.234 1.74 1.74 0 0 1 2.478-.463 1.87 1.87 0 0 1 .476 2.55.64.64 0 0 0-.071.5.65.65 0 0 0 .309.396.627.627 0 0 0 .869-.19l.027-.041a3.226 3.226 0 0 0-.956-4.492Zm-6.061 3.78-.044.066a3.23 3.23 0 0 0 .82 4.403 3.005 3.005 0 0 0 4.275-.798l.13-.197a.63.63 0 0 0 .092-.475.64.64 0 0 0-.268-.402.713.713 0 0 0-.99.26l-.018.029a1.74 1.74 0 0 1-2.477.461 1.87 1.87 0 0 1-.475-2.55l.029-.047a.65.65 0 0 0 .086-.485.66.66 0 0 0-.275-.408l-.04-.027a.61.61 0 0 0-.845.17",
+            "M15.312 13.925c.24-.36.154-.838-.19-1.067-.346-.23-.82-.124-1.059.236l-1.268 1.907c-.239.36-.153.838.192 1.067.345.23.818.123 1.057-.236z"
+        ];
+        for (const d of ckeditorImageUrlPaths) {
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", d);
+            icon.appendChild(path);
+        }
         const label = document.createElement("span");
         label.className = "ck ck-button__label";
         label.textContent = "Import Image from URL";
