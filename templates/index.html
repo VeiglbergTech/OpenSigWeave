@@ -9,10 +9,11 @@
     <link href="/static/css/tailwind.css" rel="stylesheet">
     <link href="/static/vendor/ckeditor5/49.1.0/ckeditor5.css" rel="stylesheet">
     <script src="/static/vendor/ckeditor5/49.1.0/ckeditor5.js?v=font-fields-20261124b"></script>
-    <script src="/static/js/rich-editor.js?v=unified-editor-20261128"></script>
+    <script src="/static/js/rich-editor.js?v=reference-canvas-20261129"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.17.5/dist/cdn.min.js" integrity="sha384-Q4UOujiwqAb/jTt3ki4pdkETk4I3rIFQX8h271PLI41okj/YIKY7IQQFMw73wkrX" crossorigin="anonymous"></script>
 
-    <link href="/static/css/portal.css?v=signature-editor-height-20261129" rel="stylesheet">
+    <link href="/static/css/portal.css?v=reference-canvas-20261129" rel="stylesheet">
+    <link href="/static/css/email-canvas.css?v=reference-20261129" rel="stylesheet">
     <script src="/static/js/theme.js?v=branding-reset-20261122"></script>
     <script defer src="/static/js/branding.js?v=ui-unification-20261127"></script>
 </head>
@@ -1480,7 +1481,7 @@
                     <h3 class="text-lg font-bold text-white">Live Signature Preview</h3>
                     <button type="button" data-osw-dialog-close aria-label="Close dialog" class="osw-modal-dismiss"><svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
                 </div>
-                <div class="osw-modal-body"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame w-full bg-white border-0"></iframe></div><div class="osw-modal-footer">
+                <div class="osw-modal-body"><div class="osw-email-preview-scrollport" role="region" aria-label="Signature at actual CSS-pixel size" tabindex="0"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame bg-white border-0"></iframe></div></div><div class="osw-modal-footer">
                   <button type="button" data-osw-dialog-close class="px-4 py-2 bg-gray-700 rounded text-sm">Close</button>
                 </div>
             </div>
@@ -1518,6 +1519,6 @@
 
 
     <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
-    <script src="/static/js/portal.js?v=unified-editor-20261128"></script>
+    <script src="/static/js/portal.js?v=reference-canvas-20261129"></script>
 </body>
 </html>

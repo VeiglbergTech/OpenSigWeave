@@ -1076,8 +1076,32 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     max-height: min(36rem, 60dvh) !important;
     overflow-y: auto;
 }
-.osw-signature-preview-frame { display: block; min-height: 10rem;
-    height: min(25rem, 55dvh); max-height: calc(100dvh - 11rem); }
+/* A real-size email canvas never scales with the browser viewport.
+   The scrollport, not the HTML signature, gets smaller on narrow screens. */
+.osw-email-preview-scrollport {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: #fff;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+}
+.osw-signature-preview-frame {
+    display: block;
+    box-sizing: border-box;
+    width: 720px;
+    min-width: 720px;
+    max-width: none;
+    min-height: 10rem;
+    height: min(25rem, 55dvh);
+    max-height: calc(100dvh - 11rem);
+    border: 0;
+    background: #fff;
+}
 @media (max-height: 580px) {
     .osw-modal-root { padding: .5rem; }
     .osw-modal-shell { max-height: calc(100dvh - 1rem); }

@@ -1,0 +1,48 @@
+/*
+ * Screen-only reference email canvas shared by CKEditor and the preview iframe.
+ * Never include this stylesheet in stored signatures or outgoing mail.
+ * 720 CSS px is a reference layout width, not a responsive zoom target.
+ */
+.osw-email-canvas {
+    box-sizing: border-box;
+    display: block;
+    width: 720px;
+    min-width: 720px;
+    max-width: none;
+    margin: 0;
+    padding: 16px 20px;
+    background: #fff;
+    color: #111827;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: normal;
+    letter-spacing: normal;
+    text-align: left;
+    text-size-adjust: 100%;
+    -webkit-text-size-adjust: 100%;
+}
+/* The editor's own native padding is otherwise different from iframe body
+   padding. Keep visual insets equal without modifying saved HTML. */
+.ck.ck-editor__main > .ck-editor__editable.osw-email-canvas {
+    box-sizing: border-box;
+    width: 720px !important;
+    min-width: 720px !important;
+    max-width: none !important;
+    padding: 16px 20px !important;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: normal;
+    letter-spacing: normal;
+    text-align: left;
+    text-size-adjust: 100%;
+    -webkit-text-size-adjust: 100%;
+}
+/* Do not shrink the 720px canvas when the parent editor dialog narrows.
+   Only the inner horizontal scrollport moves, never the email content. */
+.osw-rich-editor .ck-editor__main {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+}

@@ -2097,6 +2097,18 @@ function sanitizerModal() {
     };
 }
 
+// Wrap the already rendered HTML in a reference-size email canvas.
+ // Only the iframe receives this screen-only stylesheet; the stored source
+ // and outgoing SMTP HTML remain byte-for-byte unchanged.
+function setSignaturePreviewHtml(frame, html) {
+    const prefix = '<!doctype html><html><head><meta charset="utf-8">'
+        + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        + '<meta name="color-scheme" content="light">'
+        + '<link rel="stylesheet" href="/static/css/email-canvas.css?v=reference-20261129">'
+        + '</head><body class="osw-email-canvas">';
+    frame.srcdoc = prefix + String(html || "") + '</body></html>';
+}
+
 function previewModal() {
     return {
         show: false,
@@ -2108,7 +2120,7 @@ function previewModal() {
             const frame = document.getElementById('signature-preview-frame');
             if (!frame) return;
             if (detail.rendered === true) {
-                frame.srcdoc = String(detail.html || "");
+                setSignaturePreviewHtml(frame, detail.html);
                 return;
             }
             // Render with the backend's identity, fallback and group logic.
@@ -2128,7 +2140,7 @@ function previewModal() {
                 });
                 if (!response.ok) throw new Error("HTTP " + response.status);
                 const data = await response.json();
-                if (token === this.requestToken && this.show) frame.srcdoc = data.html || "";
+                if (token === this.requestToken && this.show) setSignaturePreviewHtml(frame, data.html);
             } catch (error) {
                 notify("Could not render signature preview: " + error.message, "error");
             }

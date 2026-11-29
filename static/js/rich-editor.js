@@ -577,6 +577,12 @@
             element.replaceChildren();
             editor = await library.ClassicEditor.create(element, fallbackConfig);
         }
+        // This is a view-only class: it is never serialized into the HTML
+        // signature. The preview iframe uses the same fixed-size email canvas.
+        editor.editing.view.change(writer => {
+            writer.addClass("osw-email-canvas", editor.editing.view.document.getRoot());
+        });
+
         let imageImportSelection = null;
         if (config.imageUpload && typeof config.onImportImageFromUrl === "function") {
             try {
