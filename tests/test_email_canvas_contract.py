@@ -22,7 +22,7 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn('moveCaretToEnd: function ()', editor)
         self.assertIn('writer.setSelection(editor.model.document.getRoot(), "end")', editor)
         self.assertIn('body class="osw-email-canvas" style=', preview)
-        self.assertIn("await setSignaturePreviewHtml(frame, detail.html", preview)
+        self.assertIn('this.lastHtml = String(detail.html || "")', preview)
         self.assertIn("await setSignaturePreviewHtml(frame, this.lastHtml", preview)
         self.assertIn("const styles = await signatureCanvasStyles()", preview)
         self.assertIn("'<style>' + styles + '</style>'", preview)
