@@ -319,13 +319,32 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('Alpine.data("previewModal", previewModal)', portal_js)
         self.assertIn('Alpine.data("domainSettingsModal", domainSettingsModal)', portal_js)
 
-    def test_content_security_policy_is_report_only_until_browser_migration_is_complete(self):
-        self.assertIn("Content-Security-Policy-Report-Only", self.source)
-        self.assertNotIn('"Content-Security-Policy"', self.source)
-        self.assertIn("script-src-attr 'none'", self.source)
-        self.assertIn("style-src-attr 'none'", self.source)
-        self.assertNotIn("'unsafe-inline'", self.source)
-        self.assertNotIn("'unsafe-eval'", self.source)
+    def test_login_setup_enforce_csp_while_interactive_portal_stays_report_only(self):
+        # Authentication and setup now use enforced CSP. The CKEditor/Alpine
+        # portal still reports violations until its migration is complete.
+        # Regression guards must not accidentally demand removal of the
+        # stronger headers on credential-handling pages.
+        middleware = self.source.split(
+            "class SecurityHeadersMiddleware(BaseHTTPMiddleware):", 1
+        )[1].split("class CSRFProtectionMiddleware(BaseHTTPMiddleware):", 1)[0]
+        portal_policy, protected_policy = middleware.split(
+            'if request.url.path in {"/login", "/setup"}:', 1
+        )
+        self.assertIn('"Content-Security-Policy-Report-Only"', portal_policy)
+        self.assertNotIn('response.headers["Content-Security-Policy"]', portal_policy)
+        self.assertIn('response.headers["Content-Security-Policy"]', protected_policy)
+        self.assertEqual(
+            middleware.count('response.headers["Content-Security-Policy"]'), 1
+        )
+        self.assertIn("script-src-attr 'none'", portal_policy)
+        self.assertIn("style-src-attr 'none'", portal_policy)
+        self.assertIn("script-src-attr 'none'", protected_policy)
+        self.assertNotIn("'unsafe-inline'", portal_policy)
+        self.assertNotIn("'unsafe-eval'", middleware)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", middleware)
+        # Style exception is scoped to the enforced login/setup pages; no
+        # inline script exception is permitted for either policy.
+        self.assertIn("style-src 'self' 'unsafe-inline'", protected_policy)
 
 
 
