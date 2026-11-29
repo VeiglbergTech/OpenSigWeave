@@ -1,6 +1,6 @@
 name: Attach verified minimal installer to approved GitHub Release
 
-# This workflow cannot create or modify release tags, branches, images or releases.
+# This workflow cannot create or modify release tags, branches, Docker images or release records.
 # It verifies stable release provenance and the existing GHCR image with read-only
 # credentials before an environment-protected job can upload a new installer.
 # A maintainer can retry a published stable release from main if needed.
@@ -81,11 +81,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.gate.outputs.version }}
+          REVISION: ${{ steps.gate.outputs.revision }}
         shell: bash
         run: |
           set -euo pipefail
           IMAGE="ghcr.io/veiglbergtech/opensigweave:$VERSION"
-          REVISION="$(git rev-parse HEAD)"
+          test -n "$REVISION"
           export DOCKER_CONFIG
           DOCKER_CONFIG="$(mktemp -d)"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
