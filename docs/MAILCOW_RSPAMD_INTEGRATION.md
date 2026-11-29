@@ -243,8 +243,11 @@ Do not promote this adapter from beta to production until this list passes. Use 
 
 Set `failure_policy = "disabled"` or `failure_policy = "enabled"` in the
 Rspamd `opensigweave` section. `standard` and `tempfail` remain aliases
-for `enabled`; `fail_open` aliases `disabled`. The independent strict
-receipt service and Postfix Milter have been removed.
+for `enabled`; `fail_open` aliases `disabled`. The previous Strict
+mode and receipt service were removed. A new **optional, not-yet-live-validated**
+independent last-in-chain Submission proof prototype for `Enabled` is described
+in [Issue #14 independent submission gate](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md).
+It is not installed by the normal Mailcow setup helper.
 
 On the Mailcow host, check the installed modules after restarts/updates:
 

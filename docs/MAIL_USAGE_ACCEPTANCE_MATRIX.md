@@ -149,3 +149,15 @@ modules disappear while Rspamd remains active.
 4. **Performance:** Check B11, retries, mail queue, request latency, rate limits and max-size boundaries with harmless synthetic messages. Measure without putting regular accounts at risk.
 
 **Acceptance rule:** An item with only CI evidence is **not** live-pass. A production Mailcow release remains **unapproved** while E04/E05 across other applicable submission paths, monitoring when both injector and guard are missing, E08 (DKIM), relevant real-client tests and attachment hash integrity are unverified. `dev` is the only development branch; `beta` promotion remains CI-gated; `main` requires explicit approval.
+
+## Independent acceptance gate candidate (29 November 2026)
+
+The `dev` code includes a **staging-only** independent proof-gate/Milter
+candidate for Issue #14, separate from the removed historical Strict UI mode.
+It remains **unproven on live Mailcow**. The previously observed accepted
+unsigned queue IDs with both Lua modules missing remain valid blocker evidence
+until a controlled test demonstrates a pre-queue SMTP 451 with the new gate.
+The [dedicated validation plan](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md)
+requires positive/negative receipts, a trusted per-domain Off exemption,
+submission-port coverage, DKIM/MIME integrity, alert recovery and isolated
+service-failure tests. The release must not treat unit CI as an SMTP pass.

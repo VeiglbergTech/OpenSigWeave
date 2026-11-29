@@ -131,3 +131,14 @@ may still trigger Postfix temporary rejection depending on its own policy.
 
 See [Mailcow/Rspamd integration](MAILCOW_RSPAMD_INTEGRATION.md) and
 [acceptance tests](MAIL_USAGE_ACCEPTANCE_MATRIX.md).
+
+## Optional independent Submission proof (Issue #14)
+
+An isolated **development prototype** now exists for an independent Postfix
+end-of-message Milter after Rspamd. It can reject authenticated mail with a
+missing proof even if both Rspamd custom Lua modules are absent, while a
+protected v2 policy may exempt explicitly optional domains. It is not part of
+normal managed Mailcow installation, is not live-certified, and does not add
+another UI Failure Policy mode. See
+[Issue #14 independent Submission gate](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md)
+for strict host wiring, key management, tests, limitations and rollback.

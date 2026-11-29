@@ -40,6 +40,10 @@ local MAX_RESPONSE_SIZE = tonumber(module_options.max_response_size)
 -- Enabled rejects technical failures; disabled allows them. Historical
 -- standard and tempfail names remain accepted for existing installations.
 local FAILURE_POLICY = module_options.failure_policy or "disabled"
+-- This is an optional additional proof for the independent Submission
+-- Milter. It does NOT add a third administrator-visible failure policy.
+local SUBMISSION_RECEIPT_URL = module_options.submission_receipt_url
+local SUBMISSION_RECEIPT_KEY = module_options.submission_receipt_key
 -- Legacy names are accepted for upgrades only; the UI exposes Enabled/Disabled.
 if FAILURE_POLICY == "fail_open" or FAILURE_POLICY == "none" then FAILURE_POLICY = "disabled" end
 if FAILURE_POLICY == "tempfail" or FAILURE_POLICY == "standard"
@@ -48,6 +52,19 @@ if FAILURE_POLICY ~= "disabled" and FAILURE_POLICY ~= "enabled" then
     rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid failure_policy; use enabled or disabled")
     return
 end
+-- When enabled, an incomplete receipt configuration must not be interpreted
+-- as a successful signing path. The independent Milter will reject if a
+-- receipt cannot be issued; existing installs without a gate are unchanged.
+if SUBMISSION_RECEIPT_URL ~= nil or SUBMISSION_RECEIPT_KEY ~= nil then
+    if FAILURE_POLICY ~= "enabled" or type(SUBMISSION_RECEIPT_URL) ~= "string"
+        or not SUBMISSION_RECEIPT_URL:match("^https?://")
+        or type(SUBMISSION_RECEIPT_KEY) ~= "string" or #SUBMISSION_RECEIPT_KEY < 32 then
+        rspamd_logger.errx(rspamd_config,
+            "OpenSigWeave: invalid independent submission receipt configuration")
+        return
+    end
+end
+
 local function should_tempfail(task)
     -- Disabled wins even when the optional domain snapshot is missing or corrupt.
     if FAILURE_POLICY == "disabled" then return false end
@@ -91,6 +108,51 @@ local function url_encode(value)
     return (value:gsub("([^%w%-_%.~])", function(char)
         return string.format("%%%02X", string.byte(char))
     end))
+end
+
+-- A receipt is delivered only after a fully successful signed/intentional
+-- skip outcome. Both Rspamd modules missing => no receipt can be issued.
+-- The last-in-chain independent Milter consumes it once before accepting mail.
+local function submission_receipt(task, decision)
+    if SUBMISSION_RECEIPT_URL == nil then return true end
+    local ok_id, queue_id = pcall(task.get_queue_id, task)
+    local ok_from, from = pcall(task.get_from, task, 1)
+    local ok_user, user = pcall(task.get_user, task)
+    local sender = ok_from and type(from) == "table" and from[1] and from[1].addr
+    if not ok_id or type(queue_id) ~= "string" or #queue_id > 64
+        or not queue_id:match("^[A-Za-z0-9]+$")
+        or not ok_user or type(user) ~= "string" or user == ""
+        or not ok_from or type(sender) ~= "string" or sender == "" then
+        technical_failure(task, "SUBMISSION_RECEIPT_IDENTITY_MISSING", true)
+        return false
+    end
+    local body = "queue_id=" .. url_encode(queue_id)
+        .. "&sender=" .. url_encode(sender)
+        .. "&username=" .. url_encode(user)
+        .. "&decision=" .. url_encode(decision)
+    local ok, scheduled = pcall(rspamd_http.request, {
+        url = SUBMISSION_RECEIPT_URL,
+        task = task,
+        method = 'POST',
+        headers = {
+            ['X-OSW-Receipt-Key'] = SUBMISSION_RECEIPT_KEY,
+            ['Content-Type'] = 'application/x-www-form-urlencoded'
+        },
+        body = body,
+        timeout = 3.0,
+        max_size = 2048,
+        no_ssl_verify = false,
+        callback = function(err, code)
+            if err or tonumber(code) ~= 204 then
+                technical_failure(task, "SUBMISSION_RECEIPT_DELIVERY_FAILED", true)
+            end
+        end,
+    })
+    if not ok or not scheduled then
+        technical_failure(task, "SUBMISSION_RECEIPT_NOT_SCHEDULED", true)
+        return false
+    end
+    return true
 end
 
 local html_splitters = {
@@ -195,7 +257,10 @@ end
 
 local function inject_signature(task)
     local mutation_attempted = false
+    local processing_failed = false
+    local message_processed = false
     local function fail(reason)
+        processing_failed = true
         technical_failure(task, reason, mutation_attempted)
     end
     local envfrom = task:get_from(1)
@@ -205,6 +270,11 @@ local function inject_signature(task)
         or type(uname) ~= "string" or uname == "" then return false end
     local eligible, reason = mime_rewriter.preflight(task)
     if not eligible then
+        -- Protected signed/encrypted messages and embedded messages must
+        -- remain byte-identical; they are an intentional policy skip.
+        if reason == "signed, encrypted or embedded message" then
+            submission_receipt(task, "protected_skip")
+        end
         rspamd_logger.infox(task, "OpenSigWeave: skipped unsafe mail (%s)", reason)
         return false
     end
@@ -347,6 +417,7 @@ local function inject_signature(task)
         end
         remove_deprecated_mode_header()
         rspamd_logger.infox(task, "OpenSigWeave processing_success adapter=rspamd")
+        message_processed = true
         return true
     end
 
@@ -401,6 +472,7 @@ local function inject_signature(task)
         if not html_sig or html_sig == "" then
             remove_deprecated_mode_header()
             remove_text_marker_from_message()
+            if not processing_failed then submission_receipt(task, "policy_skip") end
             return
         end
 
@@ -408,6 +480,7 @@ local function inject_signature(task)
             remove_deprecated_mode_header()
             remove_text_marker_from_message()
             rspamd_logger.infox(task, "OpenSigWeave: Reply detected, API flag is FALSE. Skipping.")
+            if not processing_failed then submission_receipt(task, "policy_skip") end
             return
         end
         local function html_signature_to_plain(html)
@@ -830,10 +903,14 @@ local function inject_signature(task)
             else
                 remove_deprecated_mode_header()
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")
+                if not processing_failed then submission_receipt(task, "already_signed") end
                 return
             end
         else
             fail("UNSUPPORTED_MESSAGE_TYPE")
+        end
+        if not processing_failed and message_processed then
+            submission_receipt(task, "signed")
         end
     end
 
