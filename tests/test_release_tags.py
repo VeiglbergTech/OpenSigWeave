@@ -71,14 +71,47 @@ class VersionTests(unittest.TestCase):
         self.assertIn("pull_policy: never", overlay)
         self.assertIn("org.opencontainers.image.revision:", overlay)
 
-    def test_publish_only_self_hosted_without_artifacts(self):
+    def test_release_publish_uses_separate_ephemeral_runner_and_approval(self):
         workflow = (Path(__file__).resolve().parents[1] /
                     ".github/workflows/publish-ghcr.yml").read_text()
-        self.assertIn("runs-on: [self-hosted, linux, x64]", workflow)
+        self.assertEqual(workflow.count("    runs-on: ubuntu-latest"), 2)
+        self.assertNotIn("self-hosted", workflow)
+        self.assertIn("ref: main", workflow)
+        self.assertIn("environment: ghcr-release", workflow)
+        self.assertIn("needs: verify", workflow)
+        self.assertIn("ref: ${{ needs.verify.outputs.revision }}", workflow)
         self.assertIn("scripts/release_tags.py", workflow)
-        self.assertNotIn("ubuntu-latest", workflow)
+        self.assertIn("Reconfirm tagged commit and protected main", workflow)
         self.assertNotIn("upload-artifact", workflow)
         self.assertIn("packages: write", workflow)
+        self.assertNotIn("contents: write", workflow)
+
+    @patch.object(release_tags.subprocess, 'check_output')
+    def test_release_tag_matches_trusted_main_checkout(self, command):
+        revision = 'a' * 40
+        command.side_effect = [revision, revision]
+        with patch.dict(release_tags.os.environ, {
+            'GITHUB_REF_NAME': '2026.11-alpha',
+            'GITHUB_REF': 'refs/tags/2026.11-alpha',
+            'GITHUB_REPOSITORY': release_tags.REPOSITORY,
+            'GH_TOKEN': 'test-token',
+            'GITHUB_OUTPUT': '/dev/null',
+        }):
+            with patch.object(release_tags, 'wait_for_main_gates'):
+                self.assertEqual(release_tags.main(), 0)
+
+    @patch.object(release_tags.subprocess, 'check_output')
+    def test_release_tag_differing_from_main_is_rejected(self, command):
+        command.side_effect = ['a' * 40, 'b' * 40]
+        with patch.dict(release_tags.os.environ, {
+            'GITHUB_REF_NAME': '2026.11-alpha',
+            'GITHUB_REF': 'refs/tags/2026.11-alpha',
+            'GITHUB_REPOSITORY': release_tags.REPOSITORY,
+            'GH_TOKEN': 'test-token',
+        }):
+            with patch.object(release_tags, 'wait_for_main_gates') as wait:
+                self.assertEqual(release_tags.main(), 1)
+                wait.assert_not_called()
 
 
 if __name__ == "__main__":
