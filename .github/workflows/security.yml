@@ -230,9 +230,17 @@ jobs:
           set -euo pipefail
           docker build --pull --tag opensigweave:security-scan .
           docker image inspect opensigweave:security-scan --format '{{.Id}}'
-      # Report *all* OS/library issues, even when the distro has no patch yet.
-      # Reporting must not be mistaken for an all-clear on unfixed vulnerabilities.
-      - name: Full HIGH/CRITICAL vulnerability report (including unfixed)
+      - name: Capture the exact locally-built image identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          docker image inspect opensigweave:security-scan --format '{{.Id}}' > security-evidence/image-id.txt
+          printf '%s\\n' "${GITHUB_SHA}" > security-evidence/source-commit.txt
+          echo "Scanning image ID $(cat security-evidence/image-id.txt) built from commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+      # Record all unfixed findings. They must not be silently excluded from the
+      # machine-readable report or mistaken for a clean security bill of health.
+      - name: Export full HIGH/CRITICAL Trivy JSON (including unfixed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -241,7 +249,28 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: '0'
-          format: table
+          format: json
+          output: security-evidence/trivy.json
+      - name: Generate CycloneDX SBOM for exact build
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: opensigweave:security-scan
+          scanners: vuln
+          format: cyclonedx
+          output: security-evidence/sbom.cdx.json
+          exit-code: '0'
+      - name: Summarize grouped vulnerabilities and verify image identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat security-evidence/image-id.txt)" = "$(docker image inspect opensigweave:security-scan --format '{{.Id}}')"
+          python3 scripts/summarize_trivy_image.py \\
+            --report security-evidence/trivy.json \\
+            --image-id-file security-evidence/image-id.txt \\
+            --source-sha "${GITHUB_SHA}" \\
+            --output security-evidence/triage.json \\
+            --summary "$GITHUB_STEP_SUMMARY"
       # Block deployment for a HIGH/CRITICAL vulnerability with an available fix.
       # Debian-unfixed findings remain visible in the full report above.
       - name: Block fixable HIGH/CRITICAL vulnerabilities
@@ -254,12 +283,22 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           format: table
+      - name: Upload image vulnerability evidence and SBOM
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security-evidence-${{ github.sha }}
+          path: security-evidence/
+          if-no-files-found: warn
+          retention-days: 90
       - name: Document image scan gate
+        if: always()
         shell: bash
         run: |
           {
             echo '### Docker image security scan'
-            echo 'Full HIGH/CRITICAL findings (including unfixed) are reported in the first Trivy step.'
+            echo 'The artifact contains the full HIGH/CRITICAL JSON report (including unfixed), grouped findings, image identity, source commit, and CycloneDX SBOM.'
             echo 'The blocking step fails for HIGH/CRITICAL vulnerabilities with available upstream fixes.'
-            echo 'Unfixed HIGH/CRITICAL findings remain a security risk and are **not** a clean bill of health.'
+            echo 'Unfixed HIGH/CRITICAL findings still require documented maintainer triage and risk acceptance before Release 2.'
+            echo 'A green scan does not mean zero image vulnerabilities.'
           } >> "$GITHUB_STEP_SUMMARY"
