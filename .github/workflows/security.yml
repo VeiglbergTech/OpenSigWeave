@@ -236,6 +236,12 @@ jobs:
           set -euo pipefail
           mkdir -p security-evidence
           docker image inspect opensigweave:security-scan --format '{{.Id}}' > security-evidence/image-id.txt
+          # Trivy reports binary packages, not their source packages. Read
+          # Debian's authoritative binary-to-source mapping from this image.
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint dpkg-query opensigweave:security-scan -W \
+            -f='${binary:Package}\t${source:Package}\n' > security-evidence/debian-source-packages.tsv
+          test -s security-evidence/debian-source-packages.tsv
           printf '%s\n' "${GITHUB_SHA}" > security-evidence/source-commit.txt
           echo "Scanning image ID $(cat security-evidence/image-id.txt) built from commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
       # Record all unfixed findings. They must not be silently excluded from the
@@ -268,6 +274,7 @@ jobs:
           python3 scripts/summarize_trivy_image.py \
             --report security-evidence/trivy.json \
             --image-id-file security-evidence/image-id.txt \
+            --debian-sources security-evidence/debian-source-packages.tsv \
             --source-sha "${GITHUB_SHA}" \
             --output security-evidence/triage.json \
             --summary "$GITHUB_STEP_SUMMARY"

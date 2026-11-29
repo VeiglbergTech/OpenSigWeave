@@ -10,7 +10,27 @@ from collections import Counter
 from pathlib import Path
 
 
-def summarize(report: dict, *, source_sha: str, image_id: str) -> dict:
+def parse_debian_sources(text: str) -> dict[str, str]:
+    """Parse dpkg-query's binary-package to Debian source-package mapping."""
+    mapping = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2 or not all(fields):
+            raise ValueError("Invalid dpkg-query source package record")
+        binary, source = fields
+        binary = binary.split(":")[0]
+        if binary in mapping and mapping[binary] != source:
+            raise ValueError("Conflicting source package mapping")
+        mapping[binary] = source
+    if not mapping:
+        raise ValueError("Empty dpkg-query source package mapping")
+    return mapping
+
+
+def summarize(report: dict, *, source_sha: str, image_id: str,
+              debian_sources: dict[str, str] | None = None) -> dict:
     if not isinstance(report, dict) or not isinstance(report.get("Results"), list):
         raise ValueError("Expected a complete Trivy report with Results")
     if not image_id.startswith("sha256:") or len(image_id) != 71:
@@ -28,7 +48,13 @@ def summarize(report: dict, *, source_sha: str, image_id: str) -> dict:
             cve = finding.get("VulnerabilityID")
             if not isinstance(cve, str) or not cve:
                 raise ValueError("Missing vulnerability identifier")
-            source = finding.get("SrcName") or finding.get("PkgName") or "unknown"
+            package_name = finding.get("PkgName")
+            if result.get("Type") == "debian":
+                if not package_name or not debian_sources or package_name not in debian_sources:
+                    raise ValueError(f"Missing Debian source mapping for binary package {package_name!r}")
+                source = debian_sources[package_name]
+            else:
+                source = finding.get("SrcName") or package_name or "unknown"
             key = (cve, source)
             totals[severity] += 1
             g = groups.setdefault(key, {
@@ -73,13 +99,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--image-id-file", type=Path, required=True)
+    parser.add_argument("--debian-sources", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
     image_id = args.image_id_file.read_text(encoding="utf-8").strip()
-    result = summarize(report, source_sha=args.source_sha, image_id=image_id)
+    debian_sources = parse_debian_sources(args.debian_sources.read_text(encoding="utf-8"))
+    result = summarize(report, source_sha=args.source_sha, image_id=image_id,
+                       debian_sources=debian_sources)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     top = Counter(x["source_package"] for x in result["findings"])
