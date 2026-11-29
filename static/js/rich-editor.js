@@ -459,9 +459,14 @@
             for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value);
             icon.appendChild(shape);
         };
-        addShape("rect", { x: "3", y: "4", width: "18", height: "16", rx: "2" });
-        addShape("circle", { cx: "8", cy: "9", r: "1.5" });
-        addShape("path", { d: "m4 17 5-5 4 4 2-2 5 4" });
+        // Distinguish importing by URL from the adjacent local-image upload:
+        // a picture frame combined with a chain link, not another plain image.
+        addShape("rect", { x: "2", y: "6", width: "15", height: "14", rx: "2" });
+        addShape("circle", { cx: "6.5", cy: "10", r: "1.25" });
+        addShape("path", { d: "m3 17 3.5-4 3 3 2-2 3 3" });
+        addShape("path", { d: "m16 5 1.5-1.5a3 3 0 0 1 4.25 4.25L20.25 9.25" });
+        addShape("path", { d: "m16 12-1.5 1.5a3 3 0 0 1-4.25-4.25L11.75 7.75" });
+        addShape("path", { d: "m14.25 10.75 4-4" });
         const label = document.createElement("span");
         label.className = "ck ck-button__label";
         label.textContent = "Import Image from URL";

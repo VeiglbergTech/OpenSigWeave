@@ -45,6 +45,18 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn("max-width: calc(100vw - 1rem)", CSS)
         self.assertIn("overflow-x: auto", CSS)
 
+    def test_import_image_from_url_has_distinct_link_icon(self):
+        # The adjacent upload control is already a plain picture glyph.
+        # The URL import control must visually communicate a linked image.
+        control = EDITOR.split("function installSignatureImageUrlButton(", 1)[1]
+        control = control.split("async function create(", 1)[0]
+        self.assertIn('button.setAttribute("aria-label", "Import Image from URL")', control)
+        self.assertIn('label.textContent = "Import Image from URL"', control)
+        self.assertIn('addShape("rect"', control)
+        self.assertIn('addShape("circle"', control)
+        self.assertGreaterEqual(control.count('addShape("path"'), 4)
+        self.assertIn('m14.25 10.75 4-4', control)
+
     def test_regular_tables_are_not_locked_but_outlook_markup_is(self):
         lock = PORTAL.split("function toggleLock(", 1)[1].split("function checkOutlookMarkupWarnings", 1)[0]
         self.assertNotIn("includes('<table')", lock)
