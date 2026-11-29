@@ -3040,6 +3040,36 @@ async function main() {
     await reloadedSettings.getByRole("button", { name: "Close", exact: true }).click();
     const discardDomainSettings = page.locator('[x-data="confirmModal"]');
     await discardDomainSettings.waitFor({ state: "visible" });
+    // The second layer must blur and disable the underlying dialog,
+    // while leaving the active confirmation crisp and interactive.
+    await page.waitForFunction(() =>
+      document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell')
+        ?.classList.contains("osw-modal-underlay"));
+    const stackedModalState = await page.evaluate(() => {
+      const covered = document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell');
+      const current = document.querySelector('[x-data="confirmModal"] .osw-modal-shell');
+      return {
+        coveredBlur: getComputedStyle(covered).filter,
+        coveredInert: covered.inert,
+        currentBlur: getComputedStyle(current).filter,
+        currentInert: current.inert,
+        backdropCount: document.querySelectorAll(".osw-dialog-backdrop").length,
+      };
+    });
+    assert.match(stackedModalState.coveredBlur, /blur\\(3px\\)/);
+    assert.equal(stackedModalState.coveredInert, true);
+    assert.equal(stackedModalState.currentBlur, "none");
+    assert.equal(stackedModalState.currentInert, false);
+    assert.equal(stackedModalState.backdropCount, 1);
+    // Cancel should restore the first dialog without closing its form.
+    await discardDomainSettings.getByRole("button", { name: "Cancel", exact: true }).click();
+    await discardDomainSettings.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell');
+      return dialog && !dialog.inert && !dialog.classList.contains("osw-modal-underlay");
+    });
+    await reloadedSettings.getByRole("button", { name: "Close", exact: true }).click();
+    await discardDomainSettings.waitFor({ state: "visible" });
     await discardDomainSettings.getByRole("button", { name: "Confirm", exact: true }).click();
     await reloadedSettings.waitFor({ state: "hidden" });
     await discardDomainSettings.waitFor({ state: "hidden" });
