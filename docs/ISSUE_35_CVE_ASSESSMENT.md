@@ -106,3 +106,13 @@ publishing Release 2, the GHCR manifest digest actually published must be
 scanned and the report reconciled against this baseline. That cannot be
 demonstrated before a real release image exists and must not be retroactively
 claimed complete by a local CI image scan.
+
+## Continuous security review
+
+New HIGH/CRITICAL CVEs, even if Debian has not yet published a patch, are no
+longer silently accepted by a green CI result. `scripts/check_image_cve_baseline.py`
+blocks any CVE/source-package pair outside the 13 reviewed entries. This is
+**not** a vulnerability suppression: all results remain in uploaded Trivy JSON.
+Any changes to the deployment model, binary reachability, SQLite-backed
+deployments or an advisory's actual exploitability require reopening this
+scope assessment and updating the baseline only after documented triage.

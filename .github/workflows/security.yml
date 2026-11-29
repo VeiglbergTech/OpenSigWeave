@@ -282,6 +282,13 @@ jobs:
             --source-sha "${GITHUB_SHA}" \
             --output security-evidence/triage.json \
             --summary "$GITHUB_STEP_SUMMARY"
+      # The reviewed list is a change-detection gate, never a Trivy ignore list.
+      # Any new unfixed HIGH/CRITICAL CVE must be triaged before dev promotion.
+      - name: Gate new unreviewed HIGH/CRITICAL CVEs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_image_cve_baseline.py security-evidence/triage.json
       # Block deployment for a HIGH/CRITICAL vulnerability with an available fix.
       # Debian-unfixed findings remain visible in the full report above.
       - name: Block fixable HIGH/CRITICAL vulnerabilities
