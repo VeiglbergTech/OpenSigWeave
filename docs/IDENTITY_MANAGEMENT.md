@@ -43,8 +43,16 @@ type in the Web Interface editor. New **User Provisioning** providers offer
 **Authentik** (via Authentik API) or **LDAP / Active Directory**; generic
 OIDC does not provide directory enumeration. New and existing Authentik API
 providers share the established secure credentials handling and API integration.
-Existing combined Authentik providers retain optional OIDC settings for
-backward compatibility; no provider type is removed or silently converted.
+Existing combined Authentik providers are **automatically displayed as Generic
+OIDC in the Web Interface table and login editor**, because their web login
+already uses the standard OIDC protocol. The same record still appears as
+Authentik in User Provisioning, where its API credentials provide employee
+attribute lookup and directory enumeration. This is a capability-specific
+presentation, **not** a destructive provider-type or database migration.
+The original provider ID, OIDC callback URL, private credentials, domain
+assignments and both capabilities remain unchanged. A provider with
+only Authentik API credentials is still a provisioning provider, not an
+automatically configured OIDC login.
 
 The OIDC editor places Client ID / Client Secret above Discovery URL / Scope.
 LDAP uses LDAPS URL / Base DN, then Bind DN / Bind Password, followed by

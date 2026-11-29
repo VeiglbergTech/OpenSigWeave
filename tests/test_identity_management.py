@@ -167,6 +167,15 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertNotIn('<option value="authentik">', web_editor)
         self.assertIn('<option value="authentik">Authentik</option>', provisioning_editor)
         self.assertIn("if (item.provider_type !== 'authentik') return false;", js)
+        # A combined legacy provider already uses generic OIDC for login;
+        # do not change its backing provider type or lose API provisioning.
+        self.assertNotIn("Existing Authentik provider (legacy)", page)
+        self.assertIn('x-text="providerTypeLabel(provider, \'web\')"', page)
+        self.assertIn('x-text="providerTypeLabel(provider, \'provisioning\')"', page)
+        self.assertIn('value="Generic OIDC" readonly', web_editor)
+        self.assertIn("section === 'web' && provider.provider_type === 'authentik'", js)
+        self.assertIn("return 'Generic OIDC';", js)
+        self.assertIn("return ({oidc:'Generic OIDC', authentik:'Authentik'", js)
 
     def test_overlays_and_selection_keep_shared_accessible_design(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")

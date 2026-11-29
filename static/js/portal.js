@@ -625,7 +625,11 @@ function identityProviderManager() { return {
     provisioningProviders() {
         return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));
     },
-    providerTypeLabel(provider) {
+    providerTypeLabel(provider, section) {
+        // Legacy combined Authentik entries already authenticate via OIDC.
+        // Present their actual login protocol in Web Interface while keeping
+        // the Authentik API provider and all stored references intact.
+        if (section === 'web' && provider.provider_type === 'authentik') return 'Generic OIDC';
         return ({oidc:'Generic OIDC', authentik:'Authentik', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
     },
     webProviderReady(provider) {
