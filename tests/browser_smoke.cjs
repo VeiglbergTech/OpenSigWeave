@@ -709,7 +709,8 @@ async function main() {
       response.url().endsWith("/api/admin/backups/locations") && response.request().method() === "POST");
     await backupLocationDialog.getByRole("button", { name: "Save Location" }).click();
     assert.equal((await locationCreated).status(), 201, "local backup location must save");
-    const backupLocationRow = backupPanel.locator("tbody tr").filter({ hasText: "Browser Smoke Backup Location" });
+    const backupLocationRow = backupPanel.locator("table.osw-backup-locations-table tbody tr")
+      .filter({ hasText: "Browser Smoke Backup Location" });
     await backupLocationRow.waitFor({ state: "visible" });
 
     await backupPanel.getByRole("button", { name: "+ Add Backup Rule" }).click();
@@ -731,7 +732,8 @@ async function main() {
       response.url().endsWith("/api/admin/backups/rules") && response.request().method() === "POST");
     await backupRuleDialog.getByRole("button", { name: "Save Rule" }).click();
     assert.equal((await backupRuleCreated).status(), 201, "Backup Rule must persist");
-    const backupRuleRow = backupPanel.locator("tbody tr").filter({ hasText: "Browser Smoke Backup Rule" });
+    const backupRuleRow = backupPanel.locator("table.osw-backup-rules-table tbody tr")
+      .filter({ hasText: "Browser Smoke Backup Rule" });
     await backupRuleRow.waitFor({ state: "visible" });
     const initialBackupViewport = page.viewportSize();
     const initialBackupTheme = await page.evaluate(() => document.documentElement.dataset.theme);
