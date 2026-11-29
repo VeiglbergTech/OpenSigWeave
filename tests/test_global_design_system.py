@@ -47,6 +47,16 @@ class GlobalDesignSystemTests(unittest.TestCase):
         self.assertIn("body:not(.osw-overlay-open) .osw-dialog-backdrop", CSS)
         self.assertIn("max-height: calc(100dvh - 2rem)", CSS)
 
+    def test_stacked_dialog_blurs_only_covered_modals(self):
+        portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
+        coordinator = portal.split("function initOswDialogs()", 1)[1]
+        self.assertIn("dialog.classList.toggle('osw-modal-underlay', obscured)", coordinator)
+        self.assertIn("dialog.inert = obscured", coordinator)
+        self.assertIn("dialog.classList.remove('osw-modal-underlay')", coordinator)
+        covered = CSS.split(".osw-modal-shell.osw-modal-underlay {", 1)[1].split("}", 1)[0]
+        self.assertIn("filter: blur(3px)", covered)
+        self.assertIn("pointer-events: none", covered)
+
     def test_table_alignment_and_link_visibility(self):
         self.assertIn("> table.osw-data-table > thead th {", CSS)
         self.assertIn("table-layout: auto;", CSS)

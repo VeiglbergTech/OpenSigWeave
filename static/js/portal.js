@@ -3079,11 +3079,23 @@ function initOswDialogs() {
             const record = states.get(dialog);
             states.delete(dialog);
             stack = stack.filter(item => item !== dialog);
+            // Reset the covered state so reopening a dialog starts clean.
+            dialog.classList.remove('osw-modal-underlay');
+            dialog.inert = false;
             requestAnimationFrame(() => {
                 if (top()) focus(top());
                 else if (record?.trigger?.isConnected && visible(record.trigger))
                     record.trigger.focus({ preventScroll: true });
             });
+        }
+        // A confirmation or secondary dialog must obscure the previously open
+        // dialog too, not only the page behind the shared backdrop.
+        // Keep only the uppermost dialog focusable and interactive.
+        const foreground = top();
+        for (const dialog of stack) {
+            const obscured = dialog !== foreground;
+            dialog.classList.toggle('osw-modal-underlay', obscured);
+            dialog.inert = obscured;
         }
         document.body.classList.toggle('osw-overlay-open', stack.length > 0);
     };

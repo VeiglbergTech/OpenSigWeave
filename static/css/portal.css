@@ -236,6 +236,15 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
     border: 1px solid var(--osw-border); border-radius: .875rem;
     box-shadow: 0 24px 60px rgba(0, 0, 0, .45); pointer-events: auto;
 }
+/* When dialogs stack, blur and gently dim only the covered dialog.
+   The page already uses one shared backdrop; adding a second page-wide
+   backdrop here would multiply its darkness unnecessarily. */
+.osw-modal-shell.osw-modal-underlay {
+    -webkit-filter: blur(3px);
+    filter: blur(3px);
+    opacity: .7;
+    pointer-events: none;
+}
 /* A form inside a modal must shrink; otherwise its auto min-height blocks
    the body's scrollbar and pushes the Save action below the viewport. */
 .osw-modal-form {
