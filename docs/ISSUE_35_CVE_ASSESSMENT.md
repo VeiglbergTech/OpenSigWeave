@@ -56,13 +56,22 @@ compatible Trixie updates; `apt-get update && apt-get upgrade` is already
 part of building the image. Backporting Debian Unstable/Forky libraries into
 Trixie without ABI and integration testing is not a suitable remediation.
 
-Issue #35 must stay **open** until the maintainer decides whether a
-PostgreSQL-only supported deployment scope is acceptable, assesses any
-remaining library/CLI reachability with reproducible tests, explicitly
-accepts applicable unfixed risks or waits for fixes, and scans the **actual
-published Release 2 image manifest digest**. Production deployments must
-not assume that a CI-built local image digest authenticates a future
-registry-published image.
+Issue #35 concerns the **risk classification of the standard, isolated
+PostgreSQL-based Compose deployment**. After review and successful CI testing,
+it may be closed as triaged with a **limited scope**, not as "all OS CVEs
+fixed". The scanned libraries are still known vulnerable in Debian Trixie,
+but their specific attacker-controlled preconditions are not exposed through
+the standard supported application endpoints. No formal VEX `not_affected`
+claim is made for all deployment modes, and no blanket acceptance of
+unassessed CVEs is granted. If a custom SQLite database, extra privileges,
+new QUIC functionality, local untrusted shell access, or other affected
+library code path becomes relevant, reopen the triage immediately.
+
+The **actual published Release 2 GHCR image manifest digest**, which cannot be
+checked before its image exists, must be independently scanned and approved
+under [Issue #36](https://github.com/VeiglbergTech/OpenSigWeave/issues/36).
+Closing #35 is not approval to publish Release 2 and is not an assertion that
+the base image contains no vulnerabilities.
 
 Sources: [Debian Security Tracker](https://security-tracker.debian.org/),
 [CI evidence](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46308185712).
