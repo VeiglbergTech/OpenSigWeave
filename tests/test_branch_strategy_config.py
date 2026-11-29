@@ -47,7 +47,9 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("branches: [main]", content)
-        self.assertIn("ref: dev # trusted verifier", content)
+        # The release verifier must come from the target branch, never from mutable dev.
+        self.assertRegex(content, r"(?m)^\s+ref: main\b")
+        self.assertNotRegex(content, r"(?m)^\s+ref: dev\b")
         self.assertIn("TARGET_BRANCH", content)
         self.assertIn("SOURCE_BRANCH", content)
         self.assertIn("SOURCE_REPOSITORY", content)
