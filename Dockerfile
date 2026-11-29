@@ -9,7 +9,8 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock ckeditor5@49
     && /tmp/ckeditor5/node_modules/.bin/esbuild /build/ckeditor-entry.js --bundle --format=iife --outfile=/assets/ckeditor5.js \
     && cp /tmp/ckeditor5/node_modules/ckeditor5/LICENSE.md /assets/LICENSE.md
 
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+# Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
+FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
@@ -29,7 +30,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt
+RUN python -c 'import sys; assert sys.version_info[:3] == (3, 15, 2), sys.version' \
+    && python -m pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.1.0/ckeditor5.js
