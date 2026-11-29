@@ -2106,7 +2106,7 @@ let signatureCanvasStylesPromise = null;
 function signatureCanvasStyles() {
     if (!signatureCanvasStylesPromise) {
         signatureCanvasStylesPromise = fetch(
-            "/static/css/email-canvas.css?v=reference-20261129",
+            "/static/css/email-canvas.css?v=fluid-zoom-20261129",
             { credentials: "same-origin", cache: "force-cache" }
         ).then(response => {
             if (!response.ok) throw new Error("Email canvas stylesheet unavailable");
@@ -2122,11 +2122,15 @@ function signatureCanvasStyles() {
 async function setSignaturePreviewHtml(frame, html, isCurrent) {
     const styles = await signatureCanvasStyles();
     if (!isCurrent()) return;
+    // The sandboxed srcdoc has no same-origin access to the parent document.
+    // Pass only a validated numeric ratio; never add scripts or widen sandbox.
+    const factor = window.OpenSigWeaveEmailZoom?.factor() || 1;
     const prefix = '<!doctype html><html><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width, initial-scale=1">'
         + '<meta name="color-scheme" content="light">'
         + '<style>' + styles + '</style>'
-        + '</head><body class="osw-email-canvas">';
+        + '</head><body class="osw-email-canvas" style="--osw-email-content-zoom:'
+        + factor + '">';
     frame.srcdoc = prefix + String(html || "") + '</body></html>';
 }
 
@@ -2134,15 +2138,27 @@ function previewModal() {
     return {
         show: false,
         requestToken: 0,
+        lastHtml: null,
+        refreshZoom() {
+            if (!this.show || this.lastHtml === null) return;
+            const token = this.requestToken;
+            const frame = document.getElementById('signature-preview-frame');
+            if (!frame) return;
+            void setSignaturePreviewHtml(frame, this.lastHtml,
+                () => token === this.requestToken && this.show)
+                .catch(error => notify("Could not update signature preview size: " + error.message, "error"));
+        },
         async open(event) {
             this.show = true;
+            this.lastHtml = null;
             const token = ++this.requestToken;
             const detail = event.detail || {};
             const frame = document.getElementById('signature-preview-frame');
             if (!frame) return;
             if (detail.rendered === true) {
                 try {
-                    await setSignaturePreviewHtml(frame, detail.html,
+                    this.lastHtml = String(detail.html || "");
+                    await setSignaturePreviewHtml(frame, this.lastHtml,
                         () => token === this.requestToken && this.show);
                 } catch (error) {
                     notify("Could not render signature preview: " + error.message, "error");
@@ -2166,7 +2182,9 @@ function previewModal() {
                 });
                 if (!response.ok) throw new Error("HTTP " + response.status);
                 const data = await response.json();
-                await setSignaturePreviewHtml(frame, data.html,
+                if (token !== this.requestToken || !this.show) return;
+                this.lastHtml = String(data.html || "");
+                await setSignaturePreviewHtml(frame, this.lastHtml,
                     () => token === this.requestToken && this.show);
             } catch (error) {
                 notify("Could not render signature preview: " + error.message, "error");

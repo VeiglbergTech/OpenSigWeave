@@ -1026,8 +1026,8 @@ async function main() {
     await signaturePanel.getByRole("button", { name: "+ Add Signature" }).click();
     const signatureDialog = signaturePanel.locator('[x-show="editing"][role="dialog"]');
     await assertFloatingDialog(signatureDialog, "signature editor");
-    // Editor and preview have the same fixed CSS-pixel canvas. Resizing the
-    // browser must affect scrollbars, never typography or canvas dimensions.
+    // Editor and preview share real email typography, but the canvas itself
+    // uses every available dialog pixel rather than a fixed 720px column.
     await page.waitForFunction(() =>
       Boolean(document.getElementById("signature-template-editor")?.__openSigWeaveEditor));
     const emailProbe = '<p><span style="font-family:Arial;font-size:18px;line-height:24px">'
@@ -1042,11 +1042,7 @@ async function main() {
     }, emailProbe);
     const emailPreview = page.frameLocator("#signature-preview-frame");
     await emailPreview.locator("body.osw-email-canvas p span").waitFor();
-    await emailPreview.locator("body.osw-email-canvas").evaluate(async () => {
-      if (document.readyState !== "complete") {
-        await new Promise(resolve => addEventListener("load", resolve, { once: true }));
-      }
-    });
+    const previewDialog = page.getByRole("dialog", { name: "Live signature preview" });
     const readEmailMetrics = async () => {
       const editable = signatureDialog.locator("#signature-template-editor .osw-email-canvas");
       const editorSample = editable.locator("p span").last();
@@ -1067,31 +1063,72 @@ async function main() {
       };
     };
     const fullSizeMetrics = await readEmailMetrics();
-    assert.equal(fullSizeMetrics.editorWidth, 720, "editor canvas must use 720 CSS px");
-    assert.equal(fullSizeMetrics.previewWidth, 720, "preview canvas must use 720 CSS px");
-    assert.equal(fullSizeMetrics.frameWidth, 720, "iframe must not scale its content");
+    assert.ok(fullSizeMetrics.editorWidth > 720,
+      "editor canvas must expand to use available desktop width");
+    assert.ok(Math.abs(fullSizeMetrics.editorWidth - fullSizeMetrics.previewWidth) < 8,
+      "editor and preview must use nearly identical content widths");
+    assert.ok(Math.abs(fullSizeMetrics.frameWidth - fullSizeMetrics.previewWidth) < 2,
+      "iframe and its white canvas should fill the preview");
     assert.equal(fullSizeMetrics.editor.fontSize, "18px");
     assert.deepEqual(fullSizeMetrics.editor, fullSizeMetrics.preview,
       "editor and preview must use exactly the same computed font metrics");
+
+    // A one-time 100%-reference makes page zoom compensation unambiguous in
+    // browsers that mix OS DPI scaling and browser zoom in devicePixelRatio.
+    await previewDialog.getByRole("button", { name: "Set 100% size reference" }).click();
+    const zoomReference = await page.evaluate(() => ({
+      dpr: window.devicePixelRatio,
+      stored: Number(localStorage.getItem("opensigweave.email-canvas-reference-dpr.v1")),
+      factor: window.OpenSigWeaveEmailZoom.factor(),
+    }));
+    assert.equal(zoomReference.stored, zoomReference.dpr);
+    assert.ok(Math.abs(zoomReference.factor - 1) < 0.001);
+    const zoomProbe = await page.evaluate(() => {
+      const original = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+      const spans = document.querySelectorAll("#signature-template-editor .osw-email-canvas p span");
+      const span = spans[spans.length - 1];
+      const start = span.getBoundingClientRect().width;
+      try {
+        Object.defineProperty(window, "devicePixelRatio", {
+          configurable: true, value: window.devicePixelRatio * 2
+        });
+        window.dispatchEvent(new Event("resize"));
+        return {
+          factor: window.OpenSigWeaveEmailZoom.factor(),
+          cssZoom: getComputedStyle(document.querySelector("#signature-template-editor .osw-email-canvas")).zoom,
+          twiceZoomedPhysicalWidth: span.getBoundingClientRect().width * 2,
+          originalPhysicalWidth: start
+        };
+      } finally {
+        if (original) Object.defineProperty(window, "devicePixelRatio", original);
+        else delete window.devicePixelRatio;
+        window.dispatchEvent(new Event("resize"));
+      }
+    });
+    assert.ok(Math.abs(zoomProbe.factor - 0.5) < 0.001,
+      "the signature must compensate for an increased browser DPR");
+    assert.ok(Math.abs(Number(zoomProbe.cssZoom) - 0.5) < 0.001);
+    assert.ok(Math.abs(zoomProbe.twiceZoomedPhysicalWidth - zoomProbe.originalPhysicalWidth) < 2,
+      "a zoom compensation should preserve the screen-size of email text");
+
     const emailViewportBeforeResize = page.viewportSize();
     try {
       await page.setViewportSize({ width: 620, height: 820 });
       const narrowMetrics = await readEmailMetrics();
-      assert.deepEqual(narrowMetrics, fullSizeMetrics,
-        "shrinking the browser must not alter email typography or dimensions");
-      const horizontalOverflow = await page.locator(".osw-email-preview-scrollport")
-        .evaluate(el => ({ available:el.clientWidth, content:el.scrollWidth }));
-      assert.ok(horizontalOverflow.content > horizontalOverflow.available,
-        "narrow preview must scroll horizontally instead of scaling HTML");
+      assert.ok(narrowMetrics.editorWidth < fullSizeMetrics.editorWidth,
+        "fluid email canvas must expand and contract with the dialog");
+      assert.ok(Math.abs(narrowMetrics.editorWidth - narrowMetrics.previewWidth) < 8,
+        "editor and preview must stay width-aligned on a smaller browser");
+      assert.deepEqual(narrowMetrics.editor, fullSizeMetrics.editor,
+        "resizing the browser must not alter signature text formatting");
+      assert.deepEqual(narrowMetrics.preview, fullSizeMetrics.preview,
+        "resizing the browser must not alter preview text formatting");
       await assertFloatingDialog(signatureDialog, "signature editor resized");
-      await assertFloatingDialog(page.getByRole("dialog", { name: "Live signature preview" }),
-        "signature preview resized");
+      await assertFloatingDialog(previewDialog, "signature preview resized");
     } finally {
       await page.setViewportSize(emailViewportBeforeResize);
-      await page.getByRole("dialog", { name: "Live signature preview" })
-        .getByRole("button", { name: "Close", exact: true }).click();
-      await page.getByRole("dialog", { name: "Live signature preview" })
-        .waitFor({ state: "hidden" });
+      await previewDialog.getByRole("button", { name: "Close", exact: true }).click();
+      await previewDialog.waitFor({ state: "hidden" });
       await page.evaluate(html =>
         document.getElementById("signature-template-editor").__openSigWeaveEditor.setData(html),
         previousSignatureHtml);

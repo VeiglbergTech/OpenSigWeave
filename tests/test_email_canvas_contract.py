@@ -1,14 +1,18 @@
-"""Keep the shared signature preview/editor at a real, fixed CSS-pixel size."""
+"""Editor and preview share 1:1 typography with a fluid canvas.
+
+The zoom helper is view-only: it never changes signature HTML or security
+headers. A saved 100% reference is needed to distinguish browser zoom from
+OS display scaling on desktop.
+"""
 from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_WIDTH = "720px"
-SHEET = "/static/css/email-canvas.css?v=reference-20261129"
+SHEET = "/static/css/email-canvas.css?v=fluid-zoom-20261129"
 
 
 class EmailCanvasContractTests(unittest.TestCase):
-    def test_same_reference_stylesheet_for_editor_and_preview(self):
+    def test_shared_styles_and_sandbox_preserved(self):
         template = (ROOT / "templates/index.html").read_text(encoding="utf-8")
         preview = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
         editor = (ROOT / "static/js/rich-editor.js").read_text(encoding="utf-8")
@@ -17,33 +21,53 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn('writer.addClass("osw-email-canvas"', editor)
         self.assertIn('moveCaretToEnd: function ()', editor)
         self.assertIn('writer.setSelection(editor.model.document.getRoot(), "end")', editor)
-        self.assertIn('body class="osw-email-canvas"', preview)
+        self.assertIn('body class="osw-email-canvas" style=', preview)
         self.assertIn("await setSignaturePreviewHtml(frame, detail.html", preview)
-        self.assertIn("await setSignaturePreviewHtml(frame, data.html", preview)
-        self.assertIn("frame.srcdoc = prefix + String(html || \"\")", preview)
+        self.assertIn("await setSignaturePreviewHtml(frame, this.lastHtml", preview)
         self.assertIn("const styles = await signatureCanvasStyles()", preview)
         self.assertIn("'<style>' + styles + '</style>'", preview)
         self.assertIn("if (!isCurrent()) return;", preview)
-        self.assertNotIn("sandbox=\"allow-same-origin", preview)
         self.assertIn('sandbox=""', template)
+        self.assertNotIn('sandbox="allow-same-origin', template)
 
-    def test_fixed_css_pixels_without_any_zoom_or_resizing(self):
+    def test_canvas_uses_all_available_width_without_css_scaling(self):
         css = (ROOT / "static/css/email-canvas.css").read_text(encoding="utf-8")
-        modal = (ROOT / "static/css/portal.css").read_text(encoding="utf-8")
-        self.assertGreaterEqual(css.count(f"width: {REFERENCE_WIDTH}"), 4)
+        portal_css = (ROOT / "static/css/portal.css").read_text(encoding="utf-8")
+        self.assertIn("width: 100%", css)
+        self.assertIn("min-width: 0", css)
+        self.assertNotIn("720px", css)
+        self.assertIn("zoom: var(--osw-email-content-zoom, 1)", css)
         self.assertIn("font-size: 16px", css)
         self.assertIn("font-family: Arial, Helvetica, sans-serif", css)
         self.assertIn("text-size-adjust: 100%", css)
         self.assertIn("overflow-x: auto", css)
-        self.assertIn(".osw-email-preview-scrollport", modal)
-        self.assertIn("width: 720px", modal)
+        self.assertIn(".osw-email-preview-scrollport", portal_css)
+        self.assertIn("width: 100%", portal_css)
+        self.assertNotIn("width: 720px", portal_css)
         self.assertNotIn("transform: scale(", css)
-        self.assertNotIn("zoom:", css)
+        self.assertIn("osw-modal-width-email-preview", portal_css)
+        self.assertIn("osw-modal-width-email-preview", (ROOT / "templates/index.html").read_text(encoding="utf-8"))
 
-    def test_resize_regression_is_exercised_in_browser(self):
+    def test_browser_zoom_calibration_is_explicit_and_persistent(self):
+        template = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+        zoom = (ROOT / "static/js/email-zoom.js").read_text(encoding="utf-8")
+        preview = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
+        self.assertIn("/static/js/email-zoom.js?v=20261129a", template)
+        self.assertEqual(template.count('data-osw-email-zoom-calibrate'), 2)
+        self.assertIn("100% size reference", template)
+        self.assertIn("opensigweave.email-canvas-reference-dpr.v1", zoom)
+        self.assertIn("reference / dpr()", zoom)
+        self.assertIn("window.localStorage.setItem(KEY", zoom)
+        self.assertIn("osw-email-zoom-change", zoom)
+        self.assertIn('style="--osw-email-content-zoom:', preview)
+        self.assertIn("@osw-email-zoom-change.window=", template)
+        self.assertNotIn("window.localStorage.setItem", preview)
+
+    def test_resize_and_calibration_have_browser_regression(self):
         browser = (ROOT / "tests/browser_smoke.cjs").read_text(encoding="utf-8")
-        self.assertIn("shrinking the browser must not alter email typography", browser)
         self.assertIn("editor and preview must use exactly the same computed font metrics", browser)
+        self.assertIn("fluid email canvas must expand and contract with the dialog", browser)
+        self.assertIn("the signature must compensate for an increased browser DPR", browser)
 
 
 if __name__ == "__main__":

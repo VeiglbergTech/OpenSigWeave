@@ -1052,7 +1052,10 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 .osw-modal-root { overflow: hidden; }
 /* Use more of the screen for the signature editor, never exceed the shared
    viewport/safe-area cap. Keep the header and action footer outside scrolling. */
-.osw-modal-shell.osw-modal-width-editor { height: min(94dvh, 68rem); }
+/* Signature editing grows vertically; preview uses the same content width
+   but does not inherit the editor's large minimum dialog height. */
+.osw-modal-shell.osw-modal-width-editor[aria-label="Signature editor"] { height: min(94dvh, 68rem); }
+.osw-modal-width-email-preview { --osw-dialog-width: 90rem; width: min(96vw, 90rem); }
 .osw-modal-shell.osw-modal-width-editor > .osw-modal-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -1076,8 +1079,8 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     max-height: min(36rem, 60dvh) !important;
     overflow-y: auto;
 }
-/* A real-size email canvas never scales with the browser viewport.
-   The scrollport, not the HTML signature, gets smaller on narrow screens. */
+/* The email canvas follows the available editor/preview width.
+   Typography is compensated for page zoom separately from the outer UI. */
 .osw-email-preview-scrollport {
     box-sizing: border-box;
     display: block;
@@ -1090,12 +1093,19 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     scrollbar-width: thin;
     overscroll-behavior-x: contain;
 }
+/* The editor's HTML-template section has its own 1rem inline padding.
+   Mirror that inset so the editable and preview content wrap at almost
+   exactly the same width when both dialogs use the wide layout. */
+.osw-modal-width-email-preview .osw-email-preview-scrollport {
+    width: calc(100% - 2rem);
+    margin-inline: auto;
+}
 .osw-signature-preview-frame {
     display: block;
     box-sizing: border-box;
-    width: 720px;
-    min-width: 720px;
-    max-width: none;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 10rem;
     height: min(25rem, 55dvh);
     max-height: calc(100dvh - 11rem);
