@@ -85,10 +85,10 @@ def main() -> None:
     top = Counter(x["source_package"] for x in result["findings"])
     with args.summary.open("a", encoding="utf-8") as out:
         out.write("\n### Trivy full image findings (not suppressed)\n")
-        out.write(f"Commit: \`{args.source_sha}\`; locally built image config digest: \`{image_id}\`.\n\n")
+        out.write(f"Commit: `{args.source_sha}`; locally built image config digest: `{image_id}`.\n\n")
         out.write(f"Occurrences: {sum(result['finding_occurrences'].values())}; distinct CVE/source pairs: {result['unique_cve_source_pairs']}; "
                   f"distinct CVEs: {result['unique_cve_count']}; pairs with no reported fix: {result['unfixed_cve_source_pairs']}.\n\n")
-        out.write("Top source packages: " + (", ".join(f"\`{name}\` ({count})" for name, count in top.most_common(12)) or "none") + ".\n\n")
+        out.write("Top source packages: " + (", ".join(f"`{name}` ({count})" for name, count in top.most_common(12)) or "none") + ".\n\n")
         out.write("Reachability and acceptance are **not assessed** by this scan. Refer to issue #35.\n")
     print(f"Trivy: {len(result['findings'])} distinct CVE/source pairs; "
           f"{result['unfixed_cve_source_pairs']} without a reported fix")
