@@ -16,9 +16,13 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn(SHEET, preview)
         self.assertIn('writer.addClass("osw-email-canvas"', editor)
         self.assertIn('body class="osw-email-canvas"', preview)
-        self.assertIn("setSignaturePreviewHtml(frame, detail.html)", preview)
-        self.assertIn("setSignaturePreviewHtml(frame, data.html)", preview)
+        self.assertIn("await setSignaturePreviewHtml(frame, detail.html", preview)
+        self.assertIn("await setSignaturePreviewHtml(frame, data.html", preview)
         self.assertIn("frame.srcdoc = prefix + String(html || \"\")", preview)
+        self.assertIn("const styles = await signatureCanvasStyles()", preview)
+        self.assertIn("'<style>' + styles + '</style>'", preview)
+        self.assertIn("if (!isCurrent()) return;", preview)
+        self.assertNotIn("sandbox=\"allow-same-origin", preview)
         self.assertIn('sandbox=""', template)
 
     def test_fixed_css_pixels_without_any_zoom_or_resizing(self):

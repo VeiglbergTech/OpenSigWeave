@@ -2097,14 +2097,35 @@ function sanitizerModal() {
     };
 }
 
-// Wrap the already rendered HTML in a reference-size email canvas.
- // Only the iframe receives this screen-only stylesheet; the stored source
- // and outgoing SMTP HTML remain byte-for-byte unchanged.
-function setSignaturePreviewHtml(frame, html) {
+// One authoritative CSS file serves the editor and the sandboxed iframe.
+// The iframe has an opaque origin: loading the stylesheet from inside it
+// would violate our CORP same-origin policy. Fetch it on the parent origin,
+// then embed only that trusted static CSS into srcdoc. Never disable sandbox
+// or relax Content-Security-Policy / Cross-Origin-Resource-Policy headers.
+let signatureCanvasStylesPromise = null;
+function signatureCanvasStyles() {
+    if (!signatureCanvasStylesPromise) {
+        signatureCanvasStylesPromise = fetch(
+            "/static/css/email-canvas.css?v=reference-20261129",
+            { credentials: "same-origin", cache: "force-cache" }
+        ).then(response => {
+            if (!response.ok) throw new Error("Email canvas stylesheet unavailable");
+            return response.text();
+        }).catch(error => {
+            signatureCanvasStylesPromise = null;
+            throw error;
+        });
+    }
+    return signatureCanvasStylesPromise;
+}
+// The stored HTML and SMTP output never include these screen-only styles.
+async function setSignaturePreviewHtml(frame, html, isCurrent) {
+    const styles = await signatureCanvasStyles();
+    if (!isCurrent()) return;
     const prefix = '<!doctype html><html><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width, initial-scale=1">'
         + '<meta name="color-scheme" content="light">'
-        + '<link rel="stylesheet" href="/static/css/email-canvas.css?v=reference-20261129">'
+        + '<style>' + styles + '</style>'
         + '</head><body class="osw-email-canvas">';
     frame.srcdoc = prefix + String(html || "") + '</body></html>';
 }
@@ -2120,7 +2141,12 @@ function previewModal() {
             const frame = document.getElementById('signature-preview-frame');
             if (!frame) return;
             if (detail.rendered === true) {
-                setSignaturePreviewHtml(frame, detail.html);
+                try {
+                    await setSignaturePreviewHtml(frame, detail.html,
+                        () => token === this.requestToken && this.show);
+                } catch (error) {
+                    notify("Could not render signature preview: " + error.message, "error");
+                }
                 return;
             }
             // Render with the backend's identity, fallback and group logic.
@@ -2140,7 +2166,8 @@ function previewModal() {
                 });
                 if (!response.ok) throw new Error("HTTP " + response.status);
                 const data = await response.json();
-                if (token === this.requestToken && this.show) setSignaturePreviewHtml(frame, data.html);
+                await setSignaturePreviewHtml(frame, data.html,
+                    () => token === this.requestToken && this.show);
             } catch (error) {
                 notify("Could not render signature preview: " + error.message, "error");
             }

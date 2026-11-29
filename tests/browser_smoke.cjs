@@ -1049,8 +1049,8 @@ async function main() {
     });
     const readEmailMetrics = async () => {
       const editable = signatureDialog.locator("#signature-template-editor .osw-email-canvas");
-      const editorSample = editable.locator("p span");
-      const previewSample = emailPreview.locator("body.osw-email-canvas p span");
+      const editorSample = editable.locator("p span").last();
+      const previewSample = emailPreview.locator("body.osw-email-canvas p span").last();
       const measure = el => {
         const style = getComputedStyle(el);
         return {fontSize:style.fontSize, family:style.fontFamily,
