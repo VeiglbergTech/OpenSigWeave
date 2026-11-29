@@ -3056,7 +3056,7 @@ async function main() {
         backdropCount: document.querySelectorAll(".osw-dialog-backdrop").length,
       };
     });
-    assert.match(stackedModalState.coveredBlur, /blur\\(3px\\)/);
+    assert.match(stackedModalState.coveredBlur, /blur\(3px\)/);
     assert.equal(stackedModalState.coveredInert, true);
     assert.equal(stackedModalState.currentBlur, "none");
     assert.equal(stackedModalState.currentInert, false);
