@@ -635,6 +635,15 @@
             setOnChange: function (callback) { onChange = typeof callback === "function" ? callback : null; },
             setData: loadSource,
             focus: function () { editor.editing.view.focus(); },
+            // Place a real model caret after the last block, even when the
+            // final child is a selected image widget. Keyboard Ctrl+End can
+            // keep the image selected and replace it on subsequent typing.
+            moveCaretToEnd: function () {
+                editor.model.change(writer => {
+                    writer.setSelection(editor.model.document.getRoot(), "end");
+                });
+                editor.editing.view.focus();
+            },
             insertImage: function (url) {
                 // Only immutable images returned from the local asset store may be
                 // inserted here. Remote HTTPS URLs must use the validated import API.

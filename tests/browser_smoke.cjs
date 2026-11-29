@@ -1571,11 +1571,11 @@ async function main() {
         await route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "Unsupported remote image type" }) });
       }
     });
-    // The 720px fixed canvas may put a tiny image directly under a center
-    // click. Focusing the editing host without clicking avoids selecting and
-    // replacing an existing image while positioning the insertion caret.
-    await signatureEditEditor.focus();
-    await page.keyboard.press("Control+End");
+    // The 720px canvas can end in an image widget. Ctrl+End may keep the
+    // image selected rather than placing an insertion caret after it.
+    // Use CKEditor's model range, not a pointer click, for this test setup.
+    await page.evaluate(() => document.getElementById("signature-template-editor")
+      .__openSigWeaveEditor.moveCaretToEnd());
     await page.keyboard.type("BEFOREAFTER");
     assert.equal(await signatureEditEditor.locator('img[src*="/signature-assets/"]').count(), 3,
       "placing the URL-import caret must preserve the three existing images");

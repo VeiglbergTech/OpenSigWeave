@@ -15,6 +15,8 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn(SHEET, template)
         self.assertIn(SHEET, preview)
         self.assertIn('writer.addClass("osw-email-canvas"', editor)
+        self.assertIn('moveCaretToEnd: function ()', editor)
+        self.assertIn('writer.setSelection(editor.model.document.getRoot(), "end")', editor)
         self.assertIn('body class="osw-email-canvas"', preview)
         self.assertIn("await setSignaturePreviewHtml(frame, detail.html", preview)
         self.assertIn("await setSignaturePreviewHtml(frame, data.html", preview)
