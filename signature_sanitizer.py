@@ -276,10 +276,10 @@ def _with_outlook_link_colors(html_content: str) -> str:
         if style:
             if _INLINE_COLOR_PROPERTY.search(style.group(1)):
                 return match.group(0)
-            css = style.group(1).rstrip().rstrip(";") + "; color: " + color.group(1) + ";"
+            css = style.group(1).rstrip().rstrip(";") + "; color:" + color.group(1) + ";"
             opening = opening[:style.start(1)] + css + opening[style.end(1):]
         else:
-            opening = opening[:-1] + ' style="color: ' + color.group(1) + ';">'
+            opening = opening[:-1] + ' style="color:' + color.group(1) + ';">'
         return opening + body + "</a>"
 
     return _ANCHOR_ELEMENT.sub(apply_color, html_content)
