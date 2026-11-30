@@ -296,6 +296,6 @@ def sanitize_signature_html(html_content: str) -> str:
     sanitized = _CLEANER.clean(source)
     for placeholder, variable in placeholders.items():
         sanitized = sanitized.replace(placeholder, variable)
-    return _with_outlook_link_colors(
-        _without_underlined_links(_normalize_hsl_inline_colors(sanitized))
+    return _without_underlined_links(
+        _with_outlook_link_colors(_normalize_hsl_inline_colors(sanitized))
     )
