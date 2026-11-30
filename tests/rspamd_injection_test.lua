@@ -421,7 +421,9 @@ assert(assert(tb_plain.modified:find('New=20note', 1, true)) < tb_plain_new
   and tb_plain_new < tb_plain_boundary,
   'Thunderbird plain forward signature must precede all forwarded headers')
 local _, tb_plain_count = tb_plain.modified:gsub('OpenSigWeave=20Footer', '')
-assert(tb_plain_count == 2, 'plain forward must preserve historical signature exactly once')
+-- Plain-text input is converted to multipart/alternative: one old and one
+-- new signature in EACH MIME alternative, so four occurrences total.
+assert(tb_plain_count == 4, 'plain forward must preserve one old and one new signature per MIME alternative')
 
 -- Match both MIME alternatives of a real Thunderbird forward.
 local tb_task, tb_result = task_case(
