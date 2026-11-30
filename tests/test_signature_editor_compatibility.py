@@ -263,6 +263,40 @@ class SignatureEditorCompatibilityTests(unittest.TestCase):
         self.assertIn('height="240"', result)
         self.assertRegex(result, r"height:\s*240px")
 
+    def test_outlook_hsl_text_and_link_colors_are_hex_and_preserved(self):
+        # Captured Thunderbird signature uses HSL inside its spans. Classic
+        # Outlook falls back to black/blue unless both text and <a> use HEX.
+        source = (
+            '<p><span style="color:hsl(185, 100%, 28%);font-family:Arial;">'
+            'Schöne Grüße</span></p>'
+            '<p><a href="https://example.org" style="text-decoration:none;">'
+            '<span style="color:hsl(185, 100%, 28%);font-family:Arial;">'
+            'OpenSigWeave</span></a></p>'
+        )
+        sanitized = sanitize_signature_html(source)
+        self.assertNotIn("hsl(", sanitized)
+        self.assertGreaterEqual(sanitized.count("#00838F"), 3)
+        self.assertRegex(sanitized, r'<a\b[^>]*style="[^"]*color:\s*#00838F')
+        self.assertEqual(sanitize_signature_html(sanitized), sanitized)
+        rendered = render_signature_template(sanitized, {})
+        self.assertEqual(rendered, sanitized)
+
+    def test_outlook_link_color_never_overrides_an_explicit_anchor_color(self):
+        source = (
+            '<a href="https://example.org" style="color:#AA2211;">'
+            '<span style="color:hsl(185,100%,28%);">Different color</span></a>'
+        )
+        sanitized = sanitize_signature_html(source)
+        self.assertIn("color:#AA2211", sanitized)
+        self.assertIn("#00838F", sanitized)
+        self.assertEqual(sanitize_signature_html(sanitized), sanitized)
+
+    def test_translucent_hsl_is_not_silently_made_opaque(self):
+        source = '<span style="color:hsla(185,100%,28%,0.5);">Text</span>'
+        sanitized = sanitize_signature_html(source)
+        self.assertNotIn("#00838F", sanitized)
+
+
     def test_outlook_conditional_vml_is_not_currently_preserved(self):
         source = (
             '<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml">'

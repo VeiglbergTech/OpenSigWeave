@@ -2,6 +2,7 @@
 import nh3
 import re
 import secrets
+import colorsys
 
 
 _ALLOWED_TAGS = {
@@ -217,6 +218,74 @@ def _without_underlined_links(html_content: str) -> str:
     return _ANCHOR_OPEN.sub(strip_underline, html_content)
 
 
+
+# Email clients such as classic Outlook do not consistently support CSS HSL
+# notation. CKEditor stores HSL colors, so normalize opaque inline HSL values
+# at delivery as well as on save (including older stored signatures).
+_HSL_COLOR = re.compile(
+    r"(?i)\bhsla?\(\s*(-?\d+(?:\.\d+)?)(?:deg)?\s*,\s*"
+    r"(\d+(?:\.\d+)?)%\s*,\s*(\d+(?:\.\d+)?)%"
+    r"(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)"
+)
+_INLINE_STYLE = re.compile(r'\bstyle="([^"]*)"', re.I)
+_ANCHOR_ELEMENT = re.compile(r"(<a\b[^>]*>)(.*?)</a>", re.I | re.S)
+_SINGLE_COLOR_SPAN = re.compile(r'\s*<span\b(?P<attrs>[^>]*)>.*</span>\s*', re.I | re.S)
+_INLINE_HEX_COLOR = re.compile(r"(?:^|;)\s*color\s*:\s*(#[0-9a-f]{6})\b", re.I)
+_INLINE_COLOR_PROPERTY = re.compile(r"(?:^|;)\s*color\s*:", re.I)
+
+
+def _normalize_hsl_inline_colors(html_content: str) -> str:
+    def hsl_to_hex(match: re.Match[str]) -> str:
+        hue, saturation, lightness = (float(match.group(i)) for i in (1, 2, 3))
+        alpha = match.group(4)
+        # Preserve alpha/color semantics rather than turning a translucent
+        # color into an opaque one. Only opaque colors are safe to convert.
+        if (not 0 <= saturation <= 100 or not 0 <= lightness <= 100
+                or (alpha is not None and float(alpha) != 1.0)
+                or (match.group(0).lower().startswith("hsla") and alpha is None)):
+            return match.group(0)
+        red, green, blue = colorsys.hls_to_rgb(
+            (hue % 360.0) / 360.0, lightness / 100.0, saturation / 100.0
+        )
+        return f"#{int(red * 255 + 0.5):02X}{int(green * 255 + 0.5):02X}{int(blue * 255 + 0.5):02X}"
+
+    return _INLINE_STYLE.sub(
+        lambda m: 'style="' + _HSL_COLOR.sub(hsl_to_hex, m.group(1)) + '"',
+        html_content,
+    )
+
+
+def _with_outlook_link_colors(html_content: str) -> str:
+    """Copy a single color from a link's wrapping span onto its anchor.
+
+    Word-based Outlook may ignore span color when it is nested inside an
+    uncolored link, showing blue instead. Preserve explicitly styled links.
+    """
+    def apply_color(match: re.Match[str]) -> str:
+        opening, body = match.group(1), match.group(2)
+        if not re.search(r"\bhref=", opening, re.I):
+            return match.group(0)
+        wrapper = _SINGLE_COLOR_SPAN.fullmatch(body)
+        if not wrapper:
+            return match.group(0)
+        span_style = _INLINE_STYLE.search(wrapper.group("attrs"))
+        color = _INLINE_HEX_COLOR.search(span_style.group(1)) if span_style else None
+        if not color:
+            return match.group(0)
+        style = _ANCHOR_STYLE.search(opening)
+        if style:
+            if _INLINE_COLOR_PROPERTY.search(style.group(1)):
+                return match.group(0)
+            css = style.group(1).rstrip().rstrip(";") + "; color: " + color.group(1) + ";"
+            opening = opening[:style.start(1)] + css + opening[style.end(1):]
+        else:
+            opening = opening[:-1] + ' style="color: ' + color.group(1) + ';">'
+        return opening + body + "</a>"
+
+    return _ANCHOR_ELEMENT.sub(apply_color, html_content)
+
+
+
 def sanitize_signature_html(html_content: str) -> str:
     """Strip unsafe markup while preserving common email-signature layout markup."""
     if not isinstance(html_content, str):
@@ -227,4 +296,6 @@ def sanitize_signature_html(html_content: str) -> str:
     sanitized = _CLEANER.clean(source)
     for placeholder, variable in placeholders.items():
         sanitized = sanitized.replace(placeholder, variable)
-    return _without_underlined_links(sanitized)
+    return _with_outlook_link_colors(
+        _without_underlined_links(_normalize_hsl_inline_colors(sanitized))
+    )

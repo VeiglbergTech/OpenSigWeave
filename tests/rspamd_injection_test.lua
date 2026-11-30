@@ -393,6 +393,54 @@ local forwarded=run_and_save(dir..'/flat_forward.eml',
   'text/html; charset=utf-8','7bit', forward_content, forward_content, true, '', 'forward')
 assert(forwarded.modified:find('OpenSigWeave=20Footer') < forwarded.modified:find('gmail_quote'),
   'signature must precede forwarded history')
+-- Regression based on Thunderbird's real forward MIME: authored text is
+-- inside moz-forward-container and BEFORE the forwarded-message separator.
+local tb_forward_html = '<html><body><div class="moz-forward-container">New note<br><br>'
+  .. '-------- Forwarded Message --------'
+  .. '<table class="moz-email-headers-table"><tr><td>Subject: earlier</td></tr>'
+  .. '<tr><td>From: sender</td></tr></table><p>Old text</p>'
+  .. '<p>' .. response.html .. '</p></div></body></html>'
+local tb_html = run_and_save(dir..'/flat_thunderbird_forward.html.eml',
+  'text/html; charset=utf-8','7bit', tb_forward_html, tb_forward_html, true, '', 'forward')
+local tb_html_new = assert(tb_html.modified:find('OpenSigWeave=20Footer', 1, true))
+local tb_html_boundary = assert(tb_html.modified:find('Forwarded=20Message', 1, true))
+assert(assert(tb_html.modified:find('New=20note', 1, true)) < tb_html_new
+  and tb_html_new < tb_html_boundary,
+  'Thunderbird HTML forward signature must follow authored text and precede forwarded history')
+local _, tb_html_count = tb_html.modified:gsub('OpenSigWeave=20Footer', '')
+assert(tb_html_count == 2, 'forward must keep historical signature and inject just once')
+
+local tb_forward_plain = 'New note\r\n\r\n-------- Forwarded Message --------\r\n'
+  .. 'Subject: earlier\r\nDate: Monday\r\nFrom: sender\r\nTo: reader\r\n'
+  .. '\r\nOld text\r\nOpenSigWeave Footer'
+local tb_plain = run_and_save(dir..'/flat_thunderbird_forward.plain.eml',
+  'text/plain; charset=utf-8','7bit', tb_forward_plain, tb_forward_plain, false, '', 'forward')
+local tb_plain_new = assert(tb_plain.modified:find('OpenSigWeave=20Footer', 1, true))
+local tb_plain_boundary = assert(tb_plain.modified:find('Forwarded=20Message', 1, true))
+assert(assert(tb_plain.modified:find('New=20note', 1, true)) < tb_plain_new
+  and tb_plain_new < tb_plain_boundary,
+  'Thunderbird plain forward signature must precede all forwarded headers')
+local _, tb_plain_count = tb_plain.modified:gsub('OpenSigWeave=20Footer', '')
+assert(tb_plain_count == 2, 'plain forward must preserve historical signature exactly once')
+
+-- Match both MIME alternatives of a real Thunderbird forward.
+local tb_task, tb_result = task_case(
+  'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', 'forward')
+local tb_plain_part = mock_mime_part('text', 'plain', plain_headers, tb_forward_plain)
+local tb_html_part = mock_mime_part('text', 'html', html_headers, tb_forward_html)
+tb_task.get_parts=function() return {root_part, tb_plain_part, tb_html_part} end
+tb_task.get_text_parts=function() return {tb_plain_part:get_text(), tb_html_part:get_text()} end
+tb_task.get_rawbody=function()
+  return '--' .. boundary .. '\r\n' .. plain_headers .. '\r\n' .. tb_forward_plain
+    .. '\r\n--' .. boundary .. '\r\n' .. html_headers .. '\r\n' .. tb_forward_html
+    .. '\r\n--' .. boundary .. '--\r\n'
+end
+assert(callback(tb_task))
+assert(tb_result.modified, 'Thunderbird multipart forward not rewritten')
+local tb_multipart_file=assert(io.open(dir..'/multipart_thunderbird_forward.eml','wb'))
+tb_multipart_file:write(tb_result.modified)
+tb_multipart_file:close()
+
 response.inject_on_replies = true
 
 local errtask, err = task_case('text/html; charset=utf-8','7bit','hello','hello',true)

@@ -156,6 +156,11 @@ local function submission_receipt(task, decision)
 end
 
 local html_splitters = {
+    -- Thunderbird wraps authored text and forwarded content in the SAME
+    -- moz-forward-container. Split at the forwarded-message separator,
+    -- never at the container opening (which would precede authored text).
+    '%-%-+%s*[Ff]orwarded%s+[Mm]essage%s*%-%-+',
+    '%-%-+%s*[Ww]eitergeleitete%s+[Nn]achricht%s*%-%-+',
     '<br[^>]*>[%s\r\n]*<br[^>]*>[%s\r\n]*<br[^>]*>[^<]*On .- wrote:',
     '<br[^>]*>[%s\r\n]*<br[^>]*>[^<]*On .- wrote:',
     '<br[^>]*>[%s\r\n]*[^<]*On .- wrote:',
@@ -188,6 +193,10 @@ local html_splitters = {
 }
 
 local plain_splitters = {
+    -- Before forwarded headers, which may contain a misleading From/To
+    -- pair and otherwise split a new signature into the header block.
+    '\r?\n%-+%s*[Ff]orwarded%s+[Mm]essage%s*%-+',
+    '\r?\n%-+%s*[Ww]eitergeleitete%s+[Nn]achricht%s*%-+',
     '\r?\n%-+ Original Message %-+',
     '\r?\nOn .- wrote:',
     '\r?\n[ \t]*Am[^\r\n]-schrieb%s+[^\r\n]-:',
@@ -287,7 +296,10 @@ local function inject_signature(task)
     local sender_email = tostring(envfrom[1].addr):lower()
     local subject = (type(task.get_subject) == "function" and task:get_subject())
         or task:get_header_raw("Subject")
-    local is_forward = subject and tostring(subject):lower():match("^%s*fw[d]?:") ~= nil
+    local is_forward = subject and (
+        tostring(subject):lower():match("^%s*fw[d]?:") ~= nil
+        or tostring(subject):lower():match("^%s*wg:") ~= nil
+    )
     -- Forwards have no In-Reply-To header in many clients. Detect their
     -- subject so quote boundaries receive the same placement safeguards.
     local is_reply = task:get_header_raw('in-reply-to') ~= nil
