@@ -123,7 +123,7 @@ class PortalSessionTests(unittest.TestCase):
                     f'portalTabData.register("{section}", this, "{method}")', portal)
                 self.assertIn(f'x-data="{manager}"', template)
                 self.assertNotIn(f'x-data="{manager}" x-init=', template)
-        self.assertIn('if (location.pathname === "/user") void ensurePersonalEditor()', portal)
+        self.assertIn('if (window.location.pathname === "/user") void ensurePersonalEditor()', portal)
 
     def test_navigation_and_api_failures_check_session(self):
         portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
