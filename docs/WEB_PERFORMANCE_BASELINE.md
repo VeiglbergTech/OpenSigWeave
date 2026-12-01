@@ -165,3 +165,34 @@ Tab data managers now register their fetch methods when Alpine initializes and o
 | System (already active at start) | 0 | 0 |
 
 Counts use the benchmark's per-phase 900 ms observation window and include relevant API requests for each phase. Session checks are subject to their own 15-second coalescing interval. Repeat-visit zeros only hold while the tab cache remains valid and no dependency was invalidated; a stale, expired or explicitly updated tab must refresh. The existing `tests/lazy_tab_loading_smoke.cjs` verifies cold inactive tabs, initial versus warm loads, WebSocket invalidation, repeated-event coalescing, unsaved branding and signature-filter preservation, and personal-editor lazy initialization. The `tests/benchmark_web.cjs` benchmark records first and repeated requests for all eight administrator sections. No production SMTP, IdP or database was changed.
+
+## Current `dev` re-audit checkpoint — 1 December 2026, 20:05 CET
+
+**Audited source:** `236787d3b985f0dcfb9e68084315aafd8f273f1e` (`dev`); this checkpoint consolidates already-existing measured baselines and source-level findings, and **does not claim a new deployment benchmark or production observation**. No application behavior is changed in this audit. Relevant CI work and the isolated Vue experiment have proceeded since the initial baseline; historical results above must not be mistaken for current regressions.
+
+### Last verified dev benchmark results (prior to this checkpoint)
+
+- **Web benchmark:** [successful run 46688415899](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46688415899), source `97aae35760401eca4279bc8971bd6b205b8ac3fa`. Three local Chromium samples, disposable PostgreSQL: cold Alpine-ready **P50 184.53 ms, P95 220.43 ms**; warm **P50 116.53 ms, P95 123.77 ms**; first-contentful-paint **P50 72 ms**. First load **1 API request**; **0** editor asset requests until editor opening. First editor open **P50 220.09 ms**, **317,850 B** reported editor response bodies, **3** requests; repeat open **P50 58.95 ms**, **0** repeated editor asset requests. **18 hidden Alpine components are still mounted**. These measurements do not measure user WAN latency.
+- **Tab click-to-visible P50** for Domains 68.14 ms, Signatures 44.50 ms, Groups 49.24 ms, Rules 50.87 ms, Branding 51.88 ms, Backups 47.71 ms, Identity Providers 51.23 ms, System 46.34 ms. These include browser automation overhead. No production network delay is represented.
+- **Backend benchmark:** [successful run 46688559088](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46688559088) on `70951e84`, disposable PostgreSQL with 60 signatures, 40 groups, 40 rules. 80 read-only requests per endpoint at concurrency 1/8/24 for one or two Uvicorn workers. No HTTP failures were recorded in the job logs. With **one** worker and **24** concurrent requests, `/api/admin/system-status` **P95 264.68 ms**, `/admin/system` **P95 239.65 ms**, `/api/admin/signatures` **P95 215.68 ms**. At the same concurrency, the **two-worker** run measured P95 208.42 ms, 186.76 ms and 181.86 ms respectively. But at concurrency 1, two-worker readings were ~45–51 ms versus ~4–10 ms for one worker across endpoints, so worker selection is not proven beneficial in every scenario. Inspect HTTP/runner artifacts, timeouts, worker connection behavior and repeat on comparable hardware before changing defaults.
+
+### Newly confirmed P1: inconsistent static-resource revision URLs
+
+At this audited `dev` revision, `templates/index.html`, `templates/login.html` and `templates/setup.html` contain static-resource URLs such as:
+
+```html
+/static/js/portal.js?v={{ static_version() }}?v=nonblocking-session-navigation-20261201
+/static/css/portal.css?v={{ static_version() }}?v=stacked-dialog-blur-20261129
+```
+
+In `main.py` `SecurityHeadersMiddleware`, the immutable-cache condition requires **exactly one query parameter** with `request.query_params.get("v") == static_asset_revision()`. The extra `?v=` is part of the **value** of that one `v` parameter, making it unequal to the 16-character revision. Therefore those URLs are **not eligible for the intended immutable caching** (they fall back to revalidation) even though their content fingerprint is present. The existing `tests/test_static_assets.py` checks only that a fingerprint prefix is present and does not detect an invalid extra suffix. Add a regression test and normalize affected URLs in the subsequent **P1 Asset Optimization** implementation, while verifying deploy-time version invalidation and user-branding freshness. This checkpoint intentionally does **not** make an application fix.
+
+### Prioritized outstanding measurements and boundaries
+
+1. **P1 (runtime):** Verify the current static cache headers and representation at direct Uvicorn and at the actual Caddy TLS endpoints. Compare same-host and separated-host scenarios; inspect `Cache-Control`, `ETag`, `Vary`, `Content-Encoding`, cache reuse and branding-change invalidation. Do not share-cache authenticated HTML, sessions or APIs.
+2. **P1 (IdP / database):** Profile slow LDAP / Authentik cache misses and `read_root` synchronous SQL at production-like but non-sensitive fixtures. Record PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)`, connection-pool wait times and request/trace timings without exposing secrets or user data.
+3. **P1 (user-perceived):** Capture Chrome DevTools waterfall / real-user or isolated network-throttled tests from the actual deployment, including first and warm load, DNS/TLS/TTFB, LCP, long tasks and tab navigation. Separate client network cost from server time; existing isolated CI runs cannot attribute the user's internet connection.
+4. **P2 (lifecycle):** Measure cost of mounting 18 hidden Alpine components; compare against deferring mounts, with navigation, websocket subscriptions, editor preservation and regression tests unchanged.
+5. **P2 (evidence quality):** Repeat benchmark with at least 10 matched runs and representative fixture sizes before using P95/P99 as a release or framework-migration gate. The existing three-sample P95/P99 values are descriptive, not statistically robust.
+
+**CI / promotion status at audit time:** Latest source `236787d3` had a successful security scan while the `Tests` workflow was still in progress (its Docker smoke-test step had already failed); this is *not* an all-green verification. Commits marked `[no-beta-promotion]` do not invoke automatic beta promotion. Only `dev` can be edited directly; `beta` remains solely under the existing CI-gated promotion workflow, and `main` is unchanged.
