@@ -333,7 +333,7 @@ const portalTabData = (() => {
             adapter.setReadOnly(options.readOnly);
             const retry = document.createElement("button");
             retry.type = "button";
-            retry.className = "osw-editor-import-fallback mt-2 text-sm";
+            retry.className = "osw-editor-retry-button mt-2 text-sm";
             retry.textContent = "Retry visual editor";
             retry.addEventListener("click", async () => {
                 retry.disabled = true;
