@@ -1271,6 +1271,24 @@ def canonical_admin_section(value: str | None) -> str | None:
 @app.get("/admin")
 @app.get("/admin/{section}")
 async def read_root(request: Request, db: Session = Depends(get_db), section: str | None = None):
+    """Keep synchronous portal database work and template rendering off ASGI.
+
+    A PostgreSQL session is owned by this request only; it is never shared
+    concurrently between workers. SQLite keeps its historical originating-
+    loop behavior for in-memory database/test compatibility.
+    """
+    if isinstance(db, Session) and db.get_bind().dialect.name == "sqlite":
+        return await _render_portal_page(request, db, section)
+
+    def process():
+        # This worker has its own loop for optional async IdP attribute lookups.
+        # Avoid blocking the ASGI loop on the synchronous ORM and Jinja calls.
+        return asyncio.run(_render_portal_page(request, db, section))
+
+    return await to_thread.run_sync(process)
+
+
+async def _render_portal_page(request: Request, db: Session, section: str | None):
     user = request.session.get('user')
     if not user:
         return RedirectResponse(url='/login', status_code=303)
