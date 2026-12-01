@@ -332,6 +332,10 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password
+          # Configure test-only hosts before unittest imports main; other test
+          # modules may import main before the HTTP test fixtures set env vars.
+          # The production TrustedHostMiddleware remains strict.
+          APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
         run: python -m unittest discover -s tests -v
       - name: Upload UI theme and modal screenshots
         if: always()
