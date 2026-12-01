@@ -130,7 +130,7 @@ async function oneSample(browser, number) {
   const context = await browser.newContext({
     viewport: {width: 1440, height: 900}, serviceWorkers: "block"
   });
-  const result = {sample: number, loads: {}, tabs: {}, api: {}};
+  const result = {sample: number, loads: {}, tabs: {}, repeat_tabs: {}, api: {}};
   try {
     await authenticate(context);
     const page = await context.newPage();
@@ -168,6 +168,22 @@ async function oneSample(browser, number) {
       result.tabs[section] = {
         route_visible_ms: Math.round(visibleMs * 100) / 100,
         network: networkSummary(watcher.requests, "tab_" + section)
+      };
+    }
+    for (const [label, section] of tabs) {
+      watcher.setPhase("repeat_" + section);
+      const start = performance.now();
+      await nav.getByRole("button", {name:label, exact:true}).click();
+      await page.waitForFunction(value => location.pathname === "/admin/" + value,
+        section, {timeout:15000});
+      await page.locator("[x-show=\"adminTab === '" + section + "'\"]").first()
+        .waitFor({state:"visible", timeout:15000});
+      const visibleMs = performance.now() - start;
+      await page.waitForTimeout(observeMs);
+      await watcher.flush();
+      result.repeat_tabs[section] = {
+        route_visible_ms: Math.round(visibleMs * 100) / 100,
+        network: networkSummary(watcher.requests, "repeat_" + section)
       };
     }
     for (const endpoint of apiPaths) {
@@ -211,6 +227,10 @@ async function main() {
     hidden_alpine_components:stats(runs.map(r => r.loads.first_load.initialized_hidden_alpine_components)),
     tabs:Object.fromEntries(tabs.map(([,key]) =>
       [key,stats(runs.map(r => r.tabs[key].route_visible_ms))])),
+    first_tab_api_requests:Object.fromEntries(tabs.map(([,key]) =>
+      [key,stats(runs.map(r => r.tabs[key].network.api_requests))])),
+    repeat_tab_api_requests:Object.fromEntries(tabs.map(([,key]) =>
+      [key,stats(runs.map(r => r.repeat_tabs[key].network.api_requests))])),
     apis:Object.fromEntries(apiPaths.map(key =>
       [key,stats(runs.map(r => r.api[key].latency_ms.p50))]))
   };

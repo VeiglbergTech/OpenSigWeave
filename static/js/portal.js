@@ -181,6 +181,82 @@ const portalRealtime = (() => {
     };
 })();
 
+// Lazy per-tab snapshots. Hidden Alpine components register but never read
+// authenticated data until activated. Keep components mounted for draft state.
+const portalTabData = (() => {
+    const ttlMs = 60000, views = new Map();
+    const isActive = section => {
+        const path = location.pathname.replace(/\/+$/, "") || "/";
+        return path === "/admin/" + section || (section === "system" && path === "/admin");
+    };
+    function activate(section) {
+        const view = views.get(section);
+        if (!view || !isActive(section)) return;
+        if (view.inFlight) return view.inFlight;
+        if (!view.dirty && Date.now() - view.loadedAt < ttlMs) return;
+        if (view.loadedAt && (view.manager.editing || view.manager.memberEditor ||
+            view.manager.locationModal || view.manager.saving || view.manager.busy)) return;
+        return view.manager[view.method]();
+    }
+    const schedule = view => {
+        if (view.timer !== null) return;
+        view.timer = setTimeout(() => {
+            view.timer = null;
+            void activate(view.section);
+        }, 60);
+    };
+    function register(section, manager, method) {
+        const original = manager[method].bind(manager);
+        const view = { section, manager, method, loadedAt: 0, dirty: true,
+            generation: 0, inFlight: null, timer: null };
+        manager[method] = (...args) => {
+            if (view.inFlight) return view.inFlight;
+            const generation = view.generation;
+            const flight = Promise.resolve().then(() => original(...args)).then(ok => {
+                if (ok !== false) {
+                    view.loadedAt = Date.now();
+                    view.dirty = view.generation !== generation;
+                }
+                return ok;
+            }).catch(error => {
+                console.error("OpenSigWeave: could not refresh " + section, error);
+                return false;
+            }).finally(() => {
+                view.inFlight = null;
+                if (view.dirty && view.generation !== generation && isActive(section)) schedule(view);
+            });
+            view.inFlight = flight;
+            return flight;
+        };
+        views.set(section, view);
+        if (isActive(section)) queueMicrotask(() => { void activate(section); });
+    }
+    function invalidate(section) {
+        const view = views.get(section);
+        if (!view) return;
+        view.dirty = true;
+        view.generation += 1;
+        if (isActive(section)) schedule(view);
+    }
+    const dependencies = {
+        "osw-live-signatures": ["signatures", "signature-groups", "rules"],
+        "osw-live-groups": ["signature-groups", "rules"],
+        "osw-live-rules": ["rules"],
+        "osw-live-domains": ["domains", "signatures", "signature-groups", "rules"],
+        "osw-live-providers": ["identity-providers", "domains"],
+        "osw-live-branding": ["branding"],
+        "osw-live-backups": ["backups"],
+        "signature-catalog-updated": ["signatures", "signature-groups", "rules"],
+        "signature-groups-updated": ["signature-groups", "rules"],
+        "domain-updated": ["domains", "signatures", "signature-groups", "rules"]
+    };
+    for (const [event, sections] of Object.entries(dependencies))
+        window.addEventListener(event, () => {
+            for (const section of sections) invalidate(section);
+        });
+    return { register, activate, invalidate };
+})();
+
         var userRichEditor, adminRichEditor, signatureRichEditor;
         let personalEffective = null;
         async function reloadPersonalEffective() {
@@ -345,21 +421,28 @@ const portalRealtime = (() => {
             checkOutlookMarkupWarnings();
         }
 
-        document.addEventListener('DOMContentLoaded', async function() {
-            const userRawEditor = document.getElementById('raw-html-editor');
-            if (!document.getElementById('user-rich-editor') || !userRawEditor) return;
-            userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
-                readOnly: document.body.dataset.canEdit !== "true",
-                imageUpload: document.body.dataset.canEdit === "true",
-                uploadUrl: "/api/signature-assets",
-                csrfToken: opensigweaveCsrfToken,
-                onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
-            });
-            try {
+        let personalEditorFlight = null;
+        function ensurePersonalEditor() {
+            if (personalEditorFlight) return personalEditorFlight;
+            const raw = document.getElementById('raw-html-editor');
+            if (!document.getElementById('user-rich-editor') || !raw) return Promise.resolve();
+            personalEditorFlight = (async () => {
+                userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
+                    readOnly: document.body.dataset.canEdit !== "true",
+                    imageUpload: document.body.dataset.canEdit === "true",
+                    uploadUrl: "/api/signature-assets",
+                    csrfToken: opensigweaveCsrfToken,
+                    onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
+                });
                 await reloadPersonalEffective();
-            } catch (error) {
+            })().catch(error => {
+                personalEditorFlight = null;
                 notify(error.message, "error");
-            }
+            });
+            return personalEditorFlight;
+        }
+        document.addEventListener('DOMContentLoaded', () => {
+            if (location.pathname === "/user") void ensurePersonalEditor();
         });
 
         window.addEventListener('sanitize-html', (e) => {
@@ -505,6 +588,8 @@ const portalRealtime = (() => {
                 && document.visibilityState === "visible");
             portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
                 && document.visibilityState === "visible");
+            if (this.tab === "admin") void portalTabData.activate(this.adminTab);
+            else void ensurePersonalEditor();
         },
         init() {
             portalRealtime.connect();
@@ -524,6 +609,8 @@ const portalRealtime = (() => {
                     && document.visibilityState === "visible");
                 portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
                     && document.visibilityState === "visible");
+                if (this.tab === "admin") void portalTabData.activate(this.adminTab);
+                else void ensurePersonalEditor();
                 void checkPortalSession();
             });
             window.addEventListener("pageshow", event => {
@@ -599,6 +686,7 @@ function domainProviderLabel(providers, providerId, kind) {
 }
 function domainManager() { return {
     domains: [], providers: [], desiredPolicyVersion: null,
+    init() { portalTabData.register("domains", this, "fetchDomains"); },
     providerLabel(providerId, kind) { return domainProviderLabel(this.providers, providerId, kind); },
     async downloadPolicy() {
         try {
@@ -638,10 +726,12 @@ function domainManager() { return {
         } else {
             this.desiredPolicyVersion = null;
         }
+        return domainsResponse.ok && providersResponse.ok && policyResponse.ok;
     }
 } }
 function identityProviderManager() { return {
     providers: [], editing: false, editorSection: null, saving: false,
+    init() { portalTabData.register("identity-providers", this, "fetchAll"); },
     form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
     webProviders() {
         // New Authentik API-only provisioning providers are not web logins.
@@ -692,6 +782,7 @@ function identityProviderManager() { return {
         const response=await fetch('/api/admin/identity-providers');
         if (response.ok) this.providers=await response.json();
         else notify('Could not load identity providers.', 'error');
+        return response.ok;
     },
     defaultsForType(type) {
         if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
@@ -787,6 +878,7 @@ function identityProviderManager() { return {
 } }
         function signatureManager() {
             return {
+                init() { portalTabData.register("signatures", this, "fetchAll"); },
                 signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
@@ -1000,7 +1092,8 @@ function identityProviderManager() { return {
                         [this.signatures, this.domains] = await Promise.all([
                             signaturesResponse.json(), domainsResponse.json()
                         ]);
-                    } catch (error) { notify(error.message, 'error'); }
+                        return true;
+                    } catch (error) { notify(error.message, 'error'); return false; }
                 },
                 newSignature() {
                     this.closeImageImportDialog();
@@ -1110,6 +1203,7 @@ function identityProviderManager() { return {
 
         function signatureGroupManager() {
             return {
+                init() { portalTabData.register("signature-groups", this, "fetchAll"); },
                 groups: [], signatures: [], domains: [], editing: false, memberEditor: false, previewPickerOpen: false, previewPickerGroup: null, previewPickerDomainId: '',
                 form: { id: null, name: '', slug: '', domain_ids: [], is_active: true },
                 memberForm: { group_id: '', signature_id: '', weight: 1 },
@@ -1120,7 +1214,8 @@ function identityProviderManager() { return {
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load signature group data');
                         [this.groups, this.signatures, this.domains] = await Promise.all(responses.map(response => response.json()));
-                    } catch (error) { notify(error.message, 'error'); }
+                        return true;
+                    } catch (error) { notify(error.message, 'error'); return false; }
                 },
                 signatureName(id) {
                     const item = this.signatures.find(signature => signature.id === id);
@@ -1331,10 +1426,7 @@ function identityProviderManager() { return {
                     if (rule.action_mode === 'SIGNATURE' || rule.signature_id) return 'Signature';
                     return 'Legacy rotation';
                 },
-                init() {
-                    window.addEventListener('signature-groups-updated', () => this.fetchAll());
-                    this.fetchAll();
-                },
+                init() { portalTabData.register("rules", this, "fetchAll"); },
                 async fetchAll() {
                     // Several refreshes can overlap when a rule is saved, a section is
                     // reopened, or a signature group changes. A slow, older GET must not
@@ -1349,8 +1441,10 @@ function identityProviderManager() { return {
                         const data = await Promise.all(responses.map(response => response.json()));
                         if (sequence !== this.loadSequence) return;
                         [this.rules, this.signatures, this.groups, this.legacySchedules, this.domains] = data;
+                        return true;
                     } catch (error) {
                         if (sequence === this.loadSequence) notify(error.message, 'error');
+                        return false;
                     }
                 },
                 newRule() {
@@ -1606,6 +1700,7 @@ function identityProviderManager() { return {
 
         function brandingManager() {
             return {
+                init() { portalTabData.register("branding", this, "fetchSettings"); },
                 settings: { app_name: 'OpenSigWeave', app_color: '#ff7043', logo_url: '/branding/logo.png', dark_logo_url: '/branding/logo-dark.png', has_custom_dark_logo: false, favicon_url: '/branding/favicon' },
                 logoDataUrl: null, darkLogoDataUrl: null, faviconDataUrl: null, logoFileName: '', darkLogoFileName: '', faviconFileName: '', resetLogo: false, resetDarkLogo: false, resetFavicon: false, cacheKey: Date.now(), saving: false,
                 async fetchSettings() {
@@ -1614,8 +1709,10 @@ function identityProviderManager() { return {
                         if (!response.ok) throw new Error('HTTP ' + response.status);
                         this.settings = await response.json();
                         this.cacheKey = Date.now();
+                        return true;
                     } catch (error) {
                         notify('Could not load branding settings: ' + error.message, 'error');
+                        return false;
                     }
                 },
                 logoPreview() {
@@ -2549,9 +2646,7 @@ function backupManager() {
         ruleForm: { name: "", description: "", enabled: true, location_id: "", content: "full",
             schedule_kind: "daily", hour: 2, minute: 0, weekday: 0, monthday: 1,
             interval_minutes: 1440, timezone: "UTC", retention_count: 14, retention_days: null },
-        init() {
-            this.fetchAll();
-        },
+        init() { portalTabData.register("backups", this, "fetchAll"); },
         get hasEnabledLocations() {
             return this.locations.some(item => item.enabled);
         },
@@ -2878,8 +2973,9 @@ function systemStatusManager() {
         },
         connection: "Connecting", statusListener: null, statusErrorListener: null,
         connectionListener: null,
+        init() { this.start(); },
         start() {
-            void this.loadAdapterSettings();
+            portalTabData.register("system", this, "loadAdapterSettings");
             // Update labels locally; no HTTP polling, full page refresh or extra service.
             const updateRelativeLabels = () => {
                 this.statusClock = Date.now();
@@ -2931,8 +3027,10 @@ function systemStatusManager() {
                 this.setAdapterMonitorState(data);
                 this.adapterInstructions = data.instructions || {};
                 this.adapterSettingsError = "";
+                return true;
             } catch (error) {
                 this.adapterSettingsError = error instanceof Error ? error.message : "Adapter settings unavailable";
+                return false;
             } finally {
                 this.loadingAdapterSettings = false;
             }

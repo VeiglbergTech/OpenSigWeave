@@ -1,0 +1,65 @@
+// CI-only isolated authenticated browser regression for lazy admin tabs.
+const assert = require("node:assert/strict");
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCookies }) {
+  const context = await browser.newContext();
+  await context.addCookies(adminCookies);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const gets = [];
+  page.on("request", r => { if (r.method() === "GET") gets.push(new URL(r.url()).pathname); });
+  const count = path => gets.filter(x => x === path).length;
+  const visit = async (label, section) => {
+    await page.getByRole("navigation", {name:"Administration sections"})
+      .getByRole("button", {name:label, exact:true}).click();
+    await page.waitForFunction(s => location.pathname === "/admin/" + s, section);
+    await pause(250);
+  };
+  try {
+    assert.equal((await page.goto(baseURL + "/admin/system")).status(), 200);
+    await page.waitForFunction(() => Boolean(document.body._x_dataStack?.length));
+    await pause(500);
+    for(const url of ["/domains/", "/api/admin/signatures", "/api/admin/signature-groups",
+      "/api/admin/rules", "/api/admin/branding", "/api/admin/identity-providers",
+      "/api/admin/backups/locations", "/api/my-signature/effective"])
+      assert.equal(count(url), 0, "inactive panel issued an API GET " + url);
+    assert.equal(count("/api/admin/mail-adapter-setup"), 1);
+    await visit("Domains", "domains");
+    assert.equal(count("/domains/"), 1);
+    assert.equal(count("/api/admin/identity-providers"), 1);
+    await visit("Signatures", "signatures");
+    assert.equal(count("/api/admin/signatures"), 1);
+    assert.equal(count("/domains/"), 2);
+    await visit("Domains", "domains");
+    await visit("Signatures", "signatures");
+    assert.equal(count("/api/admin/signatures"), 1, "warm tab refetched");
+    assert.equal(count("/domains/"), 2, "warm domains refetched");
+    await visit("Domains", "domains");
+    await page.evaluate(() => window.dispatchEvent(new Event("osw-live-signatures")));
+    await pause(200);
+    assert.equal(count("/api/admin/signatures"), 1, "inactive tab refreshed");
+    await visit("Signatures", "signatures");
+    assert.equal(count("/api/admin/signatures"), 2, "stale tab not refreshed");
+    await page.evaluate(() => {
+      for(let i=0;i<3;i++)window.dispatchEvent(new Event("osw-live-signatures"));
+    });
+    await pause(300);
+    assert.equal(count("/api/admin/signatures"), 3, "concurrent invalidations duplicated requests");
+    const filter = page.locator('[x-data="signatureManager"] input[x-model="searchQuery"]');
+    await filter.fill("draft-not-saved");
+    await visit("Domains", "domains");
+    await visit("Signatures", "signatures");
+    assert.equal(await filter.inputValue(), "draft-not-saved", "form state lost");
+    assert.equal(count("/api/admin/signatures"), 3, "warm form-navigation refetched");
+    await page.evaluate(() => window.Alpine.$data(document.body).openPersonal());
+    await page.waitForFunction(() => location.pathname === "/user");
+    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible"});
+    assert.equal(count("/api/my-signature/effective"), 1, "personal editor not lazy");
+    await page.getByRole("button", {name:"Admin", exact:true}).click();
+    await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
+    await page.getByRole("button", {name:"Personal", exact:true}).click();
+    await page.waitForFunction(() => location.pathname === "/user");
+    assert.equal(count("/api/my-signature/effective"), 1, "personal editor reinitialized");
+    process.stdout.write("[lazy-tabs] cold, first, repeat, invalidation and editor checks passed\n");
+  } finally { await context.close(); }
+};

@@ -411,6 +411,9 @@ async function main() {
       normalSession: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
       restrictedSession: process.env.BROWSER_TEST_RESTRICTED_USER_SESSION
     });
+    await require("./lazy_tab_loading_smoke.cjs")({
+      browser, baseURL, adminCookies: await page.context().cookies(baseURL)
+    });
     // Exercise the self-hosted CKEditor 5 surface and verify synchronization to the source textarea.
     const personalEditor = page.locator("#user-rich-editor .ck-editor__editable");
     await personalEditor.waitFor({ state: "visible" });
