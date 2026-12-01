@@ -2717,18 +2717,35 @@ def list_signatures(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     signatures = db.query(SignatureDB).order_by(SignatureDB.name.asc()).all()
+    signature_ids = [item.id for item in signatures]
+    domains_by_signature = {}
+    versions_by_signature = {}
+    if signature_ids:
+        # Fetch associations and version counts in constant query count,
+        # without hydrating signature HTML or changing the response shape.
+        for signature_id, domain_id in (
+            db.query(SignatureDomainDB.signature_id, SignatureDomainDB.domain_id)
+            .filter(SignatureDomainDB.signature_id.in_(signature_ids))
+            .order_by(SignatureDomainDB.signature_id, SignatureDomainDB.domain_id)
+            .all()
+        ):
+            domains_by_signature.setdefault(signature_id, []).append(domain_id)
+        versions_by_signature = dict(
+            db.query(SignatureVersionDB.signature_id, func.count(SignatureVersionDB.id))
+            .filter(SignatureVersionDB.signature_id.in_(signature_ids))
+            .group_by(SignatureVersionDB.signature_id)
+            .all()
+        )
     return [
         {
             "id": item.id,
             "name": item.name,
             "marker_code": hashlib.sha256(item.name.casefold().encode("utf-8")).hexdigest()[:4],
             "domain_id": item.domain_id,
-            "domain_ids": [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == item.id).order_by(SignatureDomainDB.domain_id).all()],
+            "domain_ids": domains_by_signature.get(item.id, []),
             "scope": item.scope,
             "is_active": item.is_active,
-            "versions": db.query(SignatureVersionDB)
-                .filter(SignatureVersionDB.signature_id == item.id)
-                .count(),
+            "versions": versions_by_signature.get(item.id, 0),
         }
         for item in signatures
     ]
@@ -3064,12 +3081,40 @@ def list_signature_groups(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     groups = db.query(SignatureGroupDB).order_by(SignatureGroupDB.name.asc()).all()
-    result = []
-    for group in groups:
-        members = db.query(SignatureGroupMemberDB).filter(SignatureGroupMemberDB.group_id == group.id).order_by(SignatureGroupMemberDB.signature_id.asc()).all()
-        domain_ids = [row.domain_id for row in db.query(SignatureGroupDomainDB).filter(SignatureGroupDomainDB.group_id == group.id).order_by(SignatureGroupDomainDB.domain_id.asc()).all()]
-        result.append({"id": group.id, "name": group.name, "slug": group.slug, "selection_policy": group.selection_policy, "is_active": group.is_active, "domain_ids": domain_ids, "members": [{"signature_id": item.signature_id, "weight": item.weight, "is_enabled": item.is_enabled} for item in members]})
-    return result
+    group_ids = [item.id for item in groups]
+    members_by_group = {}
+    domains_by_group = {}
+    if group_ids:
+        for member in (
+            db.query(SignatureGroupMemberDB)
+            .filter(SignatureGroupMemberDB.group_id.in_(group_ids))
+            .order_by(SignatureGroupMemberDB.group_id, SignatureGroupMemberDB.signature_id)
+            .all()
+        ):
+            members_by_group.setdefault(member.group_id, []).append({
+                "signature_id": member.signature_id,
+                "weight": member.weight,
+                "is_enabled": member.is_enabled,
+            })
+        for group_id, domain_id in (
+            db.query(SignatureGroupDomainDB.group_id, SignatureGroupDomainDB.domain_id)
+            .filter(SignatureGroupDomainDB.group_id.in_(group_ids))
+            .order_by(SignatureGroupDomainDB.group_id, SignatureGroupDomainDB.domain_id)
+            .all()
+        ):
+            domains_by_group.setdefault(group_id, []).append(domain_id)
+    return [
+        {
+            "id": group.id,
+            "name": group.name,
+            "slug": group.slug,
+            "selection_policy": group.selection_policy,
+            "is_active": group.is_active,
+            "domain_ids": domains_by_group.get(group.id, []),
+            "members": members_by_group.get(group.id, []),
+        }
+        for group in groups
+    ]
 
 
 @app.post("/api/admin/signature-groups", status_code=201)
@@ -3373,6 +3418,18 @@ def list_signature_rules(request: Request, db: Session = Depends(get_db)):
         .order_by(SignatureRuleDB.priority.desc(), SignatureRuleDB.id.asc())
         .all()
     )
+    rule_ids = [rule.id for rule in rules]
+    conditions_by_rule = {}
+    if rule_ids:
+        for item in (
+            db.query(SignatureRuleConditionDB)
+            .filter(SignatureRuleConditionDB.rule_id.in_(rule_ids))
+            .order_by(SignatureRuleConditionDB.rule_id, SignatureRuleConditionDB.id)
+            .all()
+        ):
+            conditions_by_rule.setdefault(item.rule_id, []).append({
+                "kind": item.kind, "key": item.key, "value": item.value,
+            })
     return [
         {
             "id": rule.id,
@@ -3382,13 +3439,7 @@ def list_signature_rules(request: Request, db: Session = Depends(get_db)):
             "signature_id": rule.signature_id,
             "group_id": rule.group_id,
             "is_enabled": rule.is_enabled,
-            "conditions": [
-                {"kind": item.kind, "key": item.key, "value": item.value}
-                for item in db.query(SignatureRuleConditionDB)
-                .filter(SignatureRuleConditionDB.rule_id == rule.id)
-                .order_by(SignatureRuleConditionDB.id.asc())
-                .all()
-            ],
+            "conditions": conditions_by_rule.get(rule.id, []),
         }
         for rule in rules
     ]
