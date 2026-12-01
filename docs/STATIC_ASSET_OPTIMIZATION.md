@@ -38,11 +38,38 @@ minification/PNG file-size measurements. Read with:
 docker compose exec -T opensigweave cat /app/asset-metrics.json
 ```
 
-File size does not equal network bytes. Browser and WAN results remain
-**unmeasured** until running the existing `web-benchmark.yml` workflow on
-dev (matching Chromium, database fixture, machine and cache settings).
-Compare first/warm load, editor-open bytes, HTTP request counts, Content-Encoding
-and response times against same-version baseline runs. Do not invent numbers.
+## Verified build sizes and browser benchmark (1 December 2026)
+
+The optimized Docker image built successfully. Build log (source bytes to
+optimized bytes): bundled logo **1,333,822 -> 83,758 B** (93.7% less);
+portal.js **195,942 -> 121,632 B** (37.9% less); portal.css **81,883 ->
+59,463 B** (27.4% less). Image-dependent pages and assets are served without
+changing uploaded customer branding.
+
+On the same Playwright benchmark methodology (3 Chromium samples / local Docker,
+no production proxy), the immediately preceding unoptimized run
+[46680883376](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46680883376)
+and optimized successful run
+[46683504514](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46683504514)
+returned these P50 values:
+
+| Metric | Before | Optimized | Interpretation |
+|---|---:|---:|---|
+| First editor asset response bodies | 3,300,681 B | 317,850 B | -90.4% |
+| Cold page ready | 213.07 ms | 258.63 ms | +45.56 ms |
+| Warm page ready | 116.04 ms | 171.01 ms | +54.97 ms |
+| First editor open | 196.29 ms | 271.28 ms | +74.99 ms |
+| First contentful paint | 80 ms | 112 ms | +32 ms |
+
+**Do not claim faster page loads:** the 3-sample latency comparison got
+slower, despite much smaller resources. Shared CI runners and gzip CPU work
+can affect the result. The requests reported by Playwright use
+`responseBodySize`; this is not a WAN packet capture and must not be presented
+as verified over-the-wire bytes. Cold startup requests for editor assets stay
+at zero; first editor open remains 3 requests and repeat is zero. Actual
+same-host and separate-host Caddy public HTTPS endpoints were not accessible
+from CI and still need to be tested for gzip/Brotli, cache behavior and timings.
+
 
 ## Verify at the actual delivery point
 

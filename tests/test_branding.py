@@ -272,6 +272,25 @@ class BrandingTests(unittest.TestCase):
                 self.assertEqual(bundled.headers["content-type"], "image/png")
                 self.assertIn("no-cache", bundled.headers["cache-control"])
                 self.assertEqual(bundled.headers["x-content-type-options"], "nosniff")
+                # Only a matching content revision may enable immutable caching.
+                from core.static_assets import static_asset_revision
+                version = static_asset_revision()
+                optimized = client.get(
+                    "/static/js/portal.js?v=" + version,
+                    headers={"Accept-Encoding": "gzip"}
+                )
+                self.assertEqual(optimized.status_code, 200)
+                self.assertIn("public", optimized.headers["cache-control"])
+                self.assertIn("immutable", optimized.headers["cache-control"])
+                self.assertEqual(optimized.headers.get("content-encoding"), "gzip")
+                self.assertIn("accept-encoding", optimized.headers.get("vary", "").lower())
+                for url in (
+                    "/static/js/portal.js",
+                    "/static/js/portal.js?v=stale",
+                    "/static/js/portal.js?v=" + version + "&unexpected=1",
+                ):
+                    self.assertIn("no-cache", client.get(url).headers["cache-control"], url)
+                self.assertIn("no-store", client.get("/login").headers["cache-control"])
                 self.assertEqual(client.get("/branding/logo.png").content, bundled.content)
                 default_icon = client.get("/branding/favicon")
                 bundled_icon = client.get("/branding/builtin/favicon")

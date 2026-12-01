@@ -564,6 +564,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if path.startswith("/static/"):
             fresh = (
                 response.status_code == 200 and request.method in {"GET", "HEAD"}
+                and path.endswith((".js", ".css"))
                 and len(request.query_params) == 1
                 and request.query_params.get("v") == static_asset_revision()
             )
