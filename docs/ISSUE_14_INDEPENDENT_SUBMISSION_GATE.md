@@ -226,9 +226,11 @@ The new `scripts/mailcow_rollback_entrypoint.py` is a **guarded
 development-stage implementation** of this short interface. It checks a
 root-owned, protected full-stack manifest at
 `/etc/opensigweave-mailcow/full-rollback-manifest.json` against the
-installation-state and rollback-backend hashes. Its inventory must account
-for Postfix Submission, Rspamd, receipt gate, proof Milter, policy sync,
-systemd units and secrets. It will only delegate to a future explicit
+installation-state and rollback-backend hashes. A unique 128-bit installation
+ID must be present in both this manifest and the protected completion record
+to prevent success evidence from one installation being reused for another.
+Its inventory must account for Postfix Submission, Rspamd, receipt gate,
+proof Milter, policy sync, systemd units and secrets. It will only delegate to a future explicit
 `rollback-all` backend action, and only report success after a protected
 completion record matches the manifest. The existing installer has neither
 that action nor the complete manifest/recovery protocol, so the launcher
