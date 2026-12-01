@@ -45,14 +45,17 @@ class AdminListQueryEfficiencyTests(unittest.TestCase):
                 rid = f"{index:032x}"
                 db.add(SignatureDB(id=sid, name=f"Signature {index:02}", scope="GLOBAL",
                                    mode="UNUSED", is_active=True))
+                db.flush()
                 db.add(SignatureDomainDB(signature_id=sid, domain_id=domain.id))
                 db.add(SignatureGroupDB(id=gid, name=f"Group {index:02}",
                                         slug=f"group-{index:02}", is_active=True))
+                db.flush()
                 db.add(SignatureGroupDomainDB(group_id=gid, domain_id=domain.id))
                 db.add(SignatureGroupMemberDB(group_id=gid, signature_id=sid,
                                               weight=index + 1, is_enabled=True))
                 db.add(SignatureRuleDB(id=rid, name=f"Rule {index:02}",
                                        priority=index, is_enabled=True))
+                db.flush()
                 for version in (1, 2):
                     db.add(SignatureVersionDB(
                         id=f"{index * 2 + version:032x}", signature_id=sid,
