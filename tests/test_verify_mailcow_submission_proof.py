@@ -126,6 +126,21 @@ class SubmissionProofAuditTests(unittest.TestCase):
         self.assertTrue(any(level == "FAIL" and "Failure Policy" in msg
                             for level, msg in findings))
 
+    def test_settings_outside_opensigweave_block_cannot_fake_success(self):
+        old = self.conf.read_text()
+        # The only matching settings belong to another UCL block.
+        self.conf.write_text(old.replace("opensigweave {", "unrelated {"))
+        findings = self.verify()
+        self.assertTrue(any(level == "FAIL" and "Failure Policy" in msg
+                            for level, msg in findings))
+
+    def test_multiple_opensigweave_blocks_cannot_fake_success(self):
+        old = self.conf.read_text()
+        self.conf.write_text(old + "\nopensigweave {\n  failure_policy = \"enabled\";\n}\n")
+        findings = self.verify()
+        self.assertTrue(any(level == "FAIL" and "Failure Policy" in msg
+                            for level, msg in findings))
+
     def test_absent_corrupt_and_symlinked_policy_rejected(self):
         self.policy.unlink()
         self.assertFalse(proof.inspect_policy(self.policy)[0])
