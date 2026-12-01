@@ -1011,6 +1011,9 @@ async function main() {
     await importPanel.getByText("No file selected", { exact: true }).waitFor({ state: "visible" });
     checkpoint("import preview: complete");
     const formattingSample = await page.evaluate(async () => {
+      // The portal may have navigated to a fresh admin document since the
+      // earlier editor checks; the adapter is now intentionally lazy-loaded.
+      await window.OpenSigWeaveEditorAssets.load();
       const host = document.createElement("div");
       document.body.appendChild(host);
       let instance;
