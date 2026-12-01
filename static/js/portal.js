@@ -195,7 +195,8 @@ const portalTabData = (() => {
         if (view.inFlight) return view.inFlight;
         if (!view.dirty && Date.now() - view.loadedAt < ttlMs) return;
         if (view.loadedAt && (view.manager.editing || view.manager.memberEditor ||
-            view.manager.locationModal || view.manager.saving || view.manager.busy)) return;
+            view.manager.locationModal || view.manager.saving || view.manager.busy ||
+            view.draftDirty)) return;
         return view.manager[view.method]();
     }
     const schedule = view => {
@@ -229,6 +230,14 @@ const portalTabData = (() => {
             return flight;
         };
         views.set(section, view);
+        if (section === "branding") {
+            // Inline settings fields are a live form (not an editing modal).
+            // Preserve unsaved changes even after the snapshot TTL expires.
+            const root = document.querySelector('[x-data="brandingManager"]');
+            const dirty = () => { view.draftDirty = true; };
+            root?.addEventListener("input", dirty);
+            root?.addEventListener("change", dirty);
+        }
         if (isActive(section)) queueMicrotask(() => { void activate(section); });
     }
     function invalidate(section) {
@@ -254,7 +263,11 @@ const portalTabData = (() => {
         window.addEventListener(event, () => {
             for (const section of sections) invalidate(section);
         });
-    return { register, activate, invalidate };
+    return {
+        register, activate, invalidate,
+        markDraft(section) { const view = views.get(section); if (view) view.draftDirty = true; },
+        markClean(section) { const view = views.get(section); if (view) view.draftDirty = false; }
+    };
 })();
 
         var userRichEditor, adminRichEditor, signatureRichEditor;
@@ -1789,9 +1802,9 @@ function identityProviderManager() { return {
                     try { this.faviconDataUrl = await this.readFile(file, ico ? 'image/x-icon' : 'image/png'); this.faviconFileName = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB'; this.resetFavicon = false; }
                     catch (error) { notify(error.message, 'error'); event.target.value = ''; }
                 },
-                restoreLogo() { this.logoDataUrl = null; this.logoFileName = ''; this.resetLogo = true; },
-                restoreDarkLogo() { this.darkLogoDataUrl = null; this.darkLogoFileName = ''; this.resetDarkLogo = true; },
-                restoreFavicon() { this.faviconDataUrl = null; this.faviconFileName = ''; this.resetFavicon = true; },
+                restoreLogo() { portalTabData.markDraft("branding"); this.logoDataUrl = null; this.logoFileName = ''; this.resetLogo = true; },
+                restoreDarkLogo() { portalTabData.markDraft("branding"); this.darkLogoDataUrl = null; this.darkLogoFileName = ''; this.resetDarkLogo = true; },
+                restoreFavicon() { portalTabData.markDraft("branding"); this.faviconDataUrl = null; this.faviconFileName = ''; this.resetFavicon = true; },
                 async resetAll() {
                     if (this.saving) return;
                     const confirmed = await oswAskConfirmation({
@@ -1817,6 +1830,7 @@ function identityProviderManager() { return {
                         this.resetLogo = false;
                         this.resetDarkLogo = false;
                         this.resetFavicon = false;
+                        portalTabData.markClean("branding");
                         this.cacheKey = Date.now();
                         document.querySelectorAll('[x-data="brandingManager"] input[type="file"]').forEach(input => { input.value = ''; });
                         document.querySelectorAll('.app-brand').forEach(element => { element.textContent = defaults.app_name; });
