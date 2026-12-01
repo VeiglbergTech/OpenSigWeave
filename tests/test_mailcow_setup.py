@@ -167,6 +167,10 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual(setup.SECRET.read_text(), "k" * 40 + "\n")
         setup.prepare(self.root, self.source, "a" * 40, url)
         self.assertEqual(state, setup.load_state())
+        # A later release must keep the original unmanaged restoration data.
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertEqual(setup.load_state()["legacy_backup_sha256"],
+                         state["legacy_backup_sha256"])
         setup.rollback(self.root)
         self.assertEqual(self.config_path.read_text(), old)
         self.assertEqual(old_module.read_text(), "-- legacy custom version")
@@ -184,6 +188,30 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertFalse(setup.LEGACY_BACKUP.exists())
         setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
         self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
+
+    def test_legacy_rollback_refuses_to_discard_new_unrelated_settings(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config())
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        changed = self.config_path.read_text() + "\nunrelated_new { enabled = true; }\n"
+        self.config_path.write_text(changed)
+        with self.assertRaisesRegex(ValueError, "Unrelated Rspamd configuration changed"):
+            setup.rollback(self.root)
+        self.assertEqual(self.config_path.read_text(), changed)
+        self.assertTrue(setup.STATE.exists())
+        self.assertTrue(setup.LEGACY_BACKUP.exists())
+
+    def test_legacy_rollback_configtest_failure_keeps_managed_adapter(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config())
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        managed = self.config_path.read_text()
+        with patch.object(setup, "run", side_effect=RuntimeError("configtest failed")):
+            with self.assertRaisesRegex(RuntimeError, "configtest"):
+                setup.rollback(self.root)
+        self.assertEqual(self.config_path.read_text(), managed)
+        self.assertTrue(setup.STATE.exists())
+        self.assertTrue((self.conf / "lua/opensigweave_domain_policy.lua").exists())
 
     def test_legacy_adoption_rejects_unexpected_values_and_urls(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
