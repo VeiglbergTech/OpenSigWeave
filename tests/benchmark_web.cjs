@@ -186,6 +186,37 @@ async function oneSample(browser, number) {
         network: networkSummary(watcher.requests, "repeat_" + section)
       };
     }
+    // Measure the first actual editor opening separately from normal tab navigation.
+    const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
+      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
+    watcher.setPhase("editor_first_open");
+    let editorStart = performance.now();
+    await page.getByRole("button", {name:"My Signature", exact:true}).click();
+    await page.locator("#user-rich-editor .ck-editor__editable")
+      .waitFor({state:"visible", timeout:60000});
+    let editorVisibleMs = performance.now() - editorStart;
+    await page.waitForTimeout(observeMs);
+    await watcher.flush();
+    result.editor_first_open = {
+      visible_ms: Math.round(editorVisibleMs * 100) / 100,
+      network: networkSummary(watcher.requests, "editor_first_open"),
+      asset_requests: watcher.requests.filter(r => r.phase === "editor_first_open" && editorAssets.includes(r.path)).length,
+      asset_bytes: watcher.requests.filter(r => r.phase === "editor_first_open" && editorAssets.includes(r.path))
+        .reduce((sum, r) => sum + (r.bytes || 0), 0)
+    };
+    await page.getByRole("button", {name:"Admin", exact:true}).click();
+    watcher.setPhase("editor_repeat_open");
+    editorStart = performance.now();
+    await page.getByRole("button", {name:"My Signature", exact:true}).click();
+    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible"});
+    editorVisibleMs = performance.now() - editorStart;
+    await page.waitForTimeout(observeMs);
+    await watcher.flush();
+    result.editor_repeat_open = {
+      visible_ms: Math.round(editorVisibleMs * 100) / 100,
+      network: networkSummary(watcher.requests, "editor_repeat_open"),
+      asset_requests: watcher.requests.filter(r => r.phase === "editor_repeat_open" && editorAssets.includes(r.path)).length
+    };
     for (const endpoint of apiPaths) {
       const times = [], status = [];
       for (let i=0; i<6; i++) {
@@ -224,6 +255,14 @@ async function main() {
     warm_load_ms:stats(runs.map(r => r.loads.warm_load.portal_ready_wall_ms)),
     first_fcp_ms:stats(runs.map(r => r.loads.first_load.fcp_ms)),
     first_api_requests:stats(runs.map(r => r.loads.first_load.network.api_requests)),
+    cold_editor_asset_requests:stats(runs.map(r => ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
+      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"]
+      .reduce((n, p) => n + (r.loads.first_load.network.requests_by_path[p] || 0), 0))),
+    first_editor_open_ms:stats(runs.map(r => r.editor_first_open.visible_ms)),
+    first_editor_asset_requests:stats(runs.map(r => r.editor_first_open.asset_requests)),
+    first_editor_asset_bytes:stats(runs.map(r => r.editor_first_open.asset_bytes)),
+    repeated_editor_open_ms:stats(runs.map(r => r.editor_repeat_open.visible_ms)),
+    repeated_editor_asset_requests:stats(runs.map(r => r.editor_repeat_open.asset_requests)),
     hidden_alpine_components:stats(runs.map(r => r.loads.first_load.initialized_hidden_alpine_components)),
     tabs:Object.fromEntries(tabs.map(([,key]) =>
       [key,stats(runs.map(r => r.tabs[key].route_visible_ms))])),

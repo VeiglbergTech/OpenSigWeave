@@ -54,6 +54,8 @@ jobs:
         run: |
           node --check static/js/portal.js
           node --check static/js/rich-editor.js
+          node --check static/js/editor-assets.js
+          node tests/editor_assets_smoke.cjs
           node --check static/js/branding.js
           node --check static/js/logout.js
       - name: Test Alpine CSP evaluator in a DOM

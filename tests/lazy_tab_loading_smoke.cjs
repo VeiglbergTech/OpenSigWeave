@@ -19,6 +19,9 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     assert.equal((await page.goto(baseURL + "/admin/system")).status(), 200);
     await page.waitForFunction(() => Boolean(document.body._x_dataStack?.length));
     await pause(500);
+    const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
+      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
+    for(const asset of editorAssets) assert.equal(count(asset), 0, "cold load fetched editor asset: " + asset);
     for(const url of ["/domains/", "/api/admin/signatures", "/api/admin/signature-groups",
       "/api/admin/rules", "/api/admin/branding", "/api/admin/identity-providers",
       "/api/admin/backups/locations", "/api/my-signature/effective"])
@@ -28,6 +31,7 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     assert.equal(count("/domains/"), 1);
     assert.equal(count("/api/admin/identity-providers"), 1);
     await visit("Signatures", "signatures");
+    for(const asset of editorAssets) assert.equal(count(asset), 0, "signature list fetched editor asset: " + asset);
     assert.equal(count("/api/admin/signatures"), 1);
     assert.equal(count("/domains/"), 2);
     await visit("Domains", "domains");
@@ -64,13 +68,20 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
       "dirty branding form must not refetch until submitted");
     await page.evaluate(() => window.Alpine.$data(document.body).openPersonal());
     await page.waitForFunction(() => location.pathname === "/user");
-    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible"});
+    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible", timeout:60000});
+    for(const asset of editorAssets) assert.equal(count(asset), 1, "editor resource not loaded once: " + asset);
     assert.equal(count("/api/my-signature/effective"), 1, "personal editor not lazy");
     await page.getByRole("button", {name:"Admin", exact:true}).click();
     await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
     await page.getByRole("button", {name:"My Signature", exact:true}).click();
     await page.waitForFunction(() => location.pathname === "/user");
     assert.equal(count("/api/my-signature/effective"), 1, "personal editor reinitialized");
+    for(const asset of editorAssets) assert.equal(count(asset), 1, "editor resource loaded twice: " + asset);
+    await visit("Signatures", "signatures");
+    await page.getByRole("button", {name:"+ Add Signature", exact:true}).click();
+    await page.locator("#signature-template-editor .ck-editor__editable")
+      .waitFor({state:"visible", timeout:60000});
+    for(const asset of editorAssets) assert.equal(count(asset), 1, "second CKEditor reloaded asset: " + asset);
     process.stdout.write("[lazy-tabs] cold, first, repeat, invalidation and editor checks passed\n");
   } finally { await context.close(); }
 };

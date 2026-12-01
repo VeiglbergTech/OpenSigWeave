@@ -288,8 +288,8 @@ const portalTabData = (() => {
         }
         const notify = (msg, type = 'success') => window.dispatchEvent(new CustomEvent('notify', { detail: { msg, type } }));
 
-        // The HTML source must remain editable if a CKEditor asset or plugin
-        // fails. A dead editor with no toolbar must never cause data loss.
+        // Keep HTML editing available even if a visual asset fails or times out.
+        // A retry upgrades the same host without losing typed raw HTML.
         function mountHtmlEditorFallback(host, raw, options, error) {
             console.error("OpenSigWeave: CKEditor unavailable; using HTML source editor.", error);
             const warning = document.createElement("p");
@@ -308,6 +308,7 @@ const portalTabData = (() => {
             };
             textarea.addEventListener("input", changed);
             const adapter = {
+                isFallback: true,
                 getData: () => textarea.value,
                 setData(html) { textarea.value = typeof html === "string" ? html : ""; raw.value = textarea.value; },
                 setOnChange(callback) { onChange = typeof callback === "function" ? callback : null; },
@@ -330,12 +331,38 @@ const portalTabData = (() => {
                 destroy() { host.replaceChildren(); }
             };
             adapter.setReadOnly(options.readOnly);
-            host.replaceChildren(warning, textarea);
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.className = "osw-editor-import-fallback mt-2 text-sm";
+            retry.textContent = "Retry visual editor";
+            retry.addEventListener("click", async () => {
+                retry.disabled = true;
+                retry.textContent = "Loading visual editor…";
+                try { await mountRichEditor(host.id, raw.id, options); }
+                finally {
+                    retry.disabled = false;
+                    retry.textContent = "Retry visual editor";
+                }
+            });
+            host.replaceChildren(warning, textarea, retry);
             host.__openSigWeaveEditor = adapter;
-            if (!raw.dataset.richEditorSyncBound) {
-                raw.addEventListener("input", () => adapter.setData(raw.value));
-                raw.dataset.richEditorSyncBound = "true";
-            }
+            bindRawEditorSync(host, raw);
+            return adapter;
+        }
+
+        function bindRawEditorSync(host, raw) {
+            if (raw.dataset.richEditorSyncBound) return;
+            raw.addEventListener("input", () => {
+                if (host.__openSigWeaveEditor) host.__openSigWeaveEditor.setData(raw.value);
+                checkAllLocks();
+            });
+            raw.dataset.richEditorSyncBound = "true";
+        }
+
+        function registerRichEditor(hostId, adapter) {
+            if (hostId === "user-rich-editor") userRichEditor = adapter;
+            if (hostId === "admin-rich-editor") adminRichEditor = adapter;
+            if (hostId === "signature-template-editor") signatureRichEditor = adapter;
             return adapter;
         }
 
@@ -344,53 +371,80 @@ const portalTabData = (() => {
             const raw = document.getElementById(rawId);
             if (!host || !raw) return null;
             host.classList.add("osw-rich-editor");
-            if (!window.OpenSigWeaveEditor) {
-                return mountHtmlEditorFallback(host, raw, options, new Error("CKEditor script not loaded."));
+            const onChange = html => {
+                raw.value = html;
+                if (typeof options.onChange === "function") options.onChange(html);
+                checkAllLocks();
+            };
+            const reuse = adapter => {
+                if (!adapter) return null;
+                adapter.setOnChange(onChange);
+                if (adapter.getData() !== raw.value) adapter.setData(raw.value);
+                adapter.setReadOnly(!!options.readOnly);
+                return registerRichEditor(hostId, adapter);
+            };
+
+            // Only one initialization per host; callers joining it receive the
+            // latest raw content rather than mounting a second CKEditor instance.
+            if (host.__openSigWeaveMountFlight) {
+                const adapter = await host.__openSigWeaveMountFlight;
+                return reuse(adapter);
             }
-            if (host.__openSigWeaveEditor) {
-                host.__openSigWeaveEditor.setOnChange(html => {
-                    raw.value = html;
-                    if (typeof options.onChange === "function") options.onChange(html);
-                    checkAllLocks();
-                });
-                host.__openSigWeaveEditor.setData(raw.value);
-                host.__openSigWeaveEditor.setReadOnly(!!options.readOnly);
-                return host.__openSigWeaveEditor;
+            if (host.__openSigWeaveEditor && !host.__openSigWeaveEditor.isFallback) {
+                return reuse(host.__openSigWeaveEditor);
             }
-            const target = host.querySelector("[data-editor-target]") || host;
-            let adapter;
-            try {
-                adapter = await window.OpenSigWeaveEditor.create(target, {
-                initialData: raw.value,
-                readOnly: !!options.readOnly,
-                imageUpload: !!options.imageUpload,
-                onImportImageFromUrl: options.onImportImageFromUrl,
-                uploadUrl: options.uploadUrl,
-                csrfToken: options.csrfToken,
-                onChange: html => {
-                    raw.value = html;
-                    if (typeof options.onChange === "function") options.onChange(html);
-                    checkAllLocks();
+
+            const existing = host.__openSigWeaveEditor;
+            if (!existing) {
+                const status = document.createElement("p");
+                status.setAttribute("role", "status");
+                status.className = "text-sm text-gray-400";
+                status.textContent = "Loading visual editor…";
+                host.replaceChildren(status);
+            }
+            const flight = (async () => {
+                try {
+                    if (!window.OpenSigWeaveEditorAssets) throw new Error("Visual editor asset loader unavailable.");
+                    await window.OpenSigWeaveEditorAssets.load();
+                    const initialHtml = raw.value;
+                    const target = document.createElement("div");
+                    target.setAttribute("data-editor-target", "");
+                    host.replaceChildren(target);
+                    const adapter = await window.OpenSigWeaveEditor.create(target, {
+                        initialData: initialHtml,
+                        readOnly: !!options.readOnly,
+                        imageUpload: !!options.imageUpload,
+                        onImportImageFromUrl: options.onImportImageFromUrl,
+                        uploadUrl: options.uploadUrl,
+                        csrfToken: options.csrfToken,
+                        onChange
+                    });
+                    // Raw HTML can change while a large bundle is downloading.
+                    if (raw.value !== initialHtml) adapter.setData(raw.value);
+                    host.__openSigWeaveEditor = adapter;
+                    bindRawEditorSync(host, raw);
+                    return adapter;
+                } catch (error) {
+                    return mountHtmlEditorFallback(host, raw, options, error);
                 }
-                });
-            } catch (error) {
-                return mountHtmlEditorFallback(host, raw, options, error);
+            })();
+            host.__openSigWeaveMountFlight = flight;
+            try {
+                return registerRichEditor(hostId, await flight);
+            } finally {
+                if (host.__openSigWeaveMountFlight === flight) {
+                    host.__openSigWeaveMountFlight = null;
+                }
             }
-            host.__openSigWeaveEditor = adapter;
-            if (!raw.dataset.richEditorSyncBound) {
-                raw.addEventListener("input", () => {
-                    if (host.__openSigWeaveEditor) host.__openSigWeaveEditor.setData(raw.value);
-                    checkAllLocks();
-                });
-                raw.dataset.richEditorSyncBound = "true";
-            }
-            return adapter;
         }
 
+        let signatureEditorRequestSerial = 0;
         async function initSignatureRichEditor(manager) {
+            const request = ++signatureEditorRequestSerial;
+            const signatureId = manager.form.id;
             const source = document.getElementById("signature-html-source");
             if (source) source.value = manager.form.html_content || "";
-            signatureRichEditor = await mountRichEditor("signature-template-editor", "signature-html-source", {
+            const adapter = await mountRichEditor("signature-template-editor", "signature-html-source", {
                 imageUpload: true,
                 onImportImageFromUrl: () => manager.openImageImportDialog(),
                 uploadUrl: "/api/admin/signature-assets",
@@ -398,9 +452,12 @@ const portalTabData = (() => {
                 readOnly: manager.isViewingHistoricalVersion,
                 onChange: html => { manager.form.html_content = html; }
             });
-            // CKEditor may normalize stored HTML while loading. Treat its first
-            // rendered value as the baseline, not as a user edit.
-            manager.loadedEditorHtml = signatureRichEditor ? signatureRichEditor.getData() : manager.form.html_content;
+            // The dialog may have been closed or replaced while assets loaded.
+            if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
+            signatureRichEditor = adapter;
+            if (source && adapter && adapter.getData() !== source.value) adapter.setData(source.value);
+            // Preserve original source despite CKEditor's initial normalization.
+            manager.loadedEditorHtml = adapter ? adapter.getData() : manager.form.html_content;
         }
 
         // THE SMART LOCK ENGINE
@@ -440,6 +497,7 @@ const portalTabData = (() => {
             const raw = document.getElementById('raw-html-editor');
             if (!document.getElementById('user-rich-editor') || !raw) return Promise.resolve();
             personalEditorFlight = (async () => {
+                await reloadPersonalEffective();
                 userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
                     readOnly: document.body.dataset.canEdit !== "true",
                     imageUpload: document.body.dataset.canEdit === "true",
@@ -447,7 +505,6 @@ const portalTabData = (() => {
                     csrfToken: opensigweaveCsrfToken,
                     onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
                 });
-                await reloadPersonalEffective();
             })().catch(error => {
                 personalEditorFlight = null;
                 notify(error.message, "error");
@@ -2142,6 +2199,7 @@ function identityProviderManager() { return {
                 },
                 async loadAdminEditor(email, directHtml = null, isDisabled = false) {
                     if(!email || !email.includes('@')) { notify("Please enter a valid email address.", "error"); return; }
+                    const request = this.adminEditorLoadToken = (this.adminEditorLoadToken || 0) + 1;
                     this.editingUserEmail = email; 
                     
                     if (directHtml !== null) { 
@@ -2165,6 +2223,7 @@ function identityProviderManager() { return {
                         if (adminRichEditor) adminRichEditor.setData(content);
                         this.editingUserDisabled = existingUser ? existingUser.is_disabled : false;
                     }
+                    if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                     await this.$nextTick();
                     adminRichEditor = await mountRichEditor('admin-rich-editor', 'admin-raw-html-editor', {
                         imageUpload: true,
@@ -2172,6 +2231,7 @@ function identityProviderManager() { return {
                         csrfToken: opensigweaveCsrfToken,
                         onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "admin" } }))
                     });
+                    if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                     if (adminRichEditor) adminRichEditor.setData(document.getElementById('admin-raw-html-editor').value);
                     checkAllLocks();
                 },
