@@ -71,7 +71,7 @@ def inspect_policy(path: Path) -> tuple[bool, str]:
         if (len(domains) > 10000
                 or any(not isinstance(key, str)
                        or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-                                           r"(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", key)
+                                           r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", key)
                        or not isinstance(value, bool)
                        for key, value in domains.items())):
             return False, "Domain policy contains invalid entries"
