@@ -34,6 +34,11 @@ in a root-managed, non-group-writable directory and mounted read-only.
 - `rspamd/opensigweave.lua`: optional authenticated proof submission.
 - `scripts/audit_mailcow_submission.py --independent-milter`: read-only
   effective Postfix wiring audit.
+- `scripts/verify_mailcow_submission_proof.py`: read-only combined staging
+  check for Postfix listener wiring, Rspamd proof settings, and root-owned
+  authenticated offline domain-policy snapshot. Never prints secrets.
+- `scripts/probe_mailcow_submission.py`: TLS-only, single-message SMTP
+  acceptance/rejection probe for authorized disposable accounts on 465/587.
 
 Two internal service ports are used by the gate: TCP 10044 for Rspamd receipts
 (HTTP) and TCP 10043 for the independent Milter (Postfix-policy protocol).
@@ -106,6 +111,69 @@ proof codes. The gate never stores message bodies or SMTP passwords.
      --expected-milter rspamd \
      --independent-milter opensigweave-submission-milter
    ~~~
+
+## New preflight and isolated SMTP probe (development support)
+
+The new read-only verification script is **not** a deployment installer. It
+must run from an OpenSigWeave checkout that contains the source scripts, on
+the Mailcow host, with read access to the actual host's configuration:
+
+```bash
+cd /path/to/verified/OpenSigWeave
+sudo python3 scripts/verify_mailcow_submission_proof.py \
+  --mailcow-root /opt/mailcow-dockerized \
+  --postconf-command "docker compose -f /opt/mailcow-dockerized/docker-compose.yml exec -T postfix-mailcow postconf"
+```
+
+If Mailcow uses a different Compose filename, set
+`--postconf-command` accordingly. The verifier only reads Postfix's
+effective `postconf -n/-M/-P`, the local Rspamd configuration, and the v2
+policy file. It requires the independent proof Milter to follow Rspamd on
+each discovered authenticated Submission listener, a trusted
+`OPENSIGWEAVE_SUBMISSION` daemon marker and `tempfail`. It must not be
+present on inbound port 25. The verifier also requires
+`failure_policy=enabled`, the exact protected domain policy path,
+a valid internal receipt URL and a nontrivial configured key (without
+printing it). The policy file must be root-owned, non-group-writable,
+regular, non-symlinked and have a matching v2 digest.
+
+**The verifier cannot** prove that the configured key equals the
+independent gate's runtime key, that the services are listening/reachable
+or supervised, that Postfix exposes the expected SASL/queue macros, or
+that EOM ordering yields a real SMTP 451. A successful preflight is
+necessary but insufficient. It will correctly **FAIL** on the prior
+unmanaged Mailcow installation that uses only Rspamd.
+
+After an independently reviewed, isolated deployment of the proof
+service and Milter, use a disposable authenticated SMTP account and
+recipient for one controlled acceptance probe:
+
+```bash
+python3 scripts/probe_mailcow_submission.py \
+  --host smtp.example.test --port 587 --tls starttls \
+  --username sender@example.test --sender sender@example.test \
+  --recipient receiver@example.test \
+  --expect temporary-reject --confirm-isolated-test
+```
+
+For healthy signed mail use `--expect accepted` instead. For port 465,
+use `--tls implicit`. Credentials are entered at a hidden local prompt,
+not as command-line options. The script prints only a random correlation
+ID and the numeric SMTP result; no raw server response, addresses or
+passwords. The operator must compare the test ID with **redacted Postfix
+and Rspamd logs**, verify no `250 queued` occurred during a mandatory
+failure, then separately verify signatures, CID/attachments and external
+DKIM on a successful submission.
+
+SOGo/588, applicable proxy listeners 10587/10465 and other mail clients
+require their own controlled test paths; the CLI probe is intentionally
+limited to TLS submissions 587/465. Never disable both Rspamd Lua modules
+on a non-isolated or production mail stream to exercise this tool.
+
+**Release boundary:** The standalone receipt gate and Milter still require
+supported, reviewed host service installation, secret synchronization,
+network isolation and verified managed-setup integration. The scripts
+above are preflight and test tooling, not authorization for rollout.
 
 ## Acceptance — **blocking before Issue #14 closes**
 
