@@ -15,7 +15,7 @@ class StaticAssetTests(unittest.TestCase):
     def test_template_revisions_and_self_hosting(self):
         for name in ("index","login","setup","error"):
             source=(ROOT/"templates"/f"{name}.html").read_text()
-            paths=re.findall(r'/static/(?:js|css|vendor)/[^"\s]+',source)
+            paths=re.findall(r'/static/(?:js|css|vendor)/[^"]+',source)
             self.assertTrue(paths,name)
             self.assertTrue(all("?v={{ static_version() }}" in p for p in paths),name)
         source=(ROOT/"templates"/"index.html").read_text()
