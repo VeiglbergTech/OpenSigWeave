@@ -7,14 +7,14 @@
     {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
     
     <link href="/static/css/tailwind.css?v={{ static_version() }}" rel="stylesheet">
-    <script src="/static/js/email-zoom.js?v={{ static_version() }}?v=20261129a"></script>
-    <script src="/static/js/editor-assets.js?v={{ static_version() }}?v=lazy-editor-20261201"></script>
+    <script src="/static/js/email-zoom.js?v={{ static_version() }}"></script>
+    <script src="/static/js/editor-assets.js?v={{ static_version() }}"></script>
     <script defer src="/static/vendor/alpine/3.17.5/cdn.min.js?v={{ static_version() }}"></script>
 
-    <link href="/static/css/portal.css?v={{ static_version() }}?v=stacked-dialog-blur-20261129" rel="stylesheet">
-    <link href="/static/css/email-canvas.css?v={{ static_version() }}?v=fluid-zoom-20261129" rel="stylesheet">
-    <script src="/static/js/theme.js?v={{ static_version() }}?v=branding-reset-20261122"></script>
-    <script defer src="/static/js/branding.js?v={{ static_version() }}?v=ui-unification-20261127"></script>
+    <link href="/static/css/portal.css?v={{ static_version() }}" rel="stylesheet">
+    <link href="/static/css/email-canvas.css?v={{ static_version() }}" rel="stylesheet">
+    <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
 </head>
 <body class="osw-application-page bg-gray-900 text-gray-100 font-sans antialiased" x-data="portalShell" data-user-data="{{ {"first_name": first_name, "last_name": last_name, "email": user.email, "title": title, "phone": phone}|tojson|forceescape }}" data-csrf-token="{{ csrf_token }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-is-admin="{{ 'true' if is_admin else 'false' }}" data-idp-setup-required="{{ 'true' if idp_setup_required else 'false' }}" data-mail-setup-required="{{ 'true' if mail_setup_required else 'false' }}" data-app-color="{{ app_color|e }}" data-static-version="{{ static_version() }}">
     <div id="osw-modal-backdrop" class="osw-dialog-backdrop" aria-hidden="true"></div>
@@ -1522,6 +1522,6 @@
 
 
     <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
-    <script src="/static/js/portal.js?v={{ static_version() }}?v=nonblocking-session-navigation-20261201"></script>
+    <script src="/static/js/portal.js?v={{ static_version() }}"></script>
 </body>
 </html>
