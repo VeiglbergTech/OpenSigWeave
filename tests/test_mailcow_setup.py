@@ -29,6 +29,8 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "RUNTIME", base / "runtime"),
             patch.object(setup, "SECRET", base / "etc/engine.key"),
             patch.object(setup, "STATE", base / "etc/install-state.json"),
+            patch.object(setup, "LEGACY_BACKUP", base / "etc/legacy-backup.json"),
+            patch.object(setup, "TIMER", base / "etc/opensigweave-mailcow-policy.timer"),
             patch.object(setup, "_key", return_value="k" * 40),
             patch.object(setup, "sync_policy"),
             patch.object(setup, "run"),
@@ -125,6 +127,111 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertIsNone(setup.load_state())
         for rel in setup.FILES.values():
             self.assertFalse((self.conf / rel).exists())
+
+
+    def _legacy_config(self, **overrides):
+        opts = {
+            "api_url": "https://sig.example.test/api/v1/engine/signatures/",
+            "engine_api_key": "k" * 40,
+            "failure_policy": "enabled",
+            "inline_images": "cid",
+            "max_response_size": 6291456,
+            "timeout": 4.5,
+        }
+        opts.update(overrides)
+        lines = ["unrelated { flag = true; }", "opensigweave {"]
+        for k, v in opts.items():
+            lines.append(f"  {k} = {setup.json.dumps(v)};")
+        lines.extend(["}", ""])
+        return "\n".join(lines)
+
+    def test_explicit_legacy_adoption_preserves_policy_settings_and_backup(self):
+        old = self._legacy_config()
+        self.config_path.write_text(old)
+        old_module = self.conf / "plugins.d/opensigweave.lua"
+        old_module.write_text("-- legacy custom version")
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        with self.assertRaisesRegex(ValueError, "Unmanaged"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertIn("unrelated { flag = true; }", self.config_path.read_text())
+        self.assertNotIn("old-placeholder", self.config_path.read_text())
+        self.assertIn('inline_images = "cid"', self.config_path.read_text())
+        self.assertIn("max_response_size = 6291456;", self.config_path.read_text())
+        self.assertIn("timeout = 4.5;", self.config_path.read_text())
+        state = setup.load_state()
+        self.assertEqual(state["failure_policy"], "enabled")
+        self.assertEqual(state["adapter_settings"]["inline_images"], "cid")
+        self.assertEqual(setup.digest(setup.LEGACY_BACKUP.read_bytes()),
+                         state["legacy_backup_sha256"])
+        self.assertEqual(setup.SECRET.read_text(), "k" * 40 + "\n")
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(state, setup.load_state())
+        setup.rollback(self.root)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertEqual(old_module.read_text(), "-- legacy custom version")
+        self.assertIsNone(setup.load_state())
+        self.assertFalse((self.conf / "lua/opensigweave_domain_policy.lua").exists())
+
+    def test_legacy_adoption_requires_explicit_mode_and_preserves_live_policy(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        original = self._legacy_config(failure_policy="disabled")
+        self.config_path.write_text(original)
+        with self.assertRaisesRegex(ValueError, "silently change"):
+            setup.prepare(self.root, self.source, "a" * 40, url, "enabled",
+                          adopt_unmanaged=True)
+        self.assertEqual(self.config_path.read_text(), original)
+        self.assertFalse(setup.LEGACY_BACKUP.exists())
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
+
+    def test_legacy_adoption_rejects_unexpected_values_and_urls(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        for content in (
+            self._legacy_config().replace('failure_policy = "enabled";',
+                                          'failure_policy = "strict";'),
+            self._legacy_config().replace('timeout = 4.5;',
+                                          'custom_remote_hook = "unsafe";'),
+            self._legacy_config().replace('signature', 'signature_wrong'),
+            self._legacy_config() + "opensigweave {\n}\n",
+            self._legacy_config().replace("engine_api_key", "some_other_key"),
+            self._legacy_config().replace('timeout = 4.5;', 'timeout = -5;'),
+        ):
+            self.config_path.write_text(content)
+            with self.assertRaises(ValueError):
+                setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+            self.assertFalse(setup.LEGACY_BACKUP.exists())
+            self.assertFalse(setup.SECRET.exists())
+
+    def test_legacy_adoption_configtest_failure_restores_all_legacy_files(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        original = self._legacy_config()
+        self.config_path.write_text(original)
+        legacy_module = self.conf / "plugins.d/opensigweave.lua"
+        legacy_module.write_text("-- legacy")
+        with patch.object(setup, "run", side_effect=RuntimeError("configtest failed")):
+            with self.assertRaisesRegex(RuntimeError, "configtest"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              adopt_unmanaged=True)
+        self.assertEqual(self.config_path.read_text(), original)
+        self.assertEqual(legacy_module.read_text(), "-- legacy")
+        self.assertFalse(setup.LEGACY_BACKUP.exists())
+        self.assertFalse(setup.SECRET.exists())
+        self.assertFalse(setup.STATE.exists())
+        self.assertFalse((self.conf / "lua/opensigweave_domain_policy.lua").exists())
+
+    def test_legacy_adoption_policy_sync_failure_has_no_live_config_change(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        original = self._legacy_config()
+        self.config_path.write_text(original)
+        with patch.object(setup, "sync_policy", side_effect=RuntimeError("sync failed")):
+            with self.assertRaisesRegex(RuntimeError, "sync failed"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              adopt_unmanaged=True)
+        self.assertEqual(self.config_path.read_text(), original)
+        self.assertFalse(setup.LEGACY_BACKUP.exists())
+        self.assertFalse(setup.SECRET.exists())
+
 
 
 if __name__ == "__main__":
