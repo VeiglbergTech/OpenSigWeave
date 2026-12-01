@@ -21,7 +21,7 @@ def postfix_fixture(*, with_proof=True, inbound_proof=False, wrong_order=False):
     main = ("smtpd_milters = inet:rspamd:9900" +
             (",inet:opensigweave-submission-milter:10045" if inbound_proof else "") +
             "\nmilter_default_action = tempfail\n")
-    services = "\n".join(f"{name}/inet = service" for name in (*SUBMISSION, "smtp")) + "\n"
+    services = "\n".join(f"{name}/inet=service" for name in (*SUBMISSION, "smtp")) + "\n"
     overrides = []
     for service in SUBMISSION:
         milter = MIL if with_proof else "inet:rspamd:9900"
