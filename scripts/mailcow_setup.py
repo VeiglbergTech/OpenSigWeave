@@ -429,6 +429,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             next_state["adapter_settings"] = adapter_settings
         if legacy:
             next_state["legacy_backup_sha256"] = digest(legacy_payload)
+        elif previous and previous.get("legacy_backup_sha256"):
+            # Never lose the original manual-install recovery path on upgrade.
+            next_state["legacy_backup_sha256"] = previous["legacy_backup_sha256"]
         atomic(STATE, (json.dumps(next_state, sort_keys=True) + "\n").encode(), 0o600)
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest"], root)
@@ -511,6 +514,13 @@ def rollback(root: Path) -> None:
         if backup_payload is None or not hmac.compare_digest(
                 digest(backup_payload), state["legacy_backup_sha256"]):
             raise ValueError("Legacy backup missing or modified; refusing destructive rollback")
+        old_record = json.loads(backup_payload)["files"]["rspamd.conf.local"]
+        if not isinstance(old_record, str):
+            raise ValueError("Legacy backup has no original Rspamd configuration")
+        previous_config = base64.b64decode(old_record, validate=True).decode("utf-8")
+        original_rest, _ = extract_unmanaged_config(previous_config, state["engine_url"])
+        if rest != original_rest:
+            raise ValueError("Unrelated Rspamd configuration changed after adoption; refusing rollback")
     if TIMER.exists():
         run(["systemctl", "disable", "--now", TIMER.name])
     managed_snapshot = _legacy_archive(root, raw.encode()) if backup_payload is not None else None
