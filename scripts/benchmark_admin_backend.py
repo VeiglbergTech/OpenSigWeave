@@ -107,8 +107,11 @@ async def run(origin, email, password, samples, stages, label):
                     "status_codes": dict(codes),
                     "network_errors": dict(errors),
                 }
-                if failed:
-                    raise RuntimeError(f"Failed {failed}/{samples} requests on {path} (concurrency {concurrency})")
+                print(f"workers={label} path={path} concurrency={concurrency} "
+                      f"p50={endpoint_results[str(concurrency)]['p50_ms']} "
+                      f"p95={endpoint_results[str(concurrency)]['p95_ms']} "
+                      f"p99={endpoint_results[str(concurrency)]['p99_ms']} "
+                      f"http={dict(codes)} errors={dict(errors)}", flush=True)
             report["results"][path] = endpoint_results
         return report
 
@@ -134,6 +137,13 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Recorded {len(report['results'])} endpoints, P50/P95/P99, 1/8/24 concurrency; worker count {args.workers}")
+    failures = [
+        (path, concurrency, stage["status_codes"], stage["network_errors"])
+        for path, stages in report["results"].items()
+        for concurrency, stage in stages.items() if stage["failures"]
+    ]
+    if failures:
+        raise RuntimeError(f"Backend load returned unexpected errors: {failures!r}")
 
 
 if __name__ == "__main__":
