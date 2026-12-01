@@ -51,8 +51,13 @@ def smtp_probe(*, host: str, port: int, tls: str, username: str,
         code, _ = client.rcpt(recipient)
         if code not in (250, 251):
             return code
+        # A Milter may reject at DATA with 451 before the 354 reply,
+        # or at EOM after the terminating dot. Both must count as 4xx.
         # Do not log the server reply: relays may echo internal addresses.
-        code, _ = client.data(raw)
+        try:
+            code, _ = client.data(raw)
+        except smtplib.SMTPDataError as exc:
+            return exc.smtp_code
         return code
 
 
