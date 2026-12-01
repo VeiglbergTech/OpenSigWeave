@@ -20,8 +20,8 @@ MIL = "inet:rspamd:9900,inet:opensigweave-submission-milter:10045"
 def postfix_fixture(*, with_proof=True, inbound_proof=False, wrong_order=False):
     main = ("smtpd_milters = inet:rspamd:9900" +
             (",inet:opensigweave-submission-milter:10045" if inbound_proof else "") +
-            "\\nmilter_default_action = tempfail\\n")
-    services = "\\n".join(f"{name}/inet = service" for name in (*SUBMISSION, "smtp")) + "\\n"
+            "\nmilter_default_action = tempfail\n")
+    services = "\n".join(f"{name}/inet = service" for name in (*SUBMISSION, "smtp")) + "\n"
     overrides = []
     for service in SUBMISSION:
         milter = MIL if with_proof else "inet:rspamd:9900"
@@ -32,7 +32,7 @@ def postfix_fixture(*, with_proof=True, inbound_proof=False, wrong_order=False):
             f"{service}/inet/milter_default_action = tempfail",
             f"{service}/inet/milter_macro_daemon_name = OPENSIGWEAVE_SUBMISSION",
         ))
-    return main, services, "\\n".join(overrides) + "\\n"
+    return main, services, "\n".join(overrides) + "\n"
 
 
 class SubmissionProofAuditTests(unittest.TestCase):
@@ -44,12 +44,12 @@ class SubmissionProofAuditTests(unittest.TestCase):
         (rspamd / "local.d/opensigweave-policy").mkdir(parents=True)
         self.conf = rspamd / "rspamd.conf.local"
         self.conf.write_text(
-            'opensigweave {\\n'
-            '  failure_policy = "enabled";\\n'
-            '  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";\\n'
-            '  submission_receipt_url = "http://internal.test:10044/receipt";\\n'
-            '  submission_receipt_key = "NEVER-EXPOSE-THIS-SECRET-IN-REPORTS";\\n'
-            '}\\n', encoding="utf-8"
+            'opensigweave {\n'
+            '  failure_policy = "enabled";\n'
+            '  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";\n'
+            '  submission_receipt_url = "http://internal.test:10044/receipt";\n'
+            '  submission_receipt_key = "NEVER-EXPOSE-THIS-SECRET-IN-REPORTS";\n'
+            '}\n', encoding="utf-8"
         )
         self.policy = rspamd / "local.d/opensigweave-policy/policy.json"
         domains = {"required.example": True, "optional.example": False}
@@ -105,7 +105,7 @@ class SubmissionProofAuditTests(unittest.TestCase):
         self.assertNotIn("NEVER-EXPOSE-THIS-SECRET", str(findings))
 
     def test_duplicate_failure_policy_never_passes(self):
-        self.conf.write_text(self.conf.read_text() + 'failure_policy = "enabled";\\n')
+        self.conf.write_text(self.conf.read_text() + 'failure_policy = "enabled";\n')
         findings = self.verify()
         self.assertTrue(any(level == "FAIL" and "Failure Policy" in msg
                             for level, msg in findings))
