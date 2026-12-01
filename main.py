@@ -25,6 +25,8 @@ from dotenv import load_dotenv
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from core.static_assets import static_asset_revision
 from starlette.responses import JSONResponse
 from authlib.integrations.starlette_client import OAuth
 from jinja2 import TemplateError
@@ -557,12 +559,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "form-action 'self'; base-uri 'none'; "
                 "frame-ancestors 'none'; object-src 'none'"
             )
-        if is_management_api_path(request.url.path) or request.url.path == "/login" or (
-            "session" in request.scope
-            and request.session.get("user")
-            and not request.url.path.startswith(("/static/", "/branding/"))
-        ):
-            response.headers.setdefault("Cache-Control", "no-store, private")
+        # Immutable caching is limited to URLs with the actual content revision.
+        path = request.url.path
+        if path.startswith("/static/"):
+            fresh = (
+                response.status_code == 200 and request.method in {"GET", "HEAD"}
+                and len(request.query_params) == 1
+                and request.query_params.get("v") == static_asset_revision()
+            )
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable" if fresh
+                else "no-cache, must-revalidate"
+            )
+        elif not path.startswith(("/branding/", "/signature-assets/")):
+            # No shared caching for HTML, API, sessions, authentication or errors.
+            response.headers["Cache-Control"] = "no-store, private"
         return response
 
 
@@ -633,8 +644,11 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 # SecurityHeadersMiddleware wraps both middlewares, including 400/429/503 responses.
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BackupSnapshotGateMiddleware)
+# Direct Uvicorn delivery also supports gzip; proxies must preserve Vary.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 templates = Jinja2Templates(directory="templates")
+templates.env.globals["static_version"] = static_asset_revision
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
@@ -677,65 +691,78 @@ def signature_asset(asset_name: str):
     )
 
 
-def _bundled_branding_response(*, favicon: bool = False):
-    """Only serve explicitly named bundled files; never accept paths from requests."""
-    path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
-    media_type = "image/x-icon" if path == BUILTIN_FAVICON_PATH else "image/png"
-    return FileResponse(
-        path,
-        media_type=media_type,
-        headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
+def _branding_cache_headers(payload: bytes) -> dict[str, str]:
+    return {
+        "Cache-Control": "no-cache, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+        "ETag": '"' + hashlib.sha256(payload).hexdigest() + '"',
+    }
+
+
+def _branding_not_modified(request: Request | None, etag: str) -> bool:
+    if request is None:
+        return False
+    return any(
+        tag.strip().removeprefix("W/") in {etag, "*"}
+        for tag in request.headers.get("if-none-match", "").split(",")
     )
 
 
+def _branding_bytes_response(payload: bytes, mime: str, request: Request | None = None):
+    headers = _branding_cache_headers(payload)
+    if _branding_not_modified(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return Response(content=payload, media_type=mime, headers=headers)
+
+
+def _bundled_branding_response(*, favicon: bool = False, request: Request | None = None):
+    """Serve only bundled files; conditional requests avoid repeated transfers."""
+    path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
+    media_type = "image/png" if path.suffix.lower() == ".png" else "image/x-icon"
+    headers = _branding_cache_headers(path.read_bytes())
+    if _branding_not_modified(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type=media_type, headers=headers)
+
+
 @app.get("/branding/builtin/logo.png")
-def builtin_branding_logo():
-    return _bundled_branding_response()
+def builtin_branding_logo(request: Request):
+    return _bundled_branding_response(request=request)
 
 
 @app.get("/branding/builtin/favicon")
-def builtin_branding_favicon():
-    return _bundled_branding_response(favicon=True)
+def builtin_branding_favicon(request: Request):
+    return _bundled_branding_response(favicon=True, request=request)
 
 
 @app.get("/branding/logo.png")
-def branding_logo(db: Session = Depends(get_db)):
+def branding_logo(db: Session = Depends(get_db), request: Request = None):
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.logo_png:
-        return Response(
-            content=settings.logo_png,
-            media_type="image/png",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
-        )
-    return _bundled_branding_response()
+        return _branding_bytes_response(settings.logo_png, "image/png", request)
+    return _bundled_branding_response(request=request)
 
 
 @app.get("/branding/logo-dark.png")
-def branding_logo_dark(db: Session = Depends(get_db)):
-    """Serve an independent dark-mode logo, or the existing standard logo."""
+def branding_logo_dark(db: Session = Depends(get_db), request: Request = None):
+    """Serve an independent dark-mode logo, or the standard logo."""
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.dark_logo_png:
-        return Response(
-            content=settings.dark_logo_png,
-            media_type="image/png",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
-        )
-    return branding_logo(db)
+        return _branding_bytes_response(settings.dark_logo_png, "image/png", request)
+    return branding_logo(db, request)
 
 
 @app.get("/branding/favicon")
 @app.get("/branding/favicon.ico")
-def branding_favicon(db: Session = Depends(get_db)):
+def branding_favicon(db: Session = Depends(get_db), request: Request = None):
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.favicon_data:
-        return Response(
-            content=settings.favicon_data,
-            media_type=settings.favicon_mime or "image/x-icon",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
+        return _branding_bytes_response(
+            settings.favicon_data, settings.favicon_mime or "image/x-icon", request
         )
-    return _bundled_branding_response(favicon=True)
+    return _bundled_branding_response(favicon=True, request=request)
 
 
 def session_user(request: Request) -> dict:

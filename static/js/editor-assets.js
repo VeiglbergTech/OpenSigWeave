@@ -4,10 +4,14 @@
     "use strict";
 
     const timeoutMs = 45000;
+    function versioned(path) {
+        const revision = document.body && document.body.dataset && document.body.dataset.staticVersion;
+        return /^[a-f0-9]{16}$/.test(revision || "") ? path + "?v=" + revision : path;
+    }
     const resources = {
         css: { tag: "link", url: "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", loaded: false, flight: null },
-        core: { tag: "script", url: "/static/vendor/ckeditor5/49.1.0/ckeditor5.js?v=font-fields-20261124b", loaded: false, flight: null },
-        adapter: { tag: "script", url: "/static/js/rich-editor.js?v=ckeditor-image-url-original-20261129", loaded: false, flight: null }
+        core: { tag: "script", url: "/static/vendor/ckeditor5/49.1.0/ckeditor5.js", loaded: false, flight: null },
+        adapter: { tag: "script", url: "/static/js/rich-editor.js", loaded: false, flight: null }
     };
     let loadFlight = null;
 
@@ -19,9 +23,9 @@
             const node = document.createElement(resource.tag);
             if (resource.tag === "link") {
                 node.rel = "stylesheet";
-                node.href = resource.url;
+                node.href = versioned(resource.url);
             } else {
-                node.src = resource.url;
+                node.src = versioned(resource.url);
                 node.async = false;
             }
             node.setAttribute("data-osw-editor-asset", resource.tag);

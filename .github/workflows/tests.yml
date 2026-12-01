@@ -64,12 +64,6 @@ jobs:
           node tests/frontend_csp_smoke.cjs
       - name: Test identity and override selection controllers
         run: node tests/identity_management_smoke.cjs
-      - name: Verify Alpine CSP CDN artifact and calculate SRI
-        run: |
-          curl -fsSLo /tmp/alpine-csp.min.js https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.17.5/dist/cdn.min.js
-          printf 'Alpine CSP SRI: sha384-'
-          openssl dgst -sha384 -binary /tmp/alpine-csp.min.js | base64 -w0
-          echo
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n install.sh generate_config.sh update.sh
@@ -218,6 +212,10 @@ jobs:
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
           docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
           docker compose exec -T opensigweave test -s /app/branding/logo.png
+          docker compose exec -T opensigweave test -s /app/branding/favicon.png
+          docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
+          docker compose exec -T opensigweave test -s /app/static/vendor/ckeditor5/49.1.0/ckeditor5.css
+          docker compose exec -T opensigweave python -m unittest discover -s tests -p test_static_assets.py
           curl --fail --silent --show-error -H 'Host: signature.example.test'             http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.png
           python - <<'PY'
           from pathlib import Path

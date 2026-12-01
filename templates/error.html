@@ -4,10 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Access Denied</title>
-    <link href="/static/css/tailwind.css" rel="stylesheet">
-    <link href="/static/css/portal.css?v=ui-footer-tables-20261128" rel="stylesheet">
-    <script src="/static/js/theme.js"></script>
-    <script defer src="/static/js/branding.js"></script>
+    <link href="/static/css/tailwind.css?v={{ static_version() }}" rel="stylesheet">
+    <link href="/static/css/portal.css?v={{ static_version() }}?v=ui-footer-tables-20261128" rel="stylesheet">
+    <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
 </head>
 <body class="osw-auth-page min-h-screen bg-gray-900 text-gray-100 flex flex-col items-center justify-center p-6" data-app-color="{{ app_color|default('', true)|e }}" data-csrf-token="{{ csrf_token }}">
     <main class="osw-auth-card w-full max-w-md text-center p-8">
@@ -16,6 +16,6 @@
         <button id="logout-button" type="button" class="mt-6 inline-block text-blue-400 hover:text-blue-300">Sign out and use a different account</button>
     </main>
     <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
-    <script src="/static/js/logout.js"></script>
+    <script src="/static/js/logout.js?v={{ static_version() }}"></script>
 </body>
 </html>

@@ -408,11 +408,11 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     "The API HTML must reach the preview modal");
   assert.match(portalJs, /Alpine\.data\("identityProviderManager", identityProviderManager\)/,
     "Identity provider Alpine component must be registered");
-  assert.match(template, /@alpinejs\/csp@3\.17\.5/);
+  assert.match(template, /\/static\/vendor\/alpine\/3\.17\.5\/cdn\.min\.js\?v=/);
   assert.doesNotMatch(template, /alpinejs@3\.17\.5\/dist\/cdn\.min\.js/);
   assert.doesNotMatch(template, /x-data="\{ showHtml: false \}"/);
   assert.doesNotMatch(template, /document\.getElementById\(/);
-  assert.match(template, /integrity="sha384-Q4UOujiwqAb\/jTt3ki4pdkETk4I3rIFQX8h271PLI41okj\/YIKY7IQQFMw73wkrX"/);
+  assert.doesNotMatch(template, /https:\/\/cdn\.jsdelivr\.net\/npm\/@alpinejs/);
   const templateDom = new JSDOM(template);
   const directiveAttributes = [...templateDom.window.document.querySelectorAll("*")]
     .flatMap(element => [...element.attributes])

@@ -4,11 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sign in · {{ app_name }}</title>
-    <link rel="stylesheet" href="/static/css/tailwind.css">
-    <link rel="stylesheet" href="/static/css/portal.css?v=ui-footer-tables-20261128">
+    <link rel="stylesheet" href="/static/css/tailwind.css?v={{ static_version() }}">
+    <link rel="stylesheet" href="/static/css/portal.css?v={{ static_version() }}?v=ui-footer-tables-20261128">
     {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
-    <script src="/static/js/theme.js"></script>
-    <script defer src="/static/js/branding.js"></script>
+    <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
 </head>
 <body class="osw-auth-page min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-6" data-app-color="{{ app_color|e }}">
     <main class="osw-auth-card w-full max-w-md rounded-xl border border-gray-700 bg-gray-800 p-8 shadow-xl">

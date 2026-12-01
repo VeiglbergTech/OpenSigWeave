@@ -3,11 +3,14 @@ FROM node:26.13.1-alpine3.24 AS ckeditor
 
 WORKDIR /build
 COPY static/js/ckeditor-entry.js ./ckeditor-entry.js
-RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock ckeditor5@49.1.0 esbuild@0.28.2 \
-    && mkdir -p /assets \
-    && ln -s /tmp/ckeditor5/node_modules /build/node_modules \
-    && /tmp/ckeditor5/node_modules/.bin/esbuild /build/ckeditor-entry.js --bundle --format=iife --outfile=/assets/ckeditor5.js \
-    && cp /tmp/ckeditor5/node_modules/ckeditor5/LICENSE.md /assets/LICENSE.md
+COPY static/js/ ./static/js/
+COPY static/css/ ./static/css/
+COPY branding/logo.png ./logo.png
+COPY scripts/build_frontend_assets.cjs ./build_frontend_assets.cjs
+RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
+        ckeditor5@49.1.0 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
+    && node /build/build_frontend_assets.cjs \
+    && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
 # Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
 FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
@@ -44,6 +47,11 @@ COPY . .
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.1.0/ckeditor5.js
 COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.1.0/ckeditor5.css
 COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.1.0/LICENSE.md
+COPY --from=ckeditor /assets/static/ /app/static/
+COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/cdn.min.js
+COPY --from=ckeditor /assets/logo.png /app/branding/logo.png
+COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png
+COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 
 RUN groupadd --gid 10001 opensigweave \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin opensigweave \
