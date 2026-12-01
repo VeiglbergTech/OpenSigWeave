@@ -57,7 +57,7 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     assert.equal(count("/api/my-signature/effective"), 1, "personal editor not lazy");
     await page.getByRole("button", {name:"Admin", exact:true}).click();
     await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
-    await page.getByRole("button", {name:"Personal", exact:true}).click();
+    await page.getByRole("button", {name:"My Signature", exact:true}).click();
     await page.waitForFunction(() => location.pathname === "/user");
     assert.equal(count("/api/my-signature/effective"), 1, "personal editor reinitialized");
     process.stdout.write("[lazy-tabs] cold, first, repeat, invalidation and editor checks passed\n");
