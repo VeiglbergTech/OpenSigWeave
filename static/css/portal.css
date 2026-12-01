@@ -1972,6 +1972,17 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
     }
 }
 .osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+/* CKEditor recovery must stay operable on desktop as well as mobile.
+   The image-import fallback above is intentionally mobile-only. */
+.osw-editor-retry-button {
+    display: inline-flex;
+    color: var(--osw-link);
+    text-decoration: underline;
+    text-underline-offset: .15em;
+    cursor: pointer;
+}
+.osw-editor-retry-button:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+.osw-editor-retry-button:disabled { cursor: progress; opacity: .7; }
 
 
 /* Backup Locations: preserve a single action row, using intrinsic column width
