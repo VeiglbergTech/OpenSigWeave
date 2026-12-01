@@ -1,0 +1,143 @@
+name: Web interface performance baseline
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'tests/benchmark_web.cjs'
+      - '.github/workflows/web-benchmark.yml'
+      - 'docs/WEB_PERFORMANCE_BASELINE.md'
+      - 'templates/**'
+      - 'static/**'
+      - 'main.py'
+      - 'database.py'
+      - 'models.py'
+      - 'identity/**'
+      - 'core/**'
+      - 'requirements.txt'
+      - 'Dockerfile'
+      - 'compose*.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMPOSE_FILE: compose.yaml:compose.build.yaml
+
+concurrency:
+  group: web-benchmark-dev
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check JavaScript syntax
+        run: node --check tests/benchmark_web.cjs
+      - name: Install local-admin hash dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install Playwright test client
+        run: npm install --no-save --package-lock=false playwright@1.56.0
+      - name: Build disposable application and PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("web-benchmark-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave_web_benchmark
+          POSTGRES_USER=opensigweave_web_benchmark
+          POSTGRES_PASSWORD=benchmark-disposable-only
+          SECRET_KEY=$session_key
+          ENGINE_API_KEY=$engine_key
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$admin_hash'
+          APP_ALLOWED_HOSTS=localhost,127.0.0.1
+          SESSION_COOKIE_NAME=benchmark-session
+          SESSION_COOKIE_SECURE=false
+          APP_BIND_ADDRESS=127.0.0.1
+          UVICORN_WORKERS=1
+          DB_POOL_SIZE=5
+          DB_MAX_OVERFLOW=10
+          BACKUP_RULE_SCHEDULER_ENABLED=false
+          BENCHMARK_DISPOSABLE_DB=1
+          EOF
+          docker compose up -d --build --wait --wait-timeout 180
+      - name: Record runner and application environment
+        shell: bash
+        run: |
+          mkdir -p benchmark-results
+          {
+            date -u
+            uname -a
+            nproc
+            free -h
+            docker version --format '{{.Server.Version}}'
+            docker compose ps
+          } > benchmark-results/web-host.txt
+      - name: Run read-only Chromium UI and API baseline
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          docker run --rm --init --ipc=host --network host \
+            -v "$PWD:/work" -w /work \
+            -e BENCHMARK_DISPOSABLE_DB=1 \
+            -e PERF_BASE_URL=http://localhost:8085 \
+            -e PERF_ADMIN_EMAIL=admin@example.test \
+            -e PERF_ADMIN_PASSWORD=web-benchmark-password \
+            -e PERF_SAMPLES=3 \
+            -e PERF_OUTPUT=benchmark-results/web-baseline.json \
+            mcr.microsoft.com/playwright:v1.56.0-noble \
+            node tests/benchmark_web.cjs
+      - name: Summarize measurements
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          file = Path('benchmark-results/web-baseline.json')
+          rows = ['## OpenSigWeave web-interface baseline',
+                  'Disposable localhost PostgreSQL/Chromium only (not real-world WAN latency).']
+          if file.exists():
+              report = json.loads(file.read_text())
+              rows += [f"Completed samples: {report['completed']}/{report['sample_count']}",
+                       '| Metric | P50 | P95 |', '|---|---:|---:|']
+              for key in ('first_load_ms', 'warm_load_ms', 'first_fcp_ms',
+                          'first_api_requests', 'hidden_alpine_components'):
+                  value = report['metrics'][key]
+                  rows.append(f"| {key} | {value['p50']} | {value['p95']} |")
+              for tab, value in report['metrics']['tabs'].items():
+                  rows.append(f"| tab_{tab}_ms | {value['p50']} | {value['p95']} |")
+              if report.get('error'):
+                  rows.append('Error: ' + report['error'].splitlines()[0])
+          else:
+              rows.append('No measurement artifact: setup or benchmark failed.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write('\n'.join(rows)+'\n')
+          PY
+      - name: Upload web benchmark data
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-baseline
+          path: benchmark-results/web-*
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Cleanup disposable database
+        if: always()
+        run: |
+          docker compose logs --tail=80 opensigweave postgres || true
+          docker compose down --volumes --remove-orphans || true
+          rm -f .env
