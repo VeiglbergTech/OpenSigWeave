@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 interface Signature {
-  id: number;
+  id: string;
   name: string;
   marker_code: string;
   is_active: boolean;
