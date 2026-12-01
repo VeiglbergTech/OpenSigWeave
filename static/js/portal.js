@@ -458,6 +458,7 @@ const portalTabData = (() => {
             if (source && adapter && adapter.getData() !== source.value) adapter.setData(source.value);
             // Preserve original source despite CKEditor's initial normalization.
             manager.loadedEditorHtml = adapter ? adapter.getData() : manager.form.html_content;
+            manager.editorLoading = false;
         }
 
         // THE SMART LOCK ENGINE
@@ -949,7 +950,7 @@ function identityProviderManager() { return {
         function signatureManager() {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editing: false,
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -1173,6 +1174,7 @@ function identityProviderManager() { return {
                     this.loadedVersionHtml = '';
                     this.loadedEditorHtml = '';
                     ++this.versionRequestToken;
+                    this.editorLoading = true;
                     this.editing = true;
                     this.$nextTick(() => initSignatureRichEditor(this));
                 },
@@ -1186,6 +1188,7 @@ function identityProviderManager() { return {
                     this.loadedVersionHtml = '';
                     this.loadedEditorHtml = '';
                     ++this.versionRequestToken;
+                    this.editorLoading = true;
                     this.editing = true;
                     await this.loadVersions(signature.id);
                     this.$nextTick(() => initSignatureRichEditor(this));
@@ -1240,6 +1243,12 @@ function identityProviderManager() { return {
                     await this.fetchAll();
                 },
                 async saveSignature() {
+                    // An earlier editor instance must never overwrite a new form
+                    // while the requested signature is still loading.
+                    if (this.editorLoading) {
+                        notify('Wait until the signature editor has finished loading.', 'error');
+                        return;
+                    }
                     const editorHtml = signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content;
                     // Never turn a read-only historical preview or CKEditor's load-time
                     // HTML normalization into an accidental new current version.

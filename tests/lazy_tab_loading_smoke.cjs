@@ -82,6 +82,34 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     await page.locator("#signature-template-editor .ck-editor__editable")
       .waitFor({state:"visible", timeout:60000});
     for(const asset of editorAssets) assert.equal(count(asset), 1, "second CKEditor reloaded asset: " + asset);
+
+    // A transient CKEditor network error must not destroy user-typed HTML,
+    // and a manual retry must restore the full visual editor in the same host.
+    const retryContext = await browser.newContext();
+    try {
+      await retryContext.addCookies(adminCookies);
+      const retryPage = await retryContext.newPage();
+      retryPage.setDefaultTimeout(60000);
+      let failures = 0;
+      await retryPage.route("**/static/vendor/ckeditor5/49.1.0/ckeditor5.js*", route => {
+        if (failures++ === 0) return route.abort("failed");
+        return route.continue();
+      });
+      assert.equal((await retryPage.goto(baseURL + "/user")).status(), 200);
+      const fallback = retryPage.locator("#user-rich-editor .osw-editor-fallback");
+      await fallback.waitFor({state:"visible"});
+      const draft = "<p>Not yet saved: recovery test</p>";
+      await fallback.fill(draft);
+      await retryPage.getByRole("button", {name:"Retry visual editor", exact:true}).click();
+      await retryPage.locator("#user-rich-editor .ck-editor__editable")
+        .waitFor({state:"visible", timeout:60000});
+      assert.equal(await retryPage.locator("#raw-html-editor").inputValue(), draft,
+        "retry lost the raw HTML draft");
+      assert.equal(await retryPage.evaluate(() =>
+        document.getElementById("user-rich-editor").__openSigWeaveEditor.getData()), draft,
+        "visual editor recovery lost the original HTML");
+      assert.ok(failures >= 2, "failed CKEditor asset must be requested again");
+    } finally { await retryContext.close(); }
     process.stdout.write("[lazy-tabs] cold, first, repeat, invalidation and editor checks passed\n");
   } finally { await context.close(); }
 };
