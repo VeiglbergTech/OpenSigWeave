@@ -52,6 +52,11 @@ async function measure(page, url, kind) {
     })().catch(() => { failures++; }));
   });
   page.on("requestfailed", () => { failures++; });
+  // Register before navigation so the API response cannot race the listener.
+  const signatureResponse = kind === "alpine"
+    ? page.waitForResponse(r => r.url().includes("/api/admin/signatures") &&
+        r.request().method() === "GET" && r.status() === 200, { timeout: 30000 })
+    : null;
   const start = performance.now();
   const response = await page.goto(url, { waitUntil: "load", timeout: 60000 });
   assert.equal(response?.status(), 200);
@@ -62,12 +67,7 @@ async function measure(page, url, kind) {
     await page.locator('[x-data="signatureManager"]').waitFor({ state: "visible", timeout: 30000 });
     await page.waitForFunction(() => !!document.body?._x_dataStack?.length);
     // Wait for the first catalog response, not an empty-but-initialized Alpine getter.
-    await page.waitForResponse(r => r.url().includes("/api/admin/signatures") && r.status() === 200,
-      { timeout: 30000 }).catch(async () => {
-      // The response can already have completed while Alpine was mounting.
-      if (!(await page.locator('[x-data="signatureManager"] [role="status"]').textContent())
-        .includes("Showing")) throw new Error("Alpine Signature Catalog was not initialized");
-    });
+    await signatureResponse;
   }
   const visibleMs = performance.now() - start;
   await page.waitForTimeout(300);
