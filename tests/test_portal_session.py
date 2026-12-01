@@ -113,6 +113,11 @@ class PortalSessionTests(unittest.TestCase):
         self.assertIn("async openAdmin()", portal)
         self.assertIn('window.addEventListener("popstate", async', portal)
         self.assertIn('response.status === 401 || response.status === 403', portal)
+        self.assertIn('void checkPortalSession(true)', portal)
+        self.assertIn('portalSessionCheckInFlight', portal)
+        self.assertIn('portalSessionCheckIntervalMs', portal)
+        self.assertNotIn('await checkPortalSession()', portal)
+        self.assertIn('window.location.reload()', portal)
         # Cache-busting versions change with fixes; the security check must
         # assert the guarded script is loaded, not a specific release string.
         self.assertIn('<script src="/static/js/portal.js?v=', template)

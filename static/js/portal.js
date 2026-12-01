@@ -2,6 +2,10 @@ const userData = JSON.parse(document.body.dataset.userData || "{}");
 const opensigweaveCsrfToken = document.body.dataset.csrfToken || "";
 const originalFetch = window.fetch.bind(window);
 let portalSessionRedirecting = false;
+let portalSessionCheckInFlight = null;
+let portalSessionLastCheckStartedAt = 0;
+let portalSessionForceAfterFlight = false;
+const portalSessionCheckIntervalMs = 15000;
 
 function redirectExpiredPortalSession() {
     if (portalSessionRedirecting) return;
@@ -10,20 +14,49 @@ function redirectExpiredPortalSession() {
     window.location.replace("/login");
 }
 
-async function checkPortalSession() {
-    if (portalSessionRedirecting) return false;
-    try {
-        const response = await originalFetch("/api/session/status", {
-            credentials: "same-origin",
-            cache: "no-store",
-            headers: { Accept: "application/json" }
-        });
-        if (response.status === 401) redirectExpiredPortalSession();
-        return response.ok;
-    } catch (_error) {
-        // A network outage is not proof of logout. Keep navigation blocked.
-        return false;
+// Portal HTML and every API are authorized by the server. A tab change only
+// switches already-rendered panels; session validation must never gate it.
+// Coalesce focus, navigation and API-error checks and limit repeated checks
+// while offline. A 401 is authoritative; a failed network request is not.
+function checkPortalSession(force = false) {
+    if (portalSessionRedirecting) return Promise.resolve(false);
+    if (portalSessionCheckInFlight) {
+        // A 401/403 received after a concurrent session read may be newer.
+        // Perform at most one trailing forced check instead of trusting it.
+        if (force) portalSessionForceAfterFlight = true;
+        return portalSessionCheckInFlight;
     }
+    if (!force && Date.now() - portalSessionLastCheckStartedAt < portalSessionCheckIntervalMs) {
+        return Promise.resolve(true);
+    }
+    portalSessionLastCheckStartedAt = Date.now();
+    const flight = originalFetch("/api/session/status", {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" }
+    }).then(response => {
+        if (response.status === 401) redirectExpiredPortalSession();
+        else if (response.status === 403 && !portalSessionRedirecting) {
+            // Access to the entire portal was revoked, not merely one API.
+            // Re-render through the server's 403 guard rather than showing
+            // an out-of-date, previously authorized client-side panel.
+            portalSessionRedirecting = true;
+            window.location.reload();
+        }
+        return response.ok;
+    }).catch(_error => {
+        // Keep the already-rendered UI; protected operations still require
+        // server authorization. Revalidate on the next eligible trigger.
+        return false;
+    }).finally(() => {
+        portalSessionCheckInFlight = null;
+        if (portalSessionForceAfterFlight && !portalSessionRedirecting) {
+            portalSessionForceAfterFlight = false;
+            void checkPortalSession(true);
+        }
+    });
+    portalSessionCheckInFlight = flight;
+    return flight;
 }
 
 window.fetch = async (resource, options = {}) => {
@@ -38,7 +71,7 @@ window.fetch = async (resource, options = {}) => {
     // operations return legitimate 401/403 errors. Check the real session
     // before redirecting; never mistake a permission error for a logout.
     if (response.status === 401 || response.status === 403) {
-        void checkPortalSession();
+        void checkPortalSession(true);
     }
     return response;
 };
@@ -483,10 +516,7 @@ const portalRealtime = (() => {
                 portalRealtime.setBackupActive(false);
             }
             window.addEventListener("popstate", async () => {
-                if (!(await checkPortalSession())) {
-                    this.saveNavigation(false);
-                    return;
-                }
+                if (portalSessionRedirecting) return;
                 const restored = tabFromPath();
                 this.tab = restored.tab;
                 if (restored.adminTab) this.adminTab = restored.adminTab;
@@ -494,6 +524,7 @@ const portalRealtime = (() => {
                     && document.visibilityState === "visible");
                 portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
                     && document.visibilityState === "visible");
+                void checkPortalSession();
             });
             window.addEventListener("pageshow", event => {
                 if (event.persisted) void checkPortalSession();
@@ -508,21 +539,23 @@ const portalRealtime = (() => {
             window.addEventListener("focus", () => { void checkPortalSession(); });
         },
         async setAdminTab(section) {
-            if (!isAdmin || !allowedAdminTabs.has(section)) return;
-            if (!(await checkPortalSession())) return;
+            if (!isAdmin || !allowedAdminTabs.has(section) || portalSessionRedirecting) return;
             this.adminTab = section;
             this.tab = "admin";
             this.saveNavigation();
+            void checkPortalSession();
         },
         async openPersonal() {
-            if (!(await checkPortalSession())) return;
+            if (portalSessionRedirecting) return;
             this.tab = "personal";
             this.saveNavigation();
+            void checkPortalSession();
         },
         async openAdmin() {
-            if (!isAdmin || !(await checkPortalSession())) return;
+            if (!isAdmin || portalSessionRedirecting) return;
             this.tab = "admin";
             this.saveNavigation();
+            void checkPortalSession();
         },
         emit(name, detail) { window.dispatchEvent(new CustomEvent(name, { detail })); },
         confirmClearUser() { this.emit("open-confirm", { action: "clear-user" }); },

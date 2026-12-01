@@ -87,3 +87,36 @@ Each cold load recorded **43 browser requests (25 API)** and about **11.84 MB of
 The benchmark measures a test administrator with no live LDAP/Authentik and only local requests. It does not measure internet TTFB, LCP in real user devices, SMTP throughput, DNS changes, CDN availability in all regions or DB contention under high write load. API timing is a sequential read-only baseline, not a load test. Repeated GETs can be required by permission checks/invalidations, so validate before deleting. Compare before/after only with identical test script revision, sample count, browser, runner, fixture and cache protocol.
 
 **Measurement status:** Engine throughput has separate historical results in docs/PERFORMANCE_BENCHMARK.md. The web UI baseline run #46645961144 completed successfully on 4ce24d2; raw JSON and runner metadata are available in its GitHub Actions artifact. Re-run after optimizations under matched conditions.
+
+## Navigation responsiveness change (1 December 2026)
+
+The audited code previously awaited a fresh `GET /api/session/status` in
+`setAdminTab`, `openPersonal`, `openAdmin` and the History popstate handler.
+This serialized every tab visibility change behind one round trip. The measured
+*pre-change* localhost Chromium P50/P95 values above (47–68 ms P50 for admin
+sections) include this request, but cannot predict WAN or identity-provider
+latency.
+
+The new client-side navigation applies local tab and URL state immediately and
+starts validation in the background. A single in-flight check is shared between
+navigation, focus/visibility, and API error handling; ordinary checks are
+rate-limited to one start per 15 seconds. API 401/403 events force revalidation,
+with one trailing recheck allowed when the response races an existing check.
+An authoritative session HTTP 401 replaces the page with `/login`; portal-role
+revocation (session HTTP 403) reloads through server-side authorization.
+Transient transport errors do **not** act as logout. WebSocket connections
+remain owned by the page and only subscriptions change across sections.
+
+A new Playwright regression intercepts `/api/session/status` with an **800 ms**
+delay and requires an already-initialized tab to become visible in less than
+400 ms, while exercising rapid switches, history, socket retention, failed
+requests, real session expiry, per-API permission errors, and non-admin roles.
+This is a deterministic blocking/nonblocking check, **not** a production
+performance sample.
+
+**Comparable after-values are not yet established.** The dev-only
+`.github/workflows/web-benchmark.yml` reruns `tests/benchmark_web.cjs` on
+the same disposable stack after this JavaScript/template change. Compare its
+P50/P95 tab metrics with the historical run #46645961144 after the job
+completes, noting that independent GitHub-hosted CI runners introduce noise.
+Do not report the 800ms injected-delay test as a measured WAN improvement.

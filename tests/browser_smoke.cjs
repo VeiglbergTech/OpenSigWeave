@@ -404,6 +404,13 @@ async function main() {
     await page.getByRole("button", { name: "Admin", exact: true }).waitFor();
 
     checkpoint("login: complete");
+    // Separate authenticated contexts exercise slow/expired sessions without
+    // invalidating the administrator session used by the remaining UI tests.
+    await require("./navigation_session_smoke.cjs")({
+      browser, baseURL, email, password,
+      normalSession: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
+      restrictedSession: process.env.BROWSER_TEST_RESTRICTED_USER_SESSION
+    });
     // Exercise the self-hosted CKEditor 5 surface and verify synchronization to the source textarea.
     const personalEditor = page.locator("#user-rich-editor .ck-editor__editable");
     await personalEditor.waitFor({ state: "visible" });
