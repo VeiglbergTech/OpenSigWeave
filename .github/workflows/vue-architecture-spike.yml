@@ -81,19 +81,24 @@ jobs:
           set -euo pipefail
           npm --prefix experiments/vue3-admin run preview > /tmp/opensigweave-vue-spike.log 2>&1 &
           echo $! > /tmp/opensigweave-vue-spike.pid
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:4173/ -o /dev/null; then exit 0; fi
+          attempts=0
+          until curl -fsS http://127.0.0.1:4173/ -o /dev/null; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 30 ]; then
+              cat /tmp/opensigweave-vue-spike.log
+              exit 1
+            fi
             sleep 1
           done
-          cat /tmp/opensigweave-vue-spike.log
-          exit 1
       - name: Record environment
         run: |
           mkdir -p benchmark-results
-          date -u > benchmark-results/vue-spike-host.txt
-          uname -a >> benchmark-results/vue-spike-host.txt
-          node -v >> benchmark-results/vue-spike-host.txt
-          docker compose ps >> benchmark-results/vue-spike-host.txt
+          {
+            date -u
+            uname -a
+            node -v
+            docker compose ps
+          } > benchmark-results/vue-spike-host.txt
       - name: Compare read-only signatures views in Chromium
         timeout-minutes: 12
         run: |
