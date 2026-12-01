@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
 import shlex
 import stat
-import subprocess
 import sys
 
-from scripts import audit_mailcow_submission as audit
+if __package__:
+    from . import audit_mailcow_submission as audit
+else:
+    import audit_mailcow_submission as audit
 
 REQUIRED_POLICY_FORMAT = "opensigweave-domain-policy-v2"
 PROOF_MODULE = "opensigweave-submission-milter"
@@ -65,8 +68,16 @@ def inspect_policy(path: Path) -> tuple[bool, str]:
         domains = snapshot.get("domains")
         if not isinstance(domains, dict) or not isinstance(snapshot.get("policy_version"), str):
             return False, "Malformed v2 domain policy snapshot"
-        from core.domain_failure_policy import policy_version
-        if policy_version(domains) != snapshot["policy_version"]:
+        if (len(domains) > 10000
+                or any(not isinstance(key, str)
+                       or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                                           r"(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", key)
+                       or not isinstance(value, bool)
+                       for key, value in domains.items())):
+            return False, "Domain policy contains invalid entries"
+        canonical = json.dumps(domains, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        version = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+        if version != snapshot["policy_version"]:
             return False, "Domain policy snapshot integrity mismatch"
         return True, "Protected v2 domain policy snapshot present"
     except (OSError, ValueError, UnicodeError, TypeError):
