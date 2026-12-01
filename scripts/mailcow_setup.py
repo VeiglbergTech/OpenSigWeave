@@ -373,11 +373,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     # Explicit adoption preserves the entire legacy configuration and module
     # inventory, so a failed staged deployment can restore those exact bytes.
     legacy_payload = _legacy_archive(root, raw_conf) if legacy else None
-    if legacy:
-        atomic(LEGACY_BACKUP, legacy_payload, 0o600)
-        atomic(SECRET, (key + "\n").encode(), 0o600)
-    # Synchronize first and fail closed: do not activate incomplete offline policies.
-    RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
     local_sync = RUNTIME / "sync_domain_policy.py"
     existing_sync = checked_regular(local_sync)
     if existing_sync is not None:
@@ -385,6 +380,13 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Locally edited synchronization helper; refusing overwrite")
         if not previous and existing_sync != values["scripts/sync_domain_policy.py"]:
             raise ValueError("Existing, unmanaged synchronization helper")
+    if legacy and checked_regular(RUNTIME / "mailcow_setup.py") is not None:
+        raise ValueError("Existing installer runtime requires manual review")
+    if legacy:
+        atomic(LEGACY_BACKUP, legacy_payload, 0o600)
+        atomic(SECRET, (key + "\n").encode(), 0o600)
+    # Synchronize first and fail closed: do not activate incomplete offline policies.
+    RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
     atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
     try:
         policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
@@ -511,6 +513,7 @@ def rollback(root: Path) -> None:
             raise ValueError("Legacy backup missing or modified; refusing destructive rollback")
     if TIMER.exists():
         run(["systemctl", "disable", "--now", TIMER.name])
+    managed_snapshot = _legacy_archive(root, raw.encode()) if backup_payload is not None else None
     if backup_payload is not None:
         _restore_legacy(root, backup_payload)
     else:
@@ -518,7 +521,10 @@ def rollback(root: Path) -> None:
     try:
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
     except Exception:
-        atomic(path, raw.encode(), 0o600)
+        if managed_snapshot is not None:
+            _restore_legacy(root, managed_snapshot)
+        else:
+            atomic(path, raw.encode(), 0o600)
         raise
     run(["docker", "compose", "restart", "rspamd-mailcow"], root)
     if backup_payload is None:
