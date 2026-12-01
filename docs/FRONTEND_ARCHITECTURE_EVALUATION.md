@@ -48,9 +48,24 @@ The local Vite proxy only targets a loopback FastAPI server. It is not a new exp
 4. Run the existing baseline `tests/benchmark_web.cjs` on the **same** disposable environment, and compare the Signature Catalog view using `tests/benchmark_vue_spike.cjs`, Playwright/Chromium and 5+ independent samples. Measure P50/P95 cold and warm render, FCP, JS/CSS response sizes and counts, API requests, filtering latency, and DOM nodes. Record runner, browser, fixture, release build/dev-server mode, HTTP caching, editor-open behavior and errors. The experiment intentionally requires local loopback URLs.
 5. The prototype is only one admin list and its Vite development server adds dev tooling; any comparison with the full Alpine portal is **not apples-to-apples**. For a real speed decision, build a parity-complete slice (session, navigation, WS invalidation, overlays, CKEditor), serve **both** release builds under the same-origin proxy/CSP and measure repeated visits and slow/WAN-like network profiles with the same fixture.
 
-### Release and migration gates
+### First compiled-Vue experiment results — 1 December 2026
 
-No measured Vue performance result exists in this change. Do not write a percentage speedup or an ETA based on this prototype. Before production migration require green TypeScript/build, unit tests, Playwright security + accessibility + editor + session + network-failure tests, successful repeatable per-route benchmark at parity, and a rollback plan. Validate both same-host and cross-host deployment, Caddy caching, branding updates and no regressions in mail routing/rotation.
+**Completed CI run:** [Vue architecture spike #46721365254](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46721365254), successful on `dev` commit `7b46aea2ed8627b60519e7c54b66f23c7b4d729b` (the measured code/config; same as experiment run). Five authenticated local Chromium samples; 60 seeded signatures, disposable PostgreSQL, Vite compiled production **preview** server on loopback and existing full Jinja/Alpine portal. Raw data and runner metadata: Actions artifact `vue-architecture-spike`.
+
+| Cold navigation metric | Full Alpine portal, Signatures tab | Minimal Vue read-only catalog |
+| --- | ---: | ---: |
+| View visible P50 | **293.50 ms** | **74.80 ms** |
+| View visible P95 (5 samples) | **370.82 ms** | **78.52 ms** |
+| Browser-reported JS response-body size P50 | **56,370 B** | **27,336 B** |
+| API GET requests P50 | **2** | **2** |
+
+**Do not turn this into a migration speed claim.** These views are **not feature-equivalent**: Alpine includes a full authenticated portal, user/administrator navigation, 18 initialized components, shared WebSocket, editor lifecycle, session and modal helpers, all administration sections and their shared CSS. Vue contains a simple read-only table + filter + no editing, CKEditor, mutation, overlay, WebSocket refresh, complex navigation, permission model or shared state. Likewise `visible_ms` is a cold full-page navigation for both; it is **not** a measurement of existing, already-mounted Alpine tab-switch latency. Small-sample P95 is interpolated, not reliable tail latency. Browser `responseBodySize` is not actual WAN transfer. An authenticated Caddy/HTTPS production comparison remains unmeasured.
+
+**Interpretation:** Vue can ship an inexpensive *minimal component*, but the result does not tell us whether reimplementing OpenSigWeave's complete feature set improves perceived performance or just changes code organization. The evaluation recommendation to **retain Alpine** remains unchanged; validate a parity-complete slice and maintenance outcomes before reconsidering.
+
+## Release and migration gates
+
+A measured read-only catalog exists, but no **parity-complete** Vue performance result exists in this change. Do not write a percentage speedup or an ETA based on this prototype. Before production migration require green TypeScript/build, unit tests, Playwright security + accessibility + editor + session + network-failure tests, successful repeatable per-route benchmark at parity, and a rollback plan. Validate both same-host and cross-host deployment, Caddy caching, branding updates and no regressions in mail routing/rotation.
 
 Suggested staged adoption **only if justified**: (1) shared typed API contracts; (2) opt-in read-only admin slice behind an isolated feature flag; (3) authenticated mutations and editor parity; (4) broader admin shell; (5) remove old Alpine only after parity and measured benefit. Never let Vue and Alpine control the same DOM subtree.
 
