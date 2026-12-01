@@ -51,7 +51,7 @@ Runner information and raw JSON are uploaded as the
 
 Run locally only against a **fresh disposable** Compose deployment with
 `BENCHMARK_DISPOSABLE_DB=1` in the container environment. First run
-`python scripts/seed_admin_backend_benchmark.py --confirm-disposable`
+`python -m scripts.seed_admin_backend_benchmark --confirm-disposable`
 inside that disposable container. Then run the HTTP harness with the matching
 test administrator, for example:
 

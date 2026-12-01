@@ -83,7 +83,7 @@ jobs:
           for workers in 1 2; do
             echo "UVICORN_WORKERS=$workers" >> .env
             docker compose up -d --build --wait --wait-timeout 180
-            docker compose exec -T opensigweave python scripts/seed_admin_backend_benchmark.py --confirm-disposable
+            docker compose exec -T opensigweave python -m scripts.seed_admin_backend_benchmark --confirm-disposable
             BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
             PERF_ADMIN_PASSWORD=backend-benchmark-password \
               python scripts/benchmark_admin_backend.py \
