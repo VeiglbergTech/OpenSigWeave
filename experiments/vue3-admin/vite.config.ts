@@ -22,7 +22,7 @@ export default defineConfig({
         }
         next();
       });
-    }
+    },
     configurePreviewServer(server) {
       // Preview serves the production Vite build to the comparison harness.
       server.middlewares.use((req, res, next) => {
