@@ -219,9 +219,18 @@ Before approval, the **same single command** must undo every change made by
 the managed OpenSigWeave-Mailcow installation, including the independent gate:
 
 ```bash
-sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback \
-  --mailcow-root /opt/mailcow-dockerized
+sudo /opt/opensigweave/rollback.py
 ```
+
+The managed installer must deploy this short executable entry point (owner
+root, non-writable by group/others, no replacement of unrelated files). It
+must automatically determine its own verified installation state and Mailcow
+root directory; no working-directory assumptions, arguments, or passwords
+should be needed. It must invoke the one transactional complete rollback,
+not only the current Rspamd-only rollback. Do **not** make this entry point
+available as a misleading successful full rollback before independent
+Postfix/gate/milter cleanup and validation are implemented. An unsuccessful
+or incomplete rollback must exit nonzero and retain the recovery record.
 
 The implementation must meet all these requirements:
 
