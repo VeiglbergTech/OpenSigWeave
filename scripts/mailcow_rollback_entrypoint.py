@@ -34,6 +34,7 @@ REQUIRED_COMPONENTS = frozenset({
 })
 MAX_FILE_BYTES = 1024 * 1024
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
+INSTALL_ID = re.compile(r"[a-f0-9]{32}\Z")
 
 
 class RollbackNotReady(Exception):
@@ -89,10 +90,13 @@ def unique_json(raw: bytes) -> dict:
 def verify_manifest(state_raw: bytes, manifest_raw: bytes, backend_raw: bytes) -> Path:
     state = unique_json(state_raw)
     manifest = unique_json(manifest_raw)
-    expected = {"format", "mailcow_root", "install_state_sha256",
+    expected = {"format", "install_id", "mailcow_root", "install_state_sha256",
                 "rollback_backend_sha256", "components"}
     if set(manifest) != expected or manifest.get("format") != FORMAT:
         raise RollbackNotReady("Full-stack rollback manifest is not available")
+    if (not isinstance(manifest.get("install_id"), str)
+            or not INSTALL_ID.fullmatch(manifest["install_id"])):
+        raise RollbackNotReady("Missing unique installation identity")
     if (not isinstance(manifest.get("components"), list)
             or len(manifest["components"]) != len(REQUIRED_COMPONENTS)
             or not all(isinstance(item, str) for item in manifest["components"])
@@ -142,8 +146,9 @@ def run() -> int:
     # The future transactional backend must write this root-only success
     # record ONLY after restoring all components and validating services.
     proof = unique_json(protected_file(COMPLETE))
-    if (set(proof) != {"format", "manifest_sha256", "result"}
+    if (set(proof) != {"format", "install_id", "manifest_sha256", "result"}
             or proof["format"] != FORMAT
+            or proof["install_id"] != unique_json(manifest_raw)["install_id"]
             or proof["result"] != "completed"
             or not isinstance(proof.get("manifest_sha256"), str)
             or not DIGEST.fullmatch(proof["manifest_sha256"])
