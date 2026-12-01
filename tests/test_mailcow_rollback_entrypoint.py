@@ -28,6 +28,7 @@ class MailcowRollbackEntrypointTests(unittest.TestCase):
         self.backend = b"#!/usr/bin/env python3\n# test-only backend\n"
         self.manifest_data = {
             "format": entry.FORMAT,
+            "install_id": "a1" * 16,
             "mailcow_root": str(self.root),
             "install_state_sha256": hashed(self.state),
             "rollback_backend_sha256": hashed(self.backend),
@@ -48,6 +49,7 @@ class MailcowRollbackEntrypointTests(unittest.TestCase):
             {**self.manifest_data, "components": ["rspamd"] * 7},
             {**self.manifest_data, "format": "older-partial-rollback"},
             {**self.manifest_data, "unexpected": True},
+            {**self.manifest_data, "install_id": "missing"},
         ):
             with self.subTest(bad=str(bad)[:45]):
                 with self.assertRaises(entry.RollbackNotReady):
@@ -132,6 +134,7 @@ class MailcowRollbackEntrypointTests(unittest.TestCase):
                 entry.BACKEND: self.backend,
                 entry.COMPLETE: json.dumps({
                     "format": entry.FORMAT,
+                    "install_id": "a1" * 16,
                     "manifest_sha256": hashed(self.manifest()),
                     "result": "completed",
                 }).encode()}
@@ -141,6 +144,36 @@ class MailcowRollbackEntrypointTests(unittest.TestCase):
              mock.patch.object(entry.subprocess, "run",
                                return_value=SimpleNamespace(returncode=0)):
             self.assertEqual(entry.main([]), 0)
+
+    def test_old_completion_record_cannot_be_replayed_on_another_install(self):
+        data = {
+            entry.STATE: self.state,
+            entry.MANIFEST: self.manifest(),
+            entry.BACKEND: self.backend,
+            entry.COMPLETE: json.dumps({
+                "format": entry.FORMAT, "install_id": "b2" * 16,
+                "manifest_sha256": hashed(self.manifest()),
+                "result": "completed",
+            }).encode(),
+        }
+        with mock.patch.object(entry.os, "geteuid", return_value=0), \
+             mock.patch.object(entry, "protected_file",
+                               side_effect=lambda p, **_: data[p]), \
+             mock.patch.object(entry.subprocess, "run",
+                               return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(entry.main([]), 1)
+
+    def test_protected_recovery_file_refuses_symlink_and_permissive_modes(self):
+        trusted = Path(self.temp.name) / "state.json"
+        trusted.write_text("{}")
+        trusted.chmod(0o644)
+        with self.assertRaises(entry.RollbackNotReady):
+            entry.protected_file(trusted)
+        trusted.chmod(0o600)
+        unsafe_link = Path(self.temp.name) / "state-link.json"
+        unsafe_link.symlink_to(trusted)
+        with self.assertRaises(entry.RollbackNotReady):
+            entry.protected_file(unsafe_link)
 
     def test_malformed_json_and_duplicate_keys_refused(self):
         for payload in (b"", b"[]", b'{"a":1,"a":2}', b"\xff"):
