@@ -51,6 +51,17 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     await visit("Signatures", "signatures");
     assert.equal(await filter.inputValue(), "draft-not-saved", "form state lost");
     assert.equal(count("/api/admin/signatures"), 3, "warm form-navigation refetched");
+    await visit("Branding", "branding");
+    const appName = page.locator('[x-data="brandingManager"] input[x-model="settings.app_name"]');
+    await appName.fill("Unsubmitted branding draft");
+    const brandingRequests = count("/api/admin/branding");
+    await page.evaluate(() => window.dispatchEvent(new Event("osw-live-branding")));
+    await visit("Domains", "domains");
+    await visit("Branding", "branding");
+    assert.equal(await appName.inputValue(), "Unsubmitted branding draft",
+      "background invalidation overwrote unsaved inline branding");
+    assert.equal(count("/api/admin/branding"), brandingRequests,
+      "dirty branding form must not refetch until submitted");
     await page.evaluate(() => window.Alpine.$data(document.body).openPersonal());
     await page.waitForFunction(() => location.pathname === "/user");
     await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible"});
