@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
-from types import SimpleNamespace
+import os
 
 from scripts import verify_mailcow_submission_proof as proof
 
@@ -71,9 +71,9 @@ class SubmissionProofAuditTests(unittest.TestCase):
         # often runs unprivileged, so fake only the uid field.
         old = proof.os.fstat
         def stat_as_root(fd):
-            meta = old(fd)
-            return SimpleNamespace(st_mode=meta.st_mode, st_uid=0,
-                                   st_size=meta.st_size)
+            meta = list(old(fd))
+            meta[4] = 0  # st_uid
+            return os.stat_result(meta)
         with mock.patch.object(proof.os, "fstat", side_effect=stat_as_root):
             findings = self.verify()
         failures = [message for level, message in findings if level == "FAIL"]
