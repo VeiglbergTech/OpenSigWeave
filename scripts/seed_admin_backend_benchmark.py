@@ -30,6 +30,7 @@ def seed():
             db.add(SignatureDB(id=sid, name=f"Benchmark signature {index:03d}",
                                domain_id=domain.id, scope="DOMAIN",
                                mode="UNUSED", is_active=True))
+            db.flush()  # Parent row must exist before foreign-key children.
             db.add(SignatureDomainDB(signature_id=sid, domain_id=domain.id))
             for number in (1, 2):
                 db.add(SignatureVersionDB(
@@ -41,6 +42,7 @@ def seed():
                 gid = uuid.uuid4().hex
                 db.add(SignatureGroupDB(id=gid, name=f"Benchmark group {index:03d}",
                                         slug=f"bench-group-{index:03d}", is_active=True))
+                db.flush()
                 db.add(SignatureGroupDomainDB(group_id=gid, domain_id=domain.id))
                 db.add(SignatureGroupMemberDB(group_id=gid, signature_id=sid,
                                               weight=index + 1, is_enabled=True))
@@ -48,6 +50,7 @@ def seed():
                 rid = uuid.uuid4().hex
                 db.add(SignatureRuleDB(id=rid, name=f"Benchmark rule {index:03d}",
                                        priority=index, is_enabled=True))
+                db.flush()
                 for sub in range(2):
                     db.add(SignatureRuleConditionDB(
                         rule_id=rid, kind="sender", key=f"field-{sub}",
