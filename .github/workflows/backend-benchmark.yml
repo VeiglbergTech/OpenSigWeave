@@ -80,20 +80,25 @@ jobs:
           BACKUP_RULE_SCHEDULER_ENABLED=false
           BENCHMARK_DISPOSABLE_DB=1
           EOF
+          benchmark_failed=0
           for workers in 1 2; do
             echo "UVICORN_WORKERS=$workers" >> .env
             docker compose up -d --build --wait --wait-timeout 180
             docker compose exec -T opensigweave python -m scripts.seed_admin_backend_benchmark --confirm-disposable
-            BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
-            PERF_ADMIN_PASSWORD=backend-benchmark-password \
+            if ! BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
+              PERF_ADMIN_PASSWORD=backend-benchmark-password \
               python scripts/benchmark_admin_backend.py \
                 --workers "$workers" --samples 80 \
-                --output "benchmark-results/backend-workers-$workers.json"
+                --output "benchmark-results/backend-workers-$workers.json"; then
+              echo "::error::Worker $workers did not pass the complete load profile"
+              benchmark_failed=1
+            fi
             docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' \
               >> benchmark-results/backend-host.txt || true
             docker compose down --volumes --remove-orphans
             sed -i '/^UVICORN_WORKERS=/d' .env
           done
+          test "$benchmark_failed" -eq 0
       - name: Summarize worker and API latency
         if: always()
         shell: bash
