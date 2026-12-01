@@ -137,3 +137,31 @@ speedup. The removed synchronous wait matters most when the session endpoint
 is slow or unavailable. The additional 800ms Playwright interception
 specifically verifies that scenario; it does not measure real production WAN
 performance. New UI metrics do not imply any engine throughput change.
+
+## Verified lazy-tab data loading — 1 December 2026
+
+**Implementation:** [dev commit a4d0a1b](https://github.com/VeiglbergTech/OpenSigWeave/commit/a4d0a1bed7abb2cc2a4be3066585a073d85b6fdf), followed by draft-preservation and isolated-CSP fixes through [4c0a149](https://github.com/VeiglbergTech/OpenSigWeave/commit/4c0a1494d48ed7b09d9283106ce25bcf3291c273). **Verification:** [Chromium web benchmark #46669693112](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46669693112) (successful, 3 samples, source commit `3fcf498`) and [Tests #46669699940](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46669699940) (successful on `4c0a149`). These are isolated localhost measurements rather than production-WAN timings.
+
+Tab data managers now register their fetch methods when Alpine initializes and only issue requests upon first tab activation. Already-mounted sections retain their filters, unsaved forms, rich editors and overlays across navigation. A per-tab 60-second TTL plus WebSocket event-driven dependency invalidation governs refresh; a single in-flight promise prevents repeated refreshes of a tab, and an invalidation during a load is replayed after that load. Unsaved branding drafts are protected from automatic refreshes.
+
+| Metric (Chromium; median of 3 samples) | Before lazy loading | After lazy loading |
+|---|---:|---:|
+| API requests on first /admin/system load | 25 | **1** |
+| First-load portal-ready wall time, P50 | 442.62 ms | **284.88 ms** |
+| Warm-load portal-ready wall time, P50 | 262.06 ms | **153.09 ms** |
+| Initialized hidden Alpine components | 18 | **18** |
+
+**Important:** Hidden Alpine components still mount, but no longer issue their data-fetch requests while inactive. This phase optimizes network work and preserves component state; it does not yet defer Alpine DOM initialization, CKEditor asset downloads, or other static assets. Do not interpret the lower time as a production latency guarantee.
+
+| Tab | API requests on first visit (P50) | API requests on repeat visit (P50) |
+|---|---:|---:|
+| Domains | 4 | 0 |
+| Signatures | 2 | 0 |
+| Signature Groups | 3 | 0 |
+| Rules | 5 | 0 |
+| Branding | 1 | 0 |
+| Backup | 6 | 0 |
+| Identity Providers | 1 | 0 |
+| System (already active at start) | 0 | 0 |
+
+Counts use the benchmark's per-phase 900 ms observation window and include relevant API requests for each phase. Session checks are subject to their own 15-second coalescing interval. Repeat-visit zeros only hold while the tab cache remains valid and no dependency was invalidated; a stale, expired or explicitly updated tab must refresh. The existing `tests/lazy_tab_loading_smoke.cjs` verifies cold inactive tabs, initial versus warm loads, WebSocket invalidation, repeated-event coalescing, unsaved branding and signature-filter preservation, and personal-editor lazy initialization. The `tests/benchmark_web.cjs` benchmark records first and repeated requests for all eight administrator sections. No production SMTP, IdP or database was changed.
