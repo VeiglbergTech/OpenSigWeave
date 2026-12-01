@@ -95,6 +95,7 @@ def verify_manifest(state_raw: bytes, manifest_raw: bytes, backend_raw: bytes) -
         raise RollbackNotReady("Full-stack rollback manifest is not available")
     if (not isinstance(manifest.get("components"), list)
             or len(manifest["components"]) != len(REQUIRED_COMPONENTS)
+            or not all(isinstance(item, str) for item in manifest["components"])
             or set(manifest["components"]) != REQUIRED_COMPONENTS):
         raise RollbackNotReady("Full-stack recovery inventory incomplete")
     for key in ("install_state_sha256", "rollback_backend_sha256"):
@@ -145,6 +146,7 @@ def run() -> int:
             or proof["format"] != FORMAT
             or proof["result"] != "completed"
             or not isinstance(proof.get("manifest_sha256"), str)
+            or not DIGEST.fullmatch(proof["manifest_sha256"])
             or not hmac.compare_digest(proof["manifest_sha256"],
                                        _digest(manifest_raw))):
         raise RollbackNotReady("Rollback did not produce verified completion evidence")
