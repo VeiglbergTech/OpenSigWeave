@@ -225,6 +225,14 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertIn(setup.BEGIN, self.config_path.read_text())
         self.assertEqual(setup.load_state()["revision"], "a" * 40)
 
+    def test_cid_without_explicit_response_limit_preserves_runtime_default(self):
+        old = self._legacy_config().replace("  max_response_size = 6291456;\n", "")
+        self.config_path.write_text(old)
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertIn("max_response_size = 6291456;", self.config_path.read_text())
+        self.assertEqual(setup.load_state()["adapter_settings"]["max_response_size"], 6291456)
+
     def test_legacy_adoption_rejects_unexpected_values_and_urls(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         for content in (
