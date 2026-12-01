@@ -32,11 +32,11 @@ def safe_rspamd_settings(raw: str) -> dict[str, bool]:
     """Validate only one OpenSigWeave UCL block; never expose its values."""
     expected = ("failure_policy", "domain_policy_file", *RECEIPT_SETTINGS)
     missing = {key: False for key in expected}
-    starts = list(re.finditer(r"(?m)^[ \\t]*opensigweave[ \\t]*\\{[ \\t]*(?:#.*)?$", raw))
+    starts = list(re.finditer(r"(?m)^[ \t]*opensigweave[ \t]*\{[ \t]*(?:#.*)?$", raw))
     if len(starts) != 1:
         return missing
     tail = raw[starts[0].end():]
-    closing = re.search(r"(?m)^[ \\t]*\\}[ \\t]*;?[ \\t]*(?:#.*)?$", tail)
+    closing = re.search(r"(?m)^[ \t]*\}[ \t]*;?[ \t]*(?:#.*)?$", tail)
     if closing is None:
         return missing
     stanza = tail[:closing.start()]
@@ -44,7 +44,7 @@ def safe_rspamd_settings(raw: str) -> dict[str, bool]:
         return missing
     out: dict[str, bool] = {}
     for key in expected:
-        assigned = re.findall(r"(?m)^\s*" + re.escape(key) + r"\s*=\s*([^;\r\n]+);", raw)
+        assigned = re.findall(r"(?m)^\s*" + re.escape(key) + r"\s*=\s*([^;\r\n]+);", stanza)
         if len(assigned) != 1:
             out[key] = False
             continue
