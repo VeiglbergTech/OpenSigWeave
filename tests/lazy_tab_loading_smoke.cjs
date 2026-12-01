@@ -77,6 +77,9 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     await page.waitForFunction(() => location.pathname === "/user");
     assert.equal(count("/api/my-signature/effective"), 1, "personal editor reinitialized");
     for(const asset of editorAssets) assert.equal(count(asset), 1, "editor resource loaded twice: " + asset);
+    // Admin sub-navigation is hidden while the personal section is active.
+    await page.getByRole("button", {name:"Admin", exact:true}).click();
+    await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
     await visit("Signatures", "signatures");
     await page.getByRole("button", {name:"+ Add Signature", exact:true}).click();
     await page.locator("#signature-template-editor .ck-editor__editable")

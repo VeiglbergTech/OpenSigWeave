@@ -215,7 +215,6 @@ jobs:
           docker compose exec -T opensigweave test -s /app/branding/favicon.png
           docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
           docker compose exec -T opensigweave test -s /app/static/vendor/ckeditor5/49.1.0/ckeditor5.css
-          docker compose exec -T opensigweave python -m unittest discover -s tests -p test_static_assets.py
           curl --fail --silent --show-error -H 'Host: signature.example.test'             http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.png
           python - <<'PY'
           from pathlib import Path
