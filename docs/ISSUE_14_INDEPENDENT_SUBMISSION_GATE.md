@@ -222,15 +222,26 @@ the managed OpenSigWeave-Mailcow installation, including the independent gate:
 sudo /opt/opensigweave/rollback.py
 ```
 
-The managed installer must deploy this short executable entry point (owner
-root, non-writable by group/others, no replacement of unrelated files). It
-must automatically determine its own verified installation state and Mailcow
-root directory; no working-directory assumptions, arguments, or passwords
-should be needed. It must invoke the one transactional complete rollback,
-not only the current Rspamd-only rollback. Do **not** make this entry point
-available as a misleading successful full rollback before independent
-Postfix/gate/milter cleanup and validation are implemented. An unsuccessful
-or incomplete rollback must exit nonzero and retain the recovery record.
+The new `scripts/mailcow_rollback_entrypoint.py` is a **guarded
+development-stage implementation** of this short interface. It checks a
+root-owned, protected full-stack manifest at
+`/etc/opensigweave-mailcow/full-rollback-manifest.json` against the
+installation-state and rollback-backend hashes. Its inventory must account
+for Postfix Submission, Rspamd, receipt gate, proof Milter, policy sync,
+systemd units and secrets. It will only delegate to a future explicit
+`rollback-all` backend action, and only report success after a protected
+completion record matches the manifest. The existing installer has neither
+that action nor the complete manifest/recovery protocol, so the launcher
+currently **fails safely and must not be deployed as ready**.
+
+Once all backend requirements are met, the managed installer must install
+the audited, executable launcher at `/opt/opensigweave/rollback.py`
+(owner root, non-writable by group/others, no replacement of unrelated
+files). It must automatically determine the verified installation state
+and Mailcow root; no working-directory assumptions, arguments or
+passwords should be needed. It must invoke the transactional full rollback,
+**not** the current Rspamd-only `rollback`. An unsuccessful or incomplete
+rollback must exit nonzero and retain recoverable state.
 
 The implementation must meet all these requirements:
 
