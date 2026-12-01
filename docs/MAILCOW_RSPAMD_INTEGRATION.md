@@ -36,8 +36,24 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    activation**; no missing snapshot is reported as operational.
    It installs four Lua modules and manages only a delimited section of the
    existing Mailcow rspamd.conf.local, leaving unrelated sections unchanged.
-   For an existing **unmanaged** OpenSigWeave section, manually migrate it:
-   the installer will refuse to silently replace it or customized Lua files.
+   For an existing **unmanaged** OpenSigWeave section, the installer refuses
+   implicit takeover. A separate, explicit `--adopt-unmanaged` option on
+   the **prepare** action supports a narrowly validated legacy UCL block:
+   it checks the exact HTTPS Engine URL, reuses the already configured Engine
+   key without displaying it, preserves Enabled/Disabled plus supported
+   timeout/image/response-size settings, and creates a 0600 root-only
+   `/etc/opensigweave-mailcow/legacy-backup.json` containing the old config
+   and adapter files before any live configuration replacement. Unknown
+   options, duplicate blocks, existing managed state, or an unexpected local
+   policy/synchronizer are refused. The local administrator must deliberately
+   enable this option after inspecting the pinned release and taking an
+   independent backup. The old files are recoverable with the managed
+   `rollback` command, which restores legacy configurations instead of
+   deleting them. Keep the backup securely: it contains the Engine API key.
+   A successful prepare is not activation: inspect the diff, run the usual
+   `activate` action, and test actual SMTP before enabling production
+   traffic. Neither this adoption nor normal activation installs the
+   independent Postfix proof Milter required by issue #14.
    It checks rspamadm configtest before returning success.
 5. Copy the **second** terminal block. It repeats validation, restarts only
    rspamd-mailcow, installs/enables a root-owned systemd timer to sync policy
@@ -103,6 +119,43 @@ The admin API never returns ENGINE_API_KEY.
 Do not infer SMTP delivery, inline CID rendering, valid DKIM or safety of
 production rollout from a successful HTTP request, mocked test or
 rspamadm configtest.
+
+
+## Explicit legacy-adapter adoption (isolated/staging Mailcow)
+
+The normal UI-generated bootstrap protects verified release files and does
+**not** automatically add the `--adopt-unmanaged` option. On a test host with
+a **verified, immutable release revision** already staged by that bootstrap,
+an administrator can opt in by adding the flag to the pinned
+`mailcow_setup.py prepare` command. Do not fetch unsigned/unverified files
+from an arbitrary branch to run as root. The full command still requires
+`--source`, `--revision`, `--engine-url` and `--mailcow-root`.
+No secrets belong in CLI parameters or ticket output.
+
+The adoption parser is intentionally conservative: it accepts a **single,
+standalone** `opensigweave { ... }` block with JSON/UCL string or number
+values for `api_url`, `engine_api_key`, `failure_policy`, `timeout`,
+`max_response_size` and `inline_images`. Unsupported layouts/options are
+**stopped** for explicit migration review, not silently discarded. A requested
+failure policy may not contradict the existing one. The prior independent
+host-side .tar.gz backup should be retained separately. The installer stores
+an additional private backup at
+`/etc/opensigweave-mailcow/legacy-backup.json` (mode 0600), which includes
+sensitive configuration; never upload or disclose it.
+
+A configuration or policy-sync error during adoption triggers restoration of
+the original Rspamd files and local managed-install secrets. The managed
+`rollback` restores the saved manual block and modules after a successful
+adoption. If the restored Rspamd configuration fails validation, the rollback
+reinstates the managed files rather than leaving a mixed state. Automatic
+upgrades never repeat an unmanaged takeover. Existing independent
+`opensigweave_guard.lua` remains administrator-owned; it is **not**
+silently replaced or brought under installer state management.
+
+**Do not install or activate the optional proof Milter as part of this
+adoption.** That requires a separate, independently reviewed deployment
+and real isolated-mailbox acceptance on each authenticated submission path,
+including the both-Lua-modules-missing case.
 
 ## Independent missing-plugin guard (experimental, opt-in; isolated Mailcow only)
 
