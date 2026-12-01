@@ -175,6 +175,39 @@ supported, reviewed host service installation, secret synchronization,
 network isolation and verified managed-setup integration. The scripts
 above are preflight and test tooling, not authorization for rollout.
 
+## Read-only Postfix Submission wiring planner
+
+Mailcow mounts its own \`data/conf/postfix/master.cf\`; using \`extra.cf\`
+affects \`main.cf\` globals instead. Applying the independent Milter globally
+would also affect inbound SMTP and must be avoided. Before any service or
+Postfix modification, generate a review-only plan **from the actual Mailcow
+host**:
+
+\`\`\`bash
+cd /opt/mailcow-dockerized
+python3 /path/to/verified/OpenSigWeave/scripts/plan_mailcow_submission_milter.py \
+  --postconf-command "docker compose exec -T postfix-mailcow postconf"
+\`\`\`
+
+The planner fetches effective \`postconf -n\`, \`-M\` and \`-P\`, then emits
+a **non-executable JSON proposal** for detected \`submission\`, \`smtps\`,
+\`588\`, \`10587\` and \`10465\`. It keeps all existing Milters in order,
+places the independent Milter after Rspamd and requires
+\`milter_default_action=tempfail\` plus the trusted
+\`OPENSIGWEAVE_SUBMISSION\` marker. It refuses to generate an applicable plan
+if a Submission listener lacks its Rspamd Milter, if the proof Milter appears
+in global or inbound configuration, if its position is unsafe or if the
+existing daemon marker conflicts. It does **not** make edits, write secrets,
+restart containers, change firewall rules or install a daemon.
+
+**A successful JSON plan is neither configuration applied nor protection
+active.** A separate transactional, managed host installation must preserve
+the exact master.cf, validate Postfix before and after the change, establish
+independent gate/Milter supervision and secret distribution, test the
+SOGo/588 authentication context, and support rollback when services or
+network access fail. No production modification should be inferred from this
+planner.
+
 ## Acceptance — **blocking before Issue #14 closes**
 
 Run against a disposable test domain and test accounts, recording host version,
