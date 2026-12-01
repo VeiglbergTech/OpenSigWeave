@@ -1,7 +1,52 @@
 # Web performance baseline (P1, dev only)
 
 **Audit basis:** source at dev commit 4dedc65838347c6f0071be54af748f643f48bb28, 1 December 2026.
-This is a measurement-only change. No application behavior, features, deployment architecture, engine benchmarks or release branches were modified. Numerical timings are intentionally **not invented**: use the new CI workflow artifact to populate measured values.
+This is a measurement-only change. No application behavior, features, deployment architecture, engine benchmarks or release branches were modified. Measured timings below come from the successful isolated CI action; production WAN/IdP measurements remain outstanding.
+
+
+## Measured web baseline — Chromium CI, 1 December 2026
+
+**Run:** [Web interface performance baseline #46645961144](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46645961144), source commit 4ce24d29ce5b04e94324d92543949ba074be848c. Three independent authenticated Chromium contexts with warm reloads, isolated Docker/PostgreSQL and fake local administrator; successful benchmark with no measured request failures. Raw per-request JSON and runner characteristics are in the GitHub Actions artifact named web-baseline.
+
+| Measure | P50 | P95 |
+|---|---:|---:|
+| Initial page, to Alpine initialized | 442.62 ms | 606.72 ms |
+| Warm reload, to Alpine initialized | 262.06 ms | 270.39 ms |
+| First Contentful Paint | 152 ms | 242 ms |
+| Admin tab: Domains, click to visible | 67.71 ms | 79.65 ms |
+| Admin tab: Signatures | 47.79 ms | 50.06 ms |
+| Admin tab: Signature Groups | 48.28 ms | 53.59 ms |
+| Admin tab: Rules | 49.07 ms | 50.20 ms |
+| Admin tab: Branding | 51.52 ms | 51.71 ms |
+| Admin tab: Backup | 52.66 ms | 54.55 ms |
+| Admin tab: Identity Providers | 47.01 ms | 58.53 ms |
+| Admin tab: System | 50.98 ms | 51.12 ms |
+| Initialized but hidden Alpine components (count) | 18 | 18 |
+| Initial API requests (count) | 25 | 25 |
+
+Each cold load recorded **43 browser requests (25 API)** and about **11.84 MB of Playwright-reported response bodies**. The warm reload recorded **43 requests (25 API)** and **8.15 MB** of reported bodies. These are browser-observed body sizes, not independently verified bytes transferred over a real WAN. There were no failed requests.
+
+**Repeated cold GET requests per load:** /domains/ (5), /api/admin/signatures (4), /api/admin/signature-groups (3), /api/admin/identity-providers (2), /api/admin/rules (2), /api/admin/schedules (2). All hidden administrator sections are initialized at page startup. After initialization, a typical tab click issues only the session-validation GET; Backup additionally issues three other GETs.
+
+**Primary resource bottleneck:** built-in logo is **1,333,822 bytes**. It appeared in six HTTP 200 responses during first load: /branding/logo.png (3), /branding/logo-dark.png (1), /branding/favicon (2). The favicon fallback returns the same large PNG. Together these make about **8.00 MB** of response bodies. Warm loads remain dominated by the same branding endpoints. CKEditor JavaScript is **2,992,435 bytes**; CKEditor CSS is **271,921 bytes**. Both load on the System page, where one personal CKEditor editable is also initialized unnecessarily.
+
+**Compression and cache:** direct-Uvicorn responses for local CSS, JavaScript and branding did not include Content-Encoding, unlike Brotli-compressed Alpine.js from the external CDN. Browser capture showed no explicit Cache-Control for local /static resources; branding uses no-cache and must-revalidate. Zero 304s observed does not mean browser caching was absent. Measure Caddy and production separately; preserve no-store/private headers on authenticated responses.
+
+**Read-only API latencies**, P50 of six sequential GETs within each of three runs, reported as median across runs:
+
+| Endpoint | P50 ms | P95 ms |
+|---|---:|---:|
+| /api/my-signature/effective | 4.36 | 5.90 |
+| /api/admin/signatures | 3.27 | 3.52 |
+| /api/admin/signature-groups | 3.34 | 3.44 |
+| /api/admin/rules | 3.42 | 3.47 |
+| /api/admin/identity-providers | 3.35 | 3.41 |
+| /api/admin/branding | 3.29 | 3.38 |
+| /api/admin/system-status | 6.89 | 7.96 |
+| /api/admin/backups/history | 3.86 | 3.95 |
+| /domains/ | 3.18 | 3.40 |
+
+**Limits:** three localhost samples cannot establish stable tail latency or production load times. No live LDAP/Authentik cache misses, production-size ORM query plans, Caddy/WAN compression or network path, and no per-SQL-query timings were collected. Their investigation remains P1/P2 before server-side changes. This is a reproducible browser/UI baseline, **not** a production SLA.
 
 ## Reproducible UI measurement
 
@@ -22,23 +67,23 @@ This is a measurement-only change. No application behavior, features, deployment
 | P1 | main.py read_root | Blocking SQLAlchemy ORM calls, branding context and optional awaited identity-provider attribute fetch can delay HTML TTFB. Profile with SQL timing and controlled provider cache-hit/miss fixtures before modifying. |
 | P2 | main.py /ws/portal and static/js/portal.js | A single shared socket already replaces broad HTTP polling; subscriptions are tab-aware. Monitor connection count, reconnections and DB status snapshot work before changing. |
 | P2 | main.py app.mount StaticFiles and SecurityHeadersMiddleware | No app-level compression middleware is configured. Static cache behavior includes validators, but immutable asset caching is not generally applied. Inspect real headers at both Uvicorn and reverse proxy; authenticated API must remain private/no-store. |
-| P2 | branding/logo.png and /branding/logo.png | Bundled PNG in Git is about 1.33 MB; custom logo can be served directly from database. Actual transferred bytes and caching must be measured, not inferred from repository size. |
+| P1 | branding/logo.png, /branding/logo-dark.png and /branding/favicon | Six 200 responses of the 1.33 MB bundled logo per first load (~8.00 MB total response bodies); the favicon currently falls back to this PNG. Confirm corrected delivery, representation and caching after auditing custom-logo semantics. |
 | P2 | External Alpine.js CDN (jsDelivr) | External DNS, TLS and transfer may delay portal activation. Record browser waterfall; preserve CSP-compatible artifact and SRI. |
 | P2 | /api/admin/system-status | Multiple synchronous count() ORM queries per status snapshot. Inspect query counts and timing in a disposable database before considering reductions. |
 | P3 | portal.js, portal.css, tailwind.css | Approximately 184 kB JS + 82 kB CSS + 81 kB CSS uncompressed source. Need transfer, parse and Coverage measurements before deciding on splitting/purging. |
 
 ## Ordered optimization plan — not part of this audit
 
-1. **P1** Instrument, then initialize administrator Alpine managers on first activation instead of initial hidden-tab x-init; preserve deep links, Back/Forward, live invalidations, and first-run setup behavior.
-2. **P1** Initialize personal CKEditor and effective-signature fetch only for the personal view. Preserve editor parity, image support, source fallback and security rules.
-3. **P1** Defer or split CKEditor JS/CSS; verify CSP behavior, accessibility and existing Playwright editor tests.
-4. **P1/P2** Profile read_root SQL, provider lookups, connection pool waits and HTML templating; address measured blockers, not hypothetical ones.
-5. **P2** Confirm compression and cache-control through Caddy/reverse proxy and optimize public static assets with content hashes while keeping authenticated responses no-store/private.
-6. **P2** If measured, optimize branding PNG delivery and verify user-upload behavior.
+1. **P1** Stop measured repeated branding downloads; serve a suitable favicon rather than full-size logo fallback, reuse same-URL resources and verify correct validation/caching. Preserve custom branding and security checks.
+2. **P1** Instrument, then initialize administrator Alpine managers on first activation instead of initial hidden-tab x-init; preserve deep links, Back/Forward, live invalidations, and first-run setup behavior.
+3. **P1** Initialize personal CKEditor and effective-signature fetch only for the personal view. Preserve editor parity, image support, source fallback and security rules.
+4. **P1** Defer or split CKEditor JS/CSS; verify CSP behavior, accessibility and existing Playwright editor tests.
+5. **P1/P2** Profile read_root SQL, provider lookups, connection pool waits and HTML templating; address measured blockers, not hypothetical ones.
+6. **P2** Confirm compression and cache-control through Caddy/reverse proxy and optimize public static assets with content hashes while keeping authenticated responses no-store/private.
 7. **P2/P3** Inspect duplicate GET paths and WebSocket snapshot frequency before removing requests.
 
 ## Limitations and evaluation
 
 The benchmark measures a test administrator with no live LDAP/Authentik and only local requests. It does not measure internet TTFB, LCP in real user devices, SMTP throughput, DNS changes, CDN availability in all regions or DB contention under high write load. API timing is a sequential read-only baseline, not a load test. Repeated GETs can be required by permission checks/invalidations, so validate before deleting. Compare before/after only with identical test script revision, sample count, browser, runner, fixture and cache protocol.
 
-**Measurement status:** Engine throughput has published historical results in docs/PERFORMANCE_BENCHMARK.md. The new web UI result becomes valid only after the dedicated CI action successfully runs; check its artifacts and record the commit/run ID in a follow-up baseline update.
+**Measurement status:** Engine throughput has separate historical results in docs/PERFORMANCE_BENCHMARK.md. The web UI baseline run #46645961144 completed successfully on 4ce24d2; raw JSON and runner metadata are available in its GitHub Actions artifact. Re-run after optimizations under matched conditions.
