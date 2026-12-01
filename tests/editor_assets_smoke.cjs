@@ -59,6 +59,16 @@ async function run() {
   assert.doesNotMatch(template, /<script[^>]+src="\/static\/js\/rich-editor\.js/);
   assert.match(template, /src="\/static\/js\/editor-assets\.js\?v=/);
   assert.doesNotMatch(loaderSource, /\beval\s*\(|\bnew\s+Function\b/);
+  const portal = fs.readFileSync("static/js/portal.js", "utf8");
+  assert.match(portal, /if \(!personalEditorReady\)/,
+    "personal editor must block saving before its initial effective signature loads");
+  assert.match(portal, /if \(this\.editorLoading\)/,
+    "catalog editor must block saves while its instance initializes");
+  assert.match(portal, /if \(this\.adminEditorLoading\)/,
+    "administrator override must block saving while fetching a different user");
+  assert.match(portal, /if \(request !== this\.adminEditorLoadToken \|\| this\.editingUserEmail !== email\) return;\s*document\.getElementById\('admin-raw-html-editor'\)\.value = content/,
+    "late administrator lookups must not overwrite newer user drafts");
+
   const happy = environment();
   assert.equal(happy.calls.length, 0, "non-editor page must not fetch CKEditor");
   await Promise.all(Array.from({length: 5}, () => happy.window.OpenSigWeaveEditorAssets.load()));

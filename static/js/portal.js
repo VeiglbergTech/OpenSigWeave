@@ -493,6 +493,7 @@ const portalTabData = (() => {
         }
 
         let personalEditorFlight = null;
+        let personalEditorReady = false;
         function ensurePersonalEditor() {
             if (personalEditorFlight) return personalEditorFlight;
             const raw = document.getElementById('raw-html-editor');
@@ -506,7 +507,9 @@ const portalTabData = (() => {
                     csrfToken: opensigweaveCsrfToken,
                     onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
                 });
+                personalEditorReady = true; // HTML fallback is a valid, editable ready state.
             })().catch(error => {
+                personalEditorReady = false;
                 personalEditorFlight = null;
                 notify(error.message, "error");
             });
@@ -538,6 +541,10 @@ const portalTabData = (() => {
         });
 
         async function saveUserSignature() {
+            if (!personalEditorReady) {
+                notify('Wait until your signature has finished loading.', 'error');
+                return;
+            }
             const finalHtml = document.getElementById('raw-html-editor').value;
             const res = await fetch('/api/my-signature', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: finalHtml }) });
             if (res.ok) {
@@ -2209,6 +2216,7 @@ function identityProviderManager() { return {
                 async loadAdminEditor(email, directHtml = null, isDisabled = false) {
                     if(!email || !email.includes('@')) { notify("Please enter a valid email address.", "error"); return; }
                     const request = this.adminEditorLoadToken = (this.adminEditorLoadToken || 0) + 1;
+                    this.adminEditorLoading = true;
                     this.editingUserEmail = email; 
                     
                     if (directHtml !== null) { 
@@ -2228,6 +2236,8 @@ function identityProviderManager() { return {
                                 notify('Could not load active rule for this user: ' + error.message, 'error');
                             }
                         }
+                        // A previous user's response must not overwrite a newer draft.
+                        if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                         document.getElementById('admin-raw-html-editor').value = content;
                         if (adminRichEditor) adminRichEditor.setData(content);
                         this.editingUserDisabled = existingUser ? existingUser.is_disabled : false;
@@ -2242,9 +2252,14 @@ function identityProviderManager() { return {
                     });
                     if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                     if (adminRichEditor) adminRichEditor.setData(document.getElementById('admin-raw-html-editor').value);
+                    this.adminEditorLoading = false;
                     checkAllLocks();
                 },
                 async saveAdminOverride() {
+                    if (this.adminEditorLoading) {
+                        notify('Wait until the user signature editor has finished loading.', 'error');
+                        return;
+                    }
                     const finalHtml = document.getElementById('admin-raw-html-editor').value;
                     const res = await fetch('/api/admin/overrides', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ user_email: this.editingUserEmail, html_content: finalHtml, is_disabled: this.editingUserDisabled }) });
                     if(res.ok) { notify(`User override saved for ${this.editingUserEmail}`); document.getElementById('admin-raw-html-editor').dispatchEvent(new CustomEvent('osw-dialog-saved', { bubbles: true })); this.editingUserEmail = ''; this.fetchOverrides(); this.fetchUsers(); }
