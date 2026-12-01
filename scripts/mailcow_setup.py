@@ -386,9 +386,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         atomic(LEGACY_BACKUP, legacy_payload, 0o600)
         atomic(SECRET, (key + "\n").encode(), 0o600)
     # Synchronize first and fail closed: do not activate incomplete offline policies.
-    RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
-    atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
     try:
+        RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
+        atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
         policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
         if policy_directory.is_symlink():
             raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
@@ -400,6 +400,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         else:
             atomic(local_sync, existing_sync, 0o644)
         if legacy:
+            (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
             SECRET.unlink(missing_ok=True)
             LEGACY_BACKUP.unlink(missing_ok=True)
         raise
