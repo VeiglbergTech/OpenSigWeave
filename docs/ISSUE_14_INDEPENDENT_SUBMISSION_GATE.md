@@ -208,6 +208,64 @@ SOGo/588 authentication context, and support rollback when services or
 network access fail. No production modification should be inferred from this
 planner.
 
+## Mandatory one-command full rollback (Release-2 acceptance requirement)
+
+The existing `mailcow_setup.py rollback --mailcow-root <Mailcow root>`
+currently handles only the managed Rspamd adapter and policy timer. **It is
+NOT yet a full rollback of the independent proof gate, libmilter, and Postfix.**
+Do not rely on it for a whole-stack uninstall or issue #14 acceptance.
+
+Before approval, the **same single command** must undo every change made by
+the managed OpenSigWeave-Mailcow installation, including the independent gate:
+
+```bash
+sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback \
+  --mailcow-root /opt/mailcow-dockerized
+```
+
+The implementation must meet all these requirements:
+
+1. **Exact pre-install state, not blanket deletion.** Snapshot original
+   Postfix `master.cf` and relevant configuration/overrides (plus any
+   Compose overrides if changed), Rspamd configuration and modules, service
+   unit states, owned runtime files, and policy snapshot metadata **before**
+   modifications. On a previously unmanaged installation such as
+   `WAL-TEST-01`, restore the legacy OpenSigWeave configuration and Lua files,
+   not an empty Mailcow; on an initially clean host restore its original,
+   OpenSigWeave-free configuration.
+2. **All managed components.** Remove only verified/owned Submission-specific
+   Postfix proof-Milter changes; stop/disable and remove the independent
+   Milter, proof gate, credential provisioners, and owned systemd units/timers;
+   restore Rspamd adapter and guard state, managed policy sync and owned files,
+   and undo any explicitly tracked network/container changes. Keep inbound
+   SMTP, other Milters, unrelated services and local administrator edits intact.
+3. **Fail safely.** Validate the recorded manifest/ownership and original
+   backup digest before modifying anything. Refuse to overwrite any
+   administrator modifications not recorded by the installer. Preserve
+   backups and confidential keys securely for recovery until full validation.
+   Do not log secrets or include them in diagnostic output. On interrupted
+   or failed rollback, retain a rerunnable recovery journal and report which
+   step failed; never claim success when a step did not finish.
+4. **Safe order and validation.** Avoid unsafe temporary Milter bypasses or
+   partial Postfix listener rewrites. Verify `postfix check`, effective
+   `postconf -n/-M/-P`, `rspamadm configtest`, service status and the
+   actual restored file hashes after changing files. Restart/reload only
+   the services necessary. If a rollback intentionally restores an earlier
+   **unprotected legacy** configuration, report that its signature guarantee
+   is weaker than the new independent proof gate.
+5. **Idempotency and tests.** A second identical rollback must be harmless.
+   Cover clean install, unmanaged adoption, partial installation, existing
+   file conflicts, service/restart failures, failed validation and interrupted
+   rollback with automated tests. Exercise one-command rollback and
+   subsequent successful SMTP on the isolated Mailcow test host before issue
+   #14 can close.
+
+The one-command rollback is **not optional**, and a collection of separate
+`systemctl`, `postconf`, Docker, and manual file-restore commands does
+**not** satisfy this requirement. Full uninstallation of a pre-existing
+manual integration, if desired, is a separate explicit action rather than
+overloading restoration of the pre-install state.
+
 ## Acceptance — **blocking before Issue #14 closes**
 
 Run against a disposable test domain and test accounts, recording host version,
