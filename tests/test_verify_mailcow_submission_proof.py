@@ -121,7 +121,9 @@ class SubmissionProofAuditTests(unittest.TestCase):
                 self.assertNotIn("NEVER-EXPOSE-THIS-SECRET", str(findings))
 
     def test_duplicate_failure_policy_never_passes(self):
-        self.conf.write_text(self.conf.read_text() + 'failure_policy = "enabled";\n')
+        self.conf.write_text(self.conf.read_text().replace(
+            '  failure_policy = "enabled";\n',
+            '  failure_policy = "enabled";\n  failure_policy = "enabled";\n'))
         findings = self.verify()
         self.assertTrue(any(level == "FAIL" and "Failure Policy" in msg
                             for level, msg in findings))
