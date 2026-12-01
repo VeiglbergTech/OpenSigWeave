@@ -17,7 +17,10 @@ class StaticAssetTests(unittest.TestCase):
             source=(ROOT/"templates"/f"{name}.html").read_text()
             paths=re.findall(r'/static/(?:js|css|vendor)/[^"]+',source)
             self.assertTrue(paths,name)
-            self.assertTrue(all("?v={{ static_version() }}" in p for p in paths),name)
+            self.assertTrue(all(p.endswith("?v={{ static_version() }}") for p in paths),
+                            f"{name}: static URLs must have exactly one content-hash revision")
+            self.assertTrue(all(p.count("?v=") == 1 for p in paths),
+                            f"{name}: duplicate revision parameters bypass immutable caching")
         source=(ROOT/"templates"/"index.html").read_text()
         self.assertIn('data-static-version="{{ static_version() }}"',source)
         self.assertNotIn("cdn.jsdelivr.net",source)
