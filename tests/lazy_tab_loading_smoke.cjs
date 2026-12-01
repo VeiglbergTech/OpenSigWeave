@@ -103,7 +103,12 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
       await fallback.waitFor({state:"visible"});
       const draft = "<p>Not yet saved: recovery test</p>";
       await fallback.fill(draft);
-      await retryPage.getByRole("button", {name:"Retry visual editor", exact:true}).click();
+      // The retry control must stay accessible even at desktop widths; unlike
+      // the mobile-only image URL import fallback it cannot be display:none.
+      const retryButton = retryPage.getByRole("button", {name:"Retry visual editor", exact:true});
+      await retryButton.waitFor({state:"visible", timeout:10000});
+      assert.equal(await retryButton.isEnabled(), true, "visual editor recovery must be actionable");
+      await retryButton.click();
       await retryPage.locator("#user-rich-editor .ck-editor__editable")
         .waitFor({state:"visible", timeout:60000});
       assert.equal(await retryPage.locator("#raw-html-editor").inputValue(), draft,
