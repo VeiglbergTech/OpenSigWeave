@@ -186,7 +186,7 @@ const portalRealtime = (() => {
 const portalTabData = (() => {
     const ttlMs = 60000, views = new Map();
     const isActive = section => {
-        const path = location.pathname.replace(/\/+$/, "") || "/";
+        const path = window.location.pathname.replace(/\/+$/, "") || "/";
         return path === "/admin/" + section || (section === "system" && path === "/admin");
     };
     function activate(section) {
@@ -455,7 +455,7 @@ const portalTabData = (() => {
             return personalEditorFlight;
         }
         document.addEventListener('DOMContentLoaded', () => {
-            if (location.pathname === "/user") void ensurePersonalEditor();
+            if (window.location.pathname === "/user") void ensurePersonalEditor();
         });
 
         window.addEventListener('sanitize-html', (e) => {
