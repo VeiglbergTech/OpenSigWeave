@@ -80,6 +80,19 @@ class SubmissionProbeTests(unittest.TestCase):
         self.assertEqual(result, 451)
         self.assertEqual(client.calls.count("data"), 1)
 
+    def test_tempfail_before_data_354_is_a_rejection(self):
+        client = FakeSMTP(host="smtp.test.invalid", port=587, timeout=15)
+        def reject(_raw):
+            raise smtplib.SMTPDataError(451, b"private server data")
+        client.data = reject
+        with mock.patch.object(probe.smtplib, "SMTP", return_value=client):
+            code = probe.smtp_probe(
+                host="smtp.test.invalid", port=587, tls="starttls",
+                username="test@example.invalid", password="test-only-secret",
+                sender="test@example.invalid", recipient="other@example.invalid",
+                probe_id="0011223344556677")
+        self.assertEqual(code, 451)
+
     def test_unencrypted_submission_is_refused(self):
         with self.assertRaisesRegex(ValueError, "TLS is required"):
             probe.smtp_probe(host="127.0.0.1", port=587, tls="none",
