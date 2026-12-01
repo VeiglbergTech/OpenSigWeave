@@ -12,6 +12,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 import shlex
 import stat
@@ -28,14 +29,36 @@ RECEIPT_SETTINGS = ("submission_receipt_url", "submission_receipt_key")
 
 
 def safe_rspamd_settings(raw: str) -> dict[str, bool]:
-    """Only detect assignment presence; never return the sensitive values."""
+    """Validate selected UCL settings without revealing configured values."""
     out: dict[str, bool] = {}
     for key in ("failure_policy", "domain_policy_file", *RECEIPT_SETTINGS):
         assigned = re.findall(r"(?m)^\s*" + re.escape(key) + r"\s*=\s*([^;\r\n]+);", raw)
+        if len(assigned) != 1:
+            out[key] = False
+            continue
+        try:
+            value = json.loads(assigned[0].strip())
+        except (ValueError, TypeError):
+            out[key] = False
+            continue
         if key == "failure_policy":
-            out[key] = len(assigned) == 1 and assigned[0].strip().strip('"\'') == "enabled"
+            out[key] = value == "enabled"
+        elif key == "domain_policy_file":
+            out[key] = value == "/etc/rspamd/local.d/opensigweave-policy/policy.json"
+        elif key == "submission_receipt_key":
+            out[key] = (isinstance(value, str) and len(value) >= 32
+                        and all(33 <= ord(char) <= 126 for char in value))
         else:
-            out[key] = len(assigned) == 1 and bool(assigned[0].strip())
+            if not isinstance(value, str):
+                out[key] = False
+                continue
+            url = urlsplit(value)
+            out[key] = (url.scheme in ("http", "https")
+                        and bool(url.hostname)
+                        and url.hostname not in ("localhost", "127.0.0.1", "::1")
+                        and url.path == "/receipt"
+                        and not url.username and not url.password and not url.query
+                        and not url.fragment)
     return out
 
 
