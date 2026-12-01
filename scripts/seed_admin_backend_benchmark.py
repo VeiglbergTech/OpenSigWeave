@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Seed ONLY a newly created disposable PostgreSQL backend benchmark database."""
+import argparse
+import os
+import uuid
+
+from database import SessionLocal
+from models import (
+    DomainDB, IdentityCacheDB, SignatureDB, SignatureDomainDB,
+    SignatureGroupDB, SignatureGroupMemberDB, SignatureGroupDomainDB,
+    SignatureVersionDB, SignatureRuleDB, SignatureRuleConditionDB,
+)
+
+
+def seed():
+    if os.getenv("BENCHMARK_DISPOSABLE_DB") != "1":
+        raise RuntimeError("BENCHMARK_DISPOSABLE_DB=1 is required")
+    if not os.getenv("DATABASE_URL", "").startswith("postgresql"):
+        raise RuntimeError("A disposable PostgreSQL database is required")
+    with SessionLocal.begin() as db:
+        if any(db.query(table).first() is not None for table in (
+            DomainDB, IdentityCacheDB, SignatureDB, SignatureGroupDB, SignatureRuleDB,
+        )):
+            raise RuntimeError("Refusing to modify a non-empty database")
+        domain = DomainDB(domain_name="bench-admin.example.test", is_active=True)
+        db.add(domain)
+        db.flush()
+        for index in range(60):
+            sid = uuid.uuid4().hex
+            db.add(SignatureDB(id=sid, name=f"Benchmark signature {index:03d}",
+                               domain_id=domain.id, scope="DOMAIN",
+                               mode="UNUSED", is_active=True))
+            db.add(SignatureDomainDB(signature_id=sid, domain_id=domain.id))
+            for number in (1, 2):
+                db.add(SignatureVersionDB(
+                    id=uuid.uuid4().hex, signature_id=sid, version_number=number,
+                    relative_path=f"benchmark/{index}/{number}",
+                    sha256="0" * 64, size_bytes=1,
+                ))
+            if index < 40:
+                gid = uuid.uuid4().hex
+                db.add(SignatureGroupDB(id=gid, name=f"Benchmark group {index:03d}",
+                                        slug=f"bench-group-{index:03d}", is_active=True))
+                db.add(SignatureGroupDomainDB(group_id=gid, domain_id=domain.id))
+                db.add(SignatureGroupMemberDB(group_id=gid, signature_id=sid,
+                                              weight=index + 1, is_enabled=True))
+            if index < 40:
+                rid = uuid.uuid4().hex
+                db.add(SignatureRuleDB(id=rid, name=f"Benchmark rule {index:03d}",
+                                       priority=index, is_enabled=True))
+                for sub in range(2):
+                    db.add(SignatureRuleConditionDB(
+                        rule_id=rid, kind="sender", key=f"field-{sub}",
+                        value=f"benchmark-{index}-{sub}",
+                    ))
+    print("Seeded 60 signatures, 120 versions, 40 groups, 40 rules (disposable database).")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--confirm-disposable", action="store_true", required=True)
+    parser.parse_args()
+    seed()

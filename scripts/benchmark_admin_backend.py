@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Authenticated, read-only admin API load measurements against localhost CI.
+
+Requires the explicit disposable-db marker and test administrator credentials.
+Does not read production credentials, mutate data, or benchmark mail delivery.
+"""
+import argparse
+import asyncio
+from collections import Counter
+from datetime import datetime, timezone
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import statistics
+import time
+from urllib.parse import urlsplit
+
+import httpx2 as httpx
+
+ENDPOINTS = (
+    "/admin/system",
+    "/domains/",
+    "/api/admin/signatures",
+    "/api/admin/signature-groups",
+    "/api/admin/rules",
+    "/api/admin/identity-providers",
+    "/api/admin/system-status",
+    "/api/admin/backups/history?page=1&page_size=7",
+)
+
+
+def percentile(values, proportion):
+    values = sorted(values)
+    if not values:
+        return None
+    pos = (len(values) - 1) * proportion
+    low = int(pos)
+    high = min(low + 1, len(values) - 1)
+    return round(values[low] + (values[high] - values[low]) * (pos - low), 2)
+
+
+def validate_origin(origin):
+    target = urlsplit(origin)
+    if target.scheme != "http" or target.path not in ("", "/") or target.username or target.password or target.query or target.fragment:
+        raise ValueError("Benchmark requires a plain localhost HTTP origin")
+    try:
+        loopback = ipaddress.ip_address(target.hostname or "").is_loopback
+    except ValueError:
+        loopback = target.hostname == "localhost"
+    if not loopback:
+        raise ValueError("Benchmark refuses non-loopback hosts")
+    return origin.rstrip("/")
+
+
+async def run(origin, email, password, samples, stages, label):
+    async with httpx.AsyncClient(base_url=origin, follow_redirects=False,
+                                 timeout=httpx.Timeout(20.0), trust_env=False) as client:
+        response = await client.get("/login")
+        if response.status_code != 200:
+            raise RuntimeError("Disposable local administrator login page failed")
+        token = re.search(r'name="csrf_token"\s+value="([^"]+)"', response.text)
+        if token is None:
+            raise RuntimeError("Login CSRF field not found")
+        auth = await client.post("/login", data={
+            "email": email, "password": password, "csrf_token": token.group(1),
+        })
+        if auth.status_code != 303:
+            raise RuntimeError(f"Disposable administrator authentication failed: {auth.status_code}")
+        report = {"recorded_at": datetime.now(timezone.utc).isoformat(),
+                  "workers": label, "runner": platform.platform(),
+                  "cpu_count": os.cpu_count(), "samples_per_endpoint": samples,
+                  "results": {}}
+        for path in ENDPOINTS:
+            warm = await client.get(path)
+            if warm.status_code != 200:
+                raise RuntimeError(f"Warmup HTTP {warm.status_code} on {path}")
+            endpoint_results = {}
+            for concurrency in stages:
+                semaphore = asyncio.Semaphore(concurrency)
+                async def request_one():
+                    async with semaphore:
+                        start = time.perf_counter()
+                        try:
+                            result = await client.get(path)
+                            elapsed = (time.perf_counter() - start) * 1000
+                            return elapsed, result.status_code, None
+                        except httpx.HTTPError as error:
+                            return (time.perf_counter() - start) * 1000, 0, type(error).__name__
+                start = time.perf_counter()
+                results = await asyncio.gather(*(request_one() for _ in range(samples)))
+                total_seconds = max(time.perf_counter() - start, 0.000001)
+                latencies = [entry[0] for entry in results]
+                codes = Counter(str(entry[1]) for entry in results)
+                errors = Counter(entry[2] for entry in results if entry[2])
+                failed = sum(1 for entry in results if entry[1] != 200)
+                endpoint_results[str(concurrency)] = {
+                    "n": len(results),
+                    "p50_ms": percentile(latencies, .50),
+                    "p95_ms": percentile(latencies, .95),
+                    "p99_ms": percentile(latencies, .99),
+                    "mean_ms": round(statistics.mean(latencies), 2),
+                    "requests_per_second": round(len(results) / total_seconds, 2),
+                    "failures": failed,
+                    "status_codes": dict(codes),
+                    "network_errors": dict(errors),
+                }
+                if failed:
+                    raise RuntimeError(f"Failed {failed}/{samples} requests on {path} (concurrency {concurrency})")
+            report["results"][path] = endpoint_results
+        return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", default="http://127.0.0.1:8085")
+    parser.add_argument("--samples", type=int, default=80)
+    parser.add_argument("--workers", type=int, choices=(1, 2), required=True)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    if os.getenv("BENCHMARK_DISPOSABLE_DB") != "1":
+        raise RuntimeError("BENCHMARK_DISPOSABLE_DB=1 is required")
+    if not 30 <= args.samples <= 1000:
+        raise ValueError("Samples must be between 30 and 1000")
+    origin = validate_origin(args.origin)
+    email = os.getenv("PERF_ADMIN_EMAIL", "")
+    password = os.getenv("PERF_ADMIN_PASSWORD", "")
+    if not email or not password:
+        raise RuntimeError("Disposable administrator credentials are required")
+    report = asyncio.run(run(origin, email, password, args.samples, (1, 8, 24), args.workers))
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Recorded {len(report['results'])} endpoints, P50/P95/P99, 1/8/24 concurrency; worker count {args.workers}")
+
+
+if __name__ == "__main__":
+    main()

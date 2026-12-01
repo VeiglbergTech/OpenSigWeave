@@ -1,0 +1,128 @@
+name: Backend administration performance (disposable)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'main.py'
+      - 'database.py'
+      - 'models.py'
+      - 'identity/**'
+      - 'core/**'
+      - 'scripts/benchmark_admin_backend.py'
+      - 'scripts/seed_admin_backend_benchmark.py'
+      - '.github/workflows/backend-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMPOSE_FILE: compose.yaml:compose.build.yaml
+
+concurrency:
+  group: backend-benchmark-dev
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install test client and password hashing dependency
+        run: python -m pip install -r requirements.txt
+      - name: Compile benchmark harness
+        run: python -m py_compile scripts/benchmark_admin_backend.py scripts/seed_admin_backend_benchmark.py
+      - name: Build and benchmark one and two Uvicorn workers
+        shell: bash
+        timeout-minutes: 37
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-results
+          {
+            date -u
+            uname -a
+            nproc
+            free -h
+            docker version --format '{{.Server.Version}}'
+          } > benchmark-results/backend-host.txt
+          cleanup() {
+            docker compose logs --no-color --tail=80 || true
+            docker compose down --volumes --remove-orphans || true
+            rm -f .env
+          }
+          trap cleanup EXIT
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("backend-benchmark-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave_backend_benchmark
+          POSTGRES_USER=opensigweave_backend_benchmark
+          POSTGRES_PASSWORD=backend-benchmark-disposable-only
+          SECRET_KEY=$session_key
+          ENGINE_API_KEY=$engine_key
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$admin_hash'
+          APP_ALLOWED_HOSTS=localhost,127.0.0.1
+          SESSION_COOKIE_NAME=backend-benchmark-session
+          SESSION_COOKIE_SECURE=false
+          APP_BIND_ADDRESS=127.0.0.1
+          DB_POOL_SIZE=5
+          DB_MAX_OVERFLOW=10
+          BACKUP_RULE_SCHEDULER_ENABLED=false
+          BENCHMARK_DISPOSABLE_DB=1
+          EOF
+          for workers in 1 2; do
+            echo "UVICORN_WORKERS=$workers" >> .env
+            docker compose up -d --build --wait --wait-timeout 180
+            docker compose exec -T opensigweave python scripts/seed_admin_backend_benchmark.py --confirm-disposable
+            BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
+            PERF_ADMIN_PASSWORD=backend-benchmark-password \
+              python scripts/benchmark_admin_backend.py \
+                --workers "$workers" --samples 80 \
+                --output "benchmark-results/backend-workers-$workers.json"
+            docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' \
+              >> benchmark-results/backend-host.txt || true
+            docker compose down --volumes --remove-orphans
+            sed -i '/^UVICORN_WORKERS=/d' .env
+          done
+      - name: Summarize worker and API latency
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          lines = ["## Admin backend (disposable local PostgreSQL)",
+                   "Identical CI runner; sequential 1-worker and 2-worker runs; 60 signatures/40 groups/40 rules.",
+                   "80 requests per stage and endpoint; authentication and server-side authorization preserved.",
+                   "| Workers | API | Concurrent | P50 ms | P95 ms | P99 ms | Errors |",
+                   "|---:|---|---:|---:|---:|---:|---:|"]
+          for workers in (1, 2):
+              filename = Path(f"benchmark-results/backend-workers-{workers}.json")
+              if not filename.exists():
+                  lines.append(f"Worker {workers}: no completed measurements")
+                  continue
+              result = json.loads(filename.read_text())
+              for endpoint, stages in result["results"].items():
+                  for concurrency, stats in stages.items():
+                      lines.append(f"| {workers} | {endpoint} | {concurrency} | {stats['p50_ms']} | {stats['p95_ms']} | {stats['p99_ms']} | {stats['failures']} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
+      - name: Upload benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-admin-benchmark
+          path: benchmark-results/backend-*
+          if-no-files-found: warn
+          retention-days: 30
