@@ -301,10 +301,19 @@ def sync_policy(root: Path, url: str) -> None:
          "--key-file", str(SECRET), "--output", str(destination)])
 
 
+def _require_legacy_backup(state: dict) -> None:
+    if state.get("legacy_backup_sha256"):
+        content = checked_regular(LEGACY_BACKUP)
+        if content is None or not hmac.compare_digest(
+                digest(content), state["legacy_backup_sha256"]):
+            raise ValueError("Legacy recovery backup is missing or modified")
+
+
 def status(root: Path) -> None:
     state = load_state()
     if not state or state["root"] != str(root):
         raise ValueError("This Mailcow installation has no matching managed state")
+    _require_legacy_backup(state)
     for source, rel in FILES.items():
         current = checked_regular(root / "data/conf/rspamd" / rel)
         if current is None or digest(current) != state["files"][source]:
@@ -336,6 +345,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Failure Policy must be enabled or disabled")
     if previous and previous["root"] != str(root):
         raise ValueError("Existing installer state refers to another Mailcow installation")
+    if previous:
+        _require_legacy_backup(previous)
     values = {}
     for src in (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py"):
         payload = checked_regular(source / src)
