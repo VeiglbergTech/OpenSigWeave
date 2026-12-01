@@ -8,6 +8,7 @@ its named Rspamd files and a delimited section in rspamd.conf.local.
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hashlib
 import hmac
@@ -33,6 +34,7 @@ END = "# END OpenSigWeave managed Mailcow adapter"
 RUNTIME = Path("/usr/local/lib/opensigweave-mailcow")
 SECRET = Path("/etc/opensigweave-mailcow/engine.key")
 STATE = Path("/etc/opensigweave-mailcow/install-state.json")
+LEGACY_BACKUP = Path("/etc/opensigweave-mailcow/legacy-backup.json")
 SERVICE = Path("/etc/systemd/system/opensigweave-mailcow-policy.service")
 TIMER = Path("/etc/systemd/system/opensigweave-mailcow-policy.timer")
 POLICY_REL = "local.d/opensigweave-policy/policy.json"
@@ -110,12 +112,17 @@ def load_state() -> dict | None:
     if data is None:
         return None
     value = json.loads(data)
-    if (not isinstance(value, dict) or set(value) not in ({"root", "revision", "engine_url", "files", "sync_hash"},
-                                     {"root", "revision", "engine_url", "files", "sync_hash", "failure_policy"})
+    if (not isinstance(value, dict)
+            or not {"root", "revision", "engine_url", "files", "sync_hash"} <= set(value)
+            or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
+                             "failure_policy", "adapter_settings", "legacy_backup_sha256"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
             or ("failure_policy" in value and value["failure_policy"] not in ("enabled", "disabled"))
+            or ("adapter_settings" in value and not valid_adapter_settings(value["adapter_settings"]))
+            or ("legacy_backup_sha256" in value and not re.fullmatch(
+                r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
             or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
                        for v in value["files"].values())):
@@ -123,9 +130,113 @@ def load_state() -> dict | None:
     return value
 
 
-def managed_block(url: str, secret: str, failure_policy: str = "enabled") -> str:
+
+def valid_adapter_settings(settings: object) -> bool:
+    return (isinstance(settings, dict)
+            and set(settings) == {"inline_images", "max_response_size", "timeout"}
+            and settings["inline_images"] in ("external", "cid")
+            and type(settings["max_response_size"]) is int
+            and 1024 <= settings["max_response_size"] <= 8388608
+            and type(settings["timeout"]) in (int, float)
+            and 0.5 <= settings["timeout"] <= 15.0)
+
+
+def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]:
+    """Accept only a simple, standalone legacy UCL block; never guess at custom code.
+
+    Unrecognized/nested options refuse migration rather than silently dropping
+    settings or accepting a different Engine URL or secret.
+    """
+    if BEGIN in config or END in config:
+        raise ValueError("This is not an unmanaged OpenSigWeave configuration")
+    starts = list(re.finditer(r"(?m)^[ \t]*opensigweave[ \t]*\{[ \t]*(?:#.*)?$", config))
+    if len(starts) != 1:
+        raise ValueError("Expected exactly one standalone unmanaged opensigweave block")
+    start = starts[0]
+    tail = config[start.end():]
+    closing = re.search(r"(?m)^[ \t]*\}[ \t]*;?[ \t]*(?:#.*)?$", tail)
+    if not closing:
+        raise ValueError("Unmanaged OpenSigWeave block has no standalone closing brace")
+    body = tail[:closing.start()]
+    if "{" in body or "}" in body:
+        raise ValueError("Nested or complex legacy OpenSigWeave configuration requires manual review")
+    options: dict[str, object] = {}
+    allowed = {"api_url", "engine_api_key", "failure_policy", "inline_images",
+               "max_response_size", "timeout"}
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//")):
+            continue
+        match = re.fullmatch(r"([a-z_][a-z_0-9]*)\s*=\s*(.+?)\s*;\s*(?:#.*)?", stripped)
+        if not match or match.group(1) not in allowed or match.group(1) in options:
+            raise ValueError("Unexpected, duplicate or unsafe unmanaged OpenSigWeave option")
+        try:
+            value = json.loads(match.group(2))
+        except (ValueError, TypeError):
+            raise ValueError("Unsupported unmanaged OpenSigWeave value syntax") from None
+        options[match.group(1)] = value
+    if options.get("api_url") != expected_url:
+        raise ValueError("Unmanaged Engine URL differs from the verified migration target")
+    key = options.get("engine_api_key")
+    if (not isinstance(key, str) or len(key) < 32 or
+            any(ord(c) < 33 or ord(c) > 126 for c in key)):
+        raise ValueError("Invalid unmanaged Engine key; inspect locally without sharing it")
+    policy = options.get("failure_policy", "disabled")
+    if policy not in ("enabled", "disabled"):
+        raise ValueError("Unrecognized legacy failure policy; explicit manual review needed")
+    settings = {
+        "inline_images": options.get("inline_images", "external"),
+        "max_response_size": options.get("max_response_size", 65536),
+        "timeout": options.get("timeout", 5.0),
+    }
+    if not valid_adapter_settings(settings):
+        raise ValueError("Legacy adapter settings outside supported bounds")
+    remaining = config[:start.start()] + tail[closing.end():]
+    if re.search(r"(?m)^\s*opensigweave\s*\{", remaining):
+        raise ValueError("Duplicate unmanaged OpenSigWeave configuration")
+    return remaining.rstrip(), {
+        "engine_api_key": key, "failure_policy": policy, "adapter_settings": settings,
+    }
+
+
+def _legacy_archive(root: Path, config: bytes | None) -> bytes:
+    """Snapshot only known files to a root-only archive; no arbitrary paths."""
+    records = {"rspamd.conf.local": None if config is None else base64.b64encode(config).decode("ascii")}
+    for rel in FILES.values():
+        raw = checked_regular(root / "data/conf/rspamd" / rel)
+        records[rel] = None if raw is None else base64.b64encode(raw).decode("ascii")
+    return (json.dumps({"version": 1, "files": records}, sort_keys=True) + "\n").encode()
+
+
+def _restore_legacy(root: Path, payload: bytes) -> None:
+    data = json.loads(payload)
+    expected = {"rspamd.conf.local", *FILES.values()}
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Invalid legacy backup format")
+    files = data.get("files")
+    if not isinstance(files, dict) or set(files) != expected:
+        raise ValueError("Legacy backup path inventory mismatch")
+    decoded = {}
+    for rel, encoded in files.items():
+        if encoded is not None and not isinstance(encoded, str):
+            raise ValueError("Invalid legacy backup entry")
+        decoded[rel] = None if encoded is None else base64.b64decode(encoded, validate=True)
+    for rel, contents in decoded.items():
+        destination = root / "data/conf/rspamd" / rel
+        if contents is None:
+            destination.unlink(missing_ok=True)
+        else:
+            atomic(destination, contents, 0o600 if rel == "rspamd.conf.local" else 0o644)
+
+
+def managed_block(url: str, secret: str, failure_policy: str = "enabled",
+                  adapter_settings: dict | None = None) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
+    settings = adapter_settings or {"inline_images": "external",
+                                   "max_response_size": 6291456, "timeout": 5.0}
+    if not valid_adapter_settings(settings):
+        raise ValueError("Invalid adapter settings")
     # JSON string quoting is valid UCL quoting and cannot inject a new section.
     return (BEGIN + "\n"
             + "opensigweave {\n"
@@ -133,9 +244,9 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled") -> str
             + "  engine_api_key = " + json.dumps(secret) + ";\n"
             + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
             + '  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";\n'
-            + '  inline_images = "external";\n'
-            + "  max_response_size = 6291456;\n"
-            + "  timeout = 5.0;\n"
+            + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
+            + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
+            + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
             + "}\n" + END)
 
 
@@ -154,7 +265,8 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
             key = _key()
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
-        if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"))):
+        if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
+                                             state.get("adapter_settings"))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -208,11 +320,14 @@ def status(root: Path) -> None:
 
 
 def prepare(root: Path, source: Path, revision: str, url: str,
-            failure_policy: str | None = None) -> None:
+            failure_policy: str | None = None, adopt_unmanaged: bool = False) -> None:
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
     url = engine_url(url)
+    policy_was_requested = failure_policy is not None
     previous = load_state()
+    if adopt_unmanaged and previous is not None:
+        raise ValueError("Unmanaged adoption is only possible before managed installation")
     if failure_policy is None:
         # Legacy managed installations always generated Enabled. A repeat
         # prepare must preserve the saved choice rather than reset Disabled.
@@ -230,16 +345,37 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     conf_path = root / "data/conf/rspamd/rspamd.conf.local"
     raw_conf = checked_regular(conf_path)
     original_conf = raw_conf.decode("utf-8") if raw_conf is not None else ""
-    rest, old = split_config(original_conf, previous)
+    legacy = None
+    if adopt_unmanaged:
+        rest, legacy = extract_unmanaged_config(original_conf, url)
+        if policy_was_requested and failure_policy != legacy["failure_policy"]:
+            raise ValueError("Migration cannot silently change the live failure policy")
+        failure_policy = legacy["failure_policy"]
+        if checked_regular(STATE) is not None or checked_regular(LEGACY_BACKUP) is not None:
+            raise ValueError("Existing managed state or legacy backup requires review")
+        if checked_regular(SECRET) is not None:
+            raise ValueError("Existing managed Engine key conflicts with legacy adoption")
+        if checked_regular(root / "data/conf/rspamd" / POLICY_REL) is not None:
+            raise ValueError("Existing policy snapshot requires manual review")
+    else:
+        rest, old = split_config(original_conf, previous)
+    adapter_settings = legacy["adapter_settings"] if legacy else (
+        previous.get("adapter_settings") if previous else None)
     for src, rel in FILES.items():
         target = root / "data/conf/rspamd" / rel
         existing = checked_regular(target)
         if existing is not None and (not previous or digest(existing) != previous["files"][src]):
-            if existing != values[src]:
+            if existing != values[src] and not adopt_unmanaged:
                 raise ValueError("Unmanaged or locally edited adapter file: " + str(target))
-    key = _key()
+    key = legacy["engine_api_key"] if legacy else _key()
     if len(key) < 32 or "\n" in key or "\r" in key:
         raise ValueError("Invalid saved ENGINE_API_KEY")
+    # Explicit adoption preserves the entire legacy configuration and module
+    # inventory, so a failed staged deployment can restore those exact bytes.
+    legacy_payload = _legacy_archive(root, raw_conf) if legacy else None
+    if legacy:
+        atomic(LEGACY_BACKUP, legacy_payload, 0o600)
+        atomic(SECRET, (key + "\n").encode(), 0o600)
     # Synchronize first and fail closed: do not activate incomplete offline policies.
     RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
     local_sync = RUNTIME / "sync_domain_policy.py"
@@ -261,8 +397,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             local_sync.unlink(missing_ok=True)
         else:
             atomic(local_sync, existing_sync, 0o644)
+        if legacy:
+            SECRET.unlink(missing_ok=True)
+            LEGACY_BACKUP.unlink(missing_ok=True)
         raise
-    block = managed_block(url, key, failure_policy)
+    block = managed_block(url, key, failure_policy, adapter_settings)
     new_config = (rest + "\n\n" if rest else "") + block + "\n"
     if original_conf == new_config and previous and previous["revision"] == revision:
         print("Already prepared at the same revision; configuration left unchanged")
@@ -284,6 +423,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             "files": {src: digest(values[src]) for src in FILES},
             "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
         }
+        if adapter_settings:
+            next_state["adapter_settings"] = adapter_settings
+        if legacy:
+            next_state["legacy_backup_sha256"] = digest(legacy_payload)
         atomic(STATE, (json.dumps(next_state, sort_keys=True) + "\n").encode(), 0o600)
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest"], root)
@@ -298,6 +441,13 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             STATE.unlink(missing_ok=True)
         else:
             atomic(STATE, (json.dumps(previous, sort_keys=True) + "\n").encode(), 0o600)
+        if legacy:
+            (RUNTIME / "mailcow_setup.py").unlink(missing_ok=True)
+            (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
+            if existing_sync is None:
+                local_sync.unlink(missing_ok=True)
+            SECRET.unlink(missing_ok=True)
+            LEGACY_BACKUP.unlink(missing_ok=True)
         raise
     print("Prepared and passed rspamadm configtest. Activation is a separate explicit step.")
 
@@ -353,19 +503,29 @@ def rollback(root: Path) -> None:
     rest, old = split_config(raw, state)
     if not old:
         raise ValueError("Managed block is absent")
+    backup_payload = None
+    if state.get("legacy_backup_sha256"):
+        backup_payload = checked_regular(LEGACY_BACKUP)
+        if backup_payload is None or not hmac.compare_digest(
+                digest(backup_payload), state["legacy_backup_sha256"]):
+            raise ValueError("Legacy backup missing or modified; refusing destructive rollback")
     if TIMER.exists():
         run(["systemctl", "disable", "--now", TIMER.name])
-    atomic(path, (rest + "\n").encode(), 0o600)
+    if backup_payload is not None:
+        _restore_legacy(root, backup_payload)
+    else:
+        atomic(path, (rest + "\n").encode(), 0o600)
     try:
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
     except Exception:
         atomic(path, raw.encode(), 0o600)
         raise
     run(["docker", "compose", "restart", "rspamd-mailcow"], root)
-    for src, rel in FILES.items():
-        (root / "data/conf/rspamd" / rel).unlink()
+    if backup_payload is None:
+        for src, rel in FILES.items():
+            (root / "data/conf/rspamd" / rel).unlink()
     STATE.unlink()
-    print("Managed adapter rolled back; local policy and protected secret retained.")
+    print("Managed adapter rolled back; restored legacy files where available.")
 
 
 def main(argv=None) -> int:
@@ -375,6 +535,8 @@ def main(argv=None) -> int:
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
+    parser.add_argument("--adopt-unmanaged", action="store_true",
+                        help="Explicitly adopt a single reviewed legacy adapter; root-only backup required")
     parser.add_argument("--failure-policy", choices=("enabled", "disabled"),
                         default=None, help="Desired Mailcow failure policy; omitted preserves existing setting")
     args = parser.parse_args(argv)
@@ -384,7 +546,8 @@ def main(argv=None) -> int:
         if args.action == "prepare":
             if args.source is None:
                 raise ValueError("--source is required")
-            prepare(root, args.source, args.revision, args.engine_url, args.failure_policy)
+            prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
+                    adopt_unmanaged=args.adopt_unmanaged)
         elif args.action == "activate":
             activate(root)
         elif args.action == "status":
