@@ -101,7 +101,29 @@ class PortalSessionTests(unittest.TestCase):
         self.assertNotIn('setInterval(', portal)
         self.assertNotIn('fetch("/api/admin/system-status"', portal)
         self.assertIn('Live via WebSocket', template)
-        self.assertIn('@osw-live-backups.window="fetchAll()"', template)
+        self.assertIn('portalTabData.register("backups", this, "fetchAll")', portal)
+        self.assertIn('"osw-live-backups": ["backups"]', portal)
+        self.assertNotIn('@osw-live-backups.window="fetchAll()"', template)
+
+    def test_inactive_admin_panels_do_not_eagerly_fetch(self):
+        portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
+        template = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+        for section, manager, method in (
+            ("identity-providers", "identityProviderManager", "fetchAll"),
+            ("domains", "domainManager", "fetchDomains"),
+            ("signatures", "signatureManager", "fetchAll"),
+            ("signature-groups", "signatureGroupManager", "fetchAll"),
+            ("rules", "ruleManager", "fetchAll"),
+            ("branding", "brandingManager", "fetchSettings"),
+            ("backups", "backupManager", "fetchAll"),
+            ("system", "systemStatusManager", "loadAdapterSettings"),
+        ):
+            with self.subTest(section=section):
+                self.assertIn(
+                    f'portalTabData.register("{section}", this, "{method}")', portal)
+                self.assertIn(f'x-data="{manager}"', template)
+                self.assertNotIn(f'x-data="{manager}" x-init=', template)
+        self.assertIn('if (location.pathname === "/user") void ensurePersonalEditor()', portal)
 
     def test_navigation_and_api_failures_check_session(self):
         portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
