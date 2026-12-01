@@ -114,9 +114,26 @@ requests, real session expiry, per-API permission errors, and non-admin roles.
 This is a deterministic blocking/nonblocking check, **not** a production
 performance sample.
 
-**Comparable after-values are not yet established.** The dev-only
-`.github/workflows/web-benchmark.yml` reruns `tests/benchmark_web.cjs` on
-the same disposable stack after this JavaScript/template change. Compare its
-P50/P95 tab metrics with the historical run #46645961144 after the job
-completes, noting that independent GitHub-hosted CI runners introduce noise.
-Do not report the 800ms injected-delay test as a measured WAN improvement.
+**Measured after-value (navigation implementation `aa757c15`):**
+[web benchmark run #46649507488](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/46649507488)
+completed successfully on 1 December 2026 using the same read-only
+`tests/benchmark_web.cjs` methodology (three samples, local disposable
+PostgreSQL and Chromium).
+
+| Admin tab | Before P50 ms | After P50 ms | Before P95 ms | After P95 ms |
+|---|---:|---:|---:|---:|
+| Domains | 67.71 | 66.96 | 79.65 | 75.90 |
+| Signatures | 47.79 | 48.45 | 50.06 | 54.79 |
+| Signature Groups | 48.28 | 49.24 | 53.59 | 49.38 |
+| Rules | 49.07 | 50.39 | 50.20 | 50.90 |
+| Branding | 51.52 | 47.58 | 51.71 | 49.36 |
+| Backup | 52.66 | 52.38 | 54.55 | 52.76 |
+| Identity Providers | 47.01 | 48.03 | 58.53 | 50.40 |
+| System | 50.98 | 49.88 | 51.12 | 51.82 |
+
+**Interpretation:** At localhost latencies the difference is within normal
+browser/runner noise, and the sample size is too small to claim a significant
+speedup. The removed synchronous wait matters most when the session endpoint
+is slow or unavailable. The additional 800ms Playwright interception
+specifically verifies that scenario; it does not measure real production WAN
+performance. New UI metrics do not imply any engine throughput change.

@@ -6,20 +6,17 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const statusUrl = "**/api/session/status";
 
 module.exports = async function navigationSessionSmoke({
-  browser, baseURL, email, password, normalSession, restrictedSession
+  browser, baseURL, adminCookies, normalSession, restrictedSession
 }) {
   const checkpoint = message => process.stdout.write("[navigation-session] " + message + "\n");
+  assert.ok(adminCookies.some(cookie => cookie.name === "opensigweave-session"),
+    "authenticated source context must provide the CI portal session cookie");
 
   async function adminContext() {
     const context = await browser.newContext();
-    const login = await context.request.get(baseURL + "/login");
-    assert.equal(login.status(), 200);
-    const csrf = (await login.text()).match(/name="csrf_token"\s+value="([^"]+)"/);
-    assert.ok(csrf, "CSRF token must be present on the login form");
-    const response = await context.request.post(baseURL + "/login", {
-      form: { email, password, csrf_token: csrf[1] }, maxRedirects: 0
-    });
-    assert.equal(response.status(), 303, "test administrator login must work");
+    // Clone the already signed CI test session into isolated browser contexts.
+    // Repeated password logins would trip the application's real rate limiter.
+    await context.addCookies(adminCookies);
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     const socketPromise = page.waitForEvent("websocket", {

@@ -407,7 +407,7 @@ async function main() {
     // Separate authenticated contexts exercise slow/expired sessions without
     // invalidating the administrator session used by the remaining UI tests.
     await require("./navigation_session_smoke.cjs")({
-      browser, baseURL, email, password,
+      browser, baseURL, adminCookies: await page.context().cookies(baseURL),
       normalSession: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
       restrictedSession: process.env.BROWSER_TEST_RESTRICTED_USER_SESSION
     });
