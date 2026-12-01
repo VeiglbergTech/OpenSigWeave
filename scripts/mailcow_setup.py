@@ -369,6 +369,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Existing managed Engine key conflicts with legacy adoption")
         if checked_regular(root / "data/conf/rspamd" / POLICY_REL) is not None:
             raise ValueError("Existing policy snapshot requires manual review")
+        if TIMER.exists() or SERVICE.exists():
+            raise ValueError("Existing managed policy units require manual review")
+        if RUNTIME.is_symlink() or SECRET.parent.is_symlink():
+            raise ValueError("Symlinked OpenSigWeave runtime or secret directory is unsafe")
     else:
         rest, old = split_config(original_conf, previous)
     adapter_settings = legacy["adapter_settings"] if legacy else (
