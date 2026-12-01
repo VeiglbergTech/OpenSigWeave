@@ -115,18 +115,18 @@ proof codes. The gate never stores message bodies or SMTP passwords.
 ## New preflight and isolated SMTP probe (development support)
 
 The new read-only verification script is **not** a deployment installer. It
-must run from an OpenSigWeave checkout that contains the source scripts, on
-the Mailcow host, with read access to the actual host's configuration:
+must run from a verified OpenSigWeave checkout on the Mailcow host,
+with read access to the actual host's configuration. Run the command
+from Mailcow's existing Compose directory (adjust paths):
 
 ```bash
-cd /path/to/verified/OpenSigWeave
-sudo python3 scripts/verify_mailcow_submission_proof.py \
-  --mailcow-root /opt/mailcow-dockerized \
-  --postconf-command "docker compose -f /opt/mailcow-dockerized/docker-compose.yml exec -T postfix-mailcow postconf"
+cd /opt/mailcow-dockerized
+sudo python3 /path/to/verified/OpenSigWeave/scripts/verify_mailcow_submission_proof.py \
+  --mailcow-root "$PWD" \
+  --postconf-command "docker compose exec -T postfix-mailcow postconf"
 ```
 
-If Mailcow uses a different Compose filename, set
-`--postconf-command` accordingly. The verifier only reads Postfix's
+If Mailcow uses a different Compose root, replace the path. The verifier only reads Postfix's
 effective `postconf -n/-M/-P`, the local Rspamd configuration, and the v2
 policy file. It requires the independent proof Milter to follow Rspamd on
 each discovered authenticated Submission listener, a trusted
