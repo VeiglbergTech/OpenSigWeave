@@ -2248,7 +2248,12 @@ async function main() {
     assert.deepEqual(await (await page.request.get(baseURL + "/branding/logo-dark.png")).body(), await bundledLogo.body(), "dark mode must fall back to standard logo");
     assert.notDeepEqual(await bundledLogo.body(), brandingLogoBytes, "built-in image must replace the custom logo");
     const restoredFavicon = await page.request.get(baseURL + "/branding/favicon");
-    assert.deepEqual(await restoredFavicon.body(), await bundledLogo.body(), "bundled logo must also be the favicon fallback");
+    const bundledFavicon = await page.request.get(baseURL + "/branding/builtin/favicon");
+    assert.equal(bundledFavicon.status(), 200, "dedicated bundled favicon must remain available");
+    assert.deepEqual(await restoredFavicon.body(), await bundledFavicon.body(),
+      "reset favicon must restore the bundled favicon, not the original logo image");
+    assert.notDeepEqual(await restoredFavicon.body(), await bundledLogo.body(),
+      "optimized Docker image must serve the dedicated small favicon");
 
 
     checkpoint("branding lifecycle: complete");
