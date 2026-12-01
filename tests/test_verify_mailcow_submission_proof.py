@@ -104,6 +104,22 @@ class SubmissionProofAuditTests(unittest.TestCase):
                             for level, msg in findings))
         self.assertNotIn("NEVER-EXPOSE-THIS-SECRET", str(findings))
 
+    def test_invalid_key_url_and_domain_policy_path_fail_without_exposing_values(self):
+        original = self.conf.read_text()
+        replacements = [
+            ('NEVER-EXPOSE-THIS-SECRET-IN-REPORTS', 'short'),
+            ('http://internal.test:10044/receipt', 'http://127.0.0.1:10044/receipt'),
+            ('http://internal.test:10044/receipt', 'http://[bad-address/receipt'),
+            ('/etc/rspamd/local.d/opensigweave-policy/policy.json',
+             '/tmp/untrusted/policy.json'),
+        ]
+        for before, after in replacements:
+            with self.subTest(setting=before[:12]):
+                self.conf.write_text(original.replace(before, after))
+                findings = self.verify()
+                self.assertTrue(any(level == "FAIL" for level, _ in findings))
+                self.assertNotIn("NEVER-EXPOSE-THIS-SECRET", str(findings))
+
     def test_duplicate_failure_policy_never_passes(self):
         self.conf.write_text(self.conf.read_text() + 'failure_policy = "enabled";\n')
         findings = self.verify()
