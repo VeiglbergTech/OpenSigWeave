@@ -186,7 +186,8 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
         raise ValueError("Unrecognized legacy failure policy; explicit manual review needed")
     settings = {
         "inline_images": options.get("inline_images", "external"),
-        "max_response_size": options.get("max_response_size", 65536),
+        "max_response_size": options.get(
+            "max_response_size", 6291456 if options.get("inline_images") == "cid" else 65536),
         "timeout": options.get("timeout", 5.0),
     }
     if not valid_adapter_settings(settings):
