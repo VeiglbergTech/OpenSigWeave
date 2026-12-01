@@ -52,7 +52,11 @@ def safe_rspamd_settings(raw: str) -> dict[str, bool]:
             if not isinstance(value, str):
                 out[key] = False
                 continue
-            url = urlsplit(value)
+            try:
+                url = urlsplit(value)
+            except ValueError:
+                out[key] = False
+                continue
             out[key] = (url.scheme in ("http", "https")
                         and bool(url.hostname)
                         and url.hostname not in ("localhost", "127.0.0.1", "::1")
