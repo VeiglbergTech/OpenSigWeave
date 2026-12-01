@@ -12,13 +12,15 @@
     "verbatimModuleSyntax": true,
     "noEmit": true,
     "lib": [
-      "ES2022",
+      "ESNext",
       "DOM",
       "DOM.Iterable"
     ],
     "types": [
-      "vite/client"
-    ]
+      "vite/client",
+      "node"
+    ],
+    "skipLibCheck": true
   },
   "include": [
     "src/**/*.ts",
