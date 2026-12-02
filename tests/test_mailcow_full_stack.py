@@ -532,5 +532,52 @@ class FullStackTests(unittest.TestCase):
         self.assertFalse(full.UPDATE_INTENT.exists())
 
 
+    def _interrupt_update_at_state(self):
+        real_atomic = setup.atomic
+        interrupted = [False]
+        def crash(path, *args, **kwargs):
+            if path == self.state and not interrupted[0]:
+                interrupted[0] = True
+                raise KeyboardInterrupt("simulated update interruption")
+            return real_atomic(path, *args, **kwargs)
+        with mock.patch.object(setup, "atomic", side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                self.update_to("b" * 40)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+
+    def test_corrupt_pending_update_intent_refuses_unsafe_recovery(self):
+        self.stage()
+        full.activate(self.root)
+        self._interrupt_update_at_state()
+        state_before = self.state.read_bytes()
+        full.UPDATE_INTENT.write_text('{"unexpected":true}')
+        with self.assertRaisesRegex(ValueError, "Invalid protected"):
+            full.recover_update(self.root)
+        self.assertEqual(self.state.read_bytes(), state_before)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+
+    def test_missing_pending_update_backup_blocks_recovery(self):
+        self.stage()
+        full.activate(self.root)
+        self._interrupt_update_at_state()
+        old = self.state.read_bytes()
+        full.UPDATE_BEFORE.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            full.recover_update(self.root)
+        self.assertEqual(self.state.read_bytes(), old)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+
+    def test_edited_pending_update_backup_blocks_recovery(self):
+        self.stage()
+        full.activate(self.root)
+        self._interrupt_update_at_state()
+        old = self.state.read_bytes()
+        full.UPDATE_TARGET.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "hash|modified|snapshot"):
+            full.recover_update(self.root)
+        self.assertEqual(self.state.read_bytes(), old)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
