@@ -1,11 +1,66 @@
 # Issue #14 — independent authenticated Submission acceptance gate (staging)
 
-**Status: development prototype on `dev`, NOT production-approved.**
+**Status: host-side staging integration implemented on dev, NOT live-tested or production-approved.**
 This is an additional **opt-in host-side enforcement component**, NOT a new
 Failure Policy mode. The web interface remains `Enabled` / `Disabled`,
 with `Signature required` configured on each domain.
 
-## Development audit update — 2026-12-02 (not release-ready)
+## Current implementation — December 2, 2026 (dev only)
+
+**Safety status:** Source-only changes. No deployment, configuration mutation,
+or restart was performed on WAL-TEST-01. The independent Submission service
+and the exact one-command rollback now have **staged Python implementations**,
+but their real Mailcow behavior and full upgrade lifecycle remain unapproved.
+Issue #14 stays open, and beta promotion intentionally stays disabled.
+
+The host installer now offers four **opt-in** actions. These require a verified
+existing Stage-A managed Rspamd installation with Failure Policy Enabled,
+active systemd, host PyMilter for /usr/bin/python3, authenticated HTTPS
+domain-policy synchronization, and a private bridge IP verified as the **same
+Docker gateway** for postfix-mailcow and rspamd-mailcow.
+
+- **prepare-full:** validates existing Stage-A state, Postfix effective
+  Submission-only Milter plan and source assets, captures a root-only exact-byte
+  snapshot and expected installed inventory, writes an isolated root-only
+  recovery backend and manifest **before** changing any Postfix/Rspamd managed
+  file, installs the launcher at /opt/opensigweave/rollback.py, and stages the
+  gate/milter systemd units and managed proof settings without starting them.
+- **activate-full:** validates protected recovery components and existing
+  Mailcow state, starts the receipt gate and Milter under systemd with
+  LoadCredential, checks liveness, restarts Rspamd, reloads Postfix, then
+  checks effective postconf for last-in-chain Milter, tempfail and trusted
+  Submission marker on every recognized authenticated listener.
+- **status-full:** checks file/backend integrity, service liveness, Stage-A
+  adapter integrity and effective Postfix overrides; not real SMTP evidence.
+- **rollback-all:** serializes root operations, verifies foreign drift before
+  changing services, journals exact-byte recovery to pre-integration Stage-A
+  state, validates/reloads Postfix, restarts Rspamd, stops proof services, and
+  records root-only completion proof bound to installation ID and manifest.
+  The executable sudo /opt/opensigweave/rollback.py uses this protected
+  backend and supports repeat invocation. Partial legacy rollback is blocked.
+
+The dedicated offline CI tests staging, rollback, replay, interruption,
+manifest integrity, foreign drift, service ordering, shared private bridge
+validation, and refusal of partial rollback. Full GitHub Tests and
+Security/CodeQL and real-host validation must independently pass.
+
+**Remaining hard blockers:** In-place updates of an already full-stack
+installation are currently refused, not implemented. Existing Stage-A
+backup does not equal a supported rolling-update protocol. Actual Postfix/
+Milter ABI, private networking, 451-at-end-of-DATA guarantee, port-25
+isolation, optional-domain behavior during service outages, recovery after
+real service failure and SOGo/Thunderbird/Outlook/DKIM/CID tests have not
+been proven. Do not remove Rspamd Lua modules, promote to beta, or close
+issue #14 on offline tests alone.
+
+## Earlier preparatory audit — December 2, 2026 (historical)
+
+The following notes describe source state **before** the dedicated full-stack
+installer actions were implemented. Statements that the rollback-all backend
+or short launcher *do not exist* refer to the earlier commits, not the
+current development branch.
+
+## Preparatory development audit — 2026-12-02 (historical)
 
 All work in this update is on `dev` only. These commits do **not** install
 or activate the independent Milter, do not modify any Mailcow host, and must
