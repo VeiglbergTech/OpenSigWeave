@@ -9,6 +9,7 @@ after interruption; restoration never claims SMTP delivery was tested.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -49,6 +50,10 @@ def regular(path: Path) -> tuple[bytes, os.stat_result] | None:
                      | getattr(os, "O_CLOEXEC", 0))
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("Refusing symbolic link in recovery inventory") from exc
+        raise
     try:
         meta = os.fstat(fd)
         if not stat.S_ISREG(meta.st_mode) or meta.st_size > LIMIT:
