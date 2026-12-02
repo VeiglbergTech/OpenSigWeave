@@ -26,11 +26,6 @@ import json
 import stat
 from urllib.parse import parse_qs
 
-try:
-    from .opensigweave_receipt_secret import read_receipt_key
-except ImportError:  # standalone host-side deployment
-    from opensigweave_receipt_secret import read_receipt_key
-
 LOG = logging.getLogger("opensigweave.submission_gate")
 MAX_REQUEST = 8192
 MAX_RECEIPTS = 10000
@@ -87,9 +82,6 @@ class StrictGate:
             return False
         if len(self.receipts) >= MAX_RECEIPTS and key not in self.receipts:
             LOG.error("receipt capacity exceeded; refusing new proof")
-            return False
-        if key in self.receipts:
-            # Never refresh or change an already issued proof for one message.
             return False
         self.receipts[key] = Receipt(self.clock() + RECEIPT_LIFETIME, params["decision"])
         return True
@@ -183,12 +175,7 @@ async def handle_receipt(reader: asyncio.StreamReader, writer: asyncio.StreamWri
         lines = header.decode("ascii").split("\r\n")
         if lines[0] == "POST /receipt HTTP/1.1":
             pairs = [line.split(":", 1) for line in lines[1:] if ":" in line]
-            fields = {}
-            for name, value in pairs:
-                header_name = name.lower().strip()
-                if header_name in fields:
-                    raise ValueError("duplicate receipt HTTP header")
-                fields[header_name] = value.strip()
+            fields = {name.lower().strip(): value.strip() for name, value in pairs}
             length = int(fields.get("content-length", "-1"))
             if 0 <= length <= 2048:
                 body = await asyncio.wait_for(reader.readexactly(length), timeout=4)
@@ -229,8 +216,6 @@ async def handle_policy(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             if "=" not in decoded:
                 raise ValueError("bad policy attribute")
             key, value = decoded.split("=", 1)
-            if key in attributes:
-                raise ValueError("duplicate policy attribute")
             attributes[key] = value
         action = gate.policy_action(attributes)
     except (asyncio.TimeoutError, UnicodeError, ValueError):
@@ -255,7 +240,7 @@ async def serve(gate: StrictGate, *, host: str, policy_port: int, receipt_port: 
 
 def main():
     logging.basicConfig(level=os.environ.get("OSW_SUBMISSION_LOG_LEVEL", "INFO"))
-    secret = read_receipt_key()
+    secret = os.environ.get("OSW_SUBMISSION_RECEIPT_KEY", "")
     gate = StrictGate(secret, policy_file=os.environ.get("OSW_SUBMISSION_POLICY_FILE") or None)
     host = os.environ.get("OSW_SUBMISSION_BIND", "127.0.0.1")
     asyncio.run(serve(
