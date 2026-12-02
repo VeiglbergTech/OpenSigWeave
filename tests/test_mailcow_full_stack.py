@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import secrets
 import stat
 import tempfile
 import unittest
@@ -39,7 +40,7 @@ class FullStackTests(unittest.TestCase):
         self.recovery = home / "etc"
         self.recovery.mkdir(exist_ok=True)
         self.url = "https://signatures.example.test/api/v1/engine/signatures/"
-        self.key = "K" * 48
+        self.key = secrets.token_urlsafe(48)
         (conf / "rspamd.conf.local").write_text(
             setup.managed_block(self.url, self.key) + "\n"
         )
