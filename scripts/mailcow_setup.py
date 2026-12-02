@@ -262,8 +262,8 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
                 or len(submission_receipt_key) < 32):
             raise ValueError("Invalid isolated submission receipt settings")
     receipt_options = ("" if submission_receipt_url is None else
-                       "  submission_receipt_url = " + json.dumps(submission_receipt_url) + ";\\n"
-                       + "  submission_receipt_key = " + json.dumps(submission_receipt_key) + ";\\n")
+                       "  submission_receipt_url = " + json.dumps(submission_receipt_url) + ";\n"
+                       + "  submission_receipt_key = " + json.dumps(submission_receipt_key) + ";\n")
     # JSON string quoting is valid UCL quoting and cannot inject a new section.
     return (BEGIN + "\n"
             + "opensigweave {\n"
