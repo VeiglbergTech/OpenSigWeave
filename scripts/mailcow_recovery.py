@@ -199,6 +199,18 @@ def _write_journal(path: Path, value: dict) -> None:
             os.unlink(temporary)
 
 
+def verify_restore(snapshot_raw: bytes, installed_raw: bytes,
+                   paths: dict[str, Path]) -> None:
+    """Preflight every restore destination without changing files or services."""
+    original, installed = unique_json(snapshot_raw), unique_json(installed_raw)
+    _validate(original, installed, paths)
+    for key, path in paths.items():
+        now = metadata(path)
+        if not (_matches(now, original["files"][key]) or
+                _matches(now, installed["files"][key])):
+            raise ValueError("Unrelated edits detected; safe rollback blocked at " + key)
+
+
 def restore(snapshot_raw: bytes, installed_raw: bytes, paths: dict[str, Path],
             journal: Path, *, ordered: list[str] | None = None) -> None:
     """Refuse unexpected edits before changing any file; journal each restored file.
@@ -212,11 +224,7 @@ def restore(snapshot_raw: bytes, installed_raw: bytes, paths: dict[str, Path],
     order = ordered if ordered is not None else list(paths)
     if len(order) != len(paths) or set(order) != set(paths):
         raise ValueError("Incomplete or duplicate recovery restore order")
-    for key, path in paths.items():
-        now = metadata(path)
-        if not (_matches(now, snapshot["files"][key]) or
-                _matches(now, installed["files"][key])):
-            raise ValueError("Unrelated edits detected; safe rollback blocked at " + key)
+    verify_restore(snapshot_raw, installed_raw, paths)
     if journal.exists():
         prior = regular(journal)
         if prior is None:

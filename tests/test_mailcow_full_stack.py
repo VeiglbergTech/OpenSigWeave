@@ -141,8 +141,9 @@ class FullStackTests(unittest.TestCase):
     def test_foreign_drift_fails_closed_before_mutating(self):
         self.stage()
         self.master.write_text("third-party change")
-        with self.assertRaisesRegex(ValueError, "Unrelated edits"):
-            full.rollback(self.root)
+        with mock.patch.object(full, "_run", side_effect=AssertionError("services touched")):
+            with self.assertRaisesRegex(ValueError, "Unrelated edits"):
+                full.rollback(self.root)
         self.assertIn(b"submission_receipt_url", self.conf.read_bytes())
         self.assertFalse(full.JOURNAL.exists())
         self.assertFalse(full.COMPLETE.exists())

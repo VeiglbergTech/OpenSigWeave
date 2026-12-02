@@ -8,6 +8,7 @@ documented real Mailcow staging acceptance.
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -394,6 +395,7 @@ def rollback(root: Path) -> None:
                                                manifest["install_state_sha256"])):
                 raise ValueError("Untrusted recovery state or snapshot")
     paths = _paths(root)
+    recovery.verify_restore(before, after, paths)
     # Disable future automatic starts while retaining running Milter processes
     # until Postfix has loaded the original master.cf again. This avoids a
     # fail-open interval; a crash can at worst cause Submission tempfails.
@@ -429,8 +431,8 @@ def rollback(root: Path) -> None:
     print("Root-only recovery backend and short launcher retained for repeatable use.")
 
 
-def dispatch(action: str, root: Path, *, source: Path | None = None,
-             bridge_ip: str = "") -> None:
+def _dispatch_unlocked(action: str, root: Path, *, source: Path | None = None,
+                       bridge_ip: str = "") -> None:
     if action == "prepare-full":
         if source is None or not bridge_ip:
             raise ValueError("prepare-full requires --source and --bridge-ip")
@@ -443,3 +445,26 @@ def dispatch(action: str, root: Path, *, source: Path | None = None,
         rollback(root)
     else:
         raise ValueError("Unsupported full-stack action")
+
+
+def dispatch(action: str, root: Path, *, source: Path | None = None,
+             bridge_ip: str = "") -> None:
+    """Root-owned non-blocking host lock prevents parallel install/rollback."""
+    setup.root_only()
+    _private_directory()
+    lock_path = BASE / "operation.lock"
+    _safe_parents(lock_path)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+                 0o600)
+    try:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0
+                or stat.S_IMODE(meta.st_mode) != 0o600):
+            raise ValueError("Unsafe full-stack transaction lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another Mailcow integration operation is active") from exc
+        _dispatch_unlocked(action, root, source=source, bridge_ip=bridge_ip)
+    finally:
+        os.close(fd)
