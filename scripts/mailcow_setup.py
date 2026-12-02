@@ -12,7 +12,6 @@ import base64
 import getpass
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -34,7 +33,6 @@ BEGIN = "# BEGIN OpenSigWeave managed Mailcow adapter"
 END = "# END OpenSigWeave managed Mailcow adapter"
 RUNTIME = Path("/usr/local/lib/opensigweave-mailcow")
 SECRET = Path("/etc/opensigweave-mailcow/engine.key")
-RECEIPT_SECRET = Path("/etc/opensigweave-mailcow/submission-receipt.key")
 STATE = Path("/etc/opensigweave-mailcow/install-state.json")
 LEGACY_BACKUP = Path("/etc/opensigweave-mailcow/legacy-backup.json")
 SERVICE = Path("/etc/systemd/system/opensigweave-mailcow-policy.service")
@@ -66,17 +64,6 @@ def checked_regular(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
-def protected_bytes(path: Path) -> bytes | None:
-    """Read root-only credentials or state; never accept permissive metadata."""
-    data = checked_regular(path)
-    if data is None:
-        return None
-    info = path.stat()
-    if info.st_mode & 0o077 or (os.geteuid() == 0 and info.st_uid != 0):
-        raise ValueError("Protected installer state or credential has unsafe owner/mode")
-    return data
-
-
 def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".osw-stage-", dir=path.parent)
@@ -87,13 +74,6 @@ def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        # A committed rename must survive a power failure, not only a
-        # process crash. fsync the containing directory after the file data.
-        dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -128,16 +108,14 @@ def engine_url(value: str) -> str:
 
 
 def load_state() -> dict | None:
-    data = protected_bytes(STATE)
+    data = checked_regular(STATE)
     if data is None:
         return None
     value = json.loads(data)
     if (not isinstance(value, dict)
             or not {"root", "revision", "engine_url", "files", "sync_hash"} <= set(value)
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
-                             "failure_policy", "adapter_settings", "legacy_backup_sha256",
-                             "submission_receipt_url", "submission_bridge_ip",
-                             "full_install_id", "full_backup_sha256"}
+                             "failure_policy", "adapter_settings", "legacy_backup_sha256"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -145,14 +123,6 @@ def load_state() -> dict | None:
             or ("adapter_settings" in value and not valid_adapter_settings(value["adapter_settings"]))
             or ("legacy_backup_sha256" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
-            or ("full_install_id" in value and not re.fullmatch(
-                r"[a-f0-9]{32}", str(value["full_install_id"])))
-            or ("full_backup_sha256" in value and not re.fullmatch(
-                r"[a-f0-9]{64}", str(value["full_backup_sha256"])))
-            or ("submission_receipt_url" in value and not isinstance(
-                value["submission_receipt_url"], str))
-            or ("submission_bridge_ip" in value and not isinstance(
-                value["submission_bridge_ip"], str))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
             or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
                        for v in value["files"].values())):
@@ -261,37 +231,13 @@ def _restore_legacy(root: Path, payload: bytes) -> None:
 
 
 def managed_block(url: str, secret: str, failure_policy: str = "enabled",
-                  adapter_settings: dict | None = None,
-                  submission_receipt_url: str | None = None,
-                  submission_receipt_key: str | None = None) -> str:
+                  adapter_settings: dict | None = None) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
     settings = adapter_settings or {"inline_images": "external",
                                    "max_response_size": 6291456, "timeout": 5.0}
     if not valid_adapter_settings(settings):
         raise ValueError("Invalid adapter settings")
-    if (submission_receipt_url is None) != (submission_receipt_key is None):
-        raise ValueError("Incomplete independent Submission receipt configuration")
-    if submission_receipt_url is not None:
-        parsed = urlsplit(submission_receipt_url)
-        try:
-            address = ipaddress.ip_address(parsed.hostname or "")
-        except ValueError as exc:
-            raise ValueError("Receipt service requires an explicit private Docker bridge IPv4") from exc
-        allowed = tuple(ipaddress.ip_network(cidr) for cidr in
-                        ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-        if (parsed.scheme != "http" or parsed.port != 10044
-                or parsed.path != "/receipt" or parsed.query or parsed.fragment
-                or parsed.username or parsed.password
-                or not isinstance(address, ipaddress.IPv4Address)
-                or not any(address in net for net in allowed)
-                or not isinstance(submission_receipt_key, str)
-                or not 32 <= len(submission_receipt_key) <= 256
-                or any(not 33 <= ord(ch) <= 126 for ch in submission_receipt_key)):
-            raise ValueError("Invalid isolated submission receipt settings")
-    receipt_options = ("" if submission_receipt_url is None else
-                       "  submission_receipt_url = " + json.dumps(submission_receipt_url) + ";\n"
-                       + "  submission_receipt_key = " + json.dumps(submission_receipt_key) + ";\n")
     # JSON string quoting is valid UCL quoting and cannot inject a new section.
     return (BEGIN + "\n"
             + "opensigweave {\n"
@@ -302,7 +248,6 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
             + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
             + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
             + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
-            + receipt_options
             + "}\n" + END)
 
 
@@ -321,10 +266,8 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
             key = _key()
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
-        proof_url = state.get("submission_receipt_url")
-        proof_key = _receipt_key() if proof_url else None
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"), proof_url, proof_key)):
+                                             state.get("adapter_settings"))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -333,7 +276,7 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
 
 
 def _key() -> str:
-    previous = protected_bytes(SECRET)
+    previous = checked_regular(SECRET)
     if previous is not None:
         meta = SECRET.stat()
         if meta.st_mode & 0o077:
@@ -349,19 +292,6 @@ def _key() -> str:
     return value
 
 
-def _receipt_key() -> str:
-    data = protected_bytes(RECEIPT_SECRET)
-    if data is None:
-        raise ValueError("Protected Submission receipt key is missing or unsafe")
-    try:
-        value = data.decode("ascii").strip()
-    except UnicodeError as exc:
-        raise ValueError("Invalid Submission receipt key encoding") from exc
-    if not 32 <= len(value) <= 256 or any(not 33 <= ord(c) <= 126 for c in value):
-        raise ValueError("Invalid protected Submission receipt key")
-    return value
-
-
 def sync_policy(root: Path, url: str) -> None:
     script = RUNTIME / "sync_domain_policy.py"
     if checked_regular(script) is None:
@@ -374,7 +304,7 @@ def sync_policy(root: Path, url: str) -> None:
 
 def _require_legacy_backup(state: dict) -> None:
     if state.get("legacy_backup_sha256"):
-        content = protected_bytes(LEGACY_BACKUP)
+        content = checked_regular(LEGACY_BACKUP)
         if content is None or not hmac.compare_digest(
                 digest(content), state["legacy_backup_sha256"]):
             raise ValueError("Legacy recovery backup is missing or modified")
@@ -418,8 +348,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Existing installer state refers to another Mailcow installation")
     if previous:
         _require_legacy_backup(previous)
-        if previous.get("full_install_id"):
-            raise ValueError("Full-stack installation must use the dedicated upgrade path")
     values = {}
     for src in (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py"):
         payload = checked_regular(source / src)
@@ -547,9 +475,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
 
 
 def activate(root: Path) -> None:
-    state = load_state()
-    if state and state.get("full_install_id"):
-        raise ValueError("Full-stack installation requires activate-full, not the legacy activate action")
     status(root)
     if shutil.which("systemctl") is None or not Path("/run/systemd/system").is_dir():
         raise ValueError("Automatic synchronization requires a systemd timer; configure an equivalent root cron job manually")
@@ -588,8 +513,6 @@ def activate(root: Path) -> None:
 
 def rollback(root: Path) -> None:
     state = load_state()
-    if state and state.get("full_install_id"):
-        raise ValueError("Refusing partial legacy rollback; use rollback-all for the full-stack installation")
     if not state or state["root"] != str(root):
         raise ValueError("No matching managed installation")
     # Rollback also works if a local policy snapshot was damaged.
@@ -604,7 +527,7 @@ def rollback(root: Path) -> None:
         raise ValueError("Managed block is absent")
     backup_payload = None
     if state.get("legacy_backup_sha256"):
-        backup_payload = protected_bytes(LEGACY_BACKUP)
+        backup_payload = checked_regular(LEGACY_BACKUP)
         if backup_payload is None or not hmac.compare_digest(
                 digest(backup_payload), state["legacy_backup_sha256"]):
             raise ValueError("Legacy backup missing or modified; refusing destructive rollback")
@@ -640,12 +563,9 @@ def rollback(root: Path) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="OpenSigWeave Mailcow integration (run as root)")
-    parser.add_argument("action", choices=("prepare", "activate", "status", "sync", "rollback", "prepare-full", "activate-full", "status-full", "update-full", "recover-full", "rollback-all"))
+    parser.add_argument("action", choices=("prepare", "activate", "status", "sync", "rollback"))
     parser.add_argument("--mailcow-root", default=".")
     parser.add_argument("--source", type=Path)
-    parser.add_argument("--bridge-ip", default="", help="Verified private Mailcow Docker bridge IPv4")
-    parser.add_argument("--source-sha256", default="",
-                        help="Trusted out-of-band digest of the pinned update source manifest")
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
     parser.add_argument("--adopt-unmanaged", action="store_true",
@@ -656,16 +576,7 @@ def main(argv=None) -> int:
     try:
         root_only()
         root = mailcow_root(args.mailcow_root)
-        if args.action in ("prepare-full", "activate-full", "status-full", "update-full", "recover-full", "rollback-all"):
-            try:
-                from . import mailcow_full_stack
-            except ImportError:
-                import mailcow_full_stack
-            mailcow_full_stack.dispatch(args.action, root, source=args.source,
-                                        bridge_ip=args.bridge_ip,
-                                        revision=args.revision,
-                                        source_sha256=args.source_sha256)
-        elif args.action == "prepare":
+        if args.action == "prepare":
             if args.source is None:
                 raise ValueError("--source is required")
             prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
