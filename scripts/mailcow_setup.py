@@ -66,6 +66,17 @@ def checked_regular(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def protected_bytes(path: Path) -> bytes | None:
+    """Read root-only credentials or state; never accept permissive metadata."""
+    data = checked_regular(path)
+    if data is None:
+        return None
+    info = path.stat()
+    if info.st_mode & 0o077 or (os.geteuid() == 0 and info.st_uid != 0):
+        raise ValueError("Protected installer state or credential has unsafe owner/mode")
+    return data
+
+
 def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".osw-stage-", dir=path.parent)
@@ -110,7 +121,7 @@ def engine_url(value: str) -> str:
 
 
 def load_state() -> dict | None:
-    data = checked_regular(STATE)
+    data = protected_bytes(STATE)
     if data is None:
         return None
     value = json.loads(data)
@@ -315,7 +326,7 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
 
 
 def _key() -> str:
-    previous = checked_regular(SECRET)
+    previous = protected_bytes(SECRET)
     if previous is not None:
         meta = SECRET.stat()
         if meta.st_mode & 0o077:
@@ -332,9 +343,8 @@ def _key() -> str:
 
 
 def _receipt_key() -> str:
-    data = checked_regular(RECEIPT_SECRET)
-    if (data is None or RECEIPT_SECRET.stat().st_mode & 0o077
-            or (os.geteuid() == 0 and RECEIPT_SECRET.stat().st_uid != 0)):
+    data = protected_bytes(RECEIPT_SECRET)
+    if data is None:
         raise ValueError("Protected Submission receipt key is missing or unsafe")
     try:
         value = data.decode("ascii").strip()
@@ -357,7 +367,7 @@ def sync_policy(root: Path, url: str) -> None:
 
 def _require_legacy_backup(state: dict) -> None:
     if state.get("legacy_backup_sha256"):
-        content = checked_regular(LEGACY_BACKUP)
+        content = protected_bytes(LEGACY_BACKUP)
         if content is None or not hmac.compare_digest(
                 digest(content), state["legacy_backup_sha256"]):
             raise ValueError("Legacy recovery backup is missing or modified")
@@ -582,7 +592,7 @@ def rollback(root: Path) -> None:
         raise ValueError("Managed block is absent")
     backup_payload = None
     if state.get("legacy_backup_sha256"):
-        backup_payload = checked_regular(LEGACY_BACKUP)
+        backup_payload = protected_bytes(LEGACY_BACKUP)
         if backup_payload is None or not hmac.compare_digest(
                 digest(backup_payload), state["legacy_backup_sha256"]):
             raise ValueError("Legacy backup missing or modified; refusing destructive rollback")

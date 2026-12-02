@@ -242,6 +242,21 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertTrue(setup.STATE.exists())
         self.assertTrue((self.conf / "lua/opensigweave_domain_policy.lua").exists())
 
+    def test_world_readable_root_state_or_legacy_secret_backup_refused(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config())
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        setup.STATE.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "unsafe owner/mode"):
+            setup.load_state()
+        setup.STATE.chmod(0o600)
+        setup.LEGACY_BACKUP.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "unsafe owner/mode"):
+            setup.status(self.root)
+        with self.assertRaisesRegex(ValueError, "unsafe owner/mode"):
+            setup.rollback(self.root)
+        self.assertIn(setup.BEGIN, self.config_path.read_text())
+
     def test_missing_legacy_backup_blocks_updates_and_status(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         self.config_path.write_text(self._legacy_config())
