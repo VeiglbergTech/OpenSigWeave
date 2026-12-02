@@ -1,5 +1,6 @@
 """Offline, non-SMTP tests for managed Mailcow installation safety."""
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -100,14 +101,14 @@ class MailcowSetupTests(unittest.TestCase):
         setup.prepare(self.root, self.source, "a" * 40, url)
         state = setup.load_state()
         receipt_url = "http://172.22.1.1:10044/receipt"
-        secret = "s" * 48
+        secret = secrets.token_urlsafe(48)
         raw = self.config_path.read_text()
         base, _ = setup.split_config(raw, state)
-        updated = (base + "\\n\\n" if base else "") + setup.managed_block(
-            url, "k" * 40, "enabled", None, receipt_url, secret) + "\\n"
+        updated = (base + "\n\n" if base else "") + setup.managed_block(
+            url, "k" * 40, "enabled", None, receipt_url, secret) + "\n"
         self.assertIn("submission_receipt_key", updated)
         state["submission_receipt_url"] = receipt_url
-        self.config_path.write_text(updated)
+        setup.atomic(self.config_path, updated.encode("utf-8"), 0o600)
         with patch.object(setup, "_receipt_key", return_value=secret):
             rest, old = setup.split_config(updated, state)
         self.assertIsNotNone(old)
