@@ -114,7 +114,7 @@ cd /opt/mailcow-dockerized
 ip -br -4 address show
 docker compose exec -T postfix-mailcow postconf -M
 docker compose exec -T postfix-mailcow postconf -P
-python3 /path/to/OpenSigWeave/scripts/check_mailcow_full_stack_preflight.py \
+sudo python3 /path/to/OpenSigWeave/scripts/check_mailcow_full_stack_preflight.py \
   --mailcow-root /opt/mailcow-dockerized \
   --source /path/to/OpenSigWeave \
   --bridge-ip 172.22.1.1
@@ -124,6 +124,8 @@ python3 /path/to/OpenSigWeave/scripts/check_mailcow_full_stack_preflight.py \
 Docker bridge address. No credentials should be sent in chat. The preflight
 currently requires host-side `PyMilter` to be installed; a dependency failure
 is a hard safety blocker rather than permission to install packages silently.
+The read-only preflight now requires a valid existing Enabled Stage-A managed
+state and therefore needs root access to inspect protected installer metadata.
 The operator should **not** change, stop, or remove either Rspamd Lua module
 for these read-only checks.
 

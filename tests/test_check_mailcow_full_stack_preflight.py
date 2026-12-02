@@ -1,5 +1,6 @@
 """Read-only full-stack Mailcow preparation preflight scenarios."""
 import tempfile
+import json
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -33,12 +34,20 @@ class PreflightTests(unittest.TestCase):
             path = self.source / asset
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# test asset\n")
+        self.stage_a = base / "stage-a.json"
+        state = {"root": str(self.root), "revision": "a" * 40,
+                 "engine_url": "https://example.test/api/v1/engine/signatures/",
+                 "failure_policy": "enabled",
+                 "files": {p: "a" * 64 for p in check.setup.FILES},
+                 "sync_hash": "b" * 64}
+        self.stage_a.write_text(json.dumps(state) + "\n")
+        self.stage_a.chmod(0o600)
 
     def inspect(self, **kw):
         opts = dict(interfaces=BRIDGE, has_milter=True,
                     postconf=lambda flag: {"-n": MAIN, "-M": SERVICES, "-P": ""}[flag])
         opts.update(kw)
-        with mock.patch.object(check.setup, "STATE", self.root / "no-managed.json"), \
+        with mock.patch.object(check.setup, "STATE", self.stage_a), \
              mock.patch.object(check.setup, "LEGACY_BACKUP", self.root / "no-backup.json"):
             return check.inspect(self.root, self.source, "172.22.1.1", **opts)
 
@@ -71,13 +80,24 @@ class PreflightTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.bridge_address(ip, BRIDGE)
 
-    def test_preexisting_state_blocks(self):
+    def test_corrupt_existing_state_blocks(self):
         with mock.patch.object(check.setup, "STATE", self.root / "compose.yaml"), \
              mock.patch.object(check.setup, "LEGACY_BACKUP", self.root / "no.json"):
             result = check.inspect(
                 self.root, self.source, "172.22.1.1", interfaces=BRIDGE,
                 has_milter=True, postconf=lambda flag: {"-n": MAIN, "-M": SERVICES, "-P": ""}[flag])
             self.assertFalse(result["preflight_passed"])
+
+    def test_missing_stage_a_blocks_full_stack_preparation(self):
+        self.stage_a.unlink()
+        self.assertFalse(self.inspect()["preflight_passed"])
+
+    def test_full_stack_previous_install_blocks_new_preparation(self):
+        record = json.loads(self.stage_a.read_text())
+        record["full_install_id"] = "a" * 32
+        self.stage_a.write_text(json.dumps(record) + "\n")
+        result = self.inspect()
+        self.assertFalse(result["preflight_passed"])
 
 
 if __name__ == "__main__":

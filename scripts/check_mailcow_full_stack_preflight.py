@@ -28,6 +28,7 @@ except ImportError:
 
 ASSETS = (
     "scripts/mailcow_setup.py",
+    "scripts/mailcow_full_stack.py",
     "scripts/mailcow_rollback_entrypoint.py",
     "scripts/mailcow_recovery.py",
     "scripts/mailcow_service_units.py",
@@ -105,10 +106,19 @@ def inspect(root: Path, source: Path, bridge_ip: str,
         passed("Host Python libmilter binding available")
     else:
         fail("Host PyMilter/libmilter dependency unavailable")
-    if setup.STATE.exists() or setup.LEGACY_BACKUP.exists():
-        fail("Pre-existing managed install requires reviewed migration/upgrade; no overwrite")
+    if not setup.STATE.exists():
+        fail("Full-stack integration requires an existing managed Stage-A installation")
     else:
-        passed("No conflicting managed state detected")
+        try:
+            stage_a = setup.load_state()
+            if (not stage_a or stage_a.get("root") != str(root)
+                    or stage_a.get("full_install_id")
+                    or stage_a.get("failure_policy") != "enabled"):
+                raise ValueError("No matching Enabled Stage-A installation")
+            setup._require_legacy_backup(stage_a)
+            passed("Existing Enabled Stage-A state matches the Mailcow root")
+        except (ValueError, OSError, UnicodeError, TypeError):
+            fail("Existing managed adapter state is unsafe or incompatible")
     if any(path.exists() or path.is_symlink() for path in
            (Path("/etc/opensigweave-mailcow/full-rollback-manifest.json"),
             Path("/opt/opensigweave/rollback.py"),
