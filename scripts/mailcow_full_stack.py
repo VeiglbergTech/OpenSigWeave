@@ -149,7 +149,7 @@ def _expected(snapshot: bytes, paths: dict[str, Path],
         if key in changed:
             data, mode = changed[key]
             installed[key] = {"sha256": recovery.sha(data), "mode": mode,
-                              "uid": 0, "gid": 0}
+                              "uid": os.geteuid(), "gid": os.getegid()}
         else:
             old = original[key]
             installed[key] = None if old is None else {
@@ -223,6 +223,7 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     _check_systemd()
     _private_directory()
     if (not source.is_dir() or source.is_symlink()
+            or RECOVERY_BIN.exists() or RECOVERY_BIN.is_symlink()
             or any(p.exists() or p.is_symlink() for p in
                    (SNAPSHOT, INSTALLED, MANIFEST, JOURNAL, COMPLETE, LAUNCHER,
                     GATE_UNIT, MILTER_UNIT))):
