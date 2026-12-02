@@ -104,6 +104,11 @@ and its hash-bound manifest identity remain intact. The launcher and
 rollback-aware backend are installed before touching live files, so an
 interrupted mixed state can still be authenticated and recovered.
 
+Incompatible changes to the systemd unit template are intentionally rejected
+by the updater until a separately reviewed service migration is implemented.
+The verified source files are read exactly once and the pinned in-memory bytes
+are used after verification to avoid a time-of-check/time-of-use race.
+
 The update preserves engine credentials, the one-time receipt key, the
 Rspamd managed configuration, domain-policy snapshot, all identity/policy
 settings and Postfix `master.cf` byte for byte. It updates only known host

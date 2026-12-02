@@ -47,8 +47,7 @@ class FullStackTests(unittest.TestCase):
         setup.atomic(conf / "rspamd.conf.local",
                      (setup.managed_block(self.url, self.key) + "\n").encode(),
                      0o600)
-        self.engine_secret.write_text(self.key + "\n")
-        self.engine_secret.chmod(0o600)
+        setup.atomic(self.engine_secret, (self.key + "\n").encode(), 0o600)
         (conf / "local.d/opensigweave-policy").mkdir(parents=True)
         (conf / setup.POLICY_REL).write_text("{}\n")
         for src, relative in setup.FILES.items():
@@ -513,7 +512,6 @@ class FullStackTests(unittest.TestCase):
         self.assertEqual(set(calls.values()), {1})
 
     def test_update_rejects_unreviewed_systemd_template_change(self):
-        import shutil
         self.stage()
         full.activate(self.root)
         home = self.root.parent / "candidate"
