@@ -14,6 +14,11 @@ import socket
 
 import Milter
 
+try:
+    from .opensigweave_receipt_secret import read_receipt_key
+except ImportError:  # standalone host-side deployment
+    from opensigweave_receipt_secret import read_receipt_key
+
 LOG = logging.getLogger("opensigweave.submission_milter")
 REPLY = "OpenSigWeave: Signature processing could not be verified; please try again later."
 MAX_POLICY_REPLY = 1024
@@ -28,8 +33,9 @@ def verify_receipt(queue_id: str, sender: str, username: str, *,
         return False
     if len(queue_id) > 64 or len(sender) > 320 or len(username) > 320:
         return False
-    secret = os.environ.get("OSW_SUBMISSION_RECEIPT_KEY", "")
-    if len(secret) < 32 or any(ord(ch) < 33 or ord(ch) > 126 for ch in secret):
+    try:
+        secret = read_receipt_key()
+    except ValueError:
         return False
     attrs = (
         "request=smtpd_access_policy\n"

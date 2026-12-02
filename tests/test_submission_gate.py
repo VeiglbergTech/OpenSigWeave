@@ -26,6 +26,15 @@ class SubmissionGateTests(unittest.TestCase):
         self.now = 10.0
         self.gate = StrictGate(SECRET, clock=lambda: self.now)
 
+    def test_duplicate_receipt_cannot_extend_or_replace_proof(self):
+        params = dict(queue_id=BASE["queue_id"], sender=BASE["sender"],
+                      username=BASE["sasl_username"], decision="signed")
+        self.assertTrue(self.gate.record(params, SECRET))
+        self.now += 80
+        self.assertFalse(self.gate.record({**params, "decision": "policy_skip"}, SECRET))
+        self.now += 11
+        self.assertEqual(self.gate.policy_action(BASE), REJECT)
+
     def test_signed_receipt_consumed_once(self):
         params = dict(queue_id=BASE["queue_id"], sender=BASE["sender"],
                       username=BASE["sasl_username"], decision="signed")
