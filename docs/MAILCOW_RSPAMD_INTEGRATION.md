@@ -295,112 +295,66 @@ Do not promote this adapter from beta to production until this list passes. Use 
 ## Failure policies: disabled and enabled (issue #14)
 
 Set `failure_policy = "disabled"` or `failure_policy = "enabled"` in the
-Rspamd `opensigweave` section. `standard` and `tempfail` remain aliases
-for `enabled`; `fail_open` aliases `disabled`. The previous Strict
-mode and receipt service were removed. A new **optional, not-yet-live-validated**
-independent last-in-chain Submission proof prototype for `Enabled` is described
-in [Issue #14 independent submission gate](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md).
-It is not installed by the normal Mailcow setup helper.
+Rspamd `opensigweave` section. `standard` and `tempfail` remain
+compatibility aliases for `enabled`; `fail_open` aliases `disabled`.
 
-On the Mailcow host, check the installed modules after restarts/updates:
+Mailcow's supported OpenSigWeave path is the existing Rspamd adapter. A second
+host-side OpenSigWeave Milter, Submission Gate, PyMilter package or dedicated
+mail-processing systemd service is **not required**.
 
-~~~bash
-python3 /opt/OpenSigWeave/scripts/check_mailcow_modules.py \
-  --mailcow-dir /opt/mailcow-dockerized --policy enabled
-~~~
+With Enabled, technical failures detected by the Rspamd adapter (for example
+engine HTTP/TLS/database failures, invalid responses and unsafe MIME mutation
+failures) request a temporary SMTP rejection for mail that requires a
+signature. Intentional unsigned outcomes remain policy decisions rather than
+system errors.
 
-Exit 0 = module/configuration checks passed, 1 = missing/disabled, 2 = unknown.
-Run the check periodically using host monitoring. This is not a live SMTP
-injection test and cannot enforce a missing-module failure. See the
-[Mailcow failure policy and health-check guide](MAILCOW_FAILURE_POLICIES.md).
-
-## Enabled fail-closed mode (issue #14, not yet production-ready)
-
-The Rspamd adapter supports `failure_policy = "disabled"` (also `fail_open`) and `failure_policy = "enabled"` (also `standard` or `tempfail`). In enabled mode, engine HTTP failures, invalid API responses, request scheduling errors, failures to decode flat mail, unsafe multipart rewrite failures, unexpected synchronous/asynchronous Lua callback exceptions and failed `task:set_message()` requests set Rspamd's **soft reject** pre-result. A correlation ID appears in the SMTP text and Rspamd logs. Deliberate empty signatures, disabled reply-signing and protected S/MIME/PGP or embedded messages are excluded. Rollback is changing the option to `fail_open` and restarting Rspamd, after verifying its config.
-
-This **does not guarantee** that Postfix rejects mail when Rspamd itself is offline or when the adapter could not load. Inspect the effective submission/SMTPS service (not only `main.cf`):
+A complete Rspamd Milter outage is handled by Mailcow/Postfix itself. Inspect
+the effective authenticated Submission listeners and verify that the existing
+Rspamd Milter is present and that the desired `milter_default_action` is in
+effect:
 
 ```bash
-docker compose exec postfix-mailcow postconf -n smtpd_milters milter_default_action
-docker compose exec postfix-mailcow postconf -P | grep -E '(^submission/|^smtps/).*(smtpd_milters|milter_default_action)'
-```
-
-For a **read-only, fail-on-misconfiguration** check of the effective Postfix service overrides, run from the Mailcow Compose directory (the OpenSigWeave checkout is on the host):
-
-```bash
-python3 /path/to/OpenSigWeave/scripts/audit_mailcow_submission.py \\
-  --postconf-command "docker compose exec -T postfix-mailcow postconf" \\
+python3 /path/to/OpenSigWeave/scripts/audit_mailcow_submission.py \
+  --postconf-command "docker compose exec -T postfix-mailcow postconf" \
   --expected-milter rspamd
 ```
 
-The check requires every enabled `submission`, `submissions` or `smtps` inet service to reference the expected Rspamd Milter endpoint and to use `milter_default_action=tempfail`. It resolves inherited `$smtpd_milters` references, fails on unknown variable expansions, and warns if port-25 `smtp/inet` also inherits `tempfail`. The expected endpoint hint must match the actual deployment (e.g. supply a literal address if your service doesn't call it `rspamd`). No configuration is changed. **A passing audit does not prove that the Rspamd Lua module is loaded, that Postfix can reach Rspamd, or that 451 reaches the SMTP client.**
+Do not blindly change inbound port 25. The audit validates configuration only;
+it does not prove signature insertion or the exact SMTP response observed by a
+client.
 
-If either authenticated submission service has an override such as empty `smtpd_milters`, global settings do not protect it. Test and configure the actual SMTP entrypoint to call Rspamd with temporary failure on Milter unavailability. Do not change the inbound port-25 policy blindly. In an **isolated test mailbox/domain**, induce HTTP 401/422/503, failed TLS, timeouts, invalid JSON, lost OpenSigWeave database, Rspamd shutdown, and Postfix-to-Milter disconnection. Capture the actual SMTP exchange: there must be **no `250 queued`** for signature-required mail after the failure, then a single successful injection after recovery. Test SOGo, Outlook, Thunderbird, DKIM and attachment hashes. Clients may show generic retry errors rather than Rspamd's text.
+The optional `opensigweave_guard.lua` can detect a missing injector while
+Rspamd is otherwise running. It is defense in depth, not an independent
+security boundary.
 
-#### Controlled SMTP DATA acceptance gate (test mailbox only)
+The accepted residual risk is documented: if Rspamd itself is healthy while
+all OpenSigWeave enforcement modules are simultaneously absent or disabled,
+the Mailcow adapter cannot guarantee detection without a second independent
+filter. OpenSigWeave intentionally does not make that second filter mandatory
+for Mailcow.
 
-After staging the Milter, run this probe **only on an isolated test domain** against the actual authenticated Mailcow port 587/465. Store the test mailbox password in an environment variable (not an argument). The probe sends one small test message and never retries automatically:
+### Required live failure acceptance
 
-```bash
-export OSW_TEST_SMTP_PASSWORD='your-disposable-test-account-password'
-# While OpenSigWeave is deliberately unavailable OR Rspamd is deliberately stopped:
-python3 /path/to/OpenSigWeave/scripts/mailcow_smtp_probe.py \\
-  --host mail.example.test --port 587 \\
-  --username test@mail.example.test --sender test@mail.example.test \\
-  --recipient isolated-test@mail.example.test \\
-  --expect tempfail --confirm-disposable-test
-# Restore the service and repeat with --expect accepted.
-unset OSW_TEST_SMTP_PASSWORD
-```
+On an isolated test mailbox/domain, verify at least:
 
-The probe passes the failure case **only** on an actual 4xx reply at the SMTP DATA stage (not an RCPT failure or network timeout). If the message is accepted, it warns that it may have been queued/delivered. The recovery check confirms SMTP acceptance only: inspect the received raw EML for exactly one signature, valid DKIM, intact attachments and MIME structure. Repeat failure checks separately for engine HTTP/TLS/DB outages, Rspamd shutdown and Milter disconnect; inspect genuine SOGo/Outlook/Thunderbird retry UX. Use unique controlled messages and monitor the test queue. No server outages are induced by the probe itself.
+1. successful signed submission;
+2. engine HTTP/TLS/database outage with Enabled;
+3. Rspamd unavailable with the existing Postfix Milter path;
+4. optional-domain behavior;
+5. recovery and a subsequent single successful signature insertion;
+6. SOGo, Outlook and Thunderbird client behavior;
+7. intact attachments/MIME and valid final DKIM.
 
-An **independent, opt-in support notifier** now exists at `scripts/opensigweave_support_notifier.py` with persistent SQLite outbox, retry after SMTP failure, rate limiting (one failure summary per error class per 15 minutes), deduplication by random event ID and a Docker-container outage probe. It is not automatically deployed and must send through a **separate authenticated, verified-TLS SMTP relay**. Its recovery event means successful signature mutation was observed, not that the full SMTP chain is certified healthy. Optional user-facing out-of-band notifications, integrated admin UI status and real Mailcow SMTP end-to-end acceptance are still outstanding; leave issue #14 open until these are validated.
+Capture the SMTP result for failure cases: a required-domain technical failure
+must not be treated as a successful queued message when the selected platform
+policy is expected to tempfail.
 
-### Independent support notifier (test deployment)
+Monitoring and support alerts are operational features, not part of the SMTP
+enforcement chain. Mail delivery never depends on successful alert delivery.
 
-Set up a dedicated service host with Python 3.12+ and Docker CLI access to the Mailcow host. Place the notifier's database on a persistent, backed-up filesystem separate from Rspamd and the OpenSigWeave database. Use an **independent** relay, never the same Mailcow submission path being monitored. Configure a root-owned environment file (mode 0600) containing:
+See [mail adapter architecture](MAIL_ADAPTER_ARCHITECTURE.md) for the product
+boundary and future standalone Postfix/Milter direction.
 
-```dotenv
-OSW_ALERT_DATABASE=/var/lib/opensigweave-alerts/alerts.sqlite3
-OSW_ALERT_STATUS_FILE=/var/lib/opensigweave-alerts/status/status.json
-OSW_ALERT_SUPPORT_TO=support@example.org
-OSW_ALERT_FROM=alerts@example.org
-OSW_ALERT_SMTP_HOST=smtp.independent-relay.example
-OSW_ALERT_SMTP_PORT=587
-OSW_ALERT_SMTP_USER=REPLACE_WITH_RELAY_ACCOUNT
-OSW_ALERT_SMTP_PASSWORD=REPLACE_WITH_RELAY_SECRET
-```
-
-Do not store real credentials in Git. Import the environment from a restricted service manager secret or `EnvironmentFile`; never pass the password as a command-line argument. Run these commands from the repository checkout on that service host:
-
-```bash
-# Ingest Rspamd structured error/success logs continuously.
-docker logs --timestamps --since 5m -f rspamd-mailcow-1 | python3 scripts/opensigweave_support_notifier.py ingest
-
-# From a separate systemd timer/cron job every 1 minute:
-python3 scripts/opensigweave_support_notifier.py health --container rspamd-mailcow-1
-python3 scripts/opensigweave_support_notifier.py flush
-
-# Inspect pending notifications without exposing mail contents:
-python3 scripts/opensigweave_support_notifier.py status
-```
-
-Supervise the continuous log reader with a restart-on-failure policy. A Docker CLI credential has host-level privileges and must be protected. If the notifier is remote, access Docker over a separately secured channel rather than exposing its socket unauthenticated. `health` treats inaccessible Docker state as unavailable and records one synthetic event per five-minute bucket; verify the correct container ID on your installation. The SMTP relay only accepts implicit TLS on port 465 or STARTTLS on port 587, with certificate verification. Notifications never contain the original email body, sender header or engine token.
-
-For **System → Support Alerts** in the OpenSigWeave administration portal,
-create the notifier's `status/` directory and mount **only that directory**
-into the application container as read-only. Configure `OSW_ALERT_STATUS_FILE`
-inside the application with the mounted `status.json` path. Ensure the
-application process can read the exported file (the notifier creates it with
-mode 0600, so explicit permissions/ownership or an ACL may be required).
-The notifier writes aggregate counts and error classes atomically every few
-seconds during log ingestion and after its periodic `health` and `flush`.
-Stale or unavailable snapshots are marked degraded; they do not certify that
-Postfix/Rspamd or the alert relay works. Never mount the notifier's SQLite
-state or SMTP secrets into the app. The API remains administrator-only.
-
-Simulate repeated failure events and a relay outage; verify a single grouped pending notification survives a notifier restart and is delivered after the relay returns. After a logged successful signature mutation, validate the explicitly qualified recovery notice. Do not expect this reporter to make SMTP acceptance decisions: only Postfix/Milter and the Rspamd failure policy can do that. Review log retention and notifier outage recovery (the example tail reads the last five minutes) before production use.
 
 ## Opt-in CID signature images (issue #8, experimental)
 
