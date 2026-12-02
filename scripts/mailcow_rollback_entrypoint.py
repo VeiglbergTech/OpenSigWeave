@@ -147,22 +147,27 @@ def run() -> int:
     try:
         root = verify_manifest(state_raw, manifest_raw, backend_raw)
     except RollbackNotReady:
-        # A previous rollback may have restored the old Stage-A installer state
-        # before service checks finished. Continue ONLY if the protected journal
-        # exists and the saved original installer state exactly matches.
+        # A mid-prepare crash or interrupted rollback can show the original
+        # Stage-A state. Only the protected snapshot matching that exact state
+        # permits continuing without a completed journal.
         from base64 import b64decode
         snapshot_path = Path("/etc/opensigweave-mailcow/full-rollback-before.json")
         journal_path = Path("/etc/opensigweave-mailcow/full-rollback-journal.json")
         original = unique_json(protected_file(snapshot_path))
-        journal = unique_json(protected_file(journal_path))
+        if journal_path.exists():
+            journal = unique_json(protected_file(journal_path))
+            if journal.get("install_id") != manifest.get("install_id"):
+                raise RollbackNotReady("Interrupted recovery journal identity mismatch")
         if (original.get("install_id") != manifest.get("install_id")
-                or journal.get("install_id") != manifest.get("install_id")
                 or original.get("root") != manifest.get("mailcow_root")
                 or _digest(backend_raw) != manifest.get("rollback_backend_sha256")
                 or not isinstance(original.get("files"), dict)
                 or not isinstance(original["files"].get("installer_state"), dict)):
             raise RollbackNotReady("Interrupted rollback provenance could not be verified")
-        previous_state = b64decode(original["files"]["installer_state"]["data"], validate=True)
+        try:
+            previous_state = b64decode(original["files"]["installer_state"]["data"], validate=True)
+        except (ValueError, KeyError) as exc:
+            raise RollbackNotReady("Corrupt previous installer state") from exc
         if not hmac.compare_digest(previous_state, state_raw):
             raise RollbackNotReady("Unexpected installer state during interrupted recovery")
         root = Path(original["root"])

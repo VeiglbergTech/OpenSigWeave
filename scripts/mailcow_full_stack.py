@@ -309,21 +309,17 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     RECOVERY_BIN.mkdir(mode=0o700)
     for filename, payload in assets.items():
         _write(RECOVERY_BIN / filename, payload)
-    # Commit the manifest last. Until then the installed short launcher
-    # intentionally refuses operation; direct rollback-all remains available.
-    try:
-        for name, (payload, mode) in changed.items():
-            setup.atomic(paths[name], payload, mode)
-        setup.atomic(LAUNCHER, _file_bytes(source / "scripts/mailcow_rollback_entrypoint.py"), 0o755)
-        _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
-             "rspamadm", "configtest", root=root)
-        _run("docker", "compose", "exec", "-T", "postfix-mailcow",
-             "postfix", "check", root=root)
-        _write(MANIFEST, recovery.encode(manifest))
-    except Exception:
-        # The known installed metadata was recorded ahead of modifications;
-        # a later rollback-all always has a reproducible fail-stop path.
-        raise
+    # Write a verified recovery backend, manifest and one-command launcher
+    # BEFORE changing even Postfix's on-disk master.cf. A crash at any
+    # subsequent write can be recovered with the single short command.
+    _write(MANIFEST, recovery.encode(manifest))
+    setup.atomic(LAUNCHER, _file_bytes(source / "scripts/mailcow_rollback_entrypoint.py"), 0o755)
+    for name, (payload, mode) in changed.items():
+        setup.atomic(paths[name], payload, mode)
+    _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
+         "rspamadm", "configtest", root=root)
+    _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+         "postfix", "check", root=root)
     print("Full-stack files staged with protected recovery; services NOT activated.")
     print("Run activate-full only on an isolated Mailcow test host.")
 
