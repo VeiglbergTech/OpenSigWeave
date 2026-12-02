@@ -124,7 +124,8 @@ class MailcowRollbackEntrypointTests(unittest.TestCase):
                 entry.BACKEND: self.backend}
         with mock.patch.object(entry.os, "geteuid", return_value=0), \
              mock.patch.object(entry, "protected_file",
-                               side_effect=lambda p, **_: data[p]), \
+                               side_effect=lambda p, **_: data[p] if p in data else
+                               (_ for _ in ()).throw(entry.RollbackNotReady("Missing completion proof"))), \
              mock.patch.object(entry.subprocess, "run",
                                return_value=SimpleNamespace(returncode=0)):
             self.assertEqual(entry.main([]), 1)
