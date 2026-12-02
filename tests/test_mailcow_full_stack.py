@@ -116,6 +116,15 @@ class FullStackTests(unittest.TestCase):
         self.assertEqual(json.loads(full.SNAPSHOT.read_bytes())["files"]["installer_state"]["sha256"],
                          recovery.sha(self.before_state))
 
+    def test_legacy_activation_and_partial_rollback_are_blocked(self):
+        self.stage()
+        for unsafe in (setup.activate, setup.rollback):
+            with self.subTest(operation=unsafe.__name__):
+                with self.assertRaisesRegex(ValueError, "full-stack|Full-stack|rollback-all"):
+                    unsafe(self.root)
+        self.assertIn(b"submission_receipt_url", self.conf.read_bytes())
+        self.assertEqual(full.MANIFEST.exists(), True)
+
     def test_repeat_prepare_fails_without_modifying_initial_backup(self):
         self.stage()
         snapshot = full.SNAPSHOT.read_bytes()

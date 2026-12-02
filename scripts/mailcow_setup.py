@@ -540,6 +540,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
 
 
 def activate(root: Path) -> None:
+    state = load_state()
+    if state and state.get("full_install_id"):
+        raise ValueError("Full-stack installation requires activate-full, not the legacy activate action")
     status(root)
     if shutil.which("systemctl") is None or not Path("/run/systemd/system").is_dir():
         raise ValueError("Automatic synchronization requires a systemd timer; configure an equivalent root cron job manually")
@@ -578,6 +581,8 @@ def activate(root: Path) -> None:
 
 def rollback(root: Path) -> None:
     state = load_state()
+    if state and state.get("full_install_id"):
+        raise ValueError("Refusing partial legacy rollback; use rollback-all for the full-stack installation")
     if not state or state["root"] != str(root):
         raise ValueError("No matching managed installation")
     # Rollback also works if a local policy snapshot was damaged.
