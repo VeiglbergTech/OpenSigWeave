@@ -25,9 +25,13 @@ Docker gateway** for postfix-mailcow and rspamd-mailcow.
   recovery backend and manifest **before** changing any Postfix/Rspamd managed
   file, installs the launcher at /opt/opensigweave/rollback.py, and stages the
   gate/milter systemd units and managed proof settings without starting them.
+  The proposed master.cf remains in protected staging: Postfix is NOT rewired
+  until the independent services are ready during activate-full.
 - **activate-full:** validates protected recovery components and existing
   Mailcow state, starts the receipt gate and Milter under systemd with
   LoadCredential, checks liveness, restarts Rspamd, reloads Postfix, then
+  checks TCP readiness for the private gate/policy and Milter ports, then
+  atomically commits the protected Submission master.cf, reloads Postfix and
   checks effective postconf for last-in-chain Milter, tempfail and trusted
   Submission marker on every recognized authenticated listener.
 - **status-full:** checks file/backend integrity, service liveness, Stage-A
