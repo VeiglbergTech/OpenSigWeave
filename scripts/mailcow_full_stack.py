@@ -180,6 +180,18 @@ def _records(root: Path) -> tuple[dict, bytes, bytes, bytes]:
             or manifest.get("install_state_sha256") != recovery.sha(_protected(setup.STATE))
             or manifest.get("mailcow_root") != str(root)):
         raise ValueError("Full-stack manifest identity mismatch")
+    backend = RECOVERY_BIN / "mailcow_setup.py"
+    launcher_source = RECOVERY_BIN / "mailcow_rollback_entrypoint.py"
+    for path in (backend, launcher_source, LAUNCHER):
+        _safe_parents(path)
+    backend_bytes = recovery.regular(backend)
+    launcher_bytes = recovery.regular(LAUNCHER)
+    expected_launcher = recovery.regular(launcher_source)
+    if (backend_bytes is None or launcher_bytes is None or expected_launcher is None
+            or recovery.sha(backend_bytes[0]) != manifest.get("rollback_backend_sha256")
+            or launcher_bytes[0] != expected_launcher[0]
+            or not stat.S_IMODE(launcher_bytes[1].st_mode) & 0o100):
+        raise ValueError("Protected one-command rollback backend is missing or modified")
     recovery._validate(recovery.unique_json(before), recovery.unique_json(after), _paths(root))
     return state, before, after, manifest_raw
 

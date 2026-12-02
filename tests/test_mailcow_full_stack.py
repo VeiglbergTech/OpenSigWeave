@@ -223,6 +223,21 @@ class FullStackTests(unittest.TestCase):
         self.assertNotEqual(self.state.read_bytes(), self.before_state)
         self.assertFalse(full.COMPLETE.exists())
 
+    def test_status_and_activation_require_intact_rollback_backend(self):
+        self.stage()
+        (full.RECOVERY_BIN / "mailcow_setup.py").write_text("replaced")
+        with self.assertRaisesRegex(ValueError, "rollback backend"):
+            full.status(self.root)
+        with self.assertRaisesRegex(ValueError, "rollback backend"):
+            full.activate(self.root)
+        self.assertFalse(full.COMPLETE.exists())
+
+    def test_reject_modified_rollback_launcher(self):
+        self.stage()
+        full.LAUNCHER.write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "rollback backend"):
+            full.status(self.root)
+
     def test_status_detects_runtime_drift(self):
         self.stage()
         full.status(self.root)
