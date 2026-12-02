@@ -33,6 +33,7 @@ BEGIN = "# BEGIN OpenSigWeave managed Mailcow adapter"
 END = "# END OpenSigWeave managed Mailcow adapter"
 RUNTIME = Path("/usr/local/lib/opensigweave-mailcow")
 SECRET = Path("/etc/opensigweave-mailcow/engine.key")
+RECEIPT_SECRET = Path("/etc/opensigweave-mailcow/submission-receipt.key")
 STATE = Path("/etc/opensigweave-mailcow/install-state.json")
 LEGACY_BACKUP = Path("/etc/opensigweave-mailcow/legacy-backup.json")
 SERVICE = Path("/etc/systemd/system/opensigweave-mailcow-policy.service")
@@ -115,7 +116,9 @@ def load_state() -> dict | None:
     if (not isinstance(value, dict)
             or not {"root", "revision", "engine_url", "files", "sync_hash"} <= set(value)
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
-                             "failure_policy", "adapter_settings", "legacy_backup_sha256"}
+                             "failure_policy", "adapter_settings", "legacy_backup_sha256",
+                             "submission_receipt_url", "submission_bridge_ip",
+                             "full_install_id", "full_backup_sha256"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -123,6 +126,14 @@ def load_state() -> dict | None:
             or ("adapter_settings" in value and not valid_adapter_settings(value["adapter_settings"]))
             or ("legacy_backup_sha256" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
+            or ("full_install_id" in value and not re.fullmatch(
+                r"[a-f0-9]{32}", str(value["full_install_id"])))
+            or ("full_backup_sha256" in value and not re.fullmatch(
+                r"[a-f0-9]{64}", str(value["full_backup_sha256"])))
+            or ("submission_receipt_url" in value and not isinstance(
+                value["submission_receipt_url"], str))
+            or ("submission_bridge_ip" in value and not isinstance(
+                value["submission_bridge_ip"], str))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
             or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
                        for v in value["files"].values())):
@@ -231,13 +242,28 @@ def _restore_legacy(root: Path, payload: bytes) -> None:
 
 
 def managed_block(url: str, secret: str, failure_policy: str = "enabled",
-                  adapter_settings: dict | None = None) -> str:
+                  adapter_settings: dict | None = None,
+                  submission_receipt_url: str | None = None,
+                  submission_receipt_key: str | None = None) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
     settings = adapter_settings or {"inline_images": "external",
                                    "max_response_size": 6291456, "timeout": 5.0}
     if not valid_adapter_settings(settings):
         raise ValueError("Invalid adapter settings")
+    if (submission_receipt_url is None) != (submission_receipt_key is None):
+        raise ValueError("Incomplete independent Submission receipt configuration")
+    if submission_receipt_url is not None:
+        parsed = urlsplit(submission_receipt_url)
+        if (parsed.scheme != "http" or not parsed.hostname
+                or parsed.path != "/receipt" or parsed.query or parsed.fragment
+                or parsed.username or parsed.password
+                or not isinstance(submission_receipt_key, str)
+                or len(submission_receipt_key) < 32):
+            raise ValueError("Invalid isolated submission receipt settings")
+    receipt_options = ("" if submission_receipt_url is None else
+                       "  submission_receipt_url = " + json.dumps(submission_receipt_url) + ";\\n"
+                       + "  submission_receipt_key = " + json.dumps(submission_receipt_key) + ";\\n")
     # JSON string quoting is valid UCL quoting and cannot inject a new section.
     return (BEGIN + "\n"
             + "opensigweave {\n"
@@ -248,6 +274,7 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
             + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
             + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
             + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
+            + receipt_options
             + "}\n" + END)
 
 
@@ -266,8 +293,10 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
             key = _key()
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
+        proof_url = state.get("submission_receipt_url")
+        proof_key = _receipt_key() if proof_url else None
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"))):
+                                             state.get("adapter_settings"), proof_url, proof_key)):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -289,6 +318,19 @@ def _key() -> str:
         raise ValueError("ENGINE_API_KEY must contain at least 32 non-whitespace characters")
     SECRET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic(SECRET, (value + "\n").encode(), 0o600)
+    return value
+
+
+def _receipt_key() -> str:
+    data = checked_regular(RECEIPT_SECRET)
+    if data is None or RECEIPT_SECRET.stat().st_mode & 0o077:
+        raise ValueError("Protected Submission receipt key is missing or unsafe")
+    try:
+        value = data.decode("ascii").strip()
+    except UnicodeError as exc:
+        raise ValueError("Invalid Submission receipt key encoding") from exc
+    if not 32 <= len(value) <= 256 or any(not 33 <= ord(c) <= 126 for c in value):
+        raise ValueError("Invalid protected Submission receipt key")
     return value
 
 
@@ -348,6 +390,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Existing installer state refers to another Mailcow installation")
     if previous:
         _require_legacy_backup(previous)
+        if previous.get("full_install_id"):
+            raise ValueError("Full-stack installation must use the dedicated upgrade path")
     values = {}
     for src in (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py"):
         payload = checked_regular(source / src)
