@@ -81,6 +81,7 @@ class FullStackTests(unittest.TestCase):
             mock.patch.object(full, "_check_systemd", lambda: None),
             mock.patch.object(full, "_validate_bridge", lambda _: None),
             mock.patch.object(full, "_postfix_configuration", lambda *_: "test managed Postfix master\n"),
+            mock.patch.object(full, "_verify_effective_postfix", lambda *_: None),
             mock.patch.object(full, "_run", return_value="active\n"),
             mock.patch.object(full.setup, "status", return_value=None),
             mock.patch.object(full.setup, "root_only", return_value=None),

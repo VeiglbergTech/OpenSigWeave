@@ -109,7 +109,6 @@ def _paths(root: Path) -> dict[str, Path]:
         "rspamd_config": base / "rspamd.conf.local",
         "installer_state": setup.STATE,
         "engine_secret": setup.SECRET,
-        "policy_snapshot": base / setup.POLICY_REL,
         "receipt_secret": setup.RECEIPT_SECRET,
         "gate_unit": GATE_UNIT,
         "milter_unit": MILTER_UNIT,
@@ -212,6 +211,32 @@ def _postfix_configuration(root: Path, ip: str) -> str:
         raise ValueError("Independent Milter configuration is already present")
     return rendered
 
+
+
+
+def _verify_effective_postfix(root: Path, bridge_ip: str) -> None:
+    """Fail if the live Postfix view lacks a protected Submission listener.
+
+    Postfix global/inbound settings are checked independently by the planner;
+    the receipt Milter must occur last and the failure action must be tempfail
+    on every discovered authenticated listener.
+    """
+    def postconf(switch: str) -> str:
+        return _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+                    "postconf", switch, root=root)
+    result = planner.proposed_changes(
+        postconf("-n"), postconf("-M"), postconf("-P"),
+        proof_endpoint=f"inet:{bridge_ip}:10045")
+    if not result["ready_for_manual_review"]:
+        raise ValueError("Effective Postfix port-25/Submission isolation failed")
+    changes = result["proposed_service_overrides"]
+    if not changes or any(
+        item["current_milters"] != item["required_milters"]
+        or item["current_milter_default_action"] != "tempfail"
+        or item["current_daemon_marker"] != planner.MARKER
+        for item in changes
+    ):
+        raise ValueError("Not all authenticated Submission listeners enforce the Milter")
 
 def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     """Stage full-stack integration of an already verified Stage-A installation.
@@ -324,6 +349,7 @@ def activate(root: Path) -> None:
     _run("docker", "compose", "restart", "rspamd-mailcow", root=root)
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
          "postfix", "reload", root=root)
+    _verify_effective_postfix(root, state["submission_bridge_ip"])
     print("Independent services active and Submission overrides loaded.")
     print("SMTP 451 and port-25 isolation are NOT proven until live acceptance.")
 
@@ -339,6 +365,7 @@ def status(root: Path) -> None:
         if _run("systemctl", "is-active", unit).strip() != "active":
             raise ValueError("Independent service not active: " + unit)
     setup.status(root)
+    _verify_effective_postfix(root, state["submission_bridge_ip"])
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
          "postfix", "check", root=root)
     print("Full-stack files and service liveness verified; live SMTP not proven.")
@@ -371,8 +398,12 @@ def rollback(root: Path) -> None:
                                                manifest["install_state_sha256"])):
                 raise ValueError("Untrusted recovery state or snapshot")
     paths = _paths(root)
-    # Restoring master.cf before stopping the Milter ensures no fail-open
-    # during the live change. If reload fails, independent services remain up.
+    # Disable future automatic starts while retaining running Milter processes
+    # until Postfix has loaded the original master.cf again. This avoids a
+    # fail-open interval; a crash can at worst cause Submission tempfails.
+    for unit, file in ((UNITS[0], GATE_UNIT), (UNITS[1], MILTER_UNIT)):
+        if file.exists():
+            _run("systemctl", "disable", unit)
     recovery.restore(before, after, paths, JOURNAL)
     _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
          "rspamadm", "configtest", root=root)
@@ -381,10 +412,12 @@ def rollback(root: Path) -> None:
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
          "postfix", "reload", root=root)
     _run("docker", "compose", "restart", "rspamd-mailcow", root=root)
-    # Units were removed/restored above, but systemd keeps their active
-    # definitions loaded until a daemon-reload.
+    # Stop only after the Postfix reload. Unit files may already have been
+    # restored/removed; systemctl stop is allowed to report not-found, but
+    # any process still active is a hard rollback failure.
     for unit in reversed(UNITS):
-        _run("systemctl", "disable", "--now", unit)
+        subprocess.run(["systemctl", "stop", unit], check=False,
+                       capture_output=True, timeout=20)
     _run("systemctl", "daemon-reload")
     for unit in UNITS:
         result = subprocess.run(["systemctl", "is-active", "--quiet", unit],
