@@ -42,9 +42,11 @@ class FullStackTests(unittest.TestCase):
         self.recovery.mkdir(exist_ok=True)
         self.url = "https://signatures.example.test/api/v1/engine/signatures/"
         self.key = secrets.token_urlsafe(48)
-        (conf / "rspamd.conf.local").write_text(
-            setup.managed_block(self.url, self.key) + "\n"
-        )
+        # Store secret-bearing fixtures with the same restrictive atomic path
+        # as the production installer, never with Path.write_text defaults.
+        setup.atomic(conf / "rspamd.conf.local",
+                     (setup.managed_block(self.url, self.key) + "\n").encode(),
+                     0o600)
         self.engine_secret.write_text(self.key + "\n")
         self.engine_secret.chmod(0o600)
         (conf / "local.d/opensigweave-policy").mkdir(parents=True)
