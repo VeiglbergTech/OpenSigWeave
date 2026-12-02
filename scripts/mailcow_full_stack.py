@@ -45,6 +45,7 @@ JOURNAL = BASE / "full-rollback-journal.json"
 MANIFEST = entrypoint.MANIFEST
 COMPLETE = entrypoint.COMPLETE
 LAUNCHER = Path("/opt/opensigweave/rollback.py")
+RECOVERY_BIN = BASE / "recovery-bin"
 GATE_UNIT = Path("/etc/systemd/system/opensigweave-mailcow-gate.service")
 MILTER_UNIT = Path("/etc/systemd/system/opensigweave-mailcow-milter.service")
 ASSETS = (
@@ -112,7 +113,6 @@ def _paths(root: Path) -> dict[str, Path]:
         "receipt_secret": setup.RECEIPT_SECRET,
         "gate_unit": GATE_UNIT,
         "milter_unit": MILTER_UNIT,
-        "rollback_launcher": LAUNCHER,
     }
     for source, rel in setup.FILES.items():
         found["rspamd_" + source.rsplit("/", 1)[-1]] = base / rel
@@ -262,7 +262,6 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
         "receipt_secret": ((key + "\n").encode(), 0o600),
         "gate_unit": (unit_text[UNITS[0]].encode(), 0o644),
         "milter_unit": (unit_text[UNITS[1]].encode(), 0o644),
-        "rollback_launcher": (_file_bytes(source / "scripts/mailcow_rollback_entrypoint.py"), 0o755),
     }
     for filename, payload in assets.items():
         changed["runtime_" + filename] = (payload, 0o755)
@@ -279,11 +278,17 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     # never circular. Both are root-only, exact and persist before changes.
     _write(SNAPSHOT, before)
     _write(INSTALLED, expected)
+    if RECOVERY_BIN.exists() or RECOVERY_BIN.is_symlink():
+        raise ValueError("Existing recovery backend directory needs manual review")
+    RECOVERY_BIN.mkdir(mode=0o700)
+    for filename, payload in assets.items():
+        _write(RECOVERY_BIN / filename, payload)
     # Commit the manifest last. Until then the installed short launcher
     # intentionally refuses operation; direct rollback-all remains available.
     try:
         for name, (payload, mode) in changed.items():
             setup.atomic(paths[name], payload, mode)
+        setup.atomic(LAUNCHER, _file_bytes(source / "scripts/mailcow_rollback_entrypoint.py"), 0o755)
         _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest", root=root)
         _run("docker", "compose", "exec", "-T", "postfix-mailcow",
@@ -385,12 +390,13 @@ def rollback(root: Path) -> None:
                                 check=False, capture_output=True, timeout=10)
         if result.returncode == 0:
             raise ValueError("Independent Milter or gate still active")
-    _write(COMPLETE, recovery.encode({
+    if not COMPLETE.exists():
+        _write(COMPLETE, recovery.encode({
         "format": entrypoint.FORMAT, "install_id": original["install_id"],
-        "manifest_sha256": recovery.sha(manifest_raw), "result": "completed",
-    }))
+            "manifest_sha256": recovery.sha(manifest_raw), "result": "completed",
+        }))
     print("Full-stack original files restored; Postfix/Rspamd checked and reloaded.")
-    print("Protected recovery records retained for audit and idempotent invocation.")
+    print("Root-only recovery backend and short launcher retained for repeatable use.")
 
 
 def dispatch(action: str, root: Path, *, source: Path | None = None,

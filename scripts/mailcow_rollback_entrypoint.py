@@ -21,7 +21,7 @@ import sys
 STATE = Path("/etc/opensigweave-mailcow/install-state.json")
 MANIFEST = Path("/etc/opensigweave-mailcow/full-rollback-manifest.json")
 COMPLETE = Path("/etc/opensigweave-mailcow/full-rollback-completed.json")
-BACKEND = Path("/usr/local/lib/opensigweave-mailcow/mailcow_setup.py")
+BACKEND = Path("/etc/opensigweave-mailcow/recovery-bin/mailcow_setup.py")
 FORMAT = "opensigweave-full-rollback-v1"
 REQUIRED_COMPONENTS = frozenset({
     "postfix_submission",
@@ -130,10 +130,44 @@ def verify_manifest(state_raw: bytes, manifest_raw: bytes, backend_raw: bytes) -
 def run() -> int:
     if os.geteuid() != 0:
         raise RollbackNotReady("Run as root: sudo /opt/opensigweave/rollback.py")
-    state_raw = protected_file(STATE)
     manifest_raw = protected_file(MANIFEST)
+    manifest = unique_json(manifest_raw)
+    if COMPLETE.exists():
+        proof = unique_json(protected_file(COMPLETE))
+        if (set(proof) != {"format", "install_id", "manifest_sha256", "result"}
+                or proof.get("format") != FORMAT
+                or proof.get("install_id") != manifest.get("install_id")
+                or proof.get("result") != "completed"
+                or proof.get("manifest_sha256") != _digest(manifest_raw)):
+            raise RollbackNotReady("Invalid completed rollback evidence")
+        print("OpenSigWeave Mailcow rollback previously completed; nothing to change.")
+        return 0
+    state_raw = protected_file(STATE)
     backend_raw = protected_file(BACKEND, executable=True)
-    root = verify_manifest(state_raw, manifest_raw, backend_raw)
+    try:
+        root = verify_manifest(state_raw, manifest_raw, backend_raw)
+    except RollbackNotReady:
+        # A previous rollback may have restored the old Stage-A installer state
+        # before service checks finished. Continue ONLY if the protected journal
+        # exists and the saved original installer state exactly matches.
+        from base64 import b64decode
+        snapshot_path = Path("/etc/opensigweave-mailcow/full-rollback-before.json")
+        journal_path = Path("/etc/opensigweave-mailcow/full-rollback-journal.json")
+        original = unique_json(protected_file(snapshot_path))
+        journal = unique_json(protected_file(journal_path))
+        if (original.get("install_id") != manifest.get("install_id")
+                or journal.get("install_id") != manifest.get("install_id")
+                or original.get("root") != manifest.get("mailcow_root")
+                or _digest(backend_raw) != manifest.get("rollback_backend_sha256")
+                or not isinstance(original.get("files"), dict)
+                or not isinstance(original["files"].get("installer_state"), dict)):
+            raise RollbackNotReady("Interrupted rollback provenance could not be verified")
+        previous_state = b64decode(original["files"]["installer_state"]["data"], validate=True)
+        if not hmac.compare_digest(previous_state, state_raw):
+            raise RollbackNotReady("Unexpected installer state during interrupted recovery")
+        root = Path(original["root"])
+        if not root.is_absolute() or root.resolve(strict=True) != root:
+            raise RollbackNotReady("Invalid Mailcow installation root")
     # This action intentionally does NOT exist in the old Rspamd-only
     # installer. Do not call its legacy 'rollback' (partial cleanup).
     result = subprocess.run(
