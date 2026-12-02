@@ -5,6 +5,87 @@ This is an additional **opt-in host-side enforcement component**, NOT a new
 Failure Policy mode. The web interface remains `Enabled` / `Disabled`,
 with `Signature required` configured on each domain.
 
+## Development audit update — 2026-12-02 (not release-ready)
+
+All work in this update is on `dev` only. These commits do **not** install
+or activate the independent Milter, do not modify any Mailcow host, and must
+not be treated as evidence of real SMTP 451 acceptance. The full-stack
+`rollback-all` backend and automatic short-launcher installation remain
+blocking, so `sudo /opt/opensigweave/rollback.py` is **not ready**.
+
+- Closed a regression-test mock error in `test_mailcow_rollback_entrypoint`
+  that caused the previous Tests workflow to fail; skipped automatic beta
+  promotion deliberately while the full-stack implementation is incomplete.
+- Added `scripts/opensigweave_receipt_secret.py`: managed independent
+  processes can read a non-symlinked, owner-restricted credential file via
+  `OSW_SUBMISSION_RECEIPT_KEY_FILE`. Future systemd units should use
+  `LoadCredential=`, not place secrets in unit environment or arguments.
+  Direct `OSW_SUBMISSION_RECEIPT_KEY` remains for controlled legacy/prototype
+  compatibility; both sources together are rejected.
+- Hardened the gate: the same tuple cannot refresh or replace an outstanding
+  receipt; duplicate policy attributes and duplicate receipt HTTP headers
+  fail closed. Added dedicated credential/receipt regression tests.
+- Added `scripts/render_mailcow_submission_master.py`: a pure, fail-closed
+  renderer that consumes only a verified submission-only Milter plan, keeps
+  inbound `smtp`/port 25 unmodified, preserves existing Mailcow overrides,
+  and rejects ambiguous or duplicate `master.cf` settings. It does not write
+  or activate any Postfix configuration.
+- Added `scripts/mailcow_recovery.py`: root-metadata-preserving file
+  snapshots, exact-byte restore, protected write-ahead journal, foreign-drift
+  checks, and safe retry semantics with offline tests. This is a **library**,
+  not a working full-stack service/network/SMTP rollback.
+- The managed Rspamd block can now represent verified
+  `submission_receipt_url` and `submission_receipt_key`; managed endpoints
+  are limited to explicit private RFC1918 bridge addresses, and root-owned
+  installer/legacy backup/credential metadata must not be readable by others.
+  Pre-existing full-stack deployments cannot be upgraded via the legacy
+  `prepare` path.
+- Added `scripts/check_mailcow_full_stack_preflight.py`: read-only JSON
+  host check for source assets, Postfix plan/rendering, private Docker bridge
+  address, PyMilter availability, and conflicting deployment artifacts.
+  Its output explicitly says installation and SMTP acceptance are **false**.
+
+### Optional operator read-only preflight (no system changes)
+
+From the verified OpenSigWeave `dev` checkout **on the Mailcow host**, choose
+the actual Docker bridge IPv4 address used by the running Mailcow containers:
+
+```bash
+cd /opt/mailcow-dockerized
+ip -br -4 address show
+docker compose exec -T postfix-mailcow postconf -M
+docker compose exec -T postfix-mailcow postconf -P
+python3 /path/to/OpenSigWeave/scripts/check_mailcow_full_stack_preflight.py \
+  --mailcow-root /opt/mailcow-dockerized \
+  --source /path/to/OpenSigWeave \
+  --bridge-ip 172.22.1.1
+```
+
+**Example address only**: replace `172.22.1.1` with the host's confirmed
+Docker bridge address. No credentials should be sent in chat. The preflight
+currently requires host-side `PyMilter` to be installed; a dependency failure
+is a hard safety blocker rather than permission to install packages silently.
+The operator should **not** change, stop, or remove either Rspamd Lua module
+for these read-only checks.
+
+### Remaining Release-2 blockers
+
+1. Integrate and supervise actual independent gate/libmilter services through
+   the existing managed installer, with `LoadCredential`, service liveness,
+   private-only Docker bridge reachability, and verified Rspamd receipt wiring.
+2. Persist the original manual or clean installation state before changing any
+   Postfix/Rspamd/host service; complete the full, crash-recoverable
+   `rollback-all` backend, installer-installed one-command entrypoint,
+   safe upgrades, and exact original-state restoration.
+3. Prove with actual WAL-TEST-01 submissions that required-domain failures,
+   including both custom Lua modules missing, receive SMTP 451 before 250
+   queued, while optional domains, port 25, other Milters, DKIM, CID and
+   legitimate skips behave correctly. Test the one-command rollback and
+   subsequent healthy submission. Run GitHub Tests, Security, and automatic
+   promotion checks for the exact final commit.
+4. Only then consider closing issue #14. No release sign-off or production
+   rollout has been granted by these commits.
+
 ## Why this exists
 
 The ordinary Rspamd adapter and the separate Rspamd guard do not detect the
