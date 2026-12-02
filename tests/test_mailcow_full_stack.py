@@ -338,6 +338,7 @@ class FullStackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             self.update_to("b" * 40)
         full.SNAPSHOT.write_bytes(original)
+        full.SNAPSHOT.chmod(0o600)
         self.state.write_text('{"corrupt": true}')
         with self.assertRaises(ValueError):
             self.update_to("b" * 40)
@@ -493,6 +494,44 @@ class FullStackTests(unittest.TestCase):
                              self.root)
         full.rollback(self.root)
         self.assertEqual(self.state.read_bytes(), self.before_state)
+
+
+    def test_updater_reads_only_verified_source_bytes_once(self):
+        self.stage()
+        full.activate(self.root)
+        digest = full.source_hash(SOURCE, "b" * 40)
+        original = full._file_bytes
+        calls = {}
+        def tracking(path):
+            if path.is_relative_to(SOURCE):
+                key = str(path)
+                calls[key] = calls.get(key, 0) + 1
+            return original(path)
+        with mock.patch.object(full, "_file_bytes", side_effect=tracking):
+            full.update(self.root, SOURCE, "b" * 40, digest)
+        self.assertTrue(calls)
+        self.assertEqual(set(calls.values()), {1})
+
+    def test_update_rejects_unreviewed_systemd_template_change(self):
+        import shutil
+        self.stage()
+        full.activate(self.root)
+        home = self.root.parent / "candidate"
+        home.mkdir()
+        (home / "scripts").mkdir()
+        (home / "rspamd").mkdir()
+        for path in [*(f"scripts/{x}" for x in full.ASSETS),
+                     "scripts/sync_domain_policy.py", *setup.FILES]:
+            dest = home / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((SOURCE / path).read_bytes())
+        unit = home / "scripts/mailcow_service_units.py"
+        unit.write_bytes(unit.read_bytes() + b"\n# incompatible unit update\n")
+        target = "b" * 40
+        pinned = full.source_hash(home, target)
+        with self.assertRaisesRegex(ValueError, "explicit migration required"):
+            full.update(self.root, home, target, pinned)
+        self.assertFalse(full.UPDATE_INTENT.exists())
 
 
 if __name__ == "__main__":

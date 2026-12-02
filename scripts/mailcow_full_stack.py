@@ -312,56 +312,67 @@ def _verify_effective_postfix(root: Path, bridge_ip: str) -> None:
         raise ValueError("Not all authenticated Submission listeners enforce the Milter")
 
 
-def source_hash(source: Path, revision: str) -> str:
-    """Digest an exact allowlist; the expected hash MUST come out-of-band.
-
-    It is intentionally not possible to turn an unverified local checkout into
-    a trusted release merely by supplying its revision string.
-    """
-    if not setup.COMMIT.fullmatch(revision):
-        raise ValueError("A trusted 40-character target commit is required")
+def _source_bytes(source: Path) -> dict[str, bytes]:
+    """Read each update artifact exactly once before integrity verification."""
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Missing or symlinked full-stack update source")
     names = [*(f"scripts/{name}" for name in ASSETS),
              "scripts/sync_domain_policy.py", *setup.FILES]
-    digests = {}
+    contents = {}
     for name in names:
         file = source / name
-        _safe_parents(file.resolve(strict=False))
         if file.parent.is_symlink() or file.is_symlink():
             raise ValueError("Symlinked update source path")
-        digests[name] = recovery.sha(_file_bytes(file))
-    return recovery.sha(recovery.encode({"revision": revision, "files": digests}))
+        _safe_parents(file)
+        contents[name] = _file_bytes(file)
+    return contents
+
+
+def _source_digest(revision: str, values: dict[str, bytes]) -> str:
+    if not setup.COMMIT.fullmatch(revision):
+        raise ValueError("A trusted 40-character target commit is required")
+    return recovery.sha(recovery.encode({
+        "revision": revision,
+        "files": {name: recovery.sha(data) for name, data in values.items()},
+    }))
+
+
+def source_hash(source: Path, revision: str) -> str:
+    """Candidate source digest; it becomes trusted ONLY via out-of-band pin."""
+    return _source_digest(revision, _source_bytes(source))
 
 
 def _update_payloads(root: Path, source: Path, revision: str,
                      expected_source_sha256: str, state: dict) -> dict[str, tuple[bytes, int]]:
+    values = _source_bytes(source)
     if (not isinstance(expected_source_sha256, str)
-            or not len(expected_source_sha256) == 64
+            or len(expected_source_sha256) != 64
             or any(ch not in "0123456789abcdef" for ch in expected_source_sha256)
-            or not hmac.compare_digest(source_hash(source, revision), expected_source_sha256)):
+            or not hmac.compare_digest(_source_digest(revision, values),
+                                       expected_source_sha256)):
         raise ValueError("Target release checksum not verified; refusing update")
     if revision == state["revision"]:
         raise ValueError("Target revision is already installed")
     changed = {}
     for name in ASSETS:
-        changed["runtime_" + name] = (_file_bytes(source / "scripts" / name), 0o755)
-    changed["policy_sync"] = (_file_bytes(source / "scripts/sync_domain_policy.py"), 0o644)
+        changed["runtime_" + name] = (values["scripts/" + name], 0o755)
+    changed["policy_sync"] = (values["scripts/sync_domain_policy.py"], 0o644)
     for name in setup.FILES:
-        changed["rspamd_" + name.rsplit("/", 1)[-1]] = (_file_bytes(source / name), 0o644)
-    # The source is checked against the trusted digest BEFORE executing any
-    # source template code as root. The host bridge and policy are unchanged.
-    import runpy
-    generated = runpy.run_path(str(source / "scripts/mailcow_service_units.py"))["units"](
-        state["submission_bridge_ip"], root)
+        changed["rspamd_" + name.rsplit("/", 1)[-1]] = (values[name], 0o644)
+    # Unit templates are security-critical: a changed template or deployment
+    # contract requires a separately reviewed migration. Do not execute code
+    # read from a writable source tree while running as root.
+    if values["scripts/mailcow_service_units.py"] != _file_bytes(
+            setup.RUNTIME / "mailcow_service_units.py"):
+        raise ValueError("Incompatible systemd unit template; explicit migration required")
+    generated = service_units.units(state["submission_bridge_ip"], root)
     if set(generated) != set(UNITS):
         raise ValueError("Untrusted update service inventory")
     for key, unit in (("gate_unit", UNITS[0]), ("milter_unit", UNITS[1])):
         changed[key] = (generated[unit].encode(), 0o644)
     updated = dict(state)
     updated["revision"] = revision
-    updated["files"] = {name: recovery.sha(_file_bytes(source / name))
-                        for name in setup.FILES}
+    updated["files"] = {name: recovery.sha(values[name]) for name in setup.FILES}
     updated["sync_hash"] = recovery.sha(changed["policy_sync"][0])
     changed["installer_state"] = (
         (json.dumps(updated, sort_keys=True) + "\n").encode(), 0o600)
