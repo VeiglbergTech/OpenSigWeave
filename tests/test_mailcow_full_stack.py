@@ -13,6 +13,7 @@ from scripts import mailcow_setup as setup
 from scripts import mailcow_recovery as recovery
 
 SOURCE = Path(__file__).resolve().parents[1]
+REAL_VALIDATE_BRIDGE = full._validate_bridge
 
 
 class FullStackTests(unittest.TestCase):
@@ -108,7 +109,7 @@ class FullStackTests(unittest.TestCase):
                 return json.dumps({"mailcow": {"Gateway": "172.22.1.1",
                                                 "NetworkID": "shared-network"}})
             return ""
-        with mock.patch.object(full, "_validate_bridge", wraps=full._validate_bridge), \
+        with mock.patch.object(full, "_validate_bridge", wraps=REAL_VALIDATE_BRIDGE), \
              mock.patch.object(full, "_run", side_effect=fake_run):
             full._validate_bridge(self.root, "172.22.1.1")
         def bad_run(*cmd, **kwargs):
@@ -117,7 +118,7 @@ class FullStackTests(unittest.TestCase):
                 return json.dumps({"mailcow": {"Gateway": "172.22.1.1",
                                                 "NetworkID": "other-network"}})
             return result
-        with mock.patch.object(full, "_validate_bridge", wraps=full._validate_bridge), \
+        with mock.patch.object(full, "_validate_bridge", wraps=REAL_VALIDATE_BRIDGE), \
              mock.patch.object(full, "_run", side_effect=bad_run):
             with self.assertRaisesRegex(ValueError, "shared proof bridge"):
                 full._validate_bridge(self.root, "172.22.1.1")
