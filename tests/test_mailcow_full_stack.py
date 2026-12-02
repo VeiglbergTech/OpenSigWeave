@@ -126,7 +126,9 @@ class FullStackTests(unittest.TestCase):
     def test_prepare_preserves_stage_a_and_writes_complete_recovery_before_change(self):
         self.stage()
         self.assertNotEqual(self.conf.read_bytes(), self.before_config)
-        self.assertNotEqual(self.master.read_bytes(), self.before_master)
+        self.assertEqual(self.master.read_bytes(), self.before_master)
+        self.assertIn(b"test managed Postfix master",
+                      (full.RECOVERY_BIN / "submission-master.cf").read_bytes())
         self.assertIn(b"submission_receipt_url", self.conf.read_bytes())
         self.assertTrue(full.SNAPSHOT.exists())
         self.assertTrue(full.INSTALLED.exists())
@@ -157,6 +159,11 @@ class FullStackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Pre-existing"):
             self.stage()
         self.assertEqual(snapshot, full.SNAPSHOT.read_bytes())
+
+    def test_activate_commits_master_only_after_services_start(self):
+        self.stage()
+        full.activate(self.root)
+        self.assertIn(b"test managed Postfix master", self.master.read_bytes())
 
     def test_one_command_backend_restores_exact_original_and_is_repeatable(self):
         self.stage()
@@ -240,6 +247,7 @@ class FullStackTests(unittest.TestCase):
 
     def test_status_detects_runtime_drift(self):
         self.stage()
+        full.activate(self.root)
         full.status(self.root)
         full.GATE_UNIT.write_text("tampered")
         with self.assertRaisesRegex(ValueError, "Installed file drift"):

@@ -192,6 +192,12 @@ def _records(root: Path) -> tuple[dict, bytes, bytes, bytes]:
             or launcher_bytes[0] != expected_launcher[0]
             or not stat.S_IMODE(launcher_bytes[1].st_mode) & 0o100):
         raise ValueError("Protected one-command rollback backend is missing or modified")
+    staged_master = recovery.regular(RECOVERY_BIN / "submission-master.cf")
+    expected = recovery.unique_json(after)["files"]["postfix_submission"]
+    if (staged_master is None or expected is None
+            or recovery.sha(staged_master[0]) != expected["sha256"]
+            or expected["mode"] != 0o644):
+        raise ValueError("Protected pending Postfix master configuration is missing or modified")
     recovery._validate(recovery.unique_json(before), recovery.unique_json(after), _paths(root))
     return state, before, after, manifest_raw
 
@@ -342,13 +348,15 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     RECOVERY_BIN.mkdir(mode=0o700)
     for filename, payload in assets.items():
         _write(RECOVERY_BIN / filename, payload)
+    _write(RECOVERY_BIN / "submission-master.cf", changed_master.encode())
     # Write a verified recovery backend, manifest and one-command launcher
     # BEFORE changing even Postfix's on-disk master.cf. A crash at any
     # subsequent write can be recovered with the single short command.
     _write(MANIFEST, recovery.encode(manifest))
     setup.atomic(LAUNCHER, _file_bytes(source / "scripts/mailcow_rollback_entrypoint.py"), 0o755)
     for name, (payload, mode) in changed.items():
-        setup.atomic(paths[name], payload, mode)
+        if name != "postfix_submission":
+            setup.atomic(paths[name], payload, mode)
     _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
          "rspamadm", "configtest", root=root)
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
@@ -374,8 +382,26 @@ def activate(root: Path) -> None:
     for unit in UNITS:
         if _run("systemctl", "is-active", unit).strip() != "active":
             raise ValueError("Independent Submission service did not become active")
-    # Never restart Postfix while the proof services are down.
+    # Postfix is altered only after BOTH proof daemons have started. A
+    # container restart between prepare-full and activate-full cannot
+    # prematurely enable the strict Submission override.
     _run("docker", "compose", "restart", "rspamd-mailcow", root=root)
+    before_raw = _protected(SNAPSHOT)
+    after_raw = _protected(INSTALLED)
+    path = root / "data/conf/postfix/master.cf"
+    before_master = recovery.unique_json(before_raw)["files"]["postfix_submission"]
+    expected_master = recovery.unique_json(after_raw)["files"]["postfix_submission"]
+    current = recovery.metadata(path)
+    if not (recovery._matches(current, before_master)
+            or recovery._matches(current, expected_master)):
+        raise ValueError("Postfix master.cf drift; aborting activation before reload")
+    if not recovery._matches(current, expected_master):
+        desired = recovery.regular(RECOVERY_BIN / "submission-master.cf")
+        if desired is None or recovery.sha(desired[0]) != expected_master["sha256"]:
+            raise ValueError("Pending Postfix master.cf failed integrity check")
+        setup.atomic(path, desired[0], expected_master["mode"])
+    _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+         "postfix", "check", root=root)
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
          "postfix", "reload", root=root)
     _verify_effective_postfix(root, state["submission_bridge_ip"])
