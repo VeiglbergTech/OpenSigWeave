@@ -150,7 +150,14 @@ def _validate(snapshot: dict, installed: dict, paths: dict[str, Path]) -> None:
 
 def _atomic_restore(path: Path, before: dict | None) -> None:
     if before is None:
+        # Removing a managed file must be as power-loss durable as replacing
+        # one: journal fsync on another directory cannot persist this unlink.
         path.unlink(missing_ok=True)
+        directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".osw-recover-", dir=path.parent)
