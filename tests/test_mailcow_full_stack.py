@@ -202,7 +202,11 @@ class FullStackTests(unittest.TestCase):
 
     def test_crash_after_file_restore_can_retry_service_finalization(self):
         self.stage()
-        with mock.patch.object(full, "_run", side_effect=ValueError("restart failed")):
+        def fail_only_after_restore(*command, **kwargs):
+            if command[:2] == ("docker", "compose"):
+                raise ValueError("restart failed")
+            return "active\n"
+        with mock.patch.object(full, "_run", side_effect=fail_only_after_restore):
             with self.assertRaisesRegex(ValueError, "restart failed"):
                 full.rollback(self.root)
         self.assertEqual(self.state.read_bytes(), self.before_state)
