@@ -12,6 +12,7 @@ import base64
 import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -255,11 +256,20 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
         raise ValueError("Incomplete independent Submission receipt configuration")
     if submission_receipt_url is not None:
         parsed = urlsplit(submission_receipt_url)
-        if (parsed.scheme != "http" or not parsed.hostname
+        try:
+            address = ipaddress.ip_address(parsed.hostname or "")
+        except ValueError as exc:
+            raise ValueError("Receipt service requires an explicit private Docker bridge IPv4") from exc
+        allowed = tuple(ipaddress.ip_network(cidr) for cidr in
+                        ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+        if (parsed.scheme != "http" or parsed.port != 10044
                 or parsed.path != "/receipt" or parsed.query or parsed.fragment
                 or parsed.username or parsed.password
+                or not isinstance(address, ipaddress.IPv4Address)
+                or not any(address in net for net in allowed)
                 or not isinstance(submission_receipt_key, str)
-                or len(submission_receipt_key) < 32):
+                or not 32 <= len(submission_receipt_key) <= 256
+                or any(not 33 <= ord(ch) <= 126 for ch in submission_receipt_key)):
             raise ValueError("Invalid isolated submission receipt settings")
     receipt_options = ("" if submission_receipt_url is None else
                        "  submission_receipt_url = " + json.dumps(submission_receipt_url) + ";\n"
@@ -323,7 +333,8 @@ def _key() -> str:
 
 def _receipt_key() -> str:
     data = checked_regular(RECEIPT_SECRET)
-    if data is None or RECEIPT_SECRET.stat().st_mode & 0o077:
+    if (data is None or RECEIPT_SECRET.stat().st_mode & 0o077
+            or (os.geteuid() == 0 and RECEIPT_SECRET.stat().st_uid != 0)):
         raise ValueError("Protected Submission receipt key is missing or unsafe")
     try:
         value = data.decode("ascii").strip()

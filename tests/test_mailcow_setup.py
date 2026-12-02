@@ -95,6 +95,35 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual(setup.load_state().get("failure_policy", "enabled"), "enabled")
         setup.status(self.root)
 
+    def test_proof_receipt_settings_are_validated_and_split_checked(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        state = setup.load_state()
+        receipt_url = "http://172.22.1.1:10044/receipt"
+        secret = "s" * 48
+        raw = self.config_path.read_text()
+        base, _ = setup.split_config(raw, state)
+        updated = (base + "\\n\\n" if base else "") + setup.managed_block(
+            url, "k" * 40, "enabled", None, receipt_url, secret) + "\\n"
+        self.assertIn("submission_receipt_key", updated)
+        state["submission_receipt_url"] = receipt_url
+        self.config_path.write_text(updated)
+        with patch.object(setup, "_receipt_key", return_value=secret):
+            rest, old = setup.split_config(updated, state)
+        self.assertIsNotNone(old)
+        self.assertIn("foo", rest)
+        with patch.object(setup, "_receipt_key", return_value="wrong" * 10):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                setup.split_config(updated, state)
+        for bad in ("http://127.0.0.1:10044/receipt",
+                    "http://8.8.8.8:10044/receipt",
+                    "http://172.22.1.1:10045/receipt",
+                    "https://172.22.1.1:10044/receipt"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    setup.managed_block(url, "k" * 40, submission_receipt_url=bad,
+                                        submission_receipt_key=secret)
+
     def test_invalid_policy_rejected_without_overwriting_configuration(self):
         with self.assertRaisesRegex(ValueError, "Failure Policy"):
             setup.prepare(self.root, self.source, "a" * 40,
