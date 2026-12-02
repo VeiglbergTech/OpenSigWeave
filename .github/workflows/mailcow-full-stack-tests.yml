@@ -9,7 +9,9 @@ on:
       - "scripts/mailcow_recovery.py"
       - "scripts/mailcow_rollback_entrypoint.py"
       - "scripts/mailcow_service_units.py"
+      - "scripts/check_mailcow_full_stack_preflight.py"
       - "tests/test_mailcow_full_stack.py"
+      - "tests/test_check_mailcow_full_stack_preflight.py"
       - "tests/test_mailcow_recovery.py"
       - "tests/test_mailcow_rollback_entrypoint.py"
       - ".github/workflows/mailcow-full-stack-tests.yml"
@@ -34,10 +36,12 @@ jobs:
             scripts/mailcow_setup.py \
             scripts/mailcow_full_stack.py \
             scripts/mailcow_recovery.py \
-            scripts/mailcow_rollback_entrypoint.py
+            scripts/mailcow_rollback_entrypoint.py \
+            scripts/check_mailcow_full_stack_preflight.py
       - name: Test full-stack installation, crash recovery and rollback guards
         run: |
           python3 -m unittest discover -s tests -p 'test_mailcow_full_stack.py' -v
           python3 -m unittest discover -s tests -p 'test_mailcow_recovery.py' -v
           python3 -m unittest discover -s tests -p 'test_mailcow_rollback_entrypoint.py' -v
           python3 -m unittest discover -s tests -p 'test_mailcow_service_units.py' -v
+          python3 -m unittest discover -s tests -p 'test_check_mailcow_full_stack_preflight.py' -v
