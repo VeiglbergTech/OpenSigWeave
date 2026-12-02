@@ -79,7 +79,7 @@ class FullStackTests(unittest.TestCase):
             mock.patch.object(full, "MILTER_UNIT", home / "systemd/milter.service"),
             mock.patch.object(full, "_private_directory", lambda: None),
             mock.patch.object(full, "_check_systemd", lambda: None),
-            mock.patch.object(full, "_validate_bridge", lambda _: None),
+            mock.patch.object(full, "_validate_bridge", lambda *_: None),
             mock.patch.object(full, "_postfix_configuration", lambda *_: "test managed Postfix master\n"),
             mock.patch.object(full, "_verify_effective_postfix", lambda *_: None),
             mock.patch.object(full, "_run", return_value="active\n"),
@@ -96,6 +96,31 @@ class FullStackTests(unittest.TestCase):
 
     def stage(self):
         full.prepare(self.root, SOURCE, "172.22.1.1")
+
+    def test_real_bridge_validation_requires_shared_container_gateway(self):
+        def fake_run(*cmd, **_):
+            if cmd[:2] == ("ip", "-j"):
+                return json.dumps([{"ifname": "br-mailcow", "addr_info": [
+                    {"family": "inet", "local": "172.22.1.1"}]}])
+            if cmd[:4] == ("docker", "compose", "ps", "-q"):
+                return "abc123def456\n" if cmd[4] == "postfix-mailcow" else "aaa123bbb456\n"
+            if cmd[:3] == ("docker", "inspect", "--format"):
+                return json.dumps({"mailcow": {"Gateway": "172.22.1.1",
+                                                "NetworkID": "shared-network"}})
+            return ""
+        with mock.patch.object(full, "_validate_bridge", wraps=full._validate_bridge), \
+             mock.patch.object(full, "_run", side_effect=fake_run):
+            full._validate_bridge(self.root, "172.22.1.1")
+        def bad_run(*cmd, **kwargs):
+            result = fake_run(*cmd, **kwargs)
+            if cmd[:3] == ("docker", "inspect", "--format") and cmd[4] == "aaa123bbb456":
+                return json.dumps({"mailcow": {"Gateway": "172.22.1.1",
+                                                "NetworkID": "other-network"}})
+            return result
+        with mock.patch.object(full, "_validate_bridge", wraps=full._validate_bridge), \
+             mock.patch.object(full, "_run", side_effect=bad_run):
+            with self.assertRaisesRegex(ValueError, "shared proof bridge"):
+                full._validate_bridge(self.root, "172.22.1.1")
 
     def test_prepare_preserves_stage_a_and_writes_complete_recovery_before_change(self):
         self.stage()

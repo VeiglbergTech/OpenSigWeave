@@ -190,11 +190,31 @@ def _check_systemd() -> None:
     _run("systemctl", "--version")
 
 
-def _validate_bridge(ip: str) -> None:
+def _validate_bridge(root: Path, ip: str) -> None:
     info = json.loads(_run("ip", "-j", "-4", "address", "show"))
     preflight.bridge_address(ip, info)
     # Check the exact interpreter used in the installed Milter service.
     _run("/usr/bin/python3", "-c", "import Milter")
+    common = None
+    for service in ("postfix-mailcow", "rspamd-mailcow"):
+        ids = _run("docker", "compose", "ps", "-q", service, root=root).splitlines()
+        if len(ids) != 1 or not ids[0].isalnum():
+            raise ValueError("Mailcow container identity could not be verified")
+        raw = _run("docker", "inspect", "--format",
+                   "{{json .NetworkSettings.Networks}}", ids[0], root=root)
+        networks = json.loads(raw)
+        if not isinstance(networks, dict):
+            raise ValueError("Mailcow network inspection failed")
+        matched = {
+            net.get("NetworkID") for net in networks.values()
+            if isinstance(net, dict) and net.get("Gateway") == ip
+            and isinstance(net.get("NetworkID"), str) and net["NetworkID"]
+        }
+        if not matched:
+            raise ValueError("Bridge address is not the container's Docker gateway")
+        common = matched if common is None else common & matched
+    if not common:
+        raise ValueError("Postfix and Rspamd have no verified shared proof bridge")
 
 
 def _postfix_configuration(root: Path, ip: str) -> str:
@@ -260,7 +280,7 @@ def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     if state.get("failure_policy") != "enabled":
         raise ValueError("Independent strict Submission requires Failure Policy Enabled")
     setup.status(root)
-    _validate_bridge(bridge_ip)
+    _validate_bridge(root, bridge_ip)
     changed_master = _postfix_configuration(root, bridge_ip)
     assets = {name: _file_bytes(source / "scripts" / name) for name in ASSETS}
     key = secrets.token_urlsafe(48)
@@ -330,7 +350,7 @@ def activate(root: Path) -> None:
     setup.root_only()
     _check_systemd()
     state, _, _, _ = _records(root)
-    _validate_bridge(state["submission_bridge_ip"])
+    _validate_bridge(root, state["submission_bridge_ip"])
     setup.status(root)
     _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
          "rspamadm", "configtest", root=root)
