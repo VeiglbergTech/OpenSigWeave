@@ -38,6 +38,9 @@ jobs:
             scripts/mailcow_recovery.py \
             scripts/mailcow_rollback_entrypoint.py \
             scripts/check_mailcow_full_stack_preflight.py
+      - name: Emit independently reproducible candidate update source digest
+        run: |
+          python3 -c 'from pathlib import Path; import os; from scripts.mailcow_full_stack import source_hash; print("Mailcow Full-Stack source SHA-256:", source_hash(Path.cwd(), os.environ["GITHUB_SHA"]))'
       - name: Test full-stack installation, crash recovery and rollback guards
         run: |
           python3 -m unittest discover -s tests -p 'test_mailcow_full_stack.py' -v

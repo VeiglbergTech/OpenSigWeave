@@ -48,14 +48,104 @@ manifest integrity, foreign drift, service ordering, shared private bridge
 validation, and refusal of partial rollback. Full GitHub Tests and
 Security/CodeQL and real-host validation must independently pass.
 
-**Remaining hard blockers:** In-place updates of an already full-stack
-installation are currently refused, not implemented. Existing Stage-A
-backup does not equal a supported rolling-update protocol. Actual Postfix/
+**Remaining hard blockers:** The in-place update protocol is now implemented
+but needs CI/security and real Mailcow update/recovery acceptance. Actual Postfix/
 Milter ABI, private networking, 451-at-end-of-DATA guarantee, port-25
 isolation, optional-domain behavior during service outages, recovery after
 real service failure and SOGo/Thunderbird/Outlook/DKIM/CID tests have not
 been proven. Do not remove Rspamd Lua modules, promote to beta, or close
 issue #14 on offline tests alone.
+
+## In-place Full-Stack updates (development, not live-approved)
+
+The optional `update-full` command now uses the existing managed Stage-A
+state, the original exact-byte `full-rollback-before.json` snapshot, and
+a separate previous-generation update transaction. It is intentionally *not*
+the legacy `prepare` path. It requires a working authenticated Submission
+installation: protected installation metadata and recovery backend, unchanged
+managed Postfix/Rspamd/host files, a valid original/legacy backup, both
+independent services and listeners, the correct live Postfix Submission-only
+Milter settings, and a shared private Docker bridge.
+
+The source is accepted **only when its complete allowlisted source digest**
+matches the explicit `--source-sha256` supplied from a separate trusted
+verification channel (for example the vetted GitHub Actions result for an
+approved immutable commit). The revision and a locally computed digest
+**alone are not proof of authenticity**. Do not copy the hash from an
+unverified checkout and call it a trusted release. The digest covers the
+update's revision, all bundled Full-Stack host scripts, Rspamd modules and
+policy helper. No unverified URL is fetched or executed by the installer.
+
+Read-only generation of the *candidate* digest (compare independently):
+
+```bash
+cd /path/to/verified/OpenSigWeave
+REVISION="$(git rev-parse HEAD)"
+python3 -c 'from pathlib import Path; import sys; from scripts.mailcow_full_stack import source_hash; print(source_hash(Path.cwd(), sys.argv[1]))' "$REVISION"
+```
+
+**After verifying the same digest from the approved release CI or signed
+release manifest** and when the future test-host acceptance is explicitly
+authorized, the host-side command is:
+
+```bash
+sudo python3 scripts/mailcow_setup.py update-full \
+  --mailcow-root /path/to/mailcow-dockerized \
+  --source /path/to/verified/OpenSigWeave \
+  --revision <approved-40-character-commit> \
+  --source-sha256 <separately-verified-64-character-digest>
+```
+
+The root-only update journal captures the complete previous generation
+before any managed change. The original Stage-A snapshot is **never modified
+or replaced** by upgrades. Staging and update history are separate,
+root-only artifacts. The independently pinned `recovery-bin/mailcow_setup.py`
+and its hash-bound manifest identity remain intact. The launcher and
+rollback-aware backend are installed before touching live files, so an
+interrupted mixed state can still be authenticated and recovered.
+
+The update preserves engine credentials, the one-time receipt key, the
+Rspamd managed configuration, domain-policy snapshot, all identity/policy
+settings and Postfix `master.cf` byte for byte. It updates only known host
+runtime scripts, Rspamd adapter modules, two managed systemd unit files and
+the revision/file digests in the managed state. It restarts only the two
+managed proof services and Rspamd; the Submission-only Postfix Milter remains
+configured with `tempfail` throughout and is validated again after reload.
+The temporary outage may reject **all** authenticated Submission traffic,
+including optional-signature domains. Incoming port 25 must not be changed
+by this update.
+
+If activation, file writes, Postfix validation or any restart fails,
+`update-full` automatically restores the last working Full-Stack generation.
+A crash before finalization leaves the protected intent; `recover-full`
+safely completes recovery to the previous version, and `update-full`
+recovers or finalizes an interrupted transaction before refusing a new
+attempt. Unexpected drift, modified snapshots or inconsistent metadata
+stop recovery rather than overwriting unknown administrator changes. The
+root-only history records successful and recovered transactions without
+changing the immutable original snapshot.
+
+```bash
+sudo python3 scripts/mailcow_setup.py recover-full --mailcow-root /path/to/mailcow-dockerized
+sudo python3 scripts/mailcow_setup.py status-full --mailcow-root /path/to/mailcow-dockerized
+# At ANY generation, even after several updates:
+sudo /opt/opensigweave/rollback.py
+```
+
+The one-command rollback restores the original Stage-A configuration and
+the prior manual OpenSigWeave integration captured before the first managed
+Full-Stack install; it retains the short launcher and root-only proof so
+repeated invocation remains safe. It never uses the legacy partial
+`rollback` path. In the case of interrupted updates it first recovers the
+previous generation without requiring the failed proof services to restart,
+then restores the original snapshot.
+
+**Not a production approval:** These are host-side offline-verified
+mechanisms, not evidence of an actual SMTP 451 response, safe client retry,
+zero impact on port 25, DKIM/CID preservation, Mailcow compatibility or
+successful live rollback. Such evidence is mandatory on WAL-TEST-01 before
+Release 2, promotion, or closing Issue #14.
+
 
 ## Earlier preparatory audit — December 2, 2026 (historical)
 

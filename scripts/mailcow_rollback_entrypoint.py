@@ -127,6 +127,63 @@ def verify_manifest(state_raw: bytes, manifest_raw: bytes, backend_raw: bytes) -
     return root
 
 
+
+def interrupted_update_root(manifest_raw: bytes, backend_raw: bytes) -> Path:
+    """Validate crash-state against root-only before/after update evidence."""
+    import base64
+    txn = unique_json(protected_file(STATE.parent / "full-update-intent.json"))
+    if (txn.get("format") != "opensigweave-mailcow-full-update-v1"
+            or txn.get("phase") not in ("working", "committed")
+            or not isinstance(txn.get("install_id"), str)
+            or not INSTALL_ID.fullmatch(txn["install_id"])
+            or not isinstance(txn.get("before_sha256"), str)
+            or not DIGEST.fullmatch(txn["before_sha256"])
+            or not isinstance(txn.get("target_sha256"), str)
+            or not DIGEST.fullmatch(txn["target_sha256"])):
+        raise RollbackNotReady("Invalid interrupted update identity")
+    before_raw = protected_file(STATE.parent / "full-update-before.json")
+    target_raw = protected_file(STATE.parent / "full-update-target.json")
+    if (_digest(before_raw) != txn["before_sha256"]
+            or _digest(target_raw) != txn["target_sha256"]):
+        raise RollbackNotReady("Interrupted update snapshot integrity failed")
+    before, target = unique_json(before_raw), unique_json(target_raw)
+    if (before.get("install_id") != txn["install_id"]
+            or target.get("install_id") != txn["install_id"]
+            or before.get("root") != target.get("root")
+            or not isinstance(before.get("files"), dict)
+            or not isinstance(target.get("files"), dict)):
+        raise RollbackNotReady("Interrupted update snapshot identity mismatch")
+    state_before = before["files"].get("installer_state")
+    state_next = target["files"].get("installer_state")
+    if not isinstance(state_before, dict) or not isinstance(state_next, dict):
+        raise RollbackNotReady("No authenticated previous installer state")
+    try:
+        old_state = base64.b64decode(state_before["data"], validate=True)
+        old_manifest = base64.b64decode(txn["old_manifest"], validate=True)
+        next_manifest = base64.b64decode(txn["next_manifest"], validate=True)
+        old_inventory = base64.b64decode(txn["old_inventory"], validate=True)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RollbackNotReady("Invalid update evidence") from exc
+    if (_digest(old_state) != state_before["sha256"]
+            or txn["install_id"] != unique_json(old_manifest).get("install_id")):
+        raise RollbackNotReady("Previous verified state is not bound to the update")
+    root = verify_manifest(old_state, old_manifest, backend_raw)
+    expected_next = dict(unique_json(old_manifest))
+    expected_next["install_state_sha256"] = state_next["sha256"]
+    serialized = (json.dumps(expected_next, sort_keys=True,
+                             separators=(",", ":")) + "\n").encode()
+    if (next_manifest != serialized
+            or manifest_raw not in (old_manifest, next_manifest)):
+        raise RollbackNotReady("Unexpected update rollback manifest")
+    current_state = protected_file(STATE)
+    if _digest(current_state) not in (state_before["sha256"], state_next["sha256"]):
+        raise RollbackNotReady("Unexpected installer state during update")
+    current_inventory = protected_file(STATE.parent / "full-rollback-installed.json")
+    if current_inventory not in (old_inventory, target_raw):
+        raise RollbackNotReady("Unexpected update inventory")
+    return root
+
+
 def run() -> int:
     if os.geteuid() != 0:
         raise RollbackNotReady("Run as root: sudo /opt/opensigweave/rollback.py")
@@ -147,32 +204,35 @@ def run() -> int:
     try:
         root = verify_manifest(state_raw, manifest_raw, backend_raw)
     except RollbackNotReady:
-        # A mid-prepare crash or interrupted rollback can show the original
-        # Stage-A state. Only the protected snapshot matching that exact state
-        # permits continuing without a completed journal.
-        from base64 import b64decode
-        snapshot_path = Path("/etc/opensigweave-mailcow/full-rollback-before.json")
-        journal_path = Path("/etc/opensigweave-mailcow/full-rollback-journal.json")
-        original = unique_json(protected_file(snapshot_path))
-        if journal_path.exists():
-            journal = unique_json(protected_file(journal_path))
-            if journal.get("install_id") != manifest.get("install_id"):
-                raise RollbackNotReady("Interrupted recovery journal identity mismatch")
-        if (original.get("install_id") != manifest.get("install_id")
-                or original.get("root") != manifest.get("mailcow_root")
-                or _digest(backend_raw) != manifest.get("rollback_backend_sha256")
-                or not isinstance(original.get("files"), dict)
-                or not isinstance(original["files"].get("installer_state"), dict)):
-            raise RollbackNotReady("Interrupted rollback provenance could not be verified")
-        try:
-            previous_state = b64decode(original["files"]["installer_state"]["data"], validate=True)
-        except (ValueError, KeyError) as exc:
-            raise RollbackNotReady("Corrupt previous installer state") from exc
-        if not hmac.compare_digest(previous_state, state_raw):
-            raise RollbackNotReady("Unexpected installer state during interrupted recovery")
-        root = Path(original["root"])
-        if not root.is_absolute() or root.resolve(strict=True) != root:
-            raise RollbackNotReady("Invalid Mailcow installation root")
+        if (STATE.parent / "full-update-intent.json").exists():
+            root = interrupted_update_root(manifest_raw, backend_raw)
+        else:
+            # A mid-prepare crash or interrupted rollback can show the original
+            # Stage-A state. Only the protected snapshot matching that exact state
+            # permits continuing without a completed journal.
+            from base64 import b64decode
+            snapshot_path = Path("/etc/opensigweave-mailcow/full-rollback-before.json")
+            journal_path = Path("/etc/opensigweave-mailcow/full-rollback-journal.json")
+            original = unique_json(protected_file(snapshot_path))
+            if journal_path.exists():
+                journal = unique_json(protected_file(journal_path))
+                if journal.get("install_id") != manifest.get("install_id"):
+                    raise RollbackNotReady("Interrupted recovery journal identity mismatch")
+            if (original.get("install_id") != manifest.get("install_id")
+                    or original.get("root") != manifest.get("mailcow_root")
+                    or _digest(backend_raw) != manifest.get("rollback_backend_sha256")
+                    or not isinstance(original.get("files"), dict)
+                    or not isinstance(original["files"].get("installer_state"), dict)):
+                raise RollbackNotReady("Interrupted rollback provenance could not be verified")
+            try:
+                previous_state = b64decode(original["files"]["installer_state"]["data"], validate=True)
+            except (ValueError, KeyError) as exc:
+                raise RollbackNotReady("Corrupt previous installer state") from exc
+            if not hmac.compare_digest(previous_state, state_raw):
+                raise RollbackNotReady("Unexpected installer state during interrupted recovery")
+            root = Path(original["root"])
+            if not root.is_absolute() or root.resolve(strict=True) != root:
+                raise RollbackNotReady("Invalid Mailcow installation root")
     # This action intentionally does NOT exist in the old Rspamd-only
     # installer. Do not call its legacy 'rollback' (partial cleanup).
     result = subprocess.run(

@@ -12,6 +12,7 @@ from unittest import mock
 from scripts import mailcow_full_stack as full
 from scripts import mailcow_setup as setup
 from scripts import mailcow_recovery as recovery
+from scripts import mailcow_rollback_entrypoint as entrypoint
 
 SOURCE = Path(__file__).resolve().parents[1]
 REAL_VALIDATE_BRIDGE = full._validate_bridge
@@ -262,6 +263,234 @@ class FullStackTests(unittest.TestCase):
         full.GATE_UNIT.write_text("tampered")
         with self.assertRaisesRegex(ValueError, "Installed file drift"):
             full.status(self.root)
+
+
+    # Verified in-place updates use the existing full-stack fixture, which
+    # already verifies exact Stage-A preservation and isolated Submission.
+    def update_to(self, revision):
+        full.update(self.root, SOURCE, revision, full.source_hash(SOURCE, revision))
+
+    def test_update_keeps_original_snapshot_and_all_configuration_and_keys(self):
+        self.stage()
+        full.activate(self.root)
+        original = full.SNAPSHOT.read_bytes()
+        manifest_original = full.MANIFEST.read_bytes()
+        config = self.conf.read_bytes()
+        master = self.master.read_bytes()
+        engine = self.engine_secret.read_bytes()
+        receipt = self.receipt_secret.read_bytes()
+        self.update_to("b" * 40)
+        self.assertEqual(full.SNAPSHOT.read_bytes(), original)
+        self.assertEqual(self.conf.read_bytes(), config)
+        self.assertEqual(self.master.read_bytes(), master)
+        self.assertEqual(self.engine_secret.read_bytes(), engine)
+        self.assertEqual(self.receipt_secret.read_bytes(), receipt)
+        self.assertEqual(json.loads(self.state.read_text())["revision"], "b" * 40)
+        self.assertNotEqual(full.MANIFEST.read_bytes(), manifest_original)
+        self.assertEqual(json.loads(full.UPDATE_HISTORY.read_text())["entries"][0]["outcome"],
+                         "committed")
+        self.assertFalse(full.UPDATE_INTENT.exists())
+        full.status(self.root)
+
+    def test_repeated_updates_and_original_rollback(self):
+        self.stage()
+        full.activate(self.root)
+        original = full.SNAPSHOT.read_bytes()
+        self.update_to("b" * 40)
+        self.update_to("c" * 40)
+        self.assertEqual(len(json.loads(full.UPDATE_HISTORY.read_text())["entries"]), 2)
+        self.assertEqual(full.SNAPSHOT.read_bytes(), original)
+        full.rollback(self.root)
+        self.assertEqual(self.before_master, self.master.read_bytes())
+        self.assertEqual(self.before_config, self.conf.read_bytes())
+        self.assertEqual(self.before_state, self.state.read_bytes())
+        self.assertFalse(full.GATE_UNIT.exists())
+        self.assertFalse(full.MILTER_UNIT.exists())
+        full.rollback(self.root)
+        self.assertTrue(full.COMPLETE.exists())
+
+    def test_update_requires_out_of_band_digest_and_does_not_accept_same_revision(self):
+        self.stage()
+        full.activate(self.root)
+        baseline = full.INSTALLED.read_bytes()
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            full.update(self.root, SOURCE, "b" * 40, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            full.update(self.root, SOURCE, "b" * 40, "")
+        self.assertEqual(baseline, full.INSTALLED.read_bytes())
+        self.update_to("b" * 40)
+        with self.assertRaisesRegex(ValueError, "already installed"):
+            self.update_to("b" * 40)
+
+    def test_update_refuses_missing_backups_tampered_files_and_state(self):
+        self.stage()
+        full.activate(self.root)
+        self.runtime.joinpath("opensigweave_submission_gate.py").write_text("edited")
+        with self.assertRaisesRegex(ValueError, "drift"):
+            self.update_to("b" * 40)
+        self.assertFalse(full.UPDATE_INTENT.exists())
+        self.runtime.joinpath("opensigweave_submission_gate.py").write_bytes(
+            (SOURCE / "scripts/opensigweave_submission_gate.py").read_bytes())
+        original = full.SNAPSHOT.read_bytes()
+        full.SNAPSHOT.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.update_to("b" * 40)
+        full.SNAPSHOT.write_bytes(original)
+        self.state.write_text('{"corrupt": true}')
+        with self.assertRaises(ValueError):
+            self.update_to("b" * 40)
+        self.assertFalse(full.UPDATE_INTENT.exists())
+
+    def test_staging_failure_never_changes_active_submission(self):
+        self.stage()
+        full.activate(self.root)
+        original = self.state.read_bytes()
+        original_master = self.master.read_bytes()
+        real_write = full._write
+        def fail_staging(path, *args, **kwargs):
+            if path == full.UPDATE_PAYLOADS:
+                raise OSError("staging disk full")
+            return real_write(path, *args, **kwargs)
+        with mock.patch.object(full, "_write", side_effect=fail_staging):
+            with self.assertRaisesRegex(OSError, "staging disk full"):
+                self.update_to("b" * 40)
+        self.assertFalse(full.UPDATE_INTENT.exists())
+        self.assertEqual(self.state.read_bytes(), original)
+        self.assertEqual(self.master.read_bytes(), original_master)
+        self.update_to("b" * 40)
+        self.assertEqual(json.loads(self.state.read_text())["revision"], "b" * 40)
+
+    def test_failed_live_file_write_recovers_previous_version(self):
+        self.stage()
+        full.activate(self.root)
+        old_state = self.state.read_bytes()
+        old_inventory = full.INSTALLED.read_bytes()
+        real_atomic = setup.atomic
+        triggered = [False]
+        def fail_once(path, *args, **kwargs):
+            if path == self.runtime / "opensigweave_submission_gate.py" and not triggered[0]:
+                triggered[0] = True
+                raise OSError("injected write failure")
+            return real_atomic(path, *args, **kwargs)
+        with mock.patch.object(setup, "atomic", side_effect=fail_once):
+            with self.assertRaisesRegex(ValueError, "last working"):
+                self.update_to("b" * 40)
+        self.assertTrue(triggered[0])
+        self.assertEqual(self.state.read_bytes(), old_state)
+        self.assertEqual(full.INSTALLED.read_bytes(), old_inventory)
+        self.assertFalse(full.UPDATE_INTENT.exists())
+        full.status(self.root)
+
+    def test_failed_service_restart_restores_last_known_good_generation(self):
+        self.stage()
+        full.activate(self.root)
+        self.update_to("b" * 40)
+        saved = self.state.read_bytes()
+        old_hash = full.INSTALLED.read_bytes()
+        real_run = full._run
+        seen = [False]
+        def bad_restart(*argv, **kwargs):
+            if argv[:2] == ("systemctl", "restart") and not seen[0]:
+                seen[0] = True
+                raise ValueError("restart failure")
+            return real_run(*argv, **kwargs)
+        with mock.patch.object(full, "_run", side_effect=bad_restart):
+            with self.assertRaisesRegex(ValueError, "last working"):
+                self.update_to("c" * 40)
+        self.assertTrue(seen[0])
+        self.assertEqual(self.state.read_bytes(), saved)
+        self.assertEqual(full.INSTALLED.read_bytes(), old_hash)
+        full.status(self.root)
+
+    def test_interrupted_update_recovers_then_can_reapply(self):
+        self.stage()
+        full.activate(self.root)
+        old = self.state.read_bytes()
+        real_atomic = setup.atomic
+        triggered = [False]
+        def crash_mid_write(path, *args, **kwargs):
+            if path == self.state and not triggered[0]:
+                triggered[0] = True
+                raise KeyboardInterrupt("simulated power loss")
+            return real_atomic(path, *args, **kwargs)
+        with mock.patch.object(setup, "atomic", side_effect=crash_mid_write):
+            with self.assertRaises(KeyboardInterrupt):
+                self.update_to("b" * 40)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+        with self.assertRaisesRegex(ValueError, "Interrupted full-stack update"):
+            full.status(self.root)
+        self.assertTrue(full.recover_update(self.root))
+        self.assertEqual(self.state.read_bytes(), old)
+        self.assertFalse(full.UPDATE_INTENT.exists())
+        self.update_to("b" * 40)
+        full.status(self.root)
+
+    def test_interrupted_update_can_be_followed_by_complete_original_rollback(self):
+        self.stage()
+        full.activate(self.root)
+        self.update_to("b" * 40)
+        self.update_to("c" * 40)
+        real_atomic = setup.atomic
+        hit = [False]
+        def interrupted(path, *args, **kwargs):
+            if path == full.INSTALLED and not hit[0]:
+                hit[0] = True
+                raise KeyboardInterrupt("crash before committed inventory")
+            return real_atomic(path, *args, **kwargs)
+        with mock.patch.object(setup, "atomic", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.update_to("d" * 40)
+        self.assertTrue(full.UPDATE_INTENT.exists())
+        # update state may already be target while manifest still belongs to old
+        # version, and rollback must first reconstruct the previous generation.
+        full.rollback(self.root)
+        self.assertEqual(self.state.read_bytes(), self.before_state)
+        self.assertEqual(self.master.read_bytes(), self.before_master)
+        self.assertTrue(full.COMPLETE.exists())
+
+    def test_update_retains_submission_override_and_never_touches_port_25(self):
+        self.stage()
+        full.activate(self.root)
+        master = self.master.read_bytes()
+        calls = []
+        def check_run(*args, **kwargs):
+            calls.append(args)
+            return "active\n"
+        with mock.patch.object(full, "_run", side_effect=check_run):
+            self.update_to("b" * 40)
+        self.assertEqual(self.master.read_bytes(), master)
+        self.assertFalse(any(args[:2] == ("systemctl", "stop") for args in calls))
+        self.assertTrue(any(args[:2] == ("docker", "compose") for args in calls))
+        self.assertIn(b"test managed Postfix master", master)
+
+
+    def test_short_launcher_authenticates_interrupted_manifest_transition(self):
+        self.stage()
+        full.activate(self.root)
+        real_atomic = setup.atomic
+        hit = [False]
+        def crash_after_new_state(path, *args, **kwargs):
+            if path == full.INSTALLED and not hit[0]:
+                hit[0] = True
+                raise KeyboardInterrupt("power loss during inventory write")
+            return real_atomic(path, *args, **kwargs)
+        with mock.patch.object(setup, "atomic", side_effect=crash_after_new_state):
+            with self.assertRaises(KeyboardInterrupt):
+                self.update_to("b" * 40)
+        self.assertTrue(hit[0])
+        self.assertTrue(full.UPDATE_INTENT.exists())
+        self.assertEqual(json.loads(self.state.read_text())["revision"], "b" * 40)
+        backend = (full.RECOVERY_BIN / "mailcow_setup.py").read_bytes()
+        manifest = full.MANIFEST.read_bytes()
+        with mock.patch.object(entrypoint, "STATE", self.state), \
+             mock.patch.object(entrypoint, "protected_file",
+                               side_effect=lambda path, **_: Path(path).read_bytes()):
+            with self.assertRaises(entrypoint.RollbackNotReady):
+                entrypoint.verify_manifest(self.state.read_bytes(), manifest, backend)
+            self.assertEqual(entrypoint.interrupted_update_root(manifest, backend),
+                             self.root)
+        full.rollback(self.root)
+        self.assertEqual(self.state.read_bytes(), self.before_state)
 
 
 if __name__ == "__main__":

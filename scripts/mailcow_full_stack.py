@@ -67,6 +67,18 @@ ASSETS = (
 )
 UNITS = ("opensigweave-mailcow-gate.service", "opensigweave-mailcow-milter.service")
 
+# The original SNAPSHOT is immutable. These records describe only the currently
+# pending transition from one verified, active full-stack generation to another.
+UPDATE_BEFORE = BASE / "full-update-before.json"
+UPDATE_TARGET = BASE / "full-update-target.json"
+UPDATE_PAYLOADS = BASE / "full-update-payloads.json"
+UPDATE_INTENT = BASE / "full-update-intent.json"
+UPDATE_RECOVERY = BASE / "full-update-recovery-journal.json"
+UPDATE_HISTORY = BASE / "full-update-history.json"
+UPDATE_FORMAT = "opensigweave-mailcow-full-update-v1"
+UPDATE_FILES = (UPDATE_BEFORE, UPDATE_TARGET, UPDATE_PAYLOADS, UPDATE_INTENT,
+                UPDATE_RECOVERY)
+
 
 def _run(*command: str, root: Path | None = None) -> str:
     return subprocess.run(list(command), cwd=root, check=True, text=True,
@@ -299,6 +311,317 @@ def _verify_effective_postfix(root: Path, bridge_ip: str) -> None:
     ):
         raise ValueError("Not all authenticated Submission listeners enforce the Milter")
 
+
+def source_hash(source: Path, revision: str) -> str:
+    """Digest an exact allowlist; the expected hash MUST come out-of-band.
+
+    It is intentionally not possible to turn an unverified local checkout into
+    a trusted release merely by supplying its revision string.
+    """
+    if not setup.COMMIT.fullmatch(revision):
+        raise ValueError("A trusted 40-character target commit is required")
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("Missing or symlinked full-stack update source")
+    names = [*(f"scripts/{name}" for name in ASSETS),
+             "scripts/sync_domain_policy.py", *setup.FILES]
+    digests = {}
+    for name in names:
+        file = source / name
+        _safe_parents(file.resolve(strict=False))
+        if file.parent.is_symlink() or file.is_symlink():
+            raise ValueError("Symlinked update source path")
+        digests[name] = recovery.sha(_file_bytes(file))
+    return recovery.sha(recovery.encode({"revision": revision, "files": digests}))
+
+
+def _update_payloads(root: Path, source: Path, revision: str,
+                     expected_source_sha256: str, state: dict) -> dict[str, tuple[bytes, int]]:
+    if (not isinstance(expected_source_sha256, str)
+            or not len(expected_source_sha256) == 64
+            or any(ch not in "0123456789abcdef" for ch in expected_source_sha256)
+            or not hmac.compare_digest(source_hash(source, revision), expected_source_sha256)):
+        raise ValueError("Target release checksum not verified; refusing update")
+    if revision == state["revision"]:
+        raise ValueError("Target revision is already installed")
+    changed = {}
+    for name in ASSETS:
+        changed["runtime_" + name] = (_file_bytes(source / "scripts" / name), 0o755)
+    changed["policy_sync"] = (_file_bytes(source / "scripts/sync_domain_policy.py"), 0o644)
+    for name in setup.FILES:
+        changed["rspamd_" + name.rsplit("/", 1)[-1]] = (_file_bytes(source / name), 0o644)
+    # The source is checked against the trusted digest BEFORE executing any
+    # source template code as root. The host bridge and policy are unchanged.
+    import runpy
+    generated = runpy.run_path(str(source / "scripts/mailcow_service_units.py"))["units"](
+        state["submission_bridge_ip"], root)
+    if set(generated) != set(UNITS):
+        raise ValueError("Untrusted update service inventory")
+    for key, unit in (("gate_unit", UNITS[0]), ("milter_unit", UNITS[1])):
+        changed[key] = (generated[unit].encode(), 0o644)
+    updated = dict(state)
+    updated["revision"] = revision
+    updated["files"] = {name: recovery.sha(_file_bytes(source / name))
+                        for name in setup.FILES}
+    updated["sync_hash"] = recovery.sha(changed["policy_sync"][0])
+    changed["installer_state"] = (
+        (json.dumps(updated, sort_keys=True) + "\n").encode(), 0o600)
+    # Never touch Postfix master.cf, Rspamd settings, domain policy or keys.
+    return changed
+
+
+def _update_intent() -> dict:
+    txn = recovery.unique_json(_protected(UPDATE_INTENT))
+    expected = {"format", "install_id", "transaction_id", "from_revision",
+                "to_revision", "before_sha256", "target_sha256",
+                "old_inventory", "old_manifest", "next_manifest", "phase"}
+    if (set(txn) != expected or txn["format"] != UPDATE_FORMAT
+            or txn["phase"] not in ("working", "committed")
+            or not isinstance(txn["install_id"], str)
+            or not isinstance(txn["transaction_id"], str)
+            or len(txn["transaction_id"]) != 32
+            or any(ch not in "0123456789abcdef" for ch in txn["transaction_id"])):
+        raise ValueError("Invalid protected full-stack update journal")
+    before, target = _protected(UPDATE_BEFORE), _protected(UPDATE_TARGET)
+    if (recovery.sha(before) != txn["before_sha256"]
+            or recovery.sha(target) != txn["target_sha256"]):
+        raise ValueError("Update recovery snapshots are missing or modified")
+    for name in ("old_inventory", "old_manifest", "next_manifest"):
+        try:
+            base64.b64decode(txn[name], validate=True)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid update evidence") from exc
+    original = recovery.unique_json(before)
+    next_state = recovery.unique_json(target)
+    if (original["install_id"] != txn["install_id"]
+            or next_state["install_id"] != txn["install_id"]
+            or original["root"] != next_state["root"]):
+        raise ValueError("Update installation identity mismatch")
+    recovery._validate(original, next_state, _paths(Path(original["root"])))
+    return txn
+
+
+def _transaction_bytes(txn: dict, key: str) -> bytes:
+    return base64.b64decode(txn[key], validate=True)
+
+
+def _append_update_history(txn: dict, outcome: str) -> None:
+    if UPDATE_HISTORY.exists():
+        history = recovery.unique_json(_protected(UPDATE_HISTORY))
+        if (set(history) != {"format", "install_id", "entries"}
+                or history["format"] != UPDATE_FORMAT
+                or history["install_id"] != txn["install_id"]
+                or not isinstance(history["entries"], list)):
+            raise ValueError("Damaged full-stack update history")
+    else:
+        history = {"format": UPDATE_FORMAT, "install_id": txn["install_id"], "entries": []}
+    entry = {"transaction_id": txn["transaction_id"],
+             "from_revision": txn["from_revision"],
+             "to_revision": txn["to_revision"],
+             "outcome": outcome,
+             "before_sha256": txn["before_sha256"],
+             "target_sha256": txn["target_sha256"]}
+    matching = [row for row in history["entries"]
+                if row.get("transaction_id") == txn["transaction_id"]]
+    if matching:
+        if matching != [entry]:
+            raise ValueError("Conflicting full-stack update history entry")
+    else:
+        history["entries"].append(entry)
+        setup.atomic(UPDATE_HISTORY, recovery.encode(history), 0o600)
+
+
+def _finish_update(txn: dict, outcome: str) -> None:
+    _append_update_history(txn, outcome)
+    # Remove intent FIRST after durable success/recovery history. A crash
+    # during staging cleanup can then never strand an intent without backups.
+    for path in (UPDATE_INTENT, UPDATE_BEFORE, UPDATE_TARGET,
+                 UPDATE_PAYLOADS, UPDATE_RECOVERY):
+        _safe_parents(path)
+        path.unlink(missing_ok=True)
+
+
+def _update_status(root: Path, *, allow_pending: bool = False) -> None:
+    if UPDATE_INTENT.exists() and not allow_pending:
+        raise ValueError("Interrupted full-stack update; recover before checking status")
+    state, _, after, _ = _records(root)
+    paths = _paths(root)
+    installed = recovery.unique_json(after)["files"]
+    for key, path in paths.items():
+        if not recovery._matches(recovery.metadata(path), installed[key]):
+            raise ValueError("Installed file drift: " + key)
+    for unit in UNITS:
+        if _run("systemctl", "is-active", unit).strip() != "active":
+            raise ValueError("Independent service not active: " + unit)
+    setup.status(root)
+    _check_listeners(state["submission_bridge_ip"], attempts=1)
+    _verify_effective_postfix(root, state["submission_bridge_ip"])
+    _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+         "postfix", "check", root=root)
+
+
+def recover_update(root: Path, *, for_rollback: bool = False) -> bool:
+    """Resume a pending update by reverting to the last working generation.
+
+    Committed transactions with verified files/services only need finalization.
+    The original Stage-A snapshot is never consulted as the upgrade backup.
+    """
+    if not UPDATE_INTENT.exists():
+        return False
+    txn = _update_intent()
+    before = _protected(UPDATE_BEFORE)
+    target = _protected(UPDATE_TARGET)
+    if recovery.unique_json(before)["root"] != str(root):
+        raise ValueError("Update recovery belongs to another Mailcow installation")
+    old_inventory = _transaction_bytes(txn, "old_inventory")
+    old_manifest = _transaction_bytes(txn, "old_manifest")
+    next_manifest = _transaction_bytes(txn, "next_manifest")
+    current_inventory = _protected(INSTALLED)
+    current_manifest = _protected(MANIFEST)
+    if (current_inventory not in (old_inventory, target)
+            or current_manifest not in (old_manifest, next_manifest)):
+        raise ValueError("Current inventory/manifest drift blocks update recovery")
+    if txn["phase"] == "committed" and not for_rollback:
+        try:
+            if current_inventory != target or current_manifest != next_manifest:
+                raise ValueError("Incomplete committed update")
+            _update_status(root, allow_pending=True)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        else:
+            _finish_update(txn, "committed")
+            return True
+    paths = _paths(root)
+    # Confirm that every file is either the pre-update or target version
+    # BEFORE touching any service. Unexpected edits remain protected.
+    recovery.verify_restore(before, target, paths)
+    recovery.restore(before, target, paths, UPDATE_RECOVERY)
+    setup.atomic(INSTALLED, old_inventory, 0o600)
+    setup.atomic(MANIFEST, old_manifest, 0o600)
+    if not for_rollback:
+        _run("systemctl", "daemon-reload")
+        for unit in UNITS:
+            _run("systemctl", "restart", unit)
+        _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
+             "rspamadm", "configtest", root=root)
+        _run("docker", "compose", "restart", "rspamd-mailcow", root=root)
+        _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+             "postfix", "check", root=root)
+        _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+             "postfix", "reload", root=root)
+        _update_status(root, allow_pending=True)
+    # A requested COMPLETE rollback must not depend on these independent
+    # services becoming healthy just to restore pre-installation Postfix.
+    _finish_update(txn, "recovered_previous")
+    return True
+
+
+def update(root: Path, source: Path, revision: str,
+           expected_source_sha256: str) -> None:
+    """Fail-closed, root-journaled in-place update with previous-version restore."""
+    setup.root_only()
+    _check_systemd()
+    if UPDATE_INTENT.exists():
+        recover_update(root)
+        raise ValueError("Interrupted update recovered/finalized; inspect status and retry")
+    # Orphaned staging from a crash BEFORE the write-ahead intent is harmless:
+    # no managed files or recovery backend were changed.
+    _update_status(root)
+    for path in UPDATE_FILES:
+        if path.exists() or path.is_symlink():
+            _protected(path)
+            # No intent means live writes were never started, or a previous
+            # generation was durably finalized before staging cleanup.
+            path.unlink()
+    if JOURNAL.exists() or COMPLETE.exists():
+        raise ValueError("Original rollback has started or completed; updates are blocked")
+    state, before_original, prior_inventory, old_manifest = _records(root)
+    if recovery.sha(before_original) != state["full_backup_sha256"]:
+        raise ValueError("Original recovery snapshot changed")
+    if UPDATE_HISTORY.exists():
+        history = recovery.unique_json(_protected(UPDATE_HISTORY))
+        if (history.get("format") != UPDATE_FORMAT
+                or history.get("install_id") != state["full_install_id"]
+                or not isinstance(history.get("entries"), list)):
+            raise ValueError("Unsafe update history")
+    _validate_bridge(root, state["submission_bridge_ip"])
+    changed = _update_payloads(root, source, revision, expected_source_sha256, state)
+    paths = _paths(root)
+    previous = recovery.capture(paths, install_id=state["full_install_id"], root=root)
+    expected = _expected(previous, paths, changed)
+    manifest = entrypoint.unique_json(old_manifest)
+    manifest["install_state_sha256"] = recovery.sha(changed["installer_state"][0])
+    next_manifest = recovery.encode(manifest)
+    transaction = {
+        "format": UPDATE_FORMAT, "install_id": state["full_install_id"],
+        "transaction_id": secrets.token_hex(16),
+        "from_revision": state["revision"], "to_revision": revision,
+        "before_sha256": recovery.sha(previous),
+        "target_sha256": recovery.sha(expected),
+        "old_inventory": base64.b64encode(prior_inventory).decode("ascii"),
+        "old_manifest": base64.b64encode(old_manifest).decode("ascii"),
+        "next_manifest": base64.b64encode(next_manifest).decode("ascii"),
+        "phase": "working",
+    }
+    encoded = {name: {"data": base64.b64encode(value).decode("ascii"), "mode": mode}
+               for name, (value, mode) in changed.items()}
+    # Complete protected staging AND original-version backup before any
+    # runtime file or service is changed.
+    _write(UPDATE_BEFORE, previous)
+    _write(UPDATE_TARGET, expected)
+    _write(UPDATE_PAYLOADS, recovery.encode(encoded))
+    _write(UPDATE_INTENT, recovery.encode(transaction))
+    try:
+        # The installed one-command launcher imports this pinned, root-owned
+        # backend. Update its crash-recovery logic before the first live edit.
+        # Its mailcow_setup.py entrypoint and manifest-bound SHA stay immutable.
+        backend = RECOVERY_BIN / "mailcow_full_stack.py"
+        _safe_parents(backend)
+        backend_current = _protected(backend)
+        if backend_current != changed["runtime_mailcow_full_stack.py"][0]:
+            setup.atomic(backend, changed["runtime_mailcow_full_stack.py"][0], 0o600)
+        # Upgrade the rollback launcher before any live file changes.
+        launcher_bytes = changed["runtime_mailcow_rollback_entrypoint.py"][0]
+        setup.atomic(RECOVERY_BIN / "mailcow_rollback_entrypoint.py",
+                     launcher_bytes, 0o600)
+        setup.atomic(LAUNCHER, launcher_bytes, 0o755)
+        # Keep master.cf, both keys and rspamd.conf.local untouched throughout.
+        for key, (payload, mode) in changed.items():
+            setup.atomic(paths[key], payload, mode)
+        for key, path in paths.items():
+            if not recovery._matches(recovery.metadata(path),
+                                     recovery.unique_json(expected)["files"][key]):
+                raise ValueError("Staged update file integrity failed: " + key)
+        _run("systemctl", "daemon-reload")
+        for unit in UNITS:
+            _run("systemctl", "restart", unit)
+        _check_listeners(state["submission_bridge_ip"])
+        _run("docker", "compose", "exec", "-T", "rspamd-mailcow",
+             "rspamadm", "configtest", root=root)
+        _run("docker", "compose", "restart", "rspamd-mailcow", root=root)
+        _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+             "postfix", "check", root=root)
+        _run("docker", "compose", "exec", "-T", "postfix-mailcow",
+             "postfix", "reload", root=root)
+        _verify_effective_postfix(root, state["submission_bridge_ip"])
+        setup.atomic(INSTALLED, expected, 0o600)
+        setup.atomic(MANIFEST, next_manifest, 0o600)
+        _update_status(root, allow_pending=True)
+        transaction["phase"] = "committed"
+        setup.atomic(UPDATE_INTENT, recovery.encode(transaction), 0o600)
+        _finish_update(transaction, "committed")
+    except Exception as exc:
+        try:
+            recover_update(root)
+        except Exception as restore_exc:
+            raise ValueError(
+                "Update failed and previous-version restoration is incomplete; "
+                "Submission must remain fail-closed; use recover-full: "
+                + str(restore_exc)) from exc
+        raise ValueError("Update failed; last working full-stack version restored") from exc
+    print("Verified full-stack update committed; original rollback snapshot preserved.")
+    print("No real SMTP acceptance or client behavior has been proven.")
+
+
 def prepare(root: Path, source: Path, bridge_ip: str) -> None:
     """Stage full-stack integration of an already verified Stage-A installation.
 
@@ -433,20 +756,7 @@ def activate(root: Path) -> None:
 
 
 def status(root: Path) -> None:
-    state, before, after, manifest = _records(root)
-    paths = _paths(root)
-    installed = recovery.unique_json(after)["files"]
-    for key, path in paths.items():
-        if not recovery._matches(recovery.metadata(path), installed[key]):
-            raise ValueError("Installed file drift: " + key)
-    for unit in UNITS:
-        if _run("systemctl", "is-active", unit).strip() != "active":
-            raise ValueError("Independent service not active: " + unit)
-    setup.status(root)
-    _check_listeners(state["submission_bridge_ip"], attempts=1)
-    _verify_effective_postfix(root, state["submission_bridge_ip"])
-    _run("docker", "compose", "exec", "-T", "postfix-mailcow",
-         "postfix", "check", root=root)
+    _update_status(root)
     print("Full-stack files and service liveness verified; live SMTP not proven.")
 
 
@@ -454,6 +764,7 @@ def rollback(root: Path) -> None:
     """Repeatable fail-stop restore. Never calls the partial legacy rollback."""
     setup.root_only()
     _private_directory()
+    recover_update(root, for_rollback=True)
     before = _protected(SNAPSHOT)
     after = _protected(INSTALLED)
     manifest_raw = _protected(MANIFEST)
@@ -514,8 +825,16 @@ def rollback(root: Path) -> None:
 
 
 def _dispatch_unlocked(action: str, root: Path, *, source: Path | None = None,
-                       bridge_ip: str = "") -> None:
-    if action == "prepare-full":
+                       bridge_ip: str = "", revision: str = "",
+                       source_sha256: str = "") -> None:
+    if action == "update-full":
+        if source is None or not source_sha256:
+            raise ValueError("update-full requires --source and trusted --source-sha256")
+        update(root, source, revision, source_sha256)
+    elif action == "recover-full":
+        if not recover_update(root):
+            raise ValueError("No interrupted full-stack update to recover")
+    elif action == "prepare-full":
         if source is None or not bridge_ip:
             raise ValueError("prepare-full requires --source and --bridge-ip")
         prepare(root, source, bridge_ip)
@@ -530,7 +849,8 @@ def _dispatch_unlocked(action: str, root: Path, *, source: Path | None = None,
 
 
 def dispatch(action: str, root: Path, *, source: Path | None = None,
-             bridge_ip: str = "") -> None:
+             bridge_ip: str = "", revision: str = "",
+             source_sha256: str = "") -> None:
     """Root-owned non-blocking host lock prevents parallel install/rollback."""
     setup.root_only()
     _private_directory()
@@ -547,6 +867,7 @@ def dispatch(action: str, root: Path, *, source: Path | None = None,
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("Another Mailcow integration operation is active") from exc
-        _dispatch_unlocked(action, root, source=source, bridge_ip=bridge_ip)
+        _dispatch_unlocked(action, root, source=source, bridge_ip=bridge_ip,
+                           revision=revision, source_sha256=source_sha256)
     finally:
         os.close(fd)
