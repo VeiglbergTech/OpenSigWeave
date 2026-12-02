@@ -16,7 +16,9 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import stat
+import time
 import subprocess
 import sys
 
@@ -235,6 +237,26 @@ def _validate_bridge(root: Path, ip: str) -> None:
         raise ValueError("Postfix and Rspamd have no verified shared proof bridge")
 
 
+def _check_listeners(ip: str, *, attempts: int = 20) -> None:
+    """Check all proof TCP endpoints are bound before enabling Postfix.
+
+    Type=simple reports service active before the Python gate has finished
+    binding. This is a bounded readiness check, NOT live SMTP acceptance.
+    """
+    for port in (10043, 10044, 10045):
+        ready = False
+        for attempt in range(attempts):
+            try:
+                with socket.create_connection((ip, port), timeout=0.25):
+                    ready = True
+                    break
+            except OSError:
+                if attempt + 1 < attempts:
+                    time.sleep(0.2)
+        if not ready:
+            raise ValueError(f"Independent Submission proof listener {port} is not ready")
+
+
 def _postfix_configuration(root: Path, ip: str) -> str:
     def postconf(switch: str) -> str:
         return _run("docker", "compose", "exec", "-T", "postfix-mailcow",
@@ -382,6 +404,7 @@ def activate(root: Path) -> None:
     for unit in UNITS:
         if _run("systemctl", "is-active", unit).strip() != "active":
             raise ValueError("Independent Submission service did not become active")
+    _check_listeners(state["submission_bridge_ip"])
     # Postfix is altered only after BOTH proof daemons have started. A
     # container restart between prepare-full and activate-full cannot
     # prematurely enable the strict Submission override.
@@ -420,6 +443,7 @@ def status(root: Path) -> None:
         if _run("systemctl", "is-active", unit).strip() != "active":
             raise ValueError("Independent service not active: " + unit)
     setup.status(root)
+    _check_listeners(state["submission_bridge_ip"], attempts=1)
     _verify_effective_postfix(root, state["submission_bridge_ip"])
     _run("docker", "compose", "exec", "-T", "postfix-mailcow",
          "postfix", "check", root=root)

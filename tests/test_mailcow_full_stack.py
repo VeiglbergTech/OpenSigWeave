@@ -83,6 +83,7 @@ class FullStackTests(unittest.TestCase):
             mock.patch.object(full, "_validate_bridge", lambda *_: None),
             mock.patch.object(full, "_postfix_configuration", lambda *_: "test managed Postfix master\n"),
             mock.patch.object(full, "_verify_effective_postfix", lambda *_: None),
+            mock.patch.object(full, "_check_listeners", lambda *_args, **_kwargs: None),
             mock.patch.object(full, "_run", return_value="active\n"),
             mock.patch.object(full.setup, "status", return_value=None),
             mock.patch.object(full.setup, "root_only", return_value=None),
@@ -159,6 +160,14 @@ class FullStackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Pre-existing"):
             self.stage()
         self.assertEqual(snapshot, full.SNAPSHOT.read_bytes())
+
+    def test_services_not_ready_prevent_postfix_override(self):
+        self.stage()
+        with mock.patch.object(full, "_check_listeners",
+                               side_effect=ValueError("not ready")):
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                full.activate(self.root)
+        self.assertEqual(self.master.read_bytes(), self.before_master)
 
     def test_activate_commits_master_only_after_services_start(self):
         self.stage()
