@@ -628,9 +628,10 @@ def rollback(root: Path) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="OpenSigWeave Mailcow integration (run as root)")
-    parser.add_argument("action", choices=("prepare", "activate", "status", "sync", "rollback"))
+    parser.add_argument("action", choices=("prepare", "activate", "status", "sync", "rollback", "prepare-full", "activate-full", "status-full", "rollback-all"))
     parser.add_argument("--mailcow-root", default=".")
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--bridge-ip", default="", help="Verified private Mailcow Docker bridge IPv4")
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
     parser.add_argument("--adopt-unmanaged", action="store_true",
@@ -641,7 +642,14 @@ def main(argv=None) -> int:
     try:
         root_only()
         root = mailcow_root(args.mailcow_root)
-        if args.action == "prepare":
+        if args.action in ("prepare-full", "activate-full", "status-full", "rollback-all"):
+            try:
+                from . import mailcow_full_stack
+            except ImportError:
+                import mailcow_full_stack
+            mailcow_full_stack.dispatch(args.action, root, source=args.source,
+                                        bridge_ip=args.bridge_ip)
+        elif args.action == "prepare":
             if args.source is None:
                 raise ValueError("--source is required")
             prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
