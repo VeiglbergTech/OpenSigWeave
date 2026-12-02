@@ -39,6 +39,15 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(set(json.loads(self.journal.read_text())["restored"]),
                          set(self.paths))
 
+    def test_removing_new_managed_file_is_directory_fsynced(self):
+        # A SIGKILL/power loss must not resurrect a removed managed unit
+        # after the recovery journal has already recorded its deletion.
+        self.assertTrue(self.paths["milter"].exists())
+        with mock.patch.object(recovery.os, "fsync", wraps=recovery.os.fsync) as sync:
+            recovery._atomic_restore(self.paths["milter"], None)
+        self.assertFalse(self.paths["milter"].exists())
+        self.assertEqual(sync.call_count, 1)
+
     def test_foreign_drift_blocks_all_mutation(self):
         self.paths["postfix"].write_text("admin changed postfix")
         with self.assertRaisesRegex(ValueError, "Unrelated edits"):
