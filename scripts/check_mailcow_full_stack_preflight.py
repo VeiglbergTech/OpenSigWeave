@@ -30,6 +30,7 @@ ASSETS = (
     "scripts/mailcow_setup.py",
     "scripts/mailcow_rollback_entrypoint.py",
     "scripts/mailcow_recovery.py",
+    "scripts/mailcow_service_units.py",
     "scripts/opensigweave_submission_gate.py",
     "scripts/opensigweave_submission_milter.py",
     "scripts/opensigweave_receipt_secret.py",
