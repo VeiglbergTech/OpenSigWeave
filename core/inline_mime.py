@@ -41,8 +41,9 @@ class _ImageCIDReferences(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
-def _referenced_inline_cids(message: EmailMessage) -> set[str]:
+def _referenced_inline_cids(message: EmailMessage) -> tuple[set[str], bool]:
     references: set[str] = set()
+    has_html = False
     for part in message.walk():
         if (part.get_content_type() != "text/html"
                 or part.get_content_disposition() == "attachment"
@@ -54,11 +55,12 @@ def _referenced_inline_cids(message: EmailMessage) -> set[str]:
             raise InlineImageError("Cannot decode HTML representation") from exc
         if not isinstance(source, str):
             raise InlineImageError("Invalid HTML representation")
+        has_html = True
         parser = _ImageCIDReferences()
         parser.feed(source)
         parser.close()
         references.update(parser.sources)
-    return references
+    return references, has_html
 
 
 class InlineImageError(ValueError):
@@ -81,7 +83,7 @@ def attach_inline_images(message: EmailMessage, assets: object) -> bool:
                 for p in message.walk() if p["Content-ID"]}
     # Resolve actual image src attributes before any MIME mutation, not
     # a free-floating cid substring in comments, text or unrelated attributes.
-    image_refs = _referenced_inline_cids(message)
+    image_refs, has_html = _referenced_inline_cids(message)
     prepared, seen, total = [], set(), 0
     for asset in assets:
         if not isinstance(asset, dict):
@@ -115,12 +117,14 @@ def attach_inline_images(message: EmailMessage, assets: object) -> bool:
         if (not data or len(data) > MAX_SINGLE or total > MAX_TOTAL or
                 hashlib.sha256(data).hexdigest() != digest or not valid_magic):
             raise InlineImageError("Image integrity, media type or size failed")
-        if ("cid:" + cid).casefold() not in image_refs:
+        if has_html and ("cid:" + cid).casefold() not in image_refs:
             raise InlineImageError("Unreferenced managed image")
         prepared.append((data, suffix, filename, cid))
     # A plain-text-only message may still receive a textual signature, but
     # should never acquire orphaned CID image attachments.
-    if not image_refs:
+    if not has_html:
+        # A plain-text-only submission can carry a textual fallback without
+        # creating orphaned CID parts or failing solely for lack of HTML.
         return False
     # make_related() rejects existing multipart/mixed, multipart/related and
     # multipart/alternative roots. Preserve that complete original tree as
