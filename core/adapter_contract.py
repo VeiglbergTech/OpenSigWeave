@@ -196,9 +196,27 @@ class AdapterOutcome:
     code: str = ""
     failure_class: FailureClass | None = None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, OutcomeKind):
+            raise ContractError("INVALID_OUTCOME")
+        if self.kind == OutcomeKind.TECHNICAL_ERROR:
+            _token(self.code, 64, "INVALID_ERROR_CODE")
+            if not isinstance(self.failure_class, FailureClass):
+                raise ContractError("INVALID_FAILURE_CLASS")
+        elif self.kind == OutcomeKind.UNCHANGED:
+            _token(self.code, 64, "INVALID_SKIP_REASON")
+            if self.failure_class is not None:
+                raise ContractError("INVALID_OUTCOME")
+        elif self.code or self.failure_class is not None:
+            raise ContractError("INVALID_OUTCOME")
+
     @classmethod
     def from_engine(cls, result: SignatureEngineResult) -> AdapterOutcome:
-        if not isinstance(result, SignatureEngineResult):
+        if (not isinstance(result, SignatureEngineResult)
+                or not isinstance(result.html, str)
+                or not all(isinstance(getattr(result, field), bool) for field in (
+                    "inject_on_replies", "trim_whitespace", "strip_device_signatures"
+                ))):
             raise ContractError("INVALID_ENGINE_RESULT")
         return cls(
             OutcomeKind.SIGNATURE_SELECTED if result.html else OutcomeKind.NO_SIGNATURE
