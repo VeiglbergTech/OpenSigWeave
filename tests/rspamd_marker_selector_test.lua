@@ -26,7 +26,11 @@ package.preload['rspamd_util'] = function()
   }
 end
 package.preload['opensigweave_mime'] = function()
-  return { rewrite=function() return nil, 'not-called' end, preflight=function() return true end }
+  return {
+    rewrite=function() return nil, 'not-called' end,
+    preflight=function() return true end,
+    system_mail_skip_reason=function() return nil end,
+  }
 end
 
 rspamd_config = {
