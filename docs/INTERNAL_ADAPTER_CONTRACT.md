@@ -32,7 +32,9 @@ HTTP endpoint without a separate compatibility review and adapter upgrade.
 | `message_kind` | `new`, `reply` or `forward`, determined by trusted adapter parsing and capabilities | Supported authenticated classes |
 | `system`, `dsn`, `bounce`, `inbound` | Require an independently reviewed sender/provenance and safe routing contract | **Explicitly unsupported**, not auto-signed |
 | `correlation_id` | Optional bounded opaque diagnostic ID, **not** a proof of processing or deduplication | Optional; never trust it for exactly-once |
-| `signature_name` / `signature_code` | Optional requested selector passed to engine; checksum validation remains in engine service | Not proof of actual selected signature ID |
+| `signature_name` / `signature_code` | Optional requested selector passed to engine; checksum validation remains in engine service | **Not** proof of actual selected signature ID |
+| `selected_signature_id` | Optional internal **actual catalog ID**, populated after Engine resolution for catalog-based signatures | Absent for personal overrides, freeform previews, or no-signature results; never serialized to existing HTTP JSON |
+| `selection_source` | Optional internal origin: explicit selector, schedule, personal override, rule group, rule signature, or preview | Provides provenance, not SMTP success or an authorization decision |
 | `adapter_name` / `adapter_version` | Bounded internal adapter identity and version label | Currently Stalwart marked experimental; not mail-server release certification |
 | `contract_version` | Internal version 1 only | Explicit version rejection |
 | `capabilities` | Advertised subset of supported MIME/features; unsupported requests fail, not silently enabled | See below |
@@ -74,6 +76,13 @@ Internal failure categories are `authentication`, `invalid_input`,
 The core communicates **what happened**; the mail-server-specific adapter
 determines **how SMTP responds**. `AdapterOutcome.applied()` refuses an
 empty selected signature; invalid outcome field combinations are rejected.
+
+The internal `SignatureEngineResult` also carries optional
+`selected_signature_id` and `selection_source`. The real catalog ID is
+available only when an actual catalog signature was selected; a user override
+or preview has no such ID. `AdapterOutcome.from_engine()` preserves these
+fields, and `AdapterOutcome.applied()` may be called only after actual MIME
+mutation. Both internal metadata fields are excluded from `to_payload()`.
 
 The existing HTTP Engine wire response remains unchanged to protect deployed
 adapters. Its empty HTML is the legacy `NO_SIGNATURE` encoding; HTTP
