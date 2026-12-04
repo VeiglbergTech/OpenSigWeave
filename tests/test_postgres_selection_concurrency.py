@@ -1,5 +1,6 @@
 """PostgreSQL-only concurrency regression for signature-group selection."""
 import os
+import tempfile
 import threading
 import unittest
 import uuid
@@ -9,7 +10,9 @@ from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.orm import sessionmaker
 
 from core.group_selection_repository import select_and_record_group_signature
-from models import (DomainDB, GroupSelectionStateDB, SignatureDB, SignatureGroupDB, SignatureGroupMemberDB)
+from models import (DomainDB, GroupSelectionStateDB, SignatureDB, SignatureGroupDB, SignatureGroupMemberDB, SignatureVersionDB)
+from signature_catalog import create_signature, add_signature_version
+from signature_storage import SignatureFileStore
 
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -201,6 +204,108 @@ class PostgreSQLSelectionConcurrencyTests(unittest.TestCase):
                 db.execute(delete(SignatureGroupDB).where(SignatureGroupDB.id == group_id))
                 db.execute(delete(SignatureDB).where(SignatureDB.id.in_(signatures)))
                 db.execute(delete(DomainDB).where(DomainDB.id == domain_id))
+
+
+@unittest.skipUnless(POSTGRES_URL, "requires the PostgreSQL CI database")
+class PostgreSQLCatalogConcurrencyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = create_engine(DATABASE_URL, pool_size=12, max_overflow=0)
+        cls.Session = sessionmaker(bind=cls.engine, expire_on_commit=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.dispose()
+
+    def test_simultaneous_casefold_duplicate_catalog_creates_only_one_row(self):
+        token = uuid.uuid4().hex
+        name = f"Race-{token}"
+        start = threading.Barrier(2)
+        with tempfile.TemporaryDirectory(prefix="osw-pg-catalog-") as root:
+            store = SignatureFileStore(root)
+
+            def create_one(value):
+                with self.Session() as session:
+                    start.wait(timeout=15)
+                    try:
+                        signature, _ = create_signature(
+                            session, store, name=value, html_content="<p>Catalog</p>"
+                        )
+                        return ("created", signature.id)
+                    except ValueError:
+                        session.rollback()
+                        return ("duplicate", None)
+
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(create_one, [name, name.casefold()]))
+                self.assertEqual(sorted(kind for kind, _ in results),
+                                 ["created", "duplicate"])
+                with self.Session() as session:
+                    rows = [
+                        item for item in session.execute(
+                            select(SignatureDB).where(SignatureDB.name.in_(
+                                [name, name.casefold()]
+                            ))
+                        ).scalars()
+                    ]
+                    self.assertEqual(len(rows), 1)
+            finally:
+                ids = [ident for status, ident in results if status == "created"] if 'results' in locals() else []
+                with self.Session.begin() as session:
+                    session.execute(delete(SignatureVersionDB).where(
+                        SignatureVersionDB.signature_id.in_(ids)
+                    ))
+                    session.execute(delete(SignatureDB).where(SignatureDB.id.in_(ids)))
+
+    def test_parallel_versions_remain_contiguous_and_immutable(self):
+        token = uuid.uuid4().hex
+        name = f"History-{token}"
+        with tempfile.TemporaryDirectory(prefix="osw-pg-versions-") as root:
+            store = SignatureFileStore(root)
+            with self.Session() as db:
+                signature, initial = create_signature(
+                    db, store, name=name, html_content="<p>Baseline</p>",
+                )
+                signature_id = signature.id
+            barrier = threading.Barrier(6)
+
+            def add_one(index):
+                with self.Session() as session:
+                    barrier.wait(timeout=15)
+                    version = add_signature_version(
+                        session, store, signature_id, f"<p>Parallel {index}</p>",
+                    )
+                    return version.id, version.version_number, index
+
+            try:
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    versions = list(pool.map(add_one, range(6)))
+                self.assertEqual(sorted(vnum for _, vnum, _ in versions),
+                                 [2, 3, 4, 5, 6, 7])
+                with self.Session() as db:
+                    rows = db.execute(select(SignatureVersionDB).where(
+                        SignatureVersionDB.signature_id == signature_id
+                    )).scalars().all()
+                    self.assertEqual(len(rows), 7)
+                    self.assertEqual(sorted(row.version_number for row in rows),
+                                     list(range(1, 8)))
+                    for row in rows:
+                        stored = store.read(name, uuid.UUID(hex=row.id), row.sha256)
+                        if row.id == initial.id:
+                            self.assertEqual(stored, "<p>Baseline</p>")
+                        else:
+                            original = next(index for ident, _, index in versions
+                                            if ident == row.id)
+                            self.assertEqual(stored, f"<p>Parallel {original}</p>")
+            finally:
+                with self.Session.begin() as session:
+                    session.execute(delete(SignatureVersionDB).where(
+                        SignatureVersionDB.signature_id == signature_id
+                    ))
+                    session.execute(delete(SignatureDB).where(
+                        SignatureDB.id == signature_id
+                    ))
 
 
 if __name__ == "__main__":
