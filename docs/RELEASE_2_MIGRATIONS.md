@@ -64,13 +64,28 @@ the old application and migrating the schema, the updater now:
    journal, blocks a subsequent automatic update and requires operator
    investigation. **Do not revert code against a migrated database.**
 
+### Container startup protection
+
+The Docker entrypoint first runs `scripts/startup_migration.py` read-only.
+A truly empty database may be initialized by the usual Alembic startup
+command; an existing database already at the exact image's Alembic head may
+start normally. Any known older revision, unknown/newer revision, or existing
+unstamped application tables fail before `alembic upgrade head` runs.
+
+This closes a bypass where restarting an updated Docker image could
+previously run an existing-database migration without the updater's backup,
+exclusive lock, integrity snapshot or journal. Explicit upgrades remain
+available through the authorized managed updater's one-off migration
+container; restoring a legacy unstamped database requires a separate
+documented adoption procedure, never automatic destructive initialization.
+
 The journal is not a rollback script. Some schema/data migrations cannot be
 reversed by a code checkout. A verified clean backup and a fresh-target restore
 are required when a compatible forward repair is not possible. A configured
 backup failure remains an explicit separate policy gate; this check does not
 pretend an unconfigured backup exists.
 
-The scanner is deliberately limited to fixed, known tables/columns and
+The scanner and startup guard are deliberately limited to fixed, known tables/columns and
 explicitly verified stable fields. Historical `0014` group conversion adds
 members and may remove empty generated compatibility groups; those *newly
 created compatibility rows* are not treated as immutable preexisting user
