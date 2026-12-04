@@ -559,6 +559,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Symlinked OpenSigWeave runtime or secret directory is unsafe")
     else:
         rest, old = split_config(original_conf, previous)
+        if previous is None and checked_regular(
+                root / "data/conf/rspamd" / POLICY_REL) is not None:
+            raise ValueError("Unmanaged policy snapshot exists; explicit review required")
     adapter_settings = legacy["adapter_settings"] if legacy else (
         previous.get("adapter_settings") if previous else None)
     if system_senders is not None:
@@ -593,11 +596,21 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     legacy_payload = _legacy_archive(root, raw_conf) if legacy else None
     local_sync = RUNTIME / "sync_domain_policy.py"
     existing_sync = checked_regular(local_sync)
-    if existing_sync is not None:
-        if previous and digest(existing_sync) != previous["sync_hash"]:
-            raise ValueError("Locally edited synchronization helper; refusing overwrite")
-        if not previous and existing_sync != values["scripts/sync_domain_policy.py"]:
+    if previous and (existing_sync is None
+                     or digest(existing_sync) != previous["sync_hash"]):
+        raise ValueError("Missing or edited synchronization helper; refusing update")
+    if existing_sync is not None and not previous:
+        if existing_sync != values["scripts/sync_domain_policy.py"]:
             raise ValueError("Existing, unmanaged synchronization helper")
+    if previous:
+        policy_snapshot = checked_regular(root / "data/conf/rspamd" / POLICY_REL)
+        if policy_snapshot is None and previous.get("activation_status") != "prepared":
+            raise ValueError("Existing managed policy snapshot is missing")
+        if policy_snapshot is not None:
+            # Use the *verified current* helper before installing any new files.
+            # An invalid on-disk snapshot cannot silently be treated as valid.
+            run([sys.executable, str(local_sync), "--status", "--output",
+                 str(root / "data/conf/rspamd" / POLICY_REL)], root)
     if legacy and checked_regular(RUNTIME / "mailcow_setup.py") is not None:
         raise ValueError("Existing installer runtime requires manual review")
     before = _snapshot(root)
@@ -803,6 +816,14 @@ def rollback_update(root: Path) -> None:
              "rspamadm", "configtest"], root)
         restart_attempted = True
         run(["docker", "compose", "restart", "rspamd-mailcow"], root)
+        if _systemd_available():
+            # Reload restored timer definitions. Never leave a newly enabled
+            # timer pointing at a unit removed by the managed rollback.
+            run(["systemctl", "daemon-reload"])
+            if TIMER.exists():
+                run(["systemctl", "enable", "--now", TIMER.name])
+            else:
+                run(["systemctl", "disable", "--now", TIMER.name])
     except Exception:
         if restart_attempted:
             current = load_state()

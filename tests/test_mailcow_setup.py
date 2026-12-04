@@ -487,16 +487,18 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_preparation_dry_run_does_not_replace_active_policy(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
         policy = self.conf / setup.POLICY_REL
         policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_bytes(b"verified-existing-policy")
+        self._set_revision("b" * 40)
         calls = []
         def mock_sync(_root, _url, *, dry_run=False):
             calls.append(dry_run)
             if not dry_run:
                 policy.write_bytes(b"new-synced-policy")
         with patch.object(setup, "sync_policy", side_effect=mock_sync):
-            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.prepare(self.root, self.source, "b" * 40, url)
         self.assertEqual(calls, [True])
         self.assertEqual(policy.read_bytes(), b"verified-existing-policy")
         self.assertEqual(setup.load_state()["activation_status"], "prepared")
@@ -553,6 +555,54 @@ class MailcowSetupTests(unittest.TestCase):
         setup.recover(self.root)
         self.assertEqual(setup.load_state()["revision"], "b" * 40)
         self.assertFalse(setup.JOURNAL.exists())
+
+
+    def test_first_install_refuses_unmanaged_policy_snapshot(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        policy = self.conf / setup.POLICY_REL
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_bytes(b"untracked-policy")
+        with self.assertRaisesRegex(ValueError, "Unmanaged policy snapshot"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(policy.read_bytes(), b"untracked-policy")
+        self.assertFalse(setup.STATE.exists())
+
+    def test_existing_managed_policy_and_sync_helper_must_be_present(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40)
+        helper = setup.RUNTIME / "sync_domain_policy.py"
+        previous = helper.read_bytes()
+        helper.unlink()
+        with self.assertRaisesRegex(ValueError, "synchronization helper"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        helper.write_bytes(previous)
+        state = setup.load_state()
+        state["activation_status"] = "configured-unverified"
+        setup.atomic(setup.STATE, (setup.json.dumps(state) + "\n").encode(), 0o600)
+        with self.assertRaisesRegex(ValueError, "policy snapshot is missing"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+
+    def test_rollback_update_reloads_systemd_timer_definition(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        policy = self.conf / setup.POLICY_REL
+        def mock_sync(_root, _url, *, dry_run=False):
+            if not dry_run:
+                policy.parent.mkdir(parents=True, exist_ok=True)
+                policy.write_bytes(b"controlled-valid-policy-fixture")
+        with patch.object(setup, "sync_policy", side_effect=mock_sync), \
+             patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.activate(self.root)
+            self._set_revision("b" * 40, change_files=True)
+            setup.prepare(self.root, self.source, "b" * 40, url)
+            setup.activate(self.root)
+            setup.rollback_update(self.root)
+        invoked = [x.args[0] for x in setup.run.call_args_list]
+        self.assertIn(["systemctl", "daemon-reload"], invoked)
+        self.assertIn(["systemctl", "enable", "--now", setup.TIMER.name], invoked)
+        self.assertTrue(setup.TIMER.exists())
+        self.assertEqual(setup.load_state()["revision"], "a" * 40)
 
 
 

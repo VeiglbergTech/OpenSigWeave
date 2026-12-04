@@ -61,7 +61,10 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    Explicit activation then performs the real authenticated policy sync.
    A missing, invalid, unauthenticated or stale policy **blocks
    activation**; a first-time prepared installation without a local policy
-   reports the snapshot as **pending**, not operational.
+   reports the snapshot as **pending**, not operational. An unrelated,
+   untracked policy snapshot on a first managed installation is refused
+   rather than overwritten; already managed installations validate the
+   current snapshot with the verified existing sync helper before updating.
    It installs four Lua modules and manages only a delimited section of the
    existing Mailcow rspamd.conf.local, leaving unrelated sections unchanged.
    For an existing **unmanaged** OpenSigWeave section, the installer refuses
@@ -141,7 +144,8 @@ sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback-updat
 
 The return-to-previous operation verifies managed file hashes and the
 checkpoint, refuses a changed unrelated Rspamd section, runs
-`rspamadm configtest` and restarts **only** `rspamd-mailcow`. To uninstall
+`rspamadm configtest`, restarts **only** `rspamd-mailcow` and reloads the
+managed systemd timer definition when systemd is available. To uninstall
 the managed adapter completely or restore the original deliberately adopted
 legacy files, use the separate `rollback` command:
 
