@@ -34,7 +34,7 @@ class StaticAssetTests(unittest.TestCase):
 
     def test_noncritical_head_helpers_deferred_in_dependency_order(self):
         source=(ROOT/"templates"/"index.html").read_text(encoding="utf-8")
-        scripts=re.findall(r'<script(?:\\s+defer)?\\s+src="([^"]+)"',source)
+        scripts=re.findall(r'<script(?:\s+defer)?\s+src="([^"]+)"',source)
         for script in ("email-zoom.js", "editor-assets.js"):
             self.assertIn(f'<script defer src="/static/js/{script}?v={{{{ static_version() }}}}"',source)
             self.assertNotIn(f'<script src="/static/js/{script}?v=',source)
