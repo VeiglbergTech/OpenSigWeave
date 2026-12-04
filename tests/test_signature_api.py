@@ -63,10 +63,10 @@ class SignatureCatalogApiTests(unittest.TestCase):
 
     def test_stalwart_hook_rejects_malformed_authenticated_principal_before_engine(self):
         payload = {
-            "context": {"stage": "data", "sasl": {"login": "user\\r\\nInjected: yes"}},
+            "context": {"stage": "data", "sasl": {"login": "user\r\nInjected: yes"}},
             "envelope": {"from": {"address": "sender@example.org"}},
             "message": {
-                "headers": [["From", " forged@example.net\\r\\n"]],
+                "headers": [["From", " forged@example.net\r\n"]],
                 "contents": "Hello",
             },
         }
