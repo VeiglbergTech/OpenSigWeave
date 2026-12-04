@@ -22,6 +22,7 @@ from models import (
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
+    SignatureGroupDomainDB,
     SignatureGroupMemberDB,
     SignatureRuleConditionDB,
     SignatureRuleDB,
@@ -244,6 +245,87 @@ class SignatureEngineServiceTests(unittest.TestCase):
         ))
         self.assertEqual(result.html, "<p>Scheduled</p>")
         self.assertEqual(result.selection_source, "schedule")
+
+    def test_foreign_domain_rule_target_falls_through_to_valid_lower_priority(self):
+        domain = DomainDB(domain_name="example.org", is_active=True)
+        other = DomainDB(domain_name="another.org", is_active=True)
+        self.db.add_all([domain, other])
+        self.db.flush()
+        foreign = self._add_versioned_signature("Foreign signature", "<p>Other</p>")
+        fallback = self._add_versioned_signature("Own fallback", "<p>Fallback</p>")
+        self.db.add_all([
+            SignatureDomainDB(signature_id=foreign.id, domain_id=other.id),
+            SignatureDomainDB(signature_id=fallback.id, domain_id=domain.id),
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="Unscoped high priority",
+                priority=100, action_mode="SIGNATURE",
+                signature_id=foreign.id, is_enabled=True,
+            ),
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="Valid lower priority",
+                priority=5, action_mode="SIGNATURE",
+                signature_id=fallback.id, is_enabled=True,
+            ),
+        ])
+        self.db.commit()
+        store = Mock()
+        store.read.side_effect = lambda name, *_: f"<p>{name}</p>"
+        service, _, _ = self._service(file_store=store)
+        own = asyncio.run(service.resolve(
+            self.db, normalize_engine_request("ada@example.org")
+        ))
+        self.assertEqual(own.selected_signature_id, fallback.id)
+        self.assertEqual(own.html, "<p>Own fallback</p>")
+        foreign_result = asyncio.run(service.resolve(
+            self.db, normalize_engine_request("ada@another.org")
+        ))
+        self.assertEqual(foreign_result.selected_signature_id, foreign.id)
+        self.assertEqual(foreign_result.html, "<p>Foreign signature</p>")
+
+    def test_foreign_or_inactive_group_rule_cannot_hide_default(self):
+        domain = DomainDB(domain_name="example.org", is_active=True)
+        other = DomainDB(domain_name="other.org", is_active=True)
+        self.db.add_all([domain, other])
+        self.db.flush()
+        fallback = self._add_versioned_signature("Default", "<p>Default</p>")
+        member = self._add_versioned_signature("Foreign member", "<p>Foreign</p>")
+        group = SignatureGroupDB(
+            id=uuid.uuid4().hex, name="Scoped group",
+            slug="scoped-group", is_active=True,
+        )
+        self.db.add_all([
+            group,
+            SignatureGroupDomainDB(group_id=group.id, domain_id=other.id),
+            SignatureGroupMemberDB(
+                group_id=group.id, signature_id=member.id,
+                weight=1, is_enabled=True,
+            ),
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="High foreign group",
+                priority=100, action_mode="GROUP",
+                group_id=group.id, is_enabled=True,
+            ),
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="Global default",
+                priority=1, action_mode="SIGNATURE",
+                signature_id=fallback.id, is_enabled=True,
+            ),
+        ])
+        self.db.commit()
+        store = Mock()
+        store.read.return_value = "<p>Default</p>"
+        service, _, _ = self._service(file_store=store)
+        own = asyncio.run(service.resolve(
+            self.db, normalize_engine_request("ada@example.org")
+        ))
+        self.assertEqual(own.selected_signature_id, fallback.id)
+        self.assertEqual(self.db.query(GroupSelectionStateDB).count(), 0)
+        group.is_active = False
+        self.db.commit()
+        other_result = asyncio.run(service.resolve(
+            self.db, normalize_engine_request("ada@other.org")
+        ))
+        self.assertEqual(other_result.selected_signature_id, fallback.id)
 
     def test_allowed_personal_override_is_rendered_before_automatic_rules(self):
         self.db.add(DomainDB(
