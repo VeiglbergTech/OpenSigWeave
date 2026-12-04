@@ -1,7 +1,7 @@
 # OpenSigWeave adapter architecture
 
 **Status:** Shared adapter contract; Rspamd integration plus experimental Postfix Milter and Stalwart MTA-hook adapters. Automated adapter coverage exists, but no adapter is production-certified.  
-**Scope:** Mail-server integration boundary; this document does not claim that planned adapters are implemented.
+**Scope:** Mail-server integration boundary; this document does not claim that planned adapters are implemented. The versioned Engine HTTP endpoint and typed Python contract are **internal to OpenSigWeave for Release 2**. A version prefix supports current integrations and migration work; it does not imply a public, stable SDK, third-party compatibility promise or guaranteed maintenance window.
 
 ## Design rule
 
@@ -96,7 +96,7 @@ A product is not considered supported merely because it can make HTTP requests. 
 
 ## Credential evolution
 
-The initial contract uses the existing `ENGINE_API_KEY` for backwards compatibility. Before production or multi-tenant use, replace the shared key with independently revocable adapter credentials (adapter ID, secret hash, enabled state, scopes, last-used timestamp and rotation/revocation workflow). Do not put adapter secrets in tracked Lua/config examples.
+The current private Mailcow/Rspamd integration uses the protected `ENGINE_API_KEY` over verified HTTPS. Do not put adapter secrets into source code or tracked Lua/config examples. Independently revocable scoped adapter credentials (adapter ID, secret hash, scopes, last-used time and revocation) are a **future contract/security design consideration**, not an already implemented or silently mandatory public API in Release 2. Any additional adapter or multi-tenant use requires a separate threat model and acceptance.
 
 ## Built-in authenticated connection status
 
