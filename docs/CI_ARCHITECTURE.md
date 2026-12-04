@@ -1,6 +1,6 @@
 # OpenSigWeave GitHub CI
 
-The only active development/release branches are dev, beta and main. A one-time history archive branch (archive/beta-before-fast-forward-20261122) preserves the pre-migration beta merge history; it is not a release channel. Changes are committed to dev. Tests and Security scan must pass on the exact dev push SHA. The Postfix workflow is required for relevant source changes. A benchmark is informative, never a required promotion check.
+The development/release branches are `dev`, `beta`, `main`; a historical archive is not a release channel. Changes land on `dev`. Tests and Security scan must pass for the exact `dev` push SHA, with conditional Postfix tests when relevant. `beta` advances **only by verified automatic non-forced fast-forward**; `main` only by a manually authorized `beta` pull request after real beta testing. Benchmarks are informative, never mandatory promotion checks. See [branch policy](BRANCH_STRATEGY.md).
 
 ## Workflows
 
@@ -13,7 +13,7 @@ The only active development/release branches are dev, beta and main. A one-time 
 | auto-promote-beta.yml | Force-free fast-forward from verified dev SHA to beta, with zero merge/squash/rebase commits |
 | benchmark.yml | Filtered dev quick benchmark; manually requested stress run |
 
-Beta is advanced by Git refs PATCH with force=false, only if its previous commit is an ancestor of the exact successfully tested dev commit. No PR merges, new commit objects or history rewrites occur during routine promotion. An installed GitHub App mints a short-lived, repository-scoped installation token for the fast-forward ref update. Unlike GITHUB_TOKEN updates, this triggers beta push CI. Exact-SHA dev push Tests + Security scan are still the mandatory promotion gate; beta CI does not replace them. Missing, stale or failed source CI blocks promotion. The manual beta-to-main PR gate proves that beta is a real commit in dev history and verifies exact beta SHA dev CI.
+Beta is advanced by Git refs PATCH with force=false, only if its previous commit is an ancestor of the exact successfully tested dev commit and the head commit does not contain `[no-beta-promotion]`. An opted-out commit intentionally leaves beta behind; manual catch-up is forbidden. No PR merges, new commit objects or history rewrites occur during routine promotion. An installed GitHub App mints a short-lived, repository-scoped installation token for the fast-forward ref update. Unlike GITHUB_TOKEN updates, this triggers beta push CI. Exact-SHA dev push Tests + Security scan are still the mandatory promotion gate; beta CI does not replace them. Missing, stale or failed source CI blocks promotion. The manual beta-to-main PR gate proves that beta is a real commit in dev history and verifies exact beta SHA dev CI.
 
 ## Required administrative setup
 
@@ -27,8 +27,21 @@ Beta is advanced by Git refs PATCH with force=false, only if its previous commit
 
 Inspect workflow event, branch, exact SHA, failed step, and merge preview tree. A 403 means missing permissions or a ruleset denial, not a reason to bypass security. Use the code scanning alerts page to individually review findings by rule, severity, file, line and exploitability; compare huge PRs against the base branch to separate old and new findings. Full benchmark artifacts are generated only for relevant changes or explicit manual runs.
 
-**Not managed by repository code:** branch rulesets, required checks, and other repository-side access restrictions are GitHub-side settings. On 2026-11-22, the API showed protected=false for dev, beta and main, with no active repository rulesets. Do not mistake the in-repository policy for enforcement against direct pushes.
+**Not managed by repository code:** branch rulesets, required checks, and access restrictions are GitHub settings. **Live verified state (4 December 2026):** `dev`, `beta`, `main` all report `protected: true`, with six active branch/tag Rulesets. Old API checks from 22 November describing unprotected branches are historical. The beta ruleset permits the dedicated automation integration, **not** normal manual PR merges. The main ruleset requires a PR/CI with zero mandatory approving reviews; explicit maintainer approval and live beta evidence remain separate requirements. Always reverify current settings before release.
 
 ## CodeQL warning gate
 
 Security scan has a dev-push-only CodeQL findings gate. It requires fresh CodeQL analyses for the exact commit and checks open medium/high/critical security alerts on dev using GitHub's code-scanning API. Any unresolved alert or API/ingestion failure blocks automatic beta promotion. An administrator must investigate and fix or individually justify the findings; do not disable analysis to make the gate pass. The gate needs GITHUB_TOKEN security-events:read. When CodeQL Default Setup duplicates Advanced Setup, keep only one verified active scanning configuration.
+
+## Normal Mailcow versus experimental Postfix research
+
+The normal Mailcow path uses Postfix's existing Rspamd Milter and the
+OpenSigWeave Lua adapter. The optional standalone proof-gate/Milter research
+and its path-filtered compatibility tests must not be required by the normal
+Mailcow installer or promotion. Do not weaken security checks: continue
+executing experimental tests when their source paths trigger them, but do not
+turn a second Mailcow enforcement layer into a Release-2 prerequisite.
+
+`main` still carries an older publishing workflow; draft PR #37 has not
+reached `main` and is not release approval. Keep #14, #34 and #36 open until
+their independent acceptance conditions have actually passed.
