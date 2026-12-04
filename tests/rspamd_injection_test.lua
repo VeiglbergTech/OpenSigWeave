@@ -15,12 +15,17 @@ local response = {
   strip_device_signatures = false,
 }
 local diagnostic_logs = {}
+local signature_success_events = 0
 package.preload['rspamd_logger'] = function()
   return {errx=function(_, fmt, ...)
     if type(fmt) == 'string' and fmt:find('engine HTTP failure', 1, true) then
       diagnostic_logs[#diagnostic_logs + 1] = string.format(fmt, ...)
     end
-  end, warnx=function() end, infox=function() end}
+  end, warnx=function() end, infox=function(_, fmt)
+    if type(fmt) == 'string' and fmt:find('processing_success', 1, true) then
+      signature_success_events = signature_success_events + 1
+    end
+  end}
 end
 package.preload['rspamd_http'] = function()
   return { request=function(opts)
@@ -513,6 +518,104 @@ assert(scheduler_result.pre_result and scheduler_result.pre_result.action == 'so
   'failed asynchronous scheduling must defer')
 request_scheduled = true
 
+-- DNS resolution failures, TLS handshake failures and timeouts all take the
+-- same bounded, non-secret technical failure path.
+for _, transport in ipairs({
+  'DNS lookup failed; PRIVATE-TOKEN',
+  'TLS certificate rejected; PRIVATE-TOKEN',
+  'Connection timed out; PRIVATE-TOKEN'
+}) do
+  request_error, status = transport, 0
+  local t, r = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  local before = signature_success_events
+  assert(callback(t) and r.pre_result and r.pre_result.action == 'soft reject'
+    and not r.modified and before == signature_success_events,
+    'transport failures must be 4xx without mutation or positive evidence')
+  assert(diagnostic_logs[#diagnostic_logs]:find('status=unknown transport_error=true',1,true)
+    and not diagnostic_logs[#diagnostic_logs]:find('PRIVATE-TOKEN',1,true),
+    'transport exceptions must not leak private details')
+end
+request_error, status = nil, 200
+-- Non-object/invalid UCL responses must be treated as malformed Engine data.
+local valid_response = response
+response = false
+local bad_json, bad_json_r = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+assert(callback(bad_json) and bad_json_r.pre_result
+  and bad_json_r.pre_result.action == 'soft reject' and not bad_json_r.modified,
+  'non-object Engine payload must be a technical failure')
+response = valid_response
+
+-- Prompt 09: a processing-limit violation is a technical failure, not the
+-- intentional policy skip used for cryptographically protected messages.
+local function assert_preflight_failure(label, mutate_task)
+  local t, r = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  mutate_task(t)
+  local calls_before = request_calls
+  local signed_before = signature_success_events
+  assert(callback(t) == false, label .. ': preflight should stop before HTTP')
+  assert(request_calls == calls_before, label .. ': Engine must not be queried')
+  assert(not r.modified, label .. ': untrusted MIME must remain untouched')
+  assert(r.pre_result and r.pre_result.action == 'soft reject',
+    label .. ': Enabled must request a temporary failure')
+  assert(signature_success_events == signed_before, label .. ': no success log')
+end
+assert_preflight_failure('oversized MIME', function(t)
+  t.get_size = function() return 21 * 1024 * 1024 end
+end)
+assert_preflight_failure('too many MIME parts', function(t)
+  local single = t:get_parts()[1]
+  t.get_parts = function()
+    local parts = {}
+    for i=1,257 do parts[i] = single end
+    return parts
+  end
+end)
+assert_preflight_failure('oversized message headers', function(t)
+  t.get_raw_headers = function() return string.rep('X', 256 * 1024 + 1) end
+end)
+
+local protected, protected_result = task_case(
+  'multipart/signed; boundary="protected"','7bit','','',true)
+protected.get_parts = function() return {{
+  get_type=function() return 'multipart','signed' end,
+  is_message=function() return false end,
+}} end
+local protected_before = request_calls
+assert(callback(protected) == false and not protected_result.pre_result
+  and request_calls == protected_before, 'S/MIME policy skip must not tempfail')
+
+local exception_task, exception_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+exception_task.set_message = function() error('mock set_message failure with secret') end
+local signed_before_exception = signature_success_events
+assert(callback(exception_task) and exception_result.pre_result
+  and exception_result.pre_result.action == 'soft reject'
+  and signature_success_events == signed_before_exception,
+  'set_message exception must tempfail without positive logging')
+
+local bad_milter, bad_milter_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+bad_milter.set_milter_reply = function() return false end
+local signed_before_milter = signature_success_events
+assert(callback(bad_milter) and bad_milter_result.pre_result
+  and bad_milter_result.pre_result.action == 'soft reject'
+  and signature_success_events == signed_before_milter,
+  'failed Milter header update must not emit signing success')
+
+local bad_header, bad_header_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+bad_header.get_header_count = function(_, name)
+  return name:lower() == 'x-opensigweave-mode' and 1 or 0
+end
+bad_header.modify_header = function() return false end
+local signed_before_header = signature_success_events
+assert(callback(bad_header) and bad_header_result.pre_result
+  and bad_header_result.pre_result.action == 'soft reject'
+  and signature_success_events == signed_before_header,
+  'failed control-header removal must tempfail even after body mutation')
+
+io.stderr:write('Prompt 09: MIME limits, protected policy, mutations and Milter failure matrix passed\n')
+
 -- Do not create 4xx responses for unauthenticated inbound mail.
 local incoming, incoming_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 incoming.get_user = function() return nil end
@@ -604,6 +707,19 @@ response.html = ''
 local none, none_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(none) and not none_result.pre_result and not none_result.modified,
   'NONE policy must not tempfail')
+
+-- Signature-free Engine decisions are intentional, but a failed *cleanup*
+-- of a selector is a real mutation failure and must never be treated as signed.
+local marker_cleanup_t, marker_cleanup_r = task_case(
+  'text/html; charset=utf-8','7bit',
+  '<---[Sales]--[a1b2]--->', '<---[Sales]--[a1b2]--->', true)
+marker_cleanup_t.set_message = function() return false end
+local before_skip_success = signature_success_events
+assert(callback(marker_cleanup_t) and marker_cleanup_r.pre_result
+  and marker_cleanup_r.pre_result.action == 'soft reject'
+  and signature_success_events == before_skip_success,
+  'failed marker removal on NONE must tempfail rather than issue a success receipt')
+
 response.html = '<b>OpenSigWeave Footer</b>'
 response.inject_on_replies = false
 local reply_skip, reply_skip_result = task_case('text/html; charset=utf-8','7bit','reply','reply',true,nil,true)
@@ -621,6 +737,14 @@ dofile('rspamd/opensigweave.lua')
 status = 503
 local disabled_task, disabled_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(disabled_task) and not disabled_result.pre_result, 'disabled must not reject an engine failure')
+status = 200
+local disabled_bad_mutation, disabled_bad_mutation_r = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+disabled_bad_mutation.set_message = function() return false end
+assert(callback(disabled_bad_mutation) and disabled_bad_mutation_r.pre_result
+  and disabled_bad_mutation_r.pre_result.action == 'soft reject',
+  'Disabled must not accept possibly partially mutated mail')
+status = 503
 for _, mode in ipairs({'enabled','standard','tempfail'}) do
   failure_policy = mode
   dofile('rspamd/opensigweave.lua')
@@ -677,6 +801,30 @@ status = 503
 local persisted, persisted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(persisted) and not persisted_result.pre_result and not persisted_result.modified,
   'trusted Off must survive 24-hour outage')
+
+-- Domain-aware errors must treat malformed MIME as failures for On/unknown,
+-- but verified Off permits an entirely unchanged technical-failure message.
+local optional_large, optional_large_r = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+optional_large.get_size = function() return 21 * 1024 * 1024 end
+assert(callback(optional_large) == false and not optional_large_r.pre_result
+  and not optional_large_r.modified,
+  'verified Off domain must pass oversized unmodified mail')
+local required_large, required_large_r = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+required_large.get_from = function() return {{addr='someone@required.test'}} end
+required_large.get_size = function() return 21 * 1024 * 1024 end
+assert(callback(required_large) == false and required_large_r.pre_result
+  and required_large_r.pre_result.action == 'soft reject',
+  'required domain must reject unsafe MIME before Engine call')
+local unknown_large, unknown_large_r = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+unknown_large.get_from = function() return {{addr='x@unknown.test'}} end
+unknown_large.get_size = function() return 21 * 1024 * 1024 end
+assert(callback(unknown_large) == false and unknown_large_r.pre_result
+  and unknown_large_r.pre_result.action == 'soft reject',
+  'unknown domain must never inherit an Off exception')
+
 -- An API failure must never rewrite even a plain message containing a selector.
 local tagged = '<---[Sales]--[a1b2]--->'
 local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)

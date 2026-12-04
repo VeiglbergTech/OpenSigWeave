@@ -77,6 +77,8 @@ file_available=true
 fixture = {format='opensigweave-domain-policy-v1',generated_at=900,expires_at=1900,
   domains={['example.test']=false}}
 assert(not policy.must_tempfail(t, 'disabled', opts), 'legacy active policy')
+assert(not policy.must_tempfail(t, 'enabled', opts),
+    'unexpired v1 authenticated local Off exemption remains supported')
 clock = 1901
 assert(policy.must_tempfail(t, 'enabled', opts), 'legacy expired must fail closed')
 assert(not policy.must_tempfail(t, 'disabled', opts), 'Disabled allows expired v1')

@@ -285,17 +285,20 @@ local function inject_signature(task)
     end
     local eligible, reason = mime_rewriter.preflight(task)
     if not eligible then
-        -- Protected signed/encrypted messages and embedded messages must
-        -- remain byte-identical; they are an intentional policy skip.
+        -- Only protected signed/encrypted/embedded content is a deliberate
+        -- policy skip. Processing limits indicate an unsafe technical path:
+        -- fail closed for required domains, but allow unchanged mail for Off.
         if reason == "signed, encrypted or embedded message" then
             submission_receipt(task, "protected_skip")
+        else
+            fail("MIME_PREFLIGHT_UNSAFE")
         end
-        rspamd_logger.infox(task, "OpenSigWeave: skipped unsafe mail (%s)", reason)
+        rspamd_logger.infox(task, "OpenSigWeave: MIME preflight did not allow rewriting")
         return false
     end
     local original_headers = task:get_raw_headers()
     if original_headers and #original_headers > 256 * 1024 then
-        rspamd_logger.warnx(task, "OpenSigWeave: header block exceeds processing limit")
+        fail("MESSAGE_HEADERS_TOO_LARGE")
         return false
     end
 
@@ -318,9 +321,18 @@ local function inject_signature(task)
     -- Defer mutation until a valid engine response: an outage must never
     -- remove even deprecated control headers from an exempt original email.
     local function remove_deprecated_mode_header()
-        if deprecated_mode_header_count > 0 then
-            task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })
+        if deprecated_mode_header_count == 0 then return true end
+        -- This can be a partial Milter mutation. Never announce success or
+        -- accept unchanged if the mutation returns false or raises.
+        mutation_attempted = true
+        local ok, applied = pcall(function()
+            return task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })
+        end)
+        if not ok or applied == false then
+            fail("CONTROL_HEADER_CLEANUP_FAILED")
+            return false
         end
+        return true
     end
     local signature_marker = find_signature_text_marker(task, has_quoted_history)
 
@@ -373,8 +385,15 @@ local function inject_signature(task)
             if count + escaped_count + qp_count > 0 then body = qp_cleaned; changed = true end
         end
         if changed then
-            task:set_message(headers:gsub("[\r\n]+$", "") .. "\r\n\r\n" .. body)
+            mutation_attempted = true
+            local ok, applied = pcall(task.set_message, task,
+                headers:gsub("[\r\n]+$", "") .. "\r\n\r\n" .. body)
+            if not ok or applied ~= true then
+                fail("POLICY_SKIP_MARKER_CLEANUP_FAILED")
+                return false
+            end
         end
+        return true
     end
 
 
@@ -433,8 +452,7 @@ local function inject_signature(task)
             fail("MESSAGE_MUTATION_FAILED")
             return false
         end
-        remove_deprecated_mode_header()
-        rspamd_logger.infox(task, "OpenSigWeave processing_success adapter=rspamd")
+        if not remove_deprecated_mode_header() then return false end
         message_processed = true
         return true
     end
@@ -488,15 +506,15 @@ local function inject_signature(task)
         local content_type = task:get_header_raw("Content-Type")
         local multipart_message = content_type and tostring(content_type):lower():match("^%s*multipart/") ~= nil
         if not html_sig or html_sig == "" then
-            remove_deprecated_mode_header()
-            remove_text_marker_from_message()
+            if not remove_deprecated_mode_header() then return end
+            if not remove_text_marker_from_message() then return end
             if not processing_failed then submission_receipt(task, "policy_skip") end
             return
         end
 
         if is_reply and not inject_on_replies then
-            remove_deprecated_mode_header()
-            remove_text_marker_from_message()
+            if not remove_deprecated_mode_header() then return end
+            if not remove_text_marker_from_message() then return end
             rspamd_logger.infox(task, "OpenSigWeave: Reply detected, API flag is FALSE. Skipping.")
             if not processing_failed then submission_receipt(task, "policy_skip") end
             return
@@ -926,7 +944,7 @@ local function inject_signature(task)
             elseif changed_or_reason ~= "no editable text was changed" or not already_present then
                 fail("MULTIPART_REWRITE_FAILED")
             else
-                remove_deprecated_mode_header()
+                if not remove_deprecated_mode_header() then return end
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")
                 if not processing_failed then submission_receipt(task, "already_signed") end
                 return
@@ -935,6 +953,9 @@ local function inject_signature(task)
             fail("UNSUPPORTED_MESSAGE_TYPE")
         end
         if not processing_failed and message_processed then
+            -- Do not emit positive processing evidence before the required
+            -- final Milter header update has actually succeeded.
+            rspamd_logger.infox(task, "OpenSigWeave processing_success adapter=rspamd")
             submission_receipt(task, "signed")
         end
     end

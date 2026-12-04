@@ -17,6 +17,10 @@ source bypasses and the pending isolated test catalogue, see
 [Mailcow system-mail policy](MAILCOW_SYSTEM_MAILS.md). A bypassed or excluded
 message is never reported as successfully signed.
 
+The Release-2 [Failure Policy matrix and read-only Postfix listener audit](RELEASE_2_TASK9_FAILURE_POLICY.md) documents HTTP, DNS/TLS/timeout,
+preflight, policy snapshot and mutation failure semantics, plus the later
+isolated 4xx/recovery acceptance. It is not a live SMTP certificate.
+
 OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rspamd. Do not merge or replace Mailcow's bundled `rspamd.local.lua`.
 
 ## Normal release installation — one path for local and remote Mailcow
@@ -246,7 +250,7 @@ If Rspamd reports a missing `opensigweave_mime` module, confirm that `data/conf/
 
 For supported outgoing SMTP submissions, the adapter uses Rspamd's parsed MIME parts rather than regular expressions over encoded message bodies. It rewrites `text/plain` and `text/html` leaves of `multipart/alternative`, `multipart/related` and `multipart/mixed` messages (including nested combinations); non-text parts, binary attachments and inline image/CID parts are carried through unchanged. Text is decoded through Rspamd and re-encoded as UTF-8 quoted-printable. Standalone `text/plain` is currently converted to `multipart/alternative`; this is intentional existing behavior, and the HTML-only path remains HTML-only. Validate the converted output explicitly with the sending mail clients. Recognized reply boundaries use the existing SOGo, Outlook and Thunderbird placement logic. Messages over 20 MiB, multipart messages with over 256 MIME parts and messages with over 256 KiB of headers are skipped before the engine call to bound memory/CPU exposure.
 
-MIME signed/encrypted parts, `message/rfc822` attachments, missing boundaries and undecodable text parts cause a **whole-message skip**, not a partial rewrite. Malformed selection-marker cleanup is deliberately skipped on multipart API failures instead of risking raw-body corruption. A green CI test proves the fixture passes, not that a specific Mailcow/Rspamd release is certified.
+MIME signed/encrypted parts and `message/rfc822` attachments cause an intentional **whole-message skip**. Missing boundaries, size/part-count limits and undecodable text are **technical processing failures**, which request SMTP 4xx for required domains under Enabled; no partially rewritten message is accepted. Malformed selection-marker cleanup is deliberately skipped on multipart API failures instead of risking raw-body corruption. A green CI test proves the fixture passes, not that a specific Mailcow/Rspamd release is certified.
 
 ## Required end-to-end acceptance
 

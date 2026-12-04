@@ -3,6 +3,12 @@
 **Scope:** OpenSigWeave application/API unavailable while Mailcow, Rspamd and
 the existing Milter keep working. This is not Rspamd-wide failure handling.
 
+**Prompt 09 release-2 failure matrix and isolated SMTP test procedure:**
+[Rspamd failure policy acceptance](RELEASE_2_TASK9_FAILURE_POLICY.md).
+This includes bounded MIME preflight rejection and post-mutation integrity
+handling; neither a successful CI run nor a local policy ACK is proof of
+final SMTP acceptance.
+
 ## Two settings, one decision
 
 The Mail Server **Failure Policy** has exactly two user-facing choices:

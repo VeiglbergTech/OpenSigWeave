@@ -104,7 +104,7 @@ class SyncTests(unittest.TestCase):
         healthy = self.example(now=1000)
         encoded = json.dumps(healthy).encode()
         with patch.object(sync.time, "time", return_value=1000):
-            for code in (401, 403, 500, 503):
+            for code in (401, 403, 422, 500, 503):
                 with self.subTest(status=code):
                     opener = type("Opener", (), {"open": lambda *a, **k: FakeResponse(encoded, code)})()
                     with patch.object(sync, "build_opener", return_value=opener):

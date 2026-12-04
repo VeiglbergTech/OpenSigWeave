@@ -16,6 +16,13 @@
 - **Further functional live checks (24 November 2026, operator-reported, SOGo/Mailcow):** general rules, timed rules, CC/BCC, replies with nested quoted conversations (SOGo only), MIME/CID rendering, attachments, per-domain fallback behavior and Authentik-backed identity all worked in manual tests. These are **observed functional passes**, not exhaustive per-edge-case certification. LDAP integration was **not tested**. Outlook 2016 remained inconclusive after SMTP/TLS/transfer issues in the disposable self-signed-certificate environment; the operator chose to defer it.
 - Final external-recipient DKIM validation, attachment integrity and outage handling through other SMTP submission paths remain unverified. The Mailcow test logs also contain an unrelated `Unable to look up MX host` warning for the test recipient's domain; validate DNS separately before interpreting external-delivery tests.
 
+**Release-2 Prompt 09:** the [detailed Failure Policy matrix and planned
+isolated 4xx/Recovery acceptance](RELEASE_2_TASK9_FAILURE_POLICY.md)
+separates deliberate protected MIME skips from technical preflight failures.
+It includes the required read-only listener audit and leaves actual
+Mailcow SMTP evidence pending. The historical observations below are retained
+as historical evidence only.
+
 ## Failure-policy implementation update (26 November 2026)
 
 The currently supported modes are `disabled` and `enabled`. The legacy
