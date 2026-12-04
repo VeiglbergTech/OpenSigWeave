@@ -175,7 +175,7 @@ def rewrite_message(headers, body, signature_html, *, inject_on_replies, trim_wh
         content_type = part.get_content_type().lower()
         if part.is_multipart() or content_type not in {"text/plain", "text/html"}:
             continue
-        transfer = str(part.get("Content-Transfer-Encoding", "7bit")).strip().casefold()
+        transfer = str(part.get("Content-Transfer-Encoding", "quoted-printable")).strip().casefold()
         if transfer not in {"7bit", "8bit", "binary", "quoted-printable", "base64"}:
             raise ValueError("Unsupported text MIME transfer encoding")
         charset = part.get_content_charset() or "utf-8"
