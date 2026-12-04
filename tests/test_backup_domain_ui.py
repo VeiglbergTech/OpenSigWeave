@@ -47,6 +47,24 @@ class BackupDomainUIRegressionTests(unittest.TestCase):
         self.assertIn("osw-override-checkbox", HTML)
         self.assertIn('class="osw-switch" role="switch"', HTML)
 
+    def test_backup_success_is_not_displayed_as_restored_system(self):
+        # The API intentionally separates encrypted-archive checks from a
+        # fresh-target restore and defers deletion until that proof exists.
+        self.assertIn('Independent restore test:', HTML)
+        self.assertIn('Archive verification:', HTML)
+        self.assertIn('detailRestoreProof()', HTML)
+        self.assertIn('detailVerification()', HTML)
+        self.assertIn('full_restore_tested', JS)
+        self.assertIn('verification_level', JS)
+        self.assertIn('automatic deletion is deferred', HTML)
+        self.assertIn('fresh-host restore was tested', HTML)
+        self.assertNotIn('The newest successful backup is always retained.', HTML)
+        self.assertNotIn('Content:</strong> Full encrypted backup', HTML)
+
+    def test_adapter_save_copy_does_not_imply_mailcow_activation(self):
+        self.assertIn('Apply the generated server steps; SMTP signing is not yet verified.', JS)
+        self.assertIn('This page cannot verify the current effective Mailcow setting.', HTML)
+
     def test_theme_and_shared_responsive_layout_stay_intact(self):
         self.assertIn('html[data-theme="light"]', CSS)
         self.assertIn('--osw-border', CSS)

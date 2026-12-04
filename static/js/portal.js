@@ -2766,8 +2766,20 @@ function backupManager() {
             return value ? this.formatDate(value) : "—";
         },
         detailDuration() {
-            return this.historyDetail && this.historyDetail.duration_seconds !== null ?
-                this.historyDetail.duration_seconds + " s" : "—";
+            const seconds = this.historyDetail?.duration_seconds;
+            return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+                ? seconds + " s" : "—";
+        },
+        detailVerification() {
+            const level = this.historyDetail?.verification_level;
+            if (level === "encrypted-archive-verified")
+                return "Encrypted archive verified (restore not proven)";
+            if (level === "not-verified") return "Not verified";
+            return "Unknown";
+        },
+        detailRestoreProof() {
+            const tested = this.historyDetail?.full_restore_tested;
+            return tested === true ? "Tested" : tested === false ? "Not tested" : "Unknown";
         },
         detailSize() {
             return this.formatSize(this.historyDetail && this.historyDetail.size_bytes);
@@ -3156,7 +3168,7 @@ function systemStatusManager() {
                 this.adapterInstructions = data.instructions || {};
                 this.setAdapterMonitorState(data);
                 this.adapterSettingsError = "";
-                notify("Mail-server settings saved.");
+                notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
             } catch (error) {
                 this.adapterSettingsError = error instanceof Error ? error.message : "Failed to save settings";
                 notify("Mail-server settings were not saved.", "error");

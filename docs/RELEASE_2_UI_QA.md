@@ -30,6 +30,12 @@ For every viewport/theme combination:
 - [ ] Branding and Import / Export: controls and warnings remain visible and keyboard accessible.
 - [ ] Backup Locations, Rules and History: controls, filters, status chips and detail dialogs fit,
       including 7-column narrow-layout fallback and long destination strings.
+- [ ] A successful Backup History run identifies encrypted-archive verification separately from
+      an independently tested restore; missing legacy proof fields display Unknown, not Tested.
+      Retention wording reflects deferred deletion, and deployment secrets are not implied to
+      be part of the application archive.
+- [ ] Saving Mail Server settings reports application-only persistence; the UI does not claim
+      mail-server activation or successful SMTP signing.
 - [ ] Modal nesting: open parent and confirmation/image dialog; exactly one dimmed/blurred
       backdrop appears; Escape, Tab trap, focus return and internal scrolling still work.
 - [ ] Status chips use consistent dimensions/colors: active/success = green, pending/unverified

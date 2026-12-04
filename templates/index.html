@@ -755,7 +755,7 @@
                     </table>
                 </div>
                 <p x-show="locationTestResult" x-text="locationTestResult" class="text-sm" role="status"></p>
-                <p class="text-xs text-gray-400">Each Backup Rule publishes a verified, age-encrypted snapshot to its selected Local or SMB location. Keep the age recovery identity and deployment settings in off-host recovery storage.</p>
+                <p class="text-xs text-gray-400">A successful Backup Rule run verifies an encrypted archive, not an independent restore. Keep the age recovery identity and the separate deployment configuration (including .env and Compose files) in protected off-host recovery storage.</p>
             </section>
             <template x-teleport="body">
                 <div x-show="locationModal" x-cloak class="osw-modal-root" @keydown.escape.window="closeLocation()">
@@ -915,7 +915,7 @@
                                                 <input type="number" min="1" max="3650" placeholder="No age limit" x-model.number="ruleForm.retention_days" class="mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2">
                                             </label>
                                         </div>
-                                        <p class="text-xs text-gray-400">At least one limit is required. The newest successful backup is always retained.</p>
+                                        <p class="text-xs text-gray-400">At least one limit is required. Count/age limits are recorded, but automatic deletion is deferred until independent full-restore proof is available.</p>
                                     </section>
                                 </div>
                                 <div class="osw-modal-footer">
@@ -947,6 +947,7 @@
                         <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
                     </select>
                 </div>
+                <p class="text-xs text-gray-400">Success means the encrypted archive passed verification and destination readback. It does not mean a fresh-host restore was tested.</p>
                 <div class="osw-table-scroll rounded border border-gray-700">
                     <table class="w-full min-w-[55rem] text-left text-sm osw-data-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
@@ -988,8 +989,10 @@
                                 <div><strong>Rule:</strong> <span x-text="detailValue('rule_name')"></span></div>
                                 <div><strong>Location:</strong> <span x-text="detailValue('location_name')"></span></div>
                                 <div><strong>Trigger:</strong> <span class="capitalize" x-text="detailValue('trigger')"></span></div>
-                                <div><strong>Content:</strong> Full encrypted backup</div>
+                                <div><strong>Content:</strong> Encrypted application archive (host deployment configuration stored separately)</div>
                                 <div><strong>Status:</strong> <span class="capitalize" x-text="detailValue('status')"></span></div>
+                                <div><strong>Archive verification:</strong> <span x-text="detailVerification()"></span></div>
+                                <div><strong>Independent restore test:</strong> <span x-text="detailRestoreProof()"></span></div>
                                 <div><strong>Started:</strong> <span x-text="detailDate('started_at')"></span></div>
                                 <div><strong>Finished:</strong> <span x-text="detailDate('finished_at')"></span></div>
                                 <div><strong>Duration:</strong> <span x-text="detailDuration()"></span></div>

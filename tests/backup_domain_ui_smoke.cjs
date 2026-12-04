@@ -121,6 +121,25 @@ const make = n => Array.from({ length: n }, (_, i) => ({
     assert.equal(manager.historyTotal, 15);
     assert.ok(requests.every(q => q.includes("page_size=7")));
 
+    // API status=success proves encrypted publication, not a new-host restore.
+    manager.openHistoryDetails({ status: "success",
+        verification_level: "encrypted-archive-verified",
+        full_restore_tested: false, duration_seconds: null });
+    assert.equal(manager.detailVerification(), "Encrypted archive verified (restore not proven)");
+    assert.equal(manager.detailRestoreProof(), "Not tested");
+    assert.equal(manager.detailDuration(), "—");
+    manager.openHistoryDetails({ status: "failed",
+        verification_level: "not-verified", full_restore_tested: false,
+        duration_seconds: 0 });
+    assert.equal(manager.detailVerification(), "Not verified");
+    assert.equal(manager.detailDuration(), "0 s");
+    manager.openHistoryDetails({ status: "success", full_restore_tested: true });
+    assert.equal(manager.detailVerification(), "Unknown");
+    assert.equal(manager.detailRestoreProof(), "Tested");
+    manager.openHistoryDetails({ status: "pending" });
+    assert.equal(manager.detailRestoreProof(), "Unknown");
+    assert.equal(manager.detailDuration(), "—");
+
     const destination = "/var/lib/opensigweave/backups/daily/backup-file.tar.gz";
     const span = { textContent: "", children: [], replaceChildren(frag) {
         this.children = frag.children;
