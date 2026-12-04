@@ -80,3 +80,63 @@ cache-hit and cache-miss timings. Never export credentials, user attributes,
 unredacted SQL bindings or mail content into CI artifacts. Add or change
 indexes, caching, worker limits or provider handling **only** after identifying
 a reproducible bottleneck and checking authorization and rotation integrity.
+
+
+## Release 2 Prompt 16 – expanded isolated backend load matrix (4 December 2026)
+
+**Baseline evidence:** Before this work, `dev` SHA
+`0d2af798b3b77d6db378a7f04984e982b303f546` passed Tests,
+Security, Web Benchmark and automated beta promotion. Earlier administration
+benchmarks used 60 signatures and one domain, with 1/2 worker comparisons.
+These measurements did not establish a production capacity SLA.
+
+The benchmark harness now records a bounded fixture and connection-pool
+configuration. The disposable CI workflow creates four **fresh, separate
+PostgreSQL volumes**:
+
+| Profile | Workers | Signatures | Domains | Pool + overflow / worker |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 1 | 60 | 1 | 5 + 10 |
+| baseline | 2 | 60 | 1 | 5 + 10 |
+| dense | 1 | 240 | 12 | 3 + 3 |
+| dense | 2 | 240 | 12 | 3 + 3 |
+
+The seeded catalog includes two versions per signature and up to 40 groups
+and rules. Each variant sends 80 authenticated read-only requests per endpoint
+at concurrency 1, 8 and 24, recording P50/P95/P99, throughput and error
+counts. An independent sampler captures aggregate PostgreSQL connection,
+lock-waiter and I/O-waiter counts, plus Docker CPU/memory snapshots. It does
+not collect user contents, SQL parameter bindings or credentials.
+
+The existing isolated Engine benchmark also covers fixed signatures,
+rotation across many senders, rotation contention on a single sender and
+larger 32 KiB signature templates. The PostgreSQL correctness tests cover
+transactional no-repeat rotation, rollback, parallel catalog writes and
+version preservation. The API benchmark measures **Engine signature
+resolution/rendering**, not completed SMTP injection; physical MIME
+insertion, DKIM and attachments require adapter tests and later real Mailcow
+acceptance.
+
+**Evidence limits:** The new matrix records separate worker comparisons only
+within the same fixture and pool profile. The dense profile changes multiple
+variables simultaneously; differences between dense and baseline cannot be
+attributed solely to domain count or pool size. Docker snapshots are not
+continuous peak measurements. No artificial memory/CPU limit, slow real
+LDAP/Authentik provider, cross-host Caddy path or real mail-adapter delivery
+is simulated. The highest error-free concurrency observed is only a CI
+envelope, **not** a production SLA or proven saturation boundary.
+
+**Future multi-instance prerequisites:** The application requires centralized
+PostgreSQL rotation state and shared storage/locking guarantees; backup
+snapshot locks must resolve to the same inode across all writers. Independent
+Compose stacks with uncoordinated volumes are not supported as a safe
+multi-instance configuration. Do not claim horizontal scaling on the basis
+of multiple Uvicorn worker results.
+
+**Before this prompt can be declared complete:** Inspect the new SHA-matched
+backend CI artifacts for P95/P99, HTTP and network errors, resource snapshots
+and any regressions. Confirm correctness tests remain green. Reproduce
+hardware/CPU/RAM-bounded capacity tests and performance at representative
+external identity-provider latencies before defining a deployment capacity
+limit. There is no reason to introduce speculative framework, cache, database
+index or worker-default changes absent a measured bottleneck.
