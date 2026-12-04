@@ -1,134 +1,82 @@
-# Branch policy for OpenSigWeave
+# OpenSigWeave branch and release policy
 
-This document defines the release process. Source-code changes to this policy must
-be committed to `dev` first. Branch protection is configured in GitHub, not in
-repository files, and **is not enforced by this document alone**.
+**Verified: 4 December 2026.** The active development/release branches are
+`dev`, `beta`, `main`. An old archive ref is not a release channel.
+GitHub Rulesets, not this file alone, enforce write restrictions.
 
-## Allowed paths
+## Allowed branch flow
 
-| Destination | Allowed source | Conditions |
+| Branch | How it may advance | Preconditions |
 | --- | --- | --- |
-| `dev` | Development or dependency-update work | All new code/configuration changes land here. CI runs on push and PR. |
-| `beta` | `dev` in the **same repository** | PR only, source at latest `dev` tip, green regular and security CI on `dev` plus successful PR checks, manual merge. |
-| `main` | `beta` in the **same repository** | PR only, source at latest `beta` tip, green CI on `beta`, real-world beta test documented in the PR, explicit maintainer approval and manual merge. |
+| `dev` | Maintainer or explicitly authorized development integration | All code, documentation and dependency changes start here; Tests and Security scan run on the committed SHA |
+| `beta` | **Only the scoped GitHub App** used by `auto-promote-beta.yml` | Successful exact-`dev`-SHA Tests, Security scan and relevant conditional CI; fast-forward without force, rebase or merge commit |
+| `main` | **Manual, explicitly approved PR from `beta`** | Green `beta` push CI, real-world beta acceptance, passing promotion-policy gate and required checks, maintainer sign-off |
 
-No workflow should merge, tag or publish `main` automatically.
-No direct push, force push, deletion or API ref update is permitted on `beta`
-or `main`. Never promote an untested `dev` commit.
+`dev` commits containing `[no-beta-promotion]` deliberately skip the
+automatic promotion job. A green check on such a commit is **not**
+authorization to move `beta` manually. Only a later normally eligible,
+fully checked `dev` SHA can be promoted via the existing GitHub App.
+Recheck separate `beta` push CI for the exact promoted SHA.
 
-### Automation in this repository
+`main` cannot be changed by automatic beta promotion. No automatic release
+tags, releases or deployment from development branches are authorized.
+The human approval and actual Mailcow/beta testing are mandatory even when
+GitHub shows every technical required check as green.
 
-- `.github/workflows/tests.yml`: regular tests for pushes and PRs to
-  `dev`, `beta` and `main`.
-- `.github/workflows/security.yml`: dependency/source, filesystem,
-  image and CodeQL security checks for those branches.
-- `.github/workflows/postfix-milter-compat.yml`: path-filtered checks.
-  It **must not** be a globally required check, or unrelated PRs may wait forever.
-- `.github/workflows/promotion-policy.yml`: checks PR source repository,
-  source/target branch pairing, current source-tip SHA and successful
-  source-branch push runs of regular CI and Security CI. If the path-filtered
-  Milter workflow ran, it must also have succeeded.
-- `.github/dependabot.yml`: dependency updates target `dev`.
+## Repository automation
 
-**Important:** A green check on `dev` does not provide branch protection.
-The GitHub rulesets below are mandatory; without them direct pushes and PR
-merges can bypass the intended policy.
+- `.github/workflows/tests.yml`: tests on pushes and PRs to all three branches.
+- `.github/workflows/security.yml`: Python/JS analysis, full-history secrets,
+  dependency, filesystem, container-image and CodeQL alert checks.
+- `.github/workflows/auto-promote-beta.yml`: exact-SHA, non-forced
+  `dev` -> `beta` fast-forward using a short-lived repository-scoped GitHub App token.
+- `.github/workflows/promotion-policy.yml`: validates only
+  `beta` -> `main` pull requests and their source SHA/CI.
+- `.github/workflows/postfix-milter-compat.yml`: path-filtered, experimental
+  **standalone Postfix** adapter compatibility. It is not a second Mailcow
+  enforcement requirement or a globally mandatory skipped workflow.
+- `.github/dependabot.yml`: updates target `dev` only.
 
-## Required administrator configuration
+## Actual GitHub protections (4 December 2026)
 
-Open https://github.com/VeiglbergTech/OpenSigWeave/settings/rules
-and create **active** branch rulesets, not evaluate-mode rulesets.
-If the UI does not offer rulesets, use
-https://github.com/VeiglbergTech/OpenSigWeave/settings/branches
-to configure classic branch protection. Avoid granting broad bypass access.
+All three branches currently report `protected: true`, with six active
+repository Rulesets:
 
-### Ruleset: development
+- `OSW-Branch-Integrity`: no deletion or non-fast-forward for
+  `dev`, `beta`, `main`.
+- `OSW-Dev-Access`: named bypass actors only for development writes.
+- `OSW-Beta-Automation`: only the authorized integration can update `beta`
+  (no routine PR merge path for `dev` -> `beta`).
+- `OSW-Main-Release`: PR and required status checks for `main`; no
+  broad bypass. Its configured required-approving-review count is currently
+  **zero**. Explicit maintainer approval is therefore an additional process
+  requirement, not a falsely claimed GitHub-enforced approving review.
+- `OSW-Tag-Creation` and `OSW-Tag-Integrity`: controlled release tags.
 
-- Target branch: `dev`.
-- Block force pushes and branch deletion.
-- Permit normal development pushes on `dev` (do **not** require PRs for
-  `dev` if development requires direct commits).
-- Do not enable automatic promotion to `beta`.
+Check Rulesets live before release; older files that described unprotected
+branches are obsolete. Do not weaken rules to pass CI.
 
-### Ruleset: beta
+## Main release approval
 
-- Target branch: `beta` (exact match).
-- **Require a pull request before merging**; no direct push.
-- **Require status checks to pass** and preferably **require branches to be
-  up to date before merging**.
-- Block force pushes and branch deletion; no automatic bypass even for administrators.
-- Require these GitHub Actions checks (use their exact displayed names,
-  with the GitHub Actions app as expected source):
-  - `unit`
-  - `Python dependency and source audit`
-  - `Filesystem vulnerabilities, misconfiguration and secrets`
-  - `CodeQL (python)`
-  - `CodeQL (javascript-typescript)`
-  - `Scan built application Docker image`
-  - `Promotion source and CI gate`
-- Initially, the promotion-policy workflow may not yet exist on the target
-  branch. Add its check as required **once GitHub has run it**; until then,
-  verify the branch source and green source CI manually. Do not silently drop
-  other checks just to unblock a PR.
-- If at least one independent reviewer is available, require an approving
-  review and dismiss stale approvals after new commits. On a one-maintainer
-  repository, a required external review can prevent the owner from merging
-  their own PRs; keep the explicit manual merge step in that case.
+As of this verification, `main` still uses the **older self-hosted GHCR
+publisher**. The hardened GitHub-hosted and environment-gated release
+workflows are present on `dev`/`beta`, but have not reached `main`.
+Draft PR #37 is not an approval to merge or release. Issue #34 remains open,
+and Issue #36 separately requires a security scan of the exact **GHCR
+registry manifest digest**, not merely a development Docker image.
 
-### Ruleset: main
+When real beta acceptance is complete, the maintainer may approve the
+`beta` -> `main` PR manually; then validate `main` push CI, sign off
+the release, and explicitly authorize release tag/image publication.
+Never merge `dev` into `beta` manually, bypass the publishing environment,
+or close Release-2 blocker issues based on green source CI alone.
 
-- Target branch: `main` (exact match).
-- **Require a pull request before merging**; no direct push.
-- Block force pushes and deletion; do not allow automated actors to bypass.
-- Keep `Allow auto-merge` disabled at repository level.
-- Require a separate maintainer review when there is a second reviewer.
-  If only one maintainer exists, reserve the merge permission for that
-  maintainer and require manual review of recorded beta-test evidence.
-- Require the same six CI checks as for `beta` and the
-  `Promotion source and CI gate` once PR checks actually run for `main`.
-- **Bootstrap limitation:** `main` currently does not contain the Actions
-  workflows. Enabling unavailable required checks can deadlock the first
-  promotion. Protect `main` against direct pushes now, leave any proposed
-  release as a draft until a real beta test has succeeded, and only perform
-  the first `beta -> main` PR merge after explicit owner approval. Then
-  enable all required checks on `main` for future releases.
-- The built-in review requirement cannot prove that a real-world beta test
-  occurred. Before every release, record the tested environment, tested
-  commit SHA, test date, outcome, and approver in the PR.
+## Verification
 
-Release PR checklist:
-
-- [ ] PR source is exactly `beta` in `VeiglbergTech/OpenSigWeave`.
-- [ ] No divergent or partial cherry-picked release is used.
-- [ ] `beta` source-commit regular CI and Security CI were green.
-- [ ] The actual application was tested in the designated beta environment.
-- [ ] Beta environment, version/SHA, date and result are documented.
-- [ ] The maintainer has explicitly authorized the promotion.
-- [ ] Merge to `main` is performed manually, never by an Action or bot.
-
-### GitHub Actions / repository settings
-
-- Under **Settings > General > Pull Requests**, leave **Allow auto-merge**
-  disabled.
-- Under **Settings > Actions > General > Workflow permissions**, use
-  **Read repository contents and packages permissions** by default and
-  do not grant automated PR approval/creation unless explicitly needed.
-- Do not configure automatic `workflow_run`, `push` or
-  `release`-triggered promotions. Release tags and GitHub Releases must
-  be created manually from a commit that is already on `main`.
-- Optionally add a separate tag ruleset for release tags such as `v*`
-  to prevent unauthorized creation, rewrite or deletion of release tags.
-
-## Verification after configuring rules
-
-1. PR `dev -> beta`: verify the source-policy check and all mandatory CI
-   and security checks must be green before GitHub enables the Merge button.
-2. Attempt a test PR from another branch to `beta`: policy check must fail.
-3. Verify direct and force pushes to `beta` and `main` are rejected.
-4. PR `beta -> main`: verify that actual beta-test evidence and explicit
-   approval are required and that source checks pass.
-5. Verify the release never occurs by merging or publishing automatically.
-
-As long as the GitHub App cannot configure branch protection, the above
-rulesets require manual repository-administrator action. Do not treat the
-policy as fully enforced until the rules appear as **Active** in GitHub.
+1. Read current SHA/Rulesets for all three refs.
+2. Match exact SHA to `dev` push Tests and Security scan and the successful
+   non-forced promotion job; verify separate `beta` push checks.
+3. Investigate skipped or failed promotion without manually advancing `beta`.
+4. Keep `main` PRs draft until real test evidence and maintainer approval.
+5. Verify protections with safe existing Ruleset Insights or recorded denied
+   actions; avoid force-pushes, temporary branches and destructive test writes.
