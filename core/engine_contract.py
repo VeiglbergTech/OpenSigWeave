@@ -64,6 +64,10 @@ class SignatureEngineResult:
     strip_device_signatures: bool
     # Server-only source for the portal's rule-derived editor draft. Never exposed by to_payload().
     template_html: str = ""
+    # Internal-only provenance of the actual selection. A personal override or
+    # freeform preview may have no catalog ID. Neither field is in to_payload().
+    selected_signature_id: Optional[str] = None
+    selection_source: Optional[str] = None
 
     def to_payload(self) -> dict[str, object]:
         """Serialize the legacy-compatible internal engine wire response."""
