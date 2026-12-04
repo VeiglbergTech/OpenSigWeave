@@ -210,7 +210,10 @@ class SecurityRegressionTests(unittest.TestCase):
         service_source = (ROOT / "core" / "engine_service.py").read_text(encoding="utf-8")
         self.assertIn("class SignatureEngineService", service_source)
         self.assertIn("from core.rule_repository import load_signature_rules", service_source)
-        self.assertIn("evaluate_rules(load_signature_rules(db), context)", service_source)
+        self.assertIn("remaining_rules = load_signature_rules(db)", service_source)
+        self.assertIn("evaluate_rules(remaining_rules, context)", service_source)
+        self.assertIn("_rule_target_eligible(", service_source)
+        self.assertIn("_authorized_marker_target(", service_source)
         self.assertNotIn("select_and_record_variant", service_source)
         self.assertNotIn("explicit_mode", service_source)
         self.assertNotIn("SignatureMode", service_source)
@@ -258,7 +261,9 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('"signature.html"', storage)
         self.assertIn('".versions"', storage)
         self.assertIn("store.rename_signature(old_name, new_name)", catalog)
-        self.assertIn("version.relative_path.replace(", catalog)
+        self.assertIn("old_prefix = f\"signatur/{old_name}/\"", catalog)
+        self.assertIn("version.relative_path.startswith(old_prefix)", catalog)
+        self.assertIn("store.rename_signature(new_name, old_name)", catalog)
 
     def test_rspamd_removes_incomplete_html_escaped_and_quoted_printable_markers(self):
         lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
