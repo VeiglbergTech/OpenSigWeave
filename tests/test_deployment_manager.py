@@ -492,8 +492,8 @@ class BetaImageAndMigrationTests(unittest.TestCase):
             "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
         }
         line = update.MIGRATION_INTEGRITY_PREFIX + json.dumps(manifest)
-        self.assertEqual(update._parse_integrity_result("#1 DONE\\n" + line), manifest)
-        for malformed in ("#1 DONE", line + "\\n" + line, line + "invalid", "OSW_MIGRATION_INTEGRITY:{}"):
+        self.assertEqual(update._parse_integrity_result("#1 DONE\n" + line), manifest)
+        for malformed in ("#1 DONE", line + "\n" + line, line + "invalid", "OSW_MIGRATION_INTEGRITY:{}"):
             with self.subTest(malformed=malformed[:45]), self.assertRaises(common.DeploymentError):
                 update._parse_integrity_result(malformed)
 
