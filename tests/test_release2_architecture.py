@@ -1,0 +1,81 @@
+"""Release-2 architecture and repository-policy regression checks.
+
+Offline/source checks only: no Docker daemon, Mailcow, SMTP, or network access.
+These safeguards do not claim that end-to-end mail acceptance has passed.
+"""
+
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+class Release2ArchitectureTests(unittest.TestCase):
+    def test_mailcow_managed_install_does_not_deploy_second_mailflow(self):
+        installer = read("scripts/mailcow_setup.py")
+        self.assertIn('choices=("prepare", "activate", "status", "sync", "rollback")', installer)
+        self.assertIn("opensigweave_domain_policy.lua", installer)
+        for token in ("opensigweave_submission_gate", "opensigweave_submission_milter",
+                      "prepare-full", "activate-full", "rollback-all"):
+            with self.subTest(token=token):
+                self.assertNotIn(token, installer)
+        for path in ("compose.yaml", "compose.build.yaml", "install.sh", "update.sh"):
+            with self.subTest(path=path):
+                data = read(path)
+                self.assertNotIn("opensigweave_submission_gate", data)
+                self.assertNotIn("opensigweave_submission_milter", data)
+
+    def test_experimental_research_still_exists_without_mailcow_requirement(self):
+        self.assertTrue((ROOT / "scripts/opensigweave_submission_gate.py").is_file())
+        self.assertTrue((ROOT / "scripts/opensigweave_submission_milter.py").is_file())
+        docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")
+        self.assertIn("No mandatory second enforcement plane", docs)
+        self.assertIn("Accepted residual risk", docs)
+        self.assertIn("inbound port 25", docs)
+        self.assertNotIn("proof Milter required by issue #14",
+                         read("docs/MAILCOW_RSPAMD_INTEGRATION.md"))
+        mail_matrix = read("docs/MAIL_USAGE_ACCEPTANCE_MATRIX.md")
+        self.assertIn("accepted residual risk", mail_matrix.lower())
+        self.assertNotIn("why the second independent\nMilter is required", mail_matrix)
+
+    def test_systemmail_scope_does_not_disable_authentication(self):
+        lua = read("rspamd/opensigweave.lua")
+        self.assertIn("task:get_user()", lua)
+        self.assertIn('type(user) ~= "string" or user == ""', lua)
+        docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")
+        self.assertIn("system-generated emails", docs)
+        self.assertIn("not yet implemented/proven", docs)
+
+    def test_auto_beta_manual_main_branch_policy(self):
+        beta = read(".github/workflows/auto-promote-beta.yml")
+        promotion = read(".github/workflows/promotion-policy.yml")
+        policy = read("docs/BRANCH_STRATEGY.md")
+        self.assertIn("branches: [dev]", beta)
+        self.assertIn("[no-beta-promotion]", beta)
+        self.assertIn("actions/create-github-app-token@", beta)
+        self.assertIn("branches: [main]", promotion)
+        self.assertIn("ref: main", promotion)
+        self.assertNotIn("branches: [beta]", promotion)
+        self.assertIn("Only the scoped GitHub App", policy)
+        self.assertIn("Manual, explicitly approved PR", policy)
+        self.assertNotIn("PR only, source at latest `dev` tip", policy)
+        self.assertNotIn("PR `dev -> beta`", policy)
+        self.assertIn("only by verified automatic non-forced fast-forward",
+                      read("docs/CI_ARCHITECTURE.md"))
+
+    def test_contract_is_internal_and_change_matrix_is_available(self):
+        self.assertIn("internal to OpenSigWeave for Release 2", read("docs/ADAPTERS.md"))
+        self.assertIn("internal contract", read("docs/MAIL_ADAPTER_ARCHITECTURE.md"))
+        self.assertIn("Old assumption / gap",
+                      read("docs/RELEASE_2_ARCHITECTURE_DECISIONS.md"))
+        self.assertIn("RELEASE_2_ARCHITECTURE_DECISIONS.md",
+                      read("docs/IMPLEMENTATION_PROGRESS.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()
