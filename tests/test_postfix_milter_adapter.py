@@ -124,15 +124,15 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                    ("Content-Type", 'multipart/alternative; boundary="alt"')]
         for unsafe in (
             "charset=not-a-real-charset",
-            "charset=utf-8\\r\\nContent-Transfer-Encoding: unknown-encoded",
+            "charset=utf-8\r\nContent-Transfer-Encoding: unknown-encoded",
         ):
             with self.subTest(unsafe=unsafe):
                 body = (
-                    "--alt\\r\\nContent-Type: text/plain; " + unsafe
-                    + "\\r\\n\\r\\nPlain alternative\\r\\n"
-                    + "--alt\\r\\nContent-Type: text/html; charset=utf-8"
-                    + "\\r\\n\\r\\n<html><body>HTML alternative</body></html>\\r\\n"
-                    + "--alt--\\r\\n"
+                    "--alt\r\nContent-Type: text/plain; " + unsafe
+                    + "\r\n\r\nPlain alternative\r\n"
+                    + "--alt\r\nContent-Type: text/html; charset=utf-8"
+                    + "\r\n\r\n<html><body>HTML alternative</body></html>\r\n"
+                    + "--alt--\r\n"
                 ).encode("ascii")
                 original = bytes(body)
                 with self.assertRaises(ValueError):
@@ -157,19 +157,19 @@ class PostfixMilterAdapterTests(unittest.TestCase):
         headers = [("MIME-Version", "1.0"),
                    ("Content-Type", 'multipart/mixed; boundary="mix"')]
         body = (
-            b"--mix\\r\\nContent-Type: multipart/alternative; boundary=alt\\r\\n\\r\\n"
-            b"--alt\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\nHello\\r\\n"
-            b"--alt\\r\\nContent-Type: text/html; charset=utf-8\\r\\n\\r\\n"
-            b"<html><body>Hello</body></html>\\r\\n--alt--\\r\\n"
-            b"--mix\\r\\nContent-Type: application/octet-stream\\r\\n"
-            b"Content-Disposition: attachment; filename=proof.bin\\r\\n"
-            b"Content-Transfer-Encoding: base64\\r\\n\\r\\n"
-            + encoded + b"\\r\\n--mix--\\r\\n"
+            b"--mix\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n"
+            b"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello\r\n"
+            b"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body>Hello</body></html>\r\n--alt--\r\n"
+            b"--mix\r\nContent-Type: application/octet-stream\r\n"
+            b"Content-Disposition: attachment; filename=proof.bin\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\n"
+            + encoded + b"\r\n--mix--\r\n"
         )
         result = rewrite_message(headers, body, "<p>Signature</p>", inject_on_replies=True)
         self.assertTrue(result.changed)
         parsed = BytesParser(policy=policy.default).parsebytes(
-            b'MIME-Version: 1.0\\r\\nContent-Type: multipart/mixed; boundary="mix"\\r\\n\\r\\n'
+            b'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="mix"\r\n\r\n'
             + result.body
         )
         self.assertFalse(parsed.defects)
