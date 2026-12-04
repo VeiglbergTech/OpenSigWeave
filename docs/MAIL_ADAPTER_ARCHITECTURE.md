@@ -16,7 +16,7 @@ prove that the first adapter is alive.
 1. **Mail-server-independent core**
    - FastAPI/PostgreSQL and the signature engine do not depend on Mailcow,
      Postfix, Rspamd or systemd.
-   - Adapter-facing APIs are versioned and capability-driven.
+   - Adapter-facing APIs are versioned and capability-driven **internally** for Release 2; no public compatibility window or external adapter SDK is promised.
 
 2. **Thin native adapters**
    - Each supported mail platform uses its native extension point where
@@ -55,6 +55,21 @@ prove that the first adapter is alive.
      needs.
    - Avoid additional host packages and long-running host daemons unless a
      specific adapter inherently requires them.
+
+## Component responsibilities in Release 2
+
+| Component | Owned responsibilities | Explicit boundary |
+| --- | --- | --- |
+| Core (FastAPI/PostgreSQL) | Domains, identities, signature storage, selection, rotation, schedules, policy, audit, migrations | No Mailcow, Postfix, Rspamd or systemd coupling |
+| Engine service / internal versioned API | Normalize sender and selectors, resolve, sanitize and render signatures, report technical errors | Versioned endpoint exists for current integrations but is an **internal contract**, not a public stability guarantee |
+| Mailcow/Rspamd Lua adapter | Trusted submission context, MIME mutation, reply/forward placement, local technical error translation | No duplicated signature selection; no second host-side proof Milter |
+| Mailcow host integration | Release-pinned adapter files, managed Rspamd config, protected engine key, policy snapshot, config validation, rollback | A policy synchronization timer is configuration management, **not** a mail-processing daemon |
+| Administration / monitoring | Desired domain policies, selected adapter, health and activity status, optional logs/alerts | UI settings do not directly update Mailcow; monitoring cannot block SMTP |
+| Postfix/Mailcow | Authentication and sender authorization, existing Rspamd Milter and listener-specific failure behavior, final DKIM | Inbound port 25 must not be implicitly modified |
+
+An authenticated Engine API request or a healthy monitoring result is not
+evidence of successful final SMTP signing. Live receipt and DKIM verification
+remain separate acceptance requirements.
 
 ## Mailcow / Rspamd adapter
 
@@ -125,8 +140,9 @@ Possible future integrations include:
 - Exim-compatible filtering;
 - other server-native hook/filter APIs.
 
-Each adapter is versioned, tested and released independently against the stable
-OpenSigWeave engine contract.
+Future adapters may be versioned and released independently after separate
+review and end-to-end testing. Release 2 does **not** guarantee a stable public
+third-party adapter API, compatibility window or SDK.
 
 ## Scalability
 
@@ -158,7 +174,8 @@ a real isolated Mailcow environment:
 - engine/API/TLS/DB failure tests;
 - Rspamd outage behavior through the existing Postfix Milter path;
 - per-domain required/optional behavior;
-- install/update/rollback of the managed Rspamd adapter.
+- install/update/rollback of the managed Rspamd adapter;
+- controlled handling and acceptance of eligible **outbound system-generated emails**, with trusted origin/sender classification and explicit inbound/DSN/bounce exclusions (not yet implemented/proven).
 
 The following are **not Release-2 requirements** for Mailcow:
 
