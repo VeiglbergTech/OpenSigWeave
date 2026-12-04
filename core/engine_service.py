@@ -86,6 +86,8 @@ class SignatureEngineService:
             return empty_result
 
         selected_from_group = False
+        selected_signature = None
+        selection_source = "none"
         selected_group_id = None
         selected_group_signature = None
         marker_requested = request.marker_requested
@@ -97,6 +99,7 @@ class SignatureEngineService:
             active_schedule = load_active_schedule(db, domain_obj.id)
 
         if preview_template_html is not None:
+            selection_source = "preview"
             # An authenticated portal draft is rendered with the same identity,
             # fallback, sanitization and group-placeholder pipeline as delivery.
             identity_attributes = await self.identity_resolver(
@@ -104,6 +107,7 @@ class SignatureEngineService:
             )
             raw_template = preview_template_html
         elif marker_requested:
+            selection_source = "explicit_selector"
             # A text marker is a selector, not an authentication mechanism. It is
             # accepted only when its four-character SHA-256 check matches exactly.
             marker_name = (signature_name or "").strip()
@@ -185,6 +189,7 @@ class SignatureEngineService:
                 )
 
         elif active_schedule is not None:
+            selection_source = "schedule"
             identity_attributes = await self.identity_resolver(
                 db, normalized_email, domain_obj.identity_provider_id
             )
@@ -263,8 +268,10 @@ class SignatureEngineService:
             # Preserve the old schedule precedence: active time-bound rules
             # override personal HTML, while normal rules do not.
             if override and domain_obj.allow_overrides and not timed_rule_active:
+                selection_source = "personal_override"
                 raw_template = override.html_content
             elif matched_rule and matched_rule.action == "GROUP":
+                selection_source = "rule_group"
                 if not matched_rule.group_id or not (identity_attributes.principal_id or fallback_rotation_principal):
                     return empty_result
                 selected_signature = (
@@ -303,6 +310,7 @@ class SignatureEngineService:
                         "SIGNATURE_ASSET_UNAVAILABLE", "Signature asset unavailable"
                     )
             elif matched_rule and matched_rule.action == "SIGNATURE":
+                selection_source = "rule_signature"
                 if not matched_rule.signature_id:
                     return empty_result
                 selected_signature = db.get(SignatureDB, matched_rule.signature_id)
@@ -431,4 +439,6 @@ class SignatureEngineService:
             trim_whitespace=domain_obj.trim_whitespace,
             strip_device_signatures=domain_obj.strip_device_signatures,
             template_html=source_template,
+            selected_signature_id=selected_signature.id if selected_signature is not None else None,
+            selection_source=selection_source,
         )
