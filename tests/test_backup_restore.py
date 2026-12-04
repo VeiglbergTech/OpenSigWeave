@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from backup_archive import create_archive, write_manifest
 from backup_restore import BackupRestoreError, restore_fresh_deployment
+from backup_restore_proof import PROOF_NAME, read_restore_proof, archive_sha256
 
 
 class BackupRestoreTests(unittest.TestCase):
@@ -80,6 +81,10 @@ class BackupRestoreTests(unittest.TestCase):
                 )
 
             self.assertEqual(result, target)
+            proof = read_restore_proof(target / PROOF_NAME)
+            self.assertEqual(proof["encrypted_archive_sha256"], archive_sha256(backup))
+            self.assertEqual(proof["alembic_revision"], "revision_001")
+            self.assertEqual(proof["project"], "opensigweave-dr")
             self.assertEqual((target / ".env").read_text(), "SECRET=value")
             self.assertTrue((target / "compose.yaml").is_file())
             override = (target / "compose.restore.yaml").read_text()
@@ -157,6 +162,7 @@ class BackupRestoreTests(unittest.TestCase):
                     )
 
             self.assertFalse(target.exists())
+            self.assertFalse((target / PROOF_NAME).exists())
             self.assertEqual(run_command.call_count, 1)
             self.assertEqual(
                 run_command.call_args.args[0][1:],

@@ -50,12 +50,23 @@ echo "Creating encrypted OpenSigWeave backup: $backup_path"
     --docker-binary "$DOCKER_BINARY" \
     --age-binary "$AGE_BINARY"
 
-echo "Applying verified retention; keeping $RETENTION_COUNT backups"
-"$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" prune \
-    --directory "$BACKUP_DIRECTORY" \
-    --identity "$AGE_IDENTITY" \
-    --keep "$RETENTION_COUNT" \
-    --age-binary "$AGE_BINARY" \
-    --apply
-
-echo "OpenSigWeave backup and retention completed successfully"
+if [[ -n "${BACKUP_RESTORE_PROOF:-}" ]]; then
+    [[ -f "$BACKUP_RESTORE_PROOF" && ! -L "$BACKUP_RESTORE_PROOF" ]] ||
+        { echo "Restore proof is missing or unsafe; retention refused" >&2; exit 2; }
+    echo "Applying retention with verified fresh-restore receipt"
+    "$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" prune \
+        --directory "$BACKUP_DIRECTORY" \
+        --identity "$AGE_IDENTITY" \
+        --keep "$RETENTION_COUNT" \
+        --age-binary "$AGE_BINARY" \
+        --restore-proof "$BACKUP_RESTORE_PROOF" --apply
+    echo "Encrypted backup created; receipt-protected retention completed"
+else
+    echo "WARNING: retention deferred: no fresh-target restore receipt; keeping existing backups" >&2
+    "$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" prune \
+        --directory "$BACKUP_DIRECTORY" \
+        --identity "$AGE_IDENTITY" \
+        --keep "$RETENTION_COUNT" \
+        --age-binary "$AGE_BINARY"
+    echo "Encrypted backup created; retention is pending independent restore verification"
+fi

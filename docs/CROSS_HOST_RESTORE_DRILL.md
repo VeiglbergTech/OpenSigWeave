@@ -80,6 +80,11 @@ Keep the encrypted archive and private identity until the drill evidence has bee
 ## 6. Operational limits
 
 - A successful same-host CI restore is not proof of cross-host recovery.
+- A successful **full** fresh-target restore writes
+  `.opensigweave-restore-proof.json` (0600) only after schema, volume and
+  service checks. Record its archive checksum and isolated project identity
+  separately from encrypted credentials. An application-profile staging
+  extraction is not full restore and produces no such receipt.
 - Matching architecture and compatible Docker Engine / Compose versions are assumed; cross-architecture restore is not covered.
 - The private age identity is a critical recovery dependency. Maintain an independently protected escrow copy and periodically prove it can decrypt a backup.
 - A remote NFS/SMB backup mount protects against loss of the application host only when the storage server and credentials are independently available.
@@ -119,6 +124,8 @@ Copy and complete this record for each actual exercise. Use host labels or inven
 | Source OpenSigWeave commit / image identity | |
 | Source Alembic revision | |
 | Backup archive filename / SHA-256 / byte size | |
+| Private restore receipt (file digest / encrypted backup match) | |
+| Last independently restored archive still retained? | |
 | Age recipient fingerprint or key label (not private key) | |
 | Destination verification result | |
 | Destination restore duration | |

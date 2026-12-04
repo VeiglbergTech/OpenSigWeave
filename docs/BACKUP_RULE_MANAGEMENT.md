@@ -99,10 +99,20 @@ before retiring the legacy timer.
 
 Local files are stored at `/app/backups/<location-id>/` and published
 atomically with private permissions. SMB uploads use a temporary filename,
-readback hash/size verification and rename. Retention removes only
-database-owned archive names, never a foreign file; the newest successful
-backup remains protected. A previously verified ciphertext backup can be
-downloaded from History.
+readback hash/size verification and rename, followed by final-file
+readback. The PostgreSQL custom dump is checked with `pg_restore --list`
+before encrypted publication. These tests are not proof of a functioning
+independent deployment.
+
+**Release-2 retention safety:** Per-rule count/age options remain stored but
+automatic deletion is currently **deferred** until separate full-recovery
+evidence can be recorded for the application profile. Backup History
+distinguishes encrypted-archive verification from a tested full restore.
+The API returns `retention_state=deferred-until-independent-restore-proof`
+and `full_restore_tested=false`. The deferred cleanup requires sufficient
+storage monitoring; it is safer than deleting a sole known-good copy after
+a transfer-only success. The separate full-Compose CLI supports
+receipt-protected pruning. Archives can still be downloaded from History.
 
 ## Recovery and migration
 

@@ -343,9 +343,14 @@ class BackupRuleTests(unittest.TestCase):
                 (directory / item.file_key).write_bytes(payload)
             backup_rules.prune_rule(db, db_rule, datetime(2026, 11, 23, tzinfo=timezone.utc))
             remaining = [item for item in db.query(BackupRunDB).all() if item.is_retained]
-            self.assertEqual(len(remaining), 2)
+            # Transferred ciphertext without independent restore proof
+            # never authorizes deleting a previous recovery candidate.
+            self.assertEqual(len(remaining), 3)
             self.assertTrue((directory / "do-not-delete.age").exists())
-            self.assertEqual(len(list(directory.glob("opensigweave-*.age"))), 2)
+            self.assertEqual(len(list(directory.glob("opensigweave-*.age"))), 3)
+            self.assertEqual(backup_rules.public_rule(db_rule)["retention_state"],
+                             "deferred-until-independent-restore-proof")
+            self.assertFalse(backup_rules.public_run(remaining[0])["full_restore_tested"])
             self.assertEqual(self.send("DELETE", "/api/admin/backups/locations/" + location["id"]).status_code, 409)
 
             # A verified download has no plaintext or arbitrary path exposure.

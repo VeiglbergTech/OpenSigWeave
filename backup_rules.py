@@ -253,6 +253,13 @@ def _local_publish(location, key, blocks, size, sha):
                 os.fsync(writer.fileno())
             os.rename(temporary, key, src_dir_fd=fd, dst_dir_fd=fd)
             os.fsync(fd)
+            # Verify the durable final entry; successful write/rename alone
+            # is not proof of correct storage readback.
+            with os.fdopen(os.open(key, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as reader:
+                if not _verify_stream(reader, size, sha):
+                    os.unlink(key, dir_fd=fd)
+                    os.fsync(fd)
+                    raise BackupRuleError("Published encrypted archive failed readback")
         finally:
             try:
                 os.unlink(temporary, dir_fd=fd)
@@ -291,6 +298,10 @@ def _smb_publish(location, key, blocks, size, sha):
                 if not _verify_stream(reader, size, sha):
                     raise BackupRuleError("Remote encrypted archive integrity check failed")
             client.rename(temporary, final)
+            # Prove the final SMB filename remains readable after rename.
+            with client.open_file(final, mode="rb") as reader:
+                if not _verify_stream(reader, size, sha):
+                    raise BackupRuleError("Published SMB archive failed final readback")
         finally:
             try:
                 client.remove(temporary)

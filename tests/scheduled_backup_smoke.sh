@@ -64,6 +64,19 @@ if MOUNTED=no bash "$SCRIPT" >/dev/null 2>&1; then
 fi
 [[ ! -s "$CALL_LOG" ]] || { echo "Backup CLI ran while the target was unmounted" >&2; exit 1; }
 
+# A disconnected remote share must remain rejected after previous backups:
+# never create a new local file in the empty mountpoint.
+mkdir -p "$WORK/remote"
+printf 'existing verified archive' > "$WORK/remote/protected.age"
+before_count="$(wc -l < "$CALL_LOG")"
+if MOUNTED=no bash "$SCRIPT" >/dev/null 2>&1; then
+  echo "Expected a disconnected backup share to fail before creation" >&2
+  exit 1
+fi
+[[ "$(cat "$WORK/remote/protected.age")" == "existing verified archive" ]]
+[[ "$(wc -l < "$CALL_LOG")" == "$before_count" ]]
+rm -f "$WORK/remote/protected.age"
+
 # A mounted local filesystem must also be rejected.
 if BACKUP_FS_TYPE=ext4 bash "$SCRIPT" >/dev/null 2>&1; then
   echo "Expected a local filesystem to be rejected" >&2
