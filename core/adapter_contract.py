@@ -235,10 +235,16 @@ class AdapterOutcome:
         )
 
     @classmethod
-    def applied(cls, result: SignatureEngineResult) -> AdapterOutcome:
+    def applied(
+        cls, result: SignatureEngineResult, *, mutation_verified: bool
+    ) -> AdapterOutcome:
+        # A selected template is not yet a signed message. The transport must
+        # explicitly attest that its MIME/body replacement actually completed.
         selected = cls.from_engine(result)
         if selected.kind != OutcomeKind.SIGNATURE_SELECTED:
             raise ContractError("CANNOT_APPLY_EMPTY_SIGNATURE")
+        if mutation_verified is not True:
+            raise ContractError("MIME_MUTATION_NOT_CONFIRMED")
         return cls(
             OutcomeKind.SIGNATURE_APPLIED,
             selected_signature_id=selected.selected_signature_id,
