@@ -1,7 +1,7 @@
 # Engine service boundary
 
 **Status:** Implemented; deployed beta candidates are promoted only from fully green `dev` commits  
-**Scope:** One framework-independent signature-selection and rendering service shared by every transport adapter.
+**Scope:** One framework-independent signature-selection and rendering service shared by every transport adapter. For Release 2 this interface is **internal**; no public adapter compatibility guarantee or SDK is provided. See [the private internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md).
 
 ## Current implementation
 
@@ -26,7 +26,7 @@ The result contract preserves the established response fields:
 - `trim_whitespace`
 - `strip_device_signatures`
 
-`SignatureEngineResult.to_payload()` is the single JSON serialization definition for those fields. No adapter may create a second selection or rendering implementation.
+`SignatureEngineResult.to_payload()` is the single JSON serialization definition for those fields. No adapter may create a second selection or rendering implementation. A zero-length `html` is the legacy **no-signature** result, not a transport failure. The [internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md) distinguishes `SIGNATURE_SELECTED`, `NO_SIGNATURE`, `UNCHANGED`, `SIGNATURE_APPLIED` and `TECHNICAL_ERROR`. Only the adapter may claim final MIME mutation; the core cannot claim SMTP acceptance or DKIM success.
 
 ## Behavior and persistence invariants
 
