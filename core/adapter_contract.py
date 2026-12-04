@@ -195,6 +195,8 @@ class AdapterOutcome:
     kind: OutcomeKind
     code: str = ""
     failure_class: FailureClass | None = None
+    selected_signature_id: str | None = None
+    selection_source: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, OutcomeKind):
@@ -209,6 +211,14 @@ class AdapterOutcome:
                 raise ContractError("INVALID_OUTCOME")
         elif self.code or self.failure_class is not None:
             raise ContractError("INVALID_OUTCOME")
+        if self.selected_signature_id is not None:
+            _token(self.selected_signature_id, 64, "INVALID_SELECTED_SIGNATURE_ID")
+            if self.kind not in (OutcomeKind.SIGNATURE_SELECTED, OutcomeKind.SIGNATURE_APPLIED):
+                raise ContractError("INVALID_OUTCOME")
+        if self.selection_source is not None:
+            _token(self.selection_source, 48, "INVALID_SELECTION_SOURCE")
+            if self.kind not in (OutcomeKind.SIGNATURE_SELECTED, OutcomeKind.SIGNATURE_APPLIED):
+                raise ContractError("INVALID_OUTCOME")
 
     @classmethod
     def from_engine(cls, result: SignatureEngineResult) -> AdapterOutcome:
@@ -219,14 +229,21 @@ class AdapterOutcome:
                 ))):
             raise ContractError("INVALID_ENGINE_RESULT")
         return cls(
-            OutcomeKind.SIGNATURE_SELECTED if result.html else OutcomeKind.NO_SIGNATURE
+            OutcomeKind.SIGNATURE_SELECTED if result.html else OutcomeKind.NO_SIGNATURE,
+            selected_signature_id=result.selected_signature_id if result.html else None,
+            selection_source=result.selection_source if result.html else None,
         )
 
     @classmethod
     def applied(cls, result: SignatureEngineResult) -> AdapterOutcome:
-        if cls.from_engine(result).kind != OutcomeKind.SIGNATURE_SELECTED:
+        selected = cls.from_engine(result)
+        if selected.kind != OutcomeKind.SIGNATURE_SELECTED:
             raise ContractError("CANNOT_APPLY_EMPTY_SIGNATURE")
-        return cls(OutcomeKind.SIGNATURE_APPLIED)
+        return cls(
+            OutcomeKind.SIGNATURE_APPLIED,
+            selected_signature_id=selected.selected_signature_id,
+            selection_source=selected.selection_source,
+        )
 
     @classmethod
     def unchanged(cls, reason: str) -> AdapterOutcome:
