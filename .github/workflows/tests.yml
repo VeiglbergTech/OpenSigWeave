@@ -106,6 +106,8 @@ jobs:
         env:
           DATABASE_URL: sqlite:///./ci_test.db
         run: alembic upgrade head
+      - name: Test Release-2 identity, role and authorization isolation
+        run: python -m unittest discover -s tests -p test_release2_authorization.py -v
       - name: Test backup rules independently of Docker and SMB
         run: python -m unittest discover -s tests -p test_backup_rules.py -v
       - name: Install Playwright test client
