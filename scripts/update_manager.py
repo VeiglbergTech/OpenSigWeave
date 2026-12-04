@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 import re
@@ -13,7 +15,8 @@ from deploy_common import (
     ROOT, DeploymentError, check_migration, compose, current_channel,
     current_sha, docker, exclusive_lock, git, healthcheck, info, ok, parse_env,
     pristine, remote_sha, run, service_state, system_checks, validate_config, warn,
-    verify_release_image, bundle_mode,
+    verify_release_image, verify_running_release_container, bundle_mode,
+    verify_upgrade_storage_and_project,
 )
 from config_manager import ENV, migrate_config
 from release_target import latest_release, release_tag_sha
@@ -27,35 +30,71 @@ CRITICAL_PATHS = (
 UPDATE_JOURNAL = ROOT / (".opensigweave" if bundle_mode() else ".git") / "opensigweave-update-state.json"
 
 
+def read_update_journal() -> dict | None:
+    """Read only a private, bounded regular file; never follow journal links."""
+    try:
+        fd = os.open(UPDATE_JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise DeploymentError("Unsafe update journal; manual inspection required", 8) from exc
+    try:
+        metadata = os.fstat(fd)
+        if (not stat.S_ISREG(metadata.st_mode) or
+                stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_size > 65536):
+            raise DeploymentError("Untrusted update journal file type, mode or size", 8)
+        with os.fdopen(fd, "r", encoding="utf-8") as file:
+            fd = -1
+            record = json.load(file)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        raise DeploymentError("Unreadable update journal; manual inspection required", 8) from exc
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if not isinstance(record, dict):
+        raise DeploymentError("Invalid update journal format", 8)
+    if (record.get("channel") not in ("dev", "beta", "main")
+            or record.get("stage") not in (
+                "source-switch", "migration", "migration-snapshot",
+                "migration-complete", "restart-verify"
+            )
+            or any(not isinstance(record.get(key), str) or not re.fullmatch(
+                r"[a-f0-9]{40,64}", record[key]) for key in ("installed", "target"))):
+        raise DeploymentError("Invalid update journal revision or stage", 8)
+    backup = record.get("backup", {})
+    if isinstance(backup, str):  # Historical journal written before structured status.
+        backup = {"status": "verified", "file_key": backup} if backup else {"status": "unknown"}
+        record["backup"] = backup
+    if not isinstance(backup, dict):
+        raise DeploymentError("Invalid update recovery metadata", 8)
+    return record
+
+
 def ensure_no_incomplete_update() -> None:
     """Never assume a partially migrated schema can be automatically rolled back."""
-    if UPDATE_JOURNAL.is_symlink():
-        raise DeploymentError("Unsafe update journal symlink; review it manually", 8)
-    if not UPDATE_JOURNAL.exists():
+    record = read_update_journal()
+    if record is None:
         return
-    if not UPDATE_JOURNAL.is_file():
-        raise DeploymentError("Unexpected update journal type", 8)
-    try:
-        record = json.loads(UPDATE_JOURNAL.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise DeploymentError("Unreadable update journal; manual inspection required", 8) from exc
-    backup = record.get("backup", {})
-    if isinstance(backup, str):
-        backup = {"status": "verified", "file_key": backup} if backup else {"status": "unknown"}
+    backup = record["backup"]
+    stage = record["stage"]
+    guidance = (
+        "Only an evidenced migration-complete/restart-verify state may be "
+        "continued with ./update.sh --resume; otherwise inspect and restore "
+        "to a fresh isolated Compose project."
+    )
     raise DeploymentError(
         "An earlier update did not finish: "
-        f"stage={record.get('stage', 'unknown')}, "
-        f"target={record.get('target', 'unknown')}, "
+        f"stage={stage}, target={record['target']}, "
         f"backup_status={backup.get('status', 'unknown')}. "
-        "Do not start another update or revert application code on a potentially "
-        "migrated database. Inspect the journal, database schema and containers; "
-        "use a fresh-target restore only if a verified archive actually exists.", 8
+        "Do not start another update or revert code on a potentially migrated database. "
+        + guidance, 8
     )
 
 
 def write_update_journal(*, channel: str, installed: str, target: str,
                          backup: dict, stage: str = "source-switch",
-                         migration_integrity: dict | None = None) -> None:
+                         migration_integrity: dict | None = None,
+                         config_sha256: str | None = None) -> None:
     """Atomically persist backup provenance and the current update stage (0600)."""
     record = {
         "channel": channel, "installed": installed, "target": target,
@@ -64,6 +103,10 @@ def write_update_journal(*, channel: str, installed: str, target: str,
     if migration_integrity is not None:
         # Only counts/hashes, never stored HTML, identity data or credentials.
         record["migration_integrity"] = migration_integrity
+    if config_sha256 is not None:
+        if not re.fullmatch(r"[a-f0-9]{64}", config_sha256):
+            raise DeploymentError("Invalid configuration fingerprint", 8)
+        record["config_sha256"] = config_sha256
     if UPDATE_JOURNAL.is_symlink():
         raise DeploymentError("Unsafe update journal path", 8)
     if stage == "source-switch":
@@ -72,10 +115,10 @@ def write_update_journal(*, channel: str, installed: str, target: str,
         )
         destination = UPDATE_JOURNAL
     else:
-        destination = UPDATE_JOURNAL.with_name(UPDATE_JOURNAL.name + ".pending")
-        descriptor = os.open(
-            destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        descriptor, name = tempfile.mkstemp(
+            prefix=".osw-update-journal-", dir=UPDATE_JOURNAL.parent
         )
+        destination = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=2)
@@ -84,6 +127,12 @@ def write_update_journal(*, channel: str, installed: str, target: str,
             os.fsync(handle.fileno())
         if stage != "source-switch":
             os.replace(destination, UPDATE_JOURNAL)
+        # Directory sync matters when power fails after file creation/replace.
+        directory = os.open(UPDATE_JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if stage != "source-switch":
             destination.unlink(missing_ok=True)
@@ -93,6 +142,110 @@ def clear_update_journal() -> None:
     if UPDATE_JOURNAL.is_symlink():
         raise DeploymentError("Unsafe update journal path", 8)
     UPDATE_JOURNAL.unlink(missing_ok=True)
+    directory = os.open(UPDATE_JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def assert_pinned_running_image(channel: str, target: str,
+                                env: dict[str, str]) -> None:
+    if channel == "main":
+        verify_running_release_container(env)
+    elif not beta_image_current(target):
+        raise DeploymentError(
+            "Running development container is not the verified target image", 8
+        )
+
+
+def _env_sha256() -> str:
+    """Fingerprint a protected configuration without logging its contents."""
+    if ENV.is_symlink() or not ENV.is_file() or stat.S_IMODE(ENV.stat().st_mode) != 0o600:
+        raise DeploymentError("Protected .env must be a regular 0600 file", 8)
+    return hashlib.sha256(ENV.read_bytes()).hexdigest()
+
+
+def resume_verified_update() -> None:
+    """Finish an already-verified migration; never replay an unknown migration."""
+    with exclusive_lock():
+        record = read_update_journal()
+        if record is None:
+            raise DeploymentError("No interrupted update journal exists", 8)
+        if record["stage"] not in ("migration-complete", "restart-verify"):
+            raise DeploymentError(
+                "Migration completion is not proven. Do not retry migrations or roll back "
+                "code; inspect the journal and restore a verified archive into a fresh "
+                "isolated target instead.", 8
+            )
+        snapshot = record.get("migration_integrity")
+        fingerprint = record.get("config_sha256")
+        if (not isinstance(snapshot, dict) or
+                snapshot.get("format") != "opensigweave-migration-integrity-v1" or
+                not isinstance(snapshot.get("tables"), dict) or
+                not snapshot["tables"] or
+                not isinstance(fingerprint, str) or
+                not re.fullmatch(r"[a-f0-9]{64}", fingerprint)):
+            raise DeploymentError("Interrupted update lacks trusted migration/config evidence", 8)
+        pristine()
+        if current_sha() != record["target"]:
+            raise DeploymentError("Installed revision differs from journal target; do not resume", 8)
+        if not bundle_mode() and current_channel() != record["channel"]:
+            raise DeploymentError("Checkout channel changed after interruption", 8)
+        if _env_sha256() != fingerprint:
+            raise DeploymentError("Protected configuration changed after migration; manual review required", 8)
+        env = parse_env(ENV)
+        validate_config(env)
+        if bundle_mode():
+            from release_bundle import read_manifest
+            manifest = read_manifest(ROOT)
+            if (record["channel"] != "main" or manifest["revision"] != record["target"]
+                    or env.get("OSW_IMAGE_TAG") != manifest["tag"]):
+                raise DeploymentError("Release bundle/manifest identity changed after interruption", 8)
+            verify_release_image(env, record["target"])
+        elif record["channel"] == "main":
+            verify_release_image(env, record["target"])
+        else:
+            label = docker(
+                "image", "inspect", "--format",
+                '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+                BETA_LOCAL_IMAGE,
+            ).strip()
+            if label != record["target"]:
+                raise DeploymentError("Unreleased image revision differs from recovery target", 8)
+        compose("config", "--quiet")
+        service_state("postgres")
+        current_revision = parse_alembic_revision(compose(
+            "run", "--rm", "--no-deps", "opensigweave", "alembic", "current",
+            timeout=120,
+        ))
+        target_head = parse_alembic_revision(compose(
+            "run", "--rm", "--no-deps", "opensigweave", "alembic", "heads",
+            timeout=120,
+        ))
+        if current_revision != target_head or current_revision != snapshot.get("target_revision"):
+            raise DeploymentError(
+                "Database schema is not the previously verified target; restore on fresh target", 8
+            )
+        verify_migration_integrity(snapshot)
+        # Provenance and durable rows now have independent read-only evidence.
+        # Mark the point at which a SIGTERM or power loss can safely retry only
+        # service creation/health, without repeating database migrations.
+        write_update_journal(
+            channel=record["channel"], installed=record["installed"],
+            target=record["target"], backup=record["backup"],
+            stage="restart-verify", migration_integrity=snapshot,
+            config_sha256=fingerprint,
+        )
+        info("Verified prior migration and configuration; starting target image only")
+        compose("up", "-d", "--no-deps", "--force-recreate", "--wait",
+                "--wait-timeout", "240", "opensigweave", timeout=600)
+        healthcheck(env)
+        assert_pinned_running_image(record["channel"], record["target"], env)
+        clear_update_journal()
+        ok("Interrupted update safely resumed: schema and persistent rows verified, "
+           "target container healthy")
+        print(recovery_guidance(record["backup"]))
 
 
 def preflight() -> dict[str, str]:
@@ -120,11 +273,12 @@ def preflight() -> dict[str, str]:
     for destination in destinations:
         if not any(x.get("Destination") == destination and x.get("Type") == "volume" for x in mounts):
             raise DeploymentError(f"Persistent data volume missing: {destination}", 6)
-    if bundle_mode():
-        database_id = compose("ps", "-q", "postgres")
-        db_mounts = json.loads(docker("inspect", "--format", "{{json .Mounts}}", database_id))
-        if not any(x.get("Destination") == "/var/lib/postgresql/data" and x.get("Type") == "volume" for x in db_mounts):
-            raise DeploymentError("Persistent PostgreSQL data volume missing", 6)
+    database_id = compose("ps", "-q", "postgres")
+    db_mounts = json.loads(docker("inspect", "--format", "{{json .Mounts}}", database_id))
+    if not any(x.get("Destination") == "/var/lib/postgresql/data" and x.get("Type") == "volume" for x in db_mounts):
+        raise DeploymentError("Persistent PostgreSQL data volume missing", 6)
+    verify_upgrade_storage_and_project(env=env, app_id=app_id, db_id=database_id,
+                                       mounts=mounts, db_mounts=db_mounts)
     info(f"PostgreSQL={db_version} Alembic={revision}; persistent mounts verified")
     return env
 
@@ -536,10 +690,11 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                 f" Reason: {exc}", 8
             ) from exc
         write_update_journal(channel=channel, installed=installed, target=fetched,
-                             backup=backup, stage="migration-complete")
+                             backup=backup, stage="migration-complete",
+                             migration_integrity=evidence, config_sha256=_env_sha256())
         if skip_start:
-            clear_update_journal()
-            warn("Update migrated; application intentionally remains stopped (--skip-start).")
+            warn("Schema migration verified; application deliberately remains stopped (--skip-start).")
+            info("Recovery journal retained. Start and verify the target using ./update.sh --resume.")
             print(f"Commit: {current_sha()}\n{recovery_guidance(backup)}")
             return
         try:
@@ -547,6 +702,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
             compose("up", "-d", "--no-deps", "--force-recreate", "--wait",
                     "--wait-timeout", "240", "opensigweave", timeout=600)
             healthcheck(parse_env(ENV))
+            assert_pinned_running_image(channel, fetched, parse_env(ENV))
         except DeploymentError as exc:
             raise DeploymentError(
                 "Post-migration startup or healthcheck failed. Automatic rollback is unsafe. "
@@ -662,15 +818,17 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
             write_update_journal(
                 channel="main", installed=installed, target=remote,
                 backup=backup, stage="migration-complete",
+                migration_integrity=evidence, config_sha256=_env_sha256(),
             )
             if skip_start:
-                clear_update_journal()
-                warn("Release updated and migrated; application remains stopped (--skip-start)")
+                warn("Release schema migration verified; application remains stopped (--skip-start).")
+                info("Recovery journal retained. Start and verify using ./update.sh --resume.")
                 return
             try:
                 compose("up", "-d", "--no-deps", "--force-recreate", "--wait",
                         "--wait-timeout", "240", "opensigweave", timeout=600)
                 healthcheck(env)
+                assert_pinned_running_image("main", remote, env)
             except DeploymentError as exc:
                 raise DeploymentError(
                     "Post-migration startup failed. Automatic rollback is unsafe. "
@@ -734,6 +892,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true", help="Read-only remote version check")
     mode.add_argument("--dry-run", action="store_true", help="Read-only preflight and local diff preview")
     mode.add_argument("--prefetch", action="store_true", help="Fetch Git commits without switching code or services")
+    mode.add_argument("--resume", action="store_true",
+                      help="Resume ONLY after a previously verified schema migration")
     parser.add_argument("--beta", action="store_true",
                         help="Update to latest beta branch commit and build the image locally")
     parser.add_argument("--skip-start", action="store_true", help="Apply update/migrations but leave app stopped")
@@ -744,6 +904,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Explicitly override a failed configured backup; requires --yes")
     args = parser.parse_args(argv)
     try:
+        if args.resume:
+            if args.beta or args.skip_start or args.approve_breaking or args.continue_without_backup:
+                raise DeploymentError("--resume cannot be combined with update options", 4)
+            resume_verified_update()
+            return 0
         if bundle_mode():
             return bundle_main(args)
         if args.continue_without_backup and not args.yes:
@@ -769,24 +934,40 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.dry_run:
             preflight()
-            critical = [] if remote == installed else None
             try:
-                critical = validate_target(remote)
-            except DeploymentError:
-                pass
+                critical = [] if remote == installed else validate_target(remote)
+            except DeploymentError as exc:
+                raise DeploymentError(
+                    "Cannot verify local target ancestry and compatibility; "
+                    "run ./update.sh --prefetch before --dry-run. "
+                    + str(exc), 4
+                ) from exc
             show_plan(channel, installed, remote, critical)
             ok("Read-only preflight completed; no containers, code or data changed")
             return 0
         if args.prefetch:
             with exclusive_lock():
                 preflight()
-                git("fetch", "--no-tags", "origin", f"refs/heads/{channel}:refs/remotes/origin/{channel}")
-                fetched = git("rev-parse", f"refs/remotes/origin/{channel}")
+                if channel == "main" and release_tag:
+                    # Main may publish a tag behind the branch HEAD. Fetch
+                    # the selected approved tag, not a moving main branch.
+                    git("fetch", "--no-tags", "origin",
+                        f"refs/tags/{release_tag}:refs/tags/{release_tag}")
+                    fetched = git("rev-parse", f"refs/tags/{release_tag}^{{commit}}")
+                    git("fetch", "--no-tags", "origin",
+                        "refs/heads/main:refs/remotes/origin/main")
+                    main_head = git("rev-parse", "refs/remotes/origin/main")
+                    if git("merge-base", fetched, main_head) != fetched:
+                        raise DeploymentError("Published tag is not on approved main history", 4)
+                else:
+                    git("fetch", "--no-tags", "origin",
+                        f"refs/heads/{channel}:refs/remotes/origin/{channel}")
+                    fetched = git("rev-parse", f"refs/remotes/origin/{channel}")
                 if fetched != remote:
-                    raise DeploymentError("Remote moved during prefetch; retry", 4)
+                    raise DeploymentError("Authorized source changed during prefetch; retry", 4)
                 critical = validate_target(fetched)
                 show_plan(channel, installed, fetched, critical)
-                ok("Source fetched only; no checkout, containers or volumes changed")
+                ok("Authorized source fetched only; no checkout, containers or volumes changed")
             return 0
         apply_update(channel, remote, yes=args.yes,
                      approve_breaking=args.approve_breaking, skip_start=args.skip_start,

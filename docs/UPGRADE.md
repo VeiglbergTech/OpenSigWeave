@@ -1,13 +1,22 @@
-# Upgrade and recovery guide (2026.11-alpha early access)
+# Safe upgrades and recovery – Release 2 candidate
 
-> **Deployment automation:** The new `./install.sh`, `./generate_config.sh` and `./update.sh` workflows are described in [INSTALL_UPDATE.md](INSTALL_UPDATE.md) and in [OpenSigWeave-Docs](https://github.com/VeiglbergTech/OpenSigWeave-Docs/tree/dev/src/content/docs/installation). This older candidate checklist remains for manual verification and recovery.
+> **Deployment automation:** `./install.sh`, `./generate_config.sh` and
+> `./update.sh` are described in [INSTALL_UPDATE.md](INSTALL_UPDATE.md).
+> This document is the Release-2 upgrade/recovery acceptance checklist; it
+> does not authorize changes on WAL-TEST-01, production, or any mail server.
 
 **Status:** Candidate procedure, not a production acceptance certificate. Published release deployment path: standalone Docker Compose stack on manually approved `main`, with prebuilt GHCR application image. Unreleased `beta` remains the staging checkout. Do not promote into main during the candidate audit. Keep Mailcow/Rspamd integration disabled in production until the [adapter acceptance matrix](MAILCOW_RSPAMD_INTEGRATION.md) has passed.
 
 ## 1. Preflight and backup
 
 1. Record the current Git commit (`git rev-parse HEAD`), Docker image ID (`docker image inspect`), deployment host, external URL and expected DNS/reverse-proxy routing. Record the running Mailcow/Rspamd version separately if that adapter is enabled.
-2. Confirm free space for database and persistent files. Backups are optional for the updater; if a rule is enabled, its encrypted archive and offline recovery identity must be usable. For production deployments, independently verified recovery backups are strongly recommended.
+2. Verify free space on the checkout, **effective DockerRootDir** and any accessible
+   external volume filesystem (minimum 6 GiB). The updater also verifies the
+   actual Compose project and running container/volume ownership; do not
+   borrow an unrelated project's PostgreSQL/signature/IDP volumes.
+   Backups are optional for the updater, but an irreversible migration with
+   no verified restore archive cannot be safely undone. A configured failed
+   backup requires a separate explicit override.
 3. Use `docker compose ps`, `docker compose logs --tail=100 opensigweave`, and the administrator **System** tab to check health and DB/storage status. Confirm an emergency local administrator can log in.
 4. Check `.env` permissions (`chmod 600 .env`), `APP_ALLOWED_HOSTS`, independent `POSTGRES_PASSWORD`, `SECRET_KEY`, `ENGINE_API_KEY`, and the optional distinct `MANAGEMENT_API_KEY`. Provider credentials should be stored in the managed identity-provider volume, not committed to Git.
 5. Prefer a tested **encrypted full backup** before production changes. `./update.sh` nevertheless permits installations with no configured Backup Rule. When a configured backup fails, it pauses for an explicit decision; `--yes` does not bypass failure.
@@ -29,7 +38,11 @@ The example recipient above is intentionally a **placeholder**, not a working en
 
 **Preferred automatic path:** `./update.sh --check`, `--prefetch`,
 `--dry-run`, then `./update.sh` (with `--approve-breaking` only after
-review). Its backup decision and journal behavior are described in
+review). `--dry-run` refuses an unavailable/non-fast-forward target and asks
+for `--prefetch`; it cannot claim compatibility from an unverified diff.
+For a Git-based main installation, prefetch uses the exact selected published
+tag, not an independently advancing main branch HEAD. Its backup decision
+and journal behavior are described in
 [INSTALL_UPDATE.md](INSTALL_UPDATE.md). The manual `backup_cli.py create`
 command below is a separate legacy full-archive workflow, not a prerequisite
 for installing or running updates.
@@ -48,24 +61,53 @@ for installing or running updates.
 
 ## 3. Candidate upgrade
 
-After `beta` has received a completely green, approved commit, stop outbound signature injection in the mailserver or switch traffic to a disposable test environment for the upgrade window. Then:
+Use an **isolated disposable copy** of a supported existing
+installation for the acceptance drill. Do not copy production credentials or
+traffic into the test project. The installed channel determines its update
+source; a local `main` checkout must not be manufactured by switching an
+existing `beta` checkout. Stable releases use an approved published tag,
+its asset digest, its Git revision and the matching GHCR image identity.
+Unreleased `dev`/`beta` use pinned authorized Git commits and locally
+built images.
 
 ```bash
 cd /opt/opensigweave
-git status --short
-git fetch origin main
-git checkout main
-git pull --ff-only origin main
 ./update.sh --check
 ./update.sh --prefetch
 ./update.sh --dry-run
 ./update.sh
 docker compose ps
-docker compose logs --tail=100 opensigweave
 docker compose exec -T opensigweave alembic current
 ```
 
-Abort if the checkout is dirty or diverged, an enabled backup fails without explicit override, Compose validation fails, the healthcheck fails or migrations error. **Never** use `docker compose down --volumes` for an in-place upgrade.
+Record before/after evidence without exposing secrets: source/target Git
+revision or published release SHA, effective Compose project, active image
+digest, PostgreSQL and Alembic revision, enabled Backup Rule and verified
+archive identifier (if available), and persistence checks for domains,
+signatures and version files, identity providers, administrator access and
+backups. During a real rehearsal, record free-space and encrypted restore
+evidence. **Do not edit `.env` manually as part of automatic updates; its
+secrets and provider configuration must remain unchanged.**
+
+Abort if the checkout is dirty or diverged, a release archive/image hash
+cannot be verified, the Docker project or a mount belongs to another
+installation, storage checks fail, an enabled backup fails without an
+explicit override, or migrations/health fail. **Never** use `docker compose
+down --volumes` for an in-place upgrade. Existing `--check`, `--prefetch`,
+`--dry-run`, `--beta` and `--skip-start` remain supported.
+
+**Stages and interruption:** The updater persists a private, fsynced journal
+as source-switch → migration → migration-snapshot → migration-complete →
+restart-verify. A failed/interrupted operation is *not* success. `--skip-start`
+leaves the app deliberately stopped and the evidence journal retained.
+Only a stage `migration-complete` or `restart-verify` with a pinned
+revision, unchanged protected .env fingerprint, stored read-only
+pre-migration data integrity evidence, verified target Alembic head and image
+can use `./update.sh --resume`. Resume **never reruns Alembic upgrade**.
+This command recreates the target application container, repeats health
+checks and clears the journal only after success. No resume is offered after
+an incomplete/unknown migration, damaged journal, mismatched source/image,
+schema or credentials: inspect and follow fresh-target restore instead.
 
 ## 4. Post-upgrade checks
 
@@ -76,8 +118,18 @@ Only enable the staged Mailcow/Rspamd, Postfix or Stalwart adapter after its doc
 ## 5. Failure and recovery
 
 1. Capture the failed Git SHA, `docker compose ps`, migration revision and redacted logs. Disable the signature adapter at the MTA if necessary rather than risking message corruption.
-2. For a code-only error *without schema or data changes*, assess a controlled checkout of the recorded old commit; do not presume this is a safe data rollback.
-3. For failed migrations, broken data, lost versions or persistent incompatibility, restore the **verified full encrypted backup into a fresh Compose target** (different project name, directory and volumes). The restore CLI intentionally refuses existing target resources. Validate the fresh instance **before** moving DNS/proxy traffic.
+2. A **code-only** rollback may be considered only when it is independently
+   proven that neither schema nor persisted data changed. It is not provided
+   as a generic automated command; the operator must confirm old source,
+   image and target schema compatibility. Otherwise stop and restore.
+3. For failed or partially applied migrations, broken data, lost versions
+   or persistent incompatibility, restore the **verified full encrypted backup
+   into a fresh Compose target** (different project name, directory and
+   volumes). The restore CLI intentionally refuses existing target resources.
+   Verify database/schema, signature versions/assets, provider settings,
+   secrets and roles side by side **before** moving DNS/proxy traffic.
+   No verified backup means no guaranteed recovery path: do not claim a
+   successful rollback.
 4. Keep the original deployment untouched for investigation. Restore instructions and a two-host drill are in [CROSS_HOST_RESTORE_DRILL.md](CROSS_HOST_RESTORE_DRILL.md). A same-host CI restore is not cross-host evidence.
 5. Roll back a disposable Mailcow adapter independently using the removal/configuration procedure in [MAILCOW_RSPAMD_INTEGRATION.md](MAILCOW_RSPAMD_INTEGRATION.md), then recheck normal mail delivery and DKIM.
 

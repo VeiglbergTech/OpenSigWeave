@@ -263,6 +263,73 @@ def system_checks() -> None:
        + (" (Git-free verified release package)" if bundle_mode() else " (Git source checkout)"))
 
 
+MIN_UPDATE_FREE_BYTES = 6 * 1024**3
+
+
+def verify_upgrade_storage_and_project(*, env: dict[str, str],
+                                       app_id: str, db_id: str,
+                                       mounts: list[dict],
+                                       db_mounts: list[dict]) -> None:
+    """Pre-migration read-only check of actual Compose ownership and disk space.
+
+    Docker may keep named volumes on a different filesystem from the
+    application checkout. Never infer that sufficient checkout space means
+    PostgreSQL or signature volumes have enough room.
+    """
+    raw = compose("config", "--format", "json")
+    try:
+        project = json.loads(raw)["name"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise DeploymentError("Cannot verify effective Docker Compose project name", 6) from exc
+    if not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        raise DeploymentError("Invalid effective Docker Compose project name", 6)
+    if env.get("COMPOSE_PROJECT_NAME") and env["COMPOSE_PROJECT_NAME"] != project:
+        raise DeploymentError("Effective Compose project differs from protected .env", 6)
+    for cid in (app_id, db_id):
+        raw_labels = docker("inspect", "--format", "{{json .Config.Labels}}", cid)
+        try:
+            labels = json.loads(raw_labels)
+        except (ValueError, TypeError) as exc:
+            raise DeploymentError("Cannot verify Docker Compose container ownership", 6) from exc
+        if not isinstance(labels, dict) or labels.get("com.docker.compose.project") != project:
+            raise DeploymentError("Running container belongs to a different Compose project", 6)
+    root = docker("info", "--format", "{{.DockerRootDir}}").strip()
+    candidates = [Path(root)]
+    for mount in (*mounts, *db_mounts):
+        if mount.get("Type") != "volume":
+            continue
+        name, source = mount.get("Name"), mount.get("Source")
+        if not isinstance(name, str) or not name.startswith(project + "_"):
+            raise DeploymentError("Unexpected or foreign Docker named volume", 6)
+        if not isinstance(source, str):
+            raise DeploymentError("Docker volume source cannot be verified", 6)
+        candidates.append(Path(source))
+    docker_root = Path(root)
+    if not docker_root.is_absolute() or docker_root.is_symlink() or not docker_root.is_dir():
+        raise DeploymentError("Docker storage root is unavailable on the updater host", 6)
+    for location in candidates:
+        if not location.is_absolute() or location.is_symlink():
+            raise DeploymentError("Docker volume source path is unsafe", 6)
+        # Standard Docker named volumes live below DockerRootDir. The host
+        # operator may have Docker socket permissions but not root-only search
+        # permission in /var/lib/docker/volumes. The daemon-owned root and
+        # Compose ownership are independently verified above.
+        if location != docker_root and location.is_relative_to(docker_root):
+            continue
+        if not location.is_dir():
+            raise DeploymentError("External Docker volume source is unavailable", 6)
+        try:
+            free = shutil.disk_usage(location).free
+        except OSError as exc:
+            raise DeploymentError("Cannot measure Docker volume storage capacity", 6) from exc
+        if free < MIN_UPDATE_FREE_BYTES:
+            raise DeploymentError(
+                "Insufficient free disk on Docker/volume filesystem (6 GiB minimum); "
+                "no files, containers or database were changed", 6
+            )
+    ok("Effective Compose project, owned data volumes and Docker storage headroom verified")
+
+
 def validate_config(env: dict[str, str]) -> None:
     import sys
     sys.path.insert(0, str(ROOT))

@@ -263,10 +263,27 @@ def main() -> int:
                 # Recovery test: the mocked interruption occurred before
                 # any package file, database or container was changed.
                 update_manager.clear_update_journal()
-                update_manager.apply_bundle_update(
-                    SECOND_SHA, NEW_TAG, yes=True,
-                    skip_start=False, continue_without_backup=False,
-                )
+                # Simulate a process/power failure *after* migration completed
+                # but before post-start verification. An explicit --resume
+                # must verify target image/schema/rows and must NOT migrate again.
+                with patch.object(update_manager, "healthcheck",
+                                  side_effect=deploy_common.DeploymentError(
+                                      "simulated post-migration process failure", 8)):
+                    try:
+                        update_manager.apply_bundle_update(
+                            SECOND_SHA, NEW_TAG, yes=True,
+                            skip_start=False, continue_without_backup=False,
+                        )
+                    except deploy_common.DeploymentError as exc:
+                        assert exc.code == 8
+                    else:
+                        raise AssertionError("Post-migration failure falsely reported success")
+                evidence = json.loads(journal.read_text())
+                assert evidence["stage"] == "migration-complete"
+                assert evidence["migration_integrity"]["tables"]
+                assert re.fullmatch(r"[a-f0-9]{64}", evidence["config_sha256"])
+                update_manager.resume_verified_update()
+                assert not journal.exists(), "Safe resume did not clear completed journal"
             new_env = deploy_common.parse_env(install_root / ".env")
             assert new_env["OSW_IMAGE_TAG"] == NEW_TAG
             for key, value in original_env.items():
@@ -289,8 +306,9 @@ def main() -> int:
                 "docker", "inspect", "-f", "{{.Config.Image}}", app_id,
             )
             assert running_image == f"{IMAGE}:{NEW_TAG}"
-            print("PASS: synthetic local package install, browser setup, interrupted update,")
-            print("      journal recovery, data/credentials/volumes and image revision; no Git used.")
+            print("PASS: synthetic local package install, secure browser setup, interrupted")
+            print("      source switch, evidenced post-migration resume, unchanged provider/signature")
+            print("      data/credentials/volumes and target image revision; no Git used.")
             print("NOT TESTED: official published Release 2 archive or actual GHCR image.")
         finally:
             # Remove only this disposable CI project's containers and volumes.

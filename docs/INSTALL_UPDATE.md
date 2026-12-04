@@ -214,7 +214,12 @@ because the running app container may still use the old alpha image. The
 preflight, backup decision, migrations and health checks must still run.
 
 Optional diagnostic flags remain `--check`, `--dry-run`, `--prefetch`
-and `--version`; `--yes` supports noninteractive execution. The ordinary
+and `--version`; `--yes` supports noninteractive execution. A
+`--dry-run` with unavailable/unverified Git target now fails closed and
+asks for `--prefetch`, rather than treating an unknown diff as successful.
+A Git-based `main --prefetch` fetches the exact published release tag
+and checks its ancestry on the approved `main`, rather than accidentally
+using an independently advancing branch HEAD. The ordinary
 update no longer requires separately copying an `--approve-breaking`
 command. Critical files are still highlighted; migrations, data-volume,
 backup-selection and post-start checks remain mandatory.
@@ -226,8 +231,18 @@ migrations or missing privileges. For safety they stop without automatic
 history rewrites or schema rollback, and explain required recovery. Do not
 silently downgrade a newer beta schema to an older main release.
 
+Before a source switch, the updater checks the actual Docker daemon's
+storage location (minimum 6 GiB free), the effective Compose project,
+container project labels and the matching named PostgreSQL, IDP, signature
+and backup volumes. A foreign project or inaccessible Docker storage
+fails **before** the update modifies data. Run the updater on the Docker
+host; remote Docker contexts without accessible volume storage are not
+a supported in-place upgrade path.
+
 After the backup decision, the updater writes a protected 0600 journal under
-`.git/opensigweave-update-state.json` with structured `backup.status`:
+`.git/opensigweave-update-state.json` (or
+`.opensigweave/opensigweave-update-state.json` for Git-free packages) with
+structured `backup.status`:
 `not_configured`, `verified`, or `failed_and_overridden`. Successful
 records include Backup Rule, Location, run ID and stored archive filename.
 No imaginary backup path is printed. Only then does it fast-forward the
@@ -237,6 +252,30 @@ health checks. Named volumes are never removed.
 
 On an interrupted image update, migration or restart, the journal remains and
 blocks further update checks until the operator reconciles actual state.
+The journal is atomically updated, flushed and synced with its parent
+directory; a SIGTERM or power interruption cannot be treated as a successful
+migration. A malformed, symlinked, unexpectedly permissive or oversized
+journal is refused. Migration completion records only SHA-256 of the
+protected .env and pre-migration *aggregate* row integrity evidence, not
+administrator credentials, provider secrets or signature HTML.
+
+A narrowly scoped continuation is available after **verified** migration
+completion (or an interrupted target restart):
+
+```bash
+./update.sh --resume
+```
+
+This does not repeat Alembic migrations or do code rollback. It validates
+the pinned target commit/image, unchanged protected .env, source/channel,
+database Alembic head and persisted data evidence, then starts the verified
+target container and checks readiness. Only a successful result clears the
+journal. `--skip-start` intentionally leaves the app stopped **with**
+its recovery journal, for an explicit later `--resume`. Unknown
+`source-switch`, `migration` or `migration-snapshot` states cannot
+automatically resume or roll back. `--resume` is never valid as a
+replacement for an interrupted/failed database migration.
+
 **A failed migration never initiates a code-only or database rollback.**
 Without a verified backup, no automatic restoration point exists. Even with
 a verified application-profile backup, recovery needs a **fresh isolated

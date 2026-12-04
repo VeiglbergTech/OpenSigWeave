@@ -823,6 +823,8 @@ class UpdateTests(unittest.TestCase):
                  "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
              }), \
              patch.object(update, "verify_migration_integrity") as verified, \
+             patch.object(update, "_env_sha256", return_value="a" * 64), \
+             patch.object(update, "assert_pinned_running_image"), \
              patch.object(update, "healthcheck"):
             update.apply_update("dev", "b" * 40, yes=True,
                                 approve_breaking=False, skip_start=False)
