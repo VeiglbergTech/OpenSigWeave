@@ -31,6 +31,49 @@ versions, settings and message-format paths.
 6. When no known quote boundary is detected, use the documented safe end-of-body
    fallback instead of guessing.
 
+## Release-2 MIME and HTML safety refinements (Prompt 07)
+
+- Postfix now preflights **every** editable text MIME representation, its charset,
+  transfer encoding and selected signature's encodability before mutating any
+  part. A malformed alternative triggers the sidecar's temporary SMTP failure
+  rather than silently accepting a mismatched multipart/alternative. Unrelated
+  binary attachment bytes must remain unchanged.
+- The shared HTML quote detector uses real parsed elements (including SOGo
+  blockquotes, Thunderbird cite containers and Outlook reply IDs). A copied
+  <blockquote> in an HTML comment, an attribute, or an unrelated decorative
+  <hr> cannot move an injected signature into newly authored content.
+  Heuristics remain limited to recognized quote patterns.
+- CID attachment validation parses actual <img src="cid:…"> references rather
+  than accepting a mere CID substring in text/comments/metadata. WebP must
+  have RIFF + WEBP form type; the SHA-256 content address and asset size limits
+  are still checked before MIME mutation.
+- Synthetic UTF-8 mail-client samples in
+  \`tests/test_release2_mailclient_mime.py\` exercise both the Postfix rewrite
+  helper and experimental Stalwart adapter for Outlook, Thunderbird and SOGo
+  reply styles, verifying the two text alternatives and SHA-256 of a binary
+  attachment after regeneration. These samples represent message *shapes*,
+  not proof of compatibility with any particular installed client version.
+
+## Limitations relevant to real acceptance
+
+- S/MIME, PGP, DKIM and received MIME cryptographic signatures cannot be
+  rewritten without potentially invalidating signatures. Protected content
+  is skipped according to each adapter's policy; **DKIM signing must occur
+  after** permitted OpenSigWeave mutations in the actual SMTP pipeline.
+- The image sanitization allowlist intentionally removes Microsoft
+  conditional comments/VML and unsupported styling. Exact classic Outlook
+  pixel parity is not guaranteed by passing these HTML fixtures.
+- Some character sets cannot represent selected Unicode signature text.
+  Postfix must temporarily fail rather than corrupt the mail or send one
+  altered alternative while leaving the other unchanged.
+- The experimental Stalwart hook and the Rspamd Mailcow path have different
+  mutation/commit boundaries; passing standalone parser tests does not prove
+  accepted SMTP delivery or exactly-once injection under retry.
+- A real isolated Mailcow + SOGo, Thunderbird and Outlook test matrix remains
+  required, with before/after raw MIME, headers, attachments, CID resolution,
+  reply/forward placement and DKIM verification. Do **not** make this claim
+  from CI-only results.
+
 ## Acceptance status
 
 CI tests use representative message fixtures. They are not substitutes for
