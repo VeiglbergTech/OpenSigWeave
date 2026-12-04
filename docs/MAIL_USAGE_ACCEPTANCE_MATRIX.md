@@ -35,8 +35,9 @@ disabling both OpenSigWeave Lua modules while Rspamd remained healthy, two
 authenticated test messages were accepted by Postfix Submission and saved via
 Dovecot LMTP. Queue IDs `668ED80108` and `9DA6580108` both have
 `dsn=2.0.0 status=sent` and were removed from the queue. This is a
-reproducible **old-mode bypass** demonstrating why the second independent
-Milter is required. The operator subsequently restored both Lua modules.
+reproducible **configuration bypass**, now a consciously accepted and
+explicitly documented residual risk rather than justification for a mandatory
+second Mailcow Milter. The operator subsequently restored both Lua modules.
 The operator additionally reported successful live tests on SMTP ports
 587 and 465, external DKIM verification and attachment integrity; exact
 redacted output for those assertions is not archived in this file. Thunderbird
@@ -148,16 +149,16 @@ modules disappear while Rspamd remains active.
 3. **Failure lab only:** Perform E01-E07 and E10-E12 on deliberately isolated Mailcow submission infrastructure. Before changing anything, run `scripts/audit_mailcow_submission.py` read-only, then use `scripts/mailcow_smtp_probe.py --expect tempfail` and `--expect accepted` as documented in [Mailcow integration](MAILCOW_RSPAMD_INTEGRATION.md). Stop Rspamd **only if** this is a disposable lab and inbound SMTP is unaffected.
 4. **Performance:** Check B11, retries, mail queue, request latency, rate limits and max-size boundaries with harmless synthetic messages. Measure without putting regular accounts at risk.
 
-**Acceptance rule:** An item with only CI evidence is **not** live-pass. A production Mailcow release remains **unapproved** while E04/E05 across other applicable submission paths, monitoring when both injector and guard are missing, E08 (DKIM), relevant real-client tests and attachment hash integrity are unverified. `dev` is the only development branch; `beta` promotion remains CI-gated; `main` requires explicit approval.
+**Acceptance rule:** An item with only CI evidence is **not** live-pass. A production Mailcow release remains **unapproved** while E04/E05 across other applicable submission paths, E08 (DKIM), real-client tests and attachment hash integrity remain unverified. Simultaneous absence of injector **and** guard with otherwise healthy Rspamd is an **accepted residual risk**, not a requirement for a second mandatory Milter; module monitoring is neither SMTP enforcement nor evidence of signing. `dev` is the development branch; `beta` promotion is automatic and CI-gated; `main` requires explicit approval.
 
-## Independent acceptance gate candidate (29 November 2026)
+## Archived independent gate research (superseded 2 December 2026)
 
-The `dev` code includes a **staging-only** independent proof-gate/Milter
-candidate for Issue #14, separate from the removed historical Strict UI mode.
-It remains **unproven on live Mailcow**. The previously observed accepted
-unsigned queue IDs with both Lua modules missing remain valid blocker evidence
-until a controlled test demonstrates a pre-queue SMTP 451 with the new gate.
-The [dedicated validation plan](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md)
-requires positive/negative receipts, a trusted per-domain Off exemption,
-submission-port coverage, DKIM/MIME integrity, alert recovery and isolated
-service-failure tests. The release must not treat unit CI as an SMTP pass.
+The independent receipt Gate/Milter proposal of 29 November was explicitly
+de-scoped for normal Mailcow deployment. Its existing experimental source and
+offline compatibility tests may remain, but it is **not** a mandatory second
+filter, Issue-#14 blocker or extra beta-promotion gate. The observed accepted
+unsigned queue IDs with both Lua enforcement modules missing remain valid
+historical evidence of the **acknowledged configuration residual risk**.
+Never interpret this as an unconditional fail-closed guarantee. See
+[archived research](ISSUE_14_INDEPENDENT_SUBMISSION_GATE.md) and
+[canonical architecture](MAIL_ADAPTER_ARCHITECTURE.md).
