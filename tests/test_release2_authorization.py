@@ -18,6 +18,13 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-with-more-than-thirty-two-c
 os.environ.setdefault("ENGINE_API_KEY", "test-engine-api-key-with-more-than-thirty-two-characters")
 os.environ.setdefault("APP_ALLOWED_HOSTS", "signature-test.example.org,app.example.org")
 
+from auth_config import hash_local_admin_password
+os.environ.setdefault("LOCAL_ADMIN_EMAIL", "admin@example.org")
+os.environ.setdefault(
+    "LOCAL_ADMIN_PASSWORD_HASH",
+    hash_local_admin_password("correct horse battery staple"),
+)
+
 from fastapi.testclient import TestClient
 from itsdangerous import TimestampSigner
 from sqlalchemy import create_engine
