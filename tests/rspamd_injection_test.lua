@@ -6,6 +6,8 @@ local inline_images_mode = 'external'
 local policy_file = nil
 local offline_policy_fixture = nil
 local request_error, request_scheduled = nil, true
+local request_calls = 0
+local system_sender_allowlist = nil
 local response = {
   html = '<b>OpenSigWeave Footer</b> <a href="https://example.test/contact">Contact</a>',
   inject_on_replies = true,
@@ -23,6 +25,7 @@ end
 package.preload['rspamd_http'] = function()
   return { request=function(opts)
     if not request_scheduled then return false end
+    request_calls = request_calls + 1
     opts.callback(request_error, status, '{}', {})
     return true
   end }
@@ -88,6 +91,7 @@ rspamd_config = {
     failure_policy=failure_policy,
     inline_images=inline_images_mode,
     domain_policy_file=policy_file,
+    system_mail_senders=system_sender_allowlist,
   } end,
   register_symbol=function(_,sym) callback=sym.callback end,
 }
@@ -515,6 +519,70 @@ incoming.get_user = function() return nil end
 incoming.get_from = function() error('must not inspect inbound sender') end
 assert(callback(incoming) == false)
 assert(not incoming_result.pre_result, 'unauthenticated mail must remain unchanged')
+
+
+-- System-mail classifier uses SMTP AUTH/envelope, never untrusted From headers.
+-- These are synthetic Rspamd tasks; they are NOT a live Mailcow SMTP test.
+local function mail_case(auto, sender, auth, mime, extra_header)
+  local t, r = task_case(mime or 'text/html; charset=utf-8',
+      '7bit', 'Calendar or notification', 'Calendar or notification', true)
+  t.get_from = function() return {{addr=sender or 'service@example.test'}} end
+  t.get_user = function() return auth or 'service@example.test' end
+  local original = t.get_header_raw
+  t.get_header_raw = function(self, name)
+    local field = name:lower()
+    if field == 'auto-submitted' then return auto end
+    if field == 'content-type' and mime then return mime end
+    return original(self, name)
+  end
+  if extra_header then
+    t.get_header_count = function(_, name)
+      return name:lower() == extra_header:lower() and 1 or 0
+    end
+  end
+  return t, r
+end
+local function assert_untouched(label, t, r)
+  local before = request_calls
+  assert(callback(t) == false, label .. ' should be an intentional skip')
+  assert(request_calls == before, label .. ' must not reach Engine API')
+  assert(not r.modified and not r.pre_result, label .. ' must remain unchanged, not tempfail')
+end
+local dsn, dsn_r = mail_case(nil, 'mailer-daemon@example.test',
+  'mailer-daemon@example.test', 'multipart/report; report-type=delivery-status; boundary="dsn"')
+assert_untouched('DSN even with SMTP AUTH', dsn, dsn_r)
+local mdn, mdn_r = mail_case(nil, nil, nil, 'message/disposition-notification')
+assert_untouched('MDN', mdn, mdn_r)
+local auto_reply, auto_reply_r = mail_case('auto-replied')
+assert_untouched('automatic reply', auto_reply, auto_reply_r)
+local auto_unknown, auto_unknown_r = mail_case('custom-generated')
+assert_untouched('unrecognized automatic origin', auto_unknown, auto_unknown_r)
+local automatic, automatic_r = mail_case('auto-generated')
+assert_untouched('auto-generated without allowlist', automatic, automatic_r)
+local pre_signed, pre_signed_r = mail_case(nil,nil,nil,nil,'DKIM-Signature')
+assert_untouched('already DKIM-signed', pre_signed, pre_signed_r)
+local arc_signed, arc_signed_r = mail_case(nil,nil,nil,nil,'ARC-Seal')
+assert_untouched('existing ARC chain', arc_signed, arc_signed_r)
+local empty_sender, empty_sender_r = mail_case(nil,'')
+empty_sender.get_from = function() return {{addr=''}} end
+assert_untouched('null envelope sender', empty_sender, empty_sender_r)
+-- Exact dedicated service identity only, explicitly opted in by root.
+system_sender_allowlist = {'service@example.test'}
+dofile('rspamd/opensigweave.lua')
+status = 200
+local trusted_auto, trusted_auto_r = mail_case('auto-generated')
+assert(callback(trusted_auto) and trusted_auto_r.modified and not trusted_auto_r.pre_result,
+  'allowlisted authenticated service sender must sign')
+local spoofed_auto, spoofed_auto_r = mail_case('auto-generated','service@example.test','other@example.test')
+assert_untouched('different authenticated principal', spoofed_auto, spoofed_auto_r)
+local foreign_auto, foreign_auto_r = mail_case('auto-generated','external@example.test','external@example.test')
+assert_untouched('unallowlisted automated sender', foreign_auto, foreign_auto_r)
+local user_calendar, user_calendar_r = mail_case(nil,'sender@example.test','sender@example.test')
+assert(callback(user_calendar) and user_calendar_r.modified,
+  'normal authenticated SOGo user calendar submission remains eligible')
+system_sender_allowlist = nil
+dofile('rspamd/opensigweave.lua')
+io.stderr:write('Synthetic system-mail classification fixtures passed\n')
 
 -- A Lua exception before HTTP and another inside the asynchronous callback must
 -- both be classified as technical failures of authenticated submission.

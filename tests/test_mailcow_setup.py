@@ -101,6 +101,29 @@ class MailcowSetupTests(unittest.TestCase):
                           "https://sig.example.test/api/v1/engine/signatures/", "strict")
         self.assertNotIn(setup.BEGIN, self.config_path.read_text())
 
+
+    def test_explicit_system_mail_allowlist_is_validated_and_preserved(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url,
+                      system_senders=["service@example.test"])
+        config = self.config_path.read_text(encoding="utf-8")
+        self.assertIn('system_mail_senders = ["service@example.test"]', config)
+        self.assertEqual(setup.load_state()["adapter_settings"]["system_mail_senders"],
+                         ["service@example.test"])
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(config, self.config_path.read_text(encoding="utf-8"))
+        for bad in (["service@example.test", "service@example.test"],
+                    ["Attacker@example.test"], ["bad@example.test\\nmalicious"],
+                    ["other@127.0.0.1"], ["user@internal"], ["x"] * 65):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "Invalid system mail sender"):
+                    setup.prepare(self.root, self.source, "a" * 40, url,
+                                  system_senders=bad)
+                self.assertEqual(config, self.config_path.read_text(encoding="utf-8"))
+        setup.prepare(self.root, self.source, "a" * 40, url, system_senders=[])
+        self.assertIn('system_mail_senders = []', self.config_path.read_text())
+        self.assertEqual(setup.load_state()["adapter_settings"]["system_mail_senders"], [])
+
     def test_no_overwrite_of_unmanaged_module(self):
         (self.conf / "lua/opensigweave_cid.lua").write_text("-- administrator customization")
         with self.assertRaisesRegex(ValueError, "Unmanaged"):

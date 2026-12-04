@@ -18,6 +18,9 @@ if adapter_options.domain_policy_file ~= nil then
             "OpenSigWeave guard: configured offline domain policy module is unavailable; defaulting to temporary rejection")
     end
 end
+-- The guard honours the same exclusions as the injector if the shared MIME
+-- helper exists; otherwise keep the existing conservative failure semantics.
+local mime_ok, mime_policy = pcall(require, "opensigweave_mime")
 local failure_policy = adapter_options.failure_policy or "disabled"
 if failure_policy == "fail_open" or failure_policy == "none" then failure_policy = "disabled" end
 if failure_policy == "tempfail" or failure_policy == "standard"
@@ -32,6 +35,11 @@ if options.enabled == true and failure_policy == "enabled" then
             return false
         end
 
+        if mime_ok and type(mime_policy.system_mail_skip_reason) == "function" then
+            local classified, reason = pcall(
+                mime_policy.system_mail_skip_reason, task, adapter_options)
+            if classified and reason then return false end
+        end
         -- The late postfilter stage is reached after normal prefilter registration.
         -- A configured, reachable Rspamd Milter can otherwise silently accept
         -- unsigned mail when opensigweave.lua is absent or fails to load.

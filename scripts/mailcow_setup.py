@@ -132,9 +132,20 @@ def load_state() -> dict | None:
 
 
 def valid_adapter_settings(settings: object) -> bool:
-    return (isinstance(settings, dict)
-            and set(settings) == {"inline_images", "max_response_size", "timeout"}
-            and settings["inline_images"] in ("external", "cid")
+    if not isinstance(settings, dict):
+        return False
+    required = {"inline_images", "max_response_size", "timeout"}
+    if not required <= set(settings) or set(settings) - (required | {"system_mail_senders"}):
+        return False
+    senders = settings.get("system_mail_senders", [])
+    if not isinstance(senders, list) or len(senders) > 64:
+        return False
+    allowed_mailbox = re.compile(r"[a-z0-9._%+\-]+@[a-z0-9][a-z0-9.\-]*\.[a-z]{2,63}\Z")
+    if any(not isinstance(s, str) or not allowed_mailbox.fullmatch(s) for s in senders):
+        return False
+    if len(set(senders)) != len(senders):
+        return False
+    return (settings["inline_images"] in ("external", "cid")
             and type(settings["max_response_size"]) is int
             and 1024 <= settings["max_response_size"] <= 8388608
             and type(settings["timeout"]) in (int, float)
@@ -162,7 +173,7 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
         raise ValueError("Nested or complex legacy OpenSigWeave configuration requires manual review")
     options: dict[str, object] = {}
     allowed = {"api_url", "engine_api_key", "failure_policy", "inline_images",
-               "max_response_size", "timeout"}
+               "max_response_size", "timeout", "system_mail_senders"}
     for line in body.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", "//")):
@@ -190,6 +201,8 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
             "max_response_size", 6291456 if options.get("inline_images") == "cid" else 65536),
         "timeout": options.get("timeout", 5.0),
     }
+    if "system_mail_senders" in options:
+        settings["system_mail_senders"] = options["system_mail_senders"]
     if not valid_adapter_settings(settings):
         raise ValueError("Legacy adapter settings outside supported bounds")
     remaining = config[:start.start()] + tail[closing.end():]
@@ -248,6 +261,8 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
             + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
             + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
             + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
+            + ("  system_mail_senders = " + json.dumps(settings["system_mail_senders"]) + ";\n"
+               if "system_mail_senders" in settings else "")
             + "}\n" + END)
 
 
@@ -330,7 +345,8 @@ def status(root: Path) -> None:
 
 
 def prepare(root: Path, source: Path, revision: str, url: str,
-            failure_policy: str | None = None, adopt_unmanaged: bool = False) -> None:
+            failure_policy: str | None = None, adopt_unmanaged: bool = False,
+            system_senders: list[str] | None = None) -> None:
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
     url = engine_url(url)
@@ -377,6 +393,16 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         rest, old = split_config(original_conf, previous)
     adapter_settings = legacy["adapter_settings"] if legacy else (
         previous.get("adapter_settings") if previous else None)
+    if system_senders is not None:
+        if adopt_unmanaged:
+            raise ValueError("Set system mail senders after adopting the reviewed legacy installation")
+        adapter_settings = dict(adapter_settings or {
+            "inline_images": "external", "max_response_size": 6291456,
+            "timeout": 5.0,
+        })
+        adapter_settings["system_mail_senders"] = system_senders
+        if not valid_adapter_settings(adapter_settings):
+            raise ValueError("Invalid system mail sender allowlist")
     for src, rel in FILES.items():
         target = root / "data/conf/rspamd" / rel
         existing = checked_regular(target)
@@ -572,6 +598,11 @@ def main(argv=None) -> int:
                         help="Explicitly adopt a single reviewed legacy adapter; root-only backup required")
     parser.add_argument("--failure-policy", choices=("enabled", "disabled"),
                         default=None, help="Desired Mailcow failure policy; omitted preserves existing setting")
+    sender_args = parser.add_mutually_exclusive_group()
+    sender_args.add_argument("--allow-system-sender", action="append", default=None,
+                             help="Exact SMTP AUTH service mailbox to sign auto-generated mail; repeatable")
+    sender_args.add_argument("--clear-system-senders", action="store_true",
+                             help="Remove all previously allowed auto-generated service mailboxes")
     args = parser.parse_args(argv)
     try:
         root_only()
@@ -580,7 +611,8 @@ def main(argv=None) -> int:
             if args.source is None:
                 raise ValueError("--source is required")
             prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
-                    adopt_unmanaged=args.adopt_unmanaged)
+                    adopt_unmanaged=args.adopt_unmanaged,
+                    system_senders=[] if args.clear_system_senders else args.allow_system_sender)
         elif args.action == "activate":
             activate(root)
         elif args.action == "status":

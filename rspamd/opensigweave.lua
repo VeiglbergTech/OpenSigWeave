@@ -277,6 +277,12 @@ local function inject_signature(task)
     if type(envfrom) ~= "table" or type(envfrom[1]) ~= "table"
         or type(envfrom[1].addr) ~= "string" or envfrom[1].addr == ""
         or type(uname) ~= "string" or uname == "" then return false end
+    local class_reason = mime_rewriter.system_mail_skip_reason(task, module_options)
+    if class_reason then
+        -- This is an intentional unchanged skip, not a successful signature.
+        rspamd_logger.infox(task, "OpenSigWeave: system mail not signed (%s)", class_reason)
+        return false
+    end
     local eligible, reason = mime_rewriter.preflight(task)
     if not eligible then
         -- Protected signed/encrypted messages and embedded messages must

@@ -144,4 +144,39 @@ for _, alias in ipairs({"none", "fail_open", "disabled"}) do
     dofile("rspamd/opensigweave_guard.lua")
     assert(registered == nil, "disabled alias must not register guard: " .. alias)
 end
+
+-- The optional guard must respect the same intentionally skipped mail classes.
+local function system_guard_case(auto, sender)
+    local task, state = task_case("service@example.test")
+    task.get_from = function() return {{addr=sender or "service@example.test"}} end
+    task.get_header_raw = function(_, name)
+        if name:lower() == "auto-submitted" then return auto end
+        if name:lower() == "content-type" then return "text/plain" end
+        return nil
+    end
+    task.get_header_count = function() return 0 end
+    return task, state
+end
+local guard_auto, guard_auto_r = system_guard_case("auto-generated")
+assert(check(guard_auto) == false and guard_auto_r.action == nil,
+    "unallowlisted auto-generated mail is not a missing-signature failure")
+local guard_reply, guard_reply_r = system_guard_case("auto-replied")
+assert(check(guard_reply) == false and guard_reply_r.action == nil,
+    "automatic replies must not trigger missing-injector rejection")
+local original_opt = rspamd_config.get_all_opt
+rspamd_config.get_all_opt = function(self, name)
+    local options = original_opt(self, name)
+    if name == "opensigweave" then options.system_mail_senders = {"service@example.test"} end
+    return options
+end
+failure_policy = "enabled"
+registered = nil
+dofile("rspamd/opensigweave_guard.lua")
+assert(registered ~= nil)
+local trusted_guard, trusted_guard_result = system_guard_case("auto-generated")
+assert(registered.callback(trusted_guard) == true
+    and trusted_guard_result.action == "soft reject",
+    "trusted system sender must fail closed if the injector is missing")
+rspamd_config.get_all_opt = original_opt
+
 io.stderr:write("OpenSigWeave guard fixture passed\\n")

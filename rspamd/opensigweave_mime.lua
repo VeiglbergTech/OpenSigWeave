@@ -4,6 +4,46 @@ local M = {}
 local MAX_MESSAGE_BYTES = 20 * 1024 * 1024
 local MAX_MIME_PARTS = 256
 
+-- System-mail policy is evaluated before any HTTP request or MIME mutation.
+-- A From header and local network origin never authenticate a sender.
+function M.system_mail_skip_reason(task, options)
+    local env = task:get_from(1)
+    if type(env) ~= "table" or type(env[1]) ~= "table"
+        or type(env[1].addr) ~= "string" or env[1].addr == "" then
+        return "missing_envelope_sender"
+    end
+    local sender = env[1].addr:lower()
+    local raw_type = task:get_header_raw("Content-Type")
+    local mime_type = type(raw_type) == "string"
+        and raw_type:lower():match("^%s*([^;%s]+)") or nil
+    if mime_type == "multipart/report" or mime_type == "message/delivery-status"
+        or mime_type == "message/disposition-notification" then
+        return "delivery_or_disposition_report"
+    end
+    for _, field in ipairs({"DKIM-Signature", "ARC-Seal", "ARC-Message-Signature"}) do
+        if task:get_header_count(field) > 0 then return "preexisting_authentication_signature" end
+    end
+    local raw_auto = task:get_header_raw("Auto-Submitted")
+    if type(raw_auto) ~= "string" then return nil end
+    local auto = raw_auto:lower():match("^%s*([^;%s]+)")
+    if auto == nil or auto == "no" then return nil end
+    if auto ~= "auto-generated" then return "automatic_reply_or_unknown_class" end
+
+    local user = task:get_user()
+    if type(user) ~= "string" or user:lower() ~= sender then
+        return "untrusted_automatic_sender"
+    end
+    local configured = options and options.system_mail_senders
+    if type(configured) ~= "table" then return "automatic_sender_not_allowlisted" end
+    local seen = 0
+    for _, allowed in ipairs(configured) do
+        seen = seen + 1
+        if seen > 64 then break end
+        if type(allowed) == "string" and allowed == sender then return nil end
+    end
+    return "automatic_sender_not_allowlisted"
+end
+
 local function newline(task)
     local t = task:get_newlines_type()
     if t == "cr" then return "\r" end

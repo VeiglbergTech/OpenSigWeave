@@ -12,6 +12,11 @@ spoofable `From` header merely to enable systemmail signing.
 
 **Status:** MIME rewrite regression tests run on `dev` with Lua fixtures parsed again by Python's real MIME parser (including nested sibling multipart, Unicode, long headers, inline CIDs and binary attachments). On 24 November 2026, an operator additionally reported successful CID delivery and correct SOGo 5.12.13 reply-signature placement on isolated Mailcow, plus an observed SMTP `4.7.1` temporary rejection on an OpenSigWeave injection failure. Those operator observations are **partial live acceptance only**: no sanitized raw-message evidence or post-injection external DKIM verification is archived here, and Outlook/Thunderbird, Milter outages, binary attachments and the complete usage matrix remain pending. Do **not** enable this on a production mail flow until the remaining acceptance checks succeed on a disposable Mailcow instance. Track cases in [mail usage acceptance matrix](MAIL_USAGE_ACCEPTANCE_MATRIX.md).
 
+For the system-mail source matrix, explicit authenticated service-mailbox opt-in,
+source bypasses and the pending isolated test catalogue, see
+[Mailcow system-mail policy](MAILCOW_SYSTEM_MAILS.md). A bypassed or excluded
+message is never reported as successfully signed.
+
 OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rspamd. Do not merge or replace Mailcow's bundled `rspamd.local.lua`.
 
 ## Normal release installation — one path for local and remote Mailcow

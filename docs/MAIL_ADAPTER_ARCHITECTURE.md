@@ -175,7 +175,7 @@ a real isolated Mailcow environment:
 - Rspamd outage behavior through the existing Postfix Milter path;
 - per-domain required/optional behavior;
 - install/update/rollback of the managed Rspamd adapter;
-- controlled handling and acceptance of eligible **outbound system-generated emails**, with trusted origin/sender classification and explicit inbound/DSN/bounce exclusions (not yet implemented/proven).
+- conservative handling of **outbound system-generated emails**, trusted sender classification, explicit inbound/DSN/bounce exclusions and the class-by-class lab matrix in [Mailcow system-mail policy](MAILCOW_SYSTEM_MAILS.md); isolated real-Mailcow acceptance remains unproven.
 
 The following are **not Release-2 requirements** for Mailcow:
 
