@@ -14,7 +14,7 @@ from opentelemetry import _logs
 class FastAPITelemetryCompatibilityTests(unittest.TestCase):
     def test_fastapi_logger_call_shape_remains_supported(self):
         logger = _logs.get_logger(
-            "fastapi", "0.165.0", "https://opentelemetry.io/schemas/1.39.0"
+            "fastapi", "0.165.0", schema_url="https://opentelemetry.io/schemas/1.39.0"
         )
         self.assertIsNotNone(logger)
 
