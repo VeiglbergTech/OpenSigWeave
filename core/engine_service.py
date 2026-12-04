@@ -17,7 +17,7 @@ from core.engine_contract import (
 from core.group_selection_repository import select_and_record_group_signature, get_group_preview_signature
 from core.domain_fallbacks import signature_profile_values
 from core.rule_repository import load_signature_rules
-from core.rules import RuleContext, evaluate_rules
+from core.rules import RuleContext, SignatureRule, evaluate_rules
 from core.schedule_repository import load_active_schedule
 from models import (
     DomainDB,
@@ -35,6 +35,41 @@ from signature_renderer import (
 from signature_sanitizer import sanitize_signature_html
 from signature_storage import SignatureStorageError
 
+
+
+
+
+def _rule_target_eligible(
+    db: Session,
+    rule: SignatureRule,
+    domain_id: int,
+    principal_available: bool,
+) -> bool:
+    """Ignore rules pointing to inactive or foreign-domain targets.
+
+    Unavailable targets must not veto an otherwise valid lower-priority rule.
+    Explicit NONE rules remain authoritative and never receive a fallback.
+    """
+    if rule.action == "SIGNATURE":
+        if not rule.signature_id:
+            return False
+        signature = db.get(SignatureDB, rule.signature_id)
+        if signature is None or not signature.is_active:
+            return False
+        domains = {
+            row.domain_id for row in db.query(SignatureDomainDB).filter(
+                SignatureDomainDB.signature_id == signature.id
+            ).all()
+        }
+        return not domains or domain_id in domains
+    if rule.action == "GROUP":
+        return bool(
+            rule.group_id and principal_available and
+            get_group_preview_signature(db, rule.group_id, domain_id) is not None
+        )
+    # NONE is an explicit administrative no-signature decision.
+    # Unknown stored actions still raise the existing INVALID_STORED_RULE.
+    return True
 
 
 def _authorized_marker_target(
@@ -263,7 +298,19 @@ class SignatureEngineService:
                 claims=identity_attributes.claims,
                 attributes=identity_attributes.attributes,
             )
-            matched_rule = evaluate_rules(load_signature_rules(db), context)
+            remaining_rules = load_signature_rules(db)
+            matched_rule = evaluate_rules(remaining_rules, context)
+            while matched_rule is not None and not _rule_target_eligible(
+                db, matched_rule, domain_obj.id,
+                bool(identity_attributes.principal_id or fallback_rotation_principal),
+            ):
+                # A higher-priority rule for an inactive/deleted/foreign target
+                # is not an implicit NONE rule. Re-evaluate the remaining
+                # matching rules in the same documented deterministic order.
+                remaining_rules = tuple(
+                    rule for rule in remaining_rules if rule.id != matched_rule.id
+                )
+                matched_rule = evaluate_rules(remaining_rules, context)
             timed_rule_active = bool(
                 matched_rule and any(
                     condition.kind == "time_window" for condition in matched_rule.conditions
