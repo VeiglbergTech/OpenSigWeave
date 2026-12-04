@@ -558,6 +558,8 @@ class BetaRebuildContractTests(unittest.TestCase):
              patch.object(update, "validate_config"), \
              patch.object(update, "migrate_config"), \
              patch.object(update, "clear_update_journal"), \
+             patch.object(update, "_env_sha256", return_value="a" * 64), \
+             patch.object(update, "assert_pinned_running_image"), \
              patch.object(update, "healthcheck"), \
              patch.object(update, "capture_migration_integrity", return_value={
                  "format": "opensigweave-migration-integrity-v1",
