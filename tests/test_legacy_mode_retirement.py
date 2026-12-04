@@ -19,6 +19,9 @@ COMPATIBILITY_FILES = {
     "migrations/versions/0011_legacy_signature_groups.py",
     "migrations/versions/0014_retire_signature_modes.py",
     "tests/test_migration_compatibility.py",
+    # Historical 0013/0020 upgrade fixtures intentionally seed legacy modes.
+    # This is data-migration coverage, never a runtime mode selector.
+    "tests/test_release2_migration_integrity.py",
     # Adversarial Postfix tests intentionally inject retired values to ensure
     # client-controlled legacy selector headers are ignored and stripped.
     ".github/workflows/postfix-milter-compat.yml",
