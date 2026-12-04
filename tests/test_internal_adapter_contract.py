@@ -161,7 +161,7 @@ class InternalAdapterContractTests(unittest.TestCase):
         choice = AdapterOutcome.from_engine(selected)
         self.assertEqual(choice.selected_signature_id, "a" * 32)
         self.assertEqual(choice.selection_source, "rule_signature")
-        applied = AdapterOutcome.applied(selected)
+        applied = AdapterOutcome.applied(selected, mutation_verified=True)
         self.assertEqual(applied.kind, OutcomeKind.SIGNATURE_APPLIED)
         self.assertEqual(applied.selected_signature_id, choice.selected_signature_id)
         self.assertEqual(applied.selection_source, choice.selection_source)
@@ -179,10 +179,13 @@ class InternalAdapterContractTests(unittest.TestCase):
                          OutcomeKind.NO_SIGNATURE)
         self.assertEqual(AdapterOutcome.from_engine(result("<p>x</p>")).kind,
                          OutcomeKind.SIGNATURE_SELECTED)
-        self.assertEqual(AdapterOutcome.applied(result("<p>x</p>")).kind,
+        self.assertEqual(AdapterOutcome.applied(result("<p>x</p>"), mutation_verified=True).kind,
                          OutcomeKind.SIGNATURE_APPLIED)
         with self.assertRaises(ContractError):
-            AdapterOutcome.applied(result(""))
+            AdapterOutcome.applied(result(""), mutation_verified=True)
+        with self.assertRaises(ContractError) as raised:
+            AdapterOutcome.applied(result("<p>x</p>"), mutation_verified=False)
+        self.assertEqual(raised.exception.code, "MIME_MUTATION_NOT_CONFIRMED")
         self.assertEqual(AdapterOutcome.unchanged("protected_mime").kind,
                          OutcomeKind.UNCHANGED)
         error = AdapterOutcome.technical_error("ENGINE_UNAVAILABLE", FailureClass.ENGINE)
