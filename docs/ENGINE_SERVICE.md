@@ -33,7 +33,7 @@ The result contract preserves the established response fields:
 The extraction preserves the existing decision order and persistence boundaries:
 
 1. Reject inactive or unknown domains and administrator-disabled user overrides with an empty result.
-2. Validate explicit concrete-signature selectors using the four-character SHA-256 checksum **and** the current signature/domain assignment before automatic policy. Missing, stale, malformed, ambiguous or foreign-domain selectors **fall back** to the ordinary schedule/rule policy instead of becoming an untrusted no-signature override. Legacy mode selectors have no effect.
+2. Validate explicit concrete-signature selectors using the four-character SHA-256 checksum **and** the current signature/domain assignment before automatic policy. Missing, stale, malformed, ambiguous or foreign-domain selectors **fall back** to the ordinary schedule/rule policy instead of becoming an untrusted no-signature override. legacy mode selectors have no effect.
 3. Prefer an exact-domain signature-name match; use a global signature only when no exact-domain match exists, and reject ambiguous matches.
 4. When there is no explicit selector, apply the highest-priority active schedule for the domain. A schedule may target one signature or one group.
 5. Without an active schedule, apply a permitted personal override.
