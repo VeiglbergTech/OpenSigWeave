@@ -394,7 +394,7 @@ class MailcowSetupTests(unittest.TestCase):
         before = {name: setup.checked_regular(path)
                   for name, path in setup._transaction_paths(self.root).items()}
         self._set_revision("b" * 40, change_files=True)
-        def fail_sync(_root, _url):
+        def fail_sync(_root, _url, **_kwargs):
             policy.write_bytes(b'{"partial":"untrusted"}')
             raise RuntimeError("controlled sync failure")
         with patch.object(setup, "sync_policy", side_effect=fail_sync):
@@ -482,6 +482,76 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual({name: setup.checked_regular(path)
                           for name, path in setup._transaction_paths(self.root).items()},
                          original)
+        self.assertFalse(setup.JOURNAL.exists())
+
+
+    def test_preparation_dry_run_does_not_replace_active_policy(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        policy = self.conf / setup.POLICY_REL
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_bytes(b"verified-existing-policy")
+        calls = []
+        def mock_sync(_root, _url, *, dry_run=False):
+            calls.append(dry_run)
+            if not dry_run:
+                policy.write_bytes(b"new-synced-policy")
+        with patch.object(setup, "sync_policy", side_effect=mock_sync):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(calls, [True])
+        self.assertEqual(policy.read_bytes(), b"verified-existing-policy")
+        self.assertEqual(setup.load_state()["activation_status"], "prepared")
+
+    def test_explicit_activation_performs_first_policy_write(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        policy = self.conf / setup.POLICY_REL
+        mock_calls = []
+        def mock_sync(_root, _url, *, dry_run=False):
+            mock_calls.append(dry_run)
+            if not dry_run:
+                policy.parent.mkdir(parents=True, exist_ok=True)
+                policy.write_bytes(b"activated-policy")
+        with patch.object(setup, "sync_policy", side_effect=mock_sync), \
+             patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            self.assertFalse(policy.exists(), "Prepare must not alter active policy")
+            setup.activate(self.root)
+        self.assertEqual(mock_calls, [True, False])
+        self.assertEqual(policy.read_bytes(), b"activated-policy")
+        self.assertEqual(setup.load_state()["activation_status"], "configured-unverified")
+
+
+    def test_failed_activation_after_restart_is_unknown_until_recovery(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        def run_then_fail(args, cwd=None):
+            if "daemon-reload" in args:
+                raise RuntimeError("controlled systemd activation failure")
+        with patch.object(setup, "_systemd_available", return_value=True), \
+             patch.object(setup, "run", side_effect=run_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "activation failure"):
+                setup.activate(self.root)
+        self.assertEqual(setup.load_state()["activation_status"], "uncertain")
+        self.assertTrue(setup.JOURNAL.exists())
+        with self.assertRaisesRegex(ValueError, "Interrupted"):
+            setup.status(self.root)
+        setup.recover(self.root)
+        self.assertEqual(setup.load_state()["activation_status"], "prepared")
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_failed_managed_rollback_after_restart_can_recover_new_revision(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40, change_files=True)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        def fail_restart(args, cwd=None):
+            if "restart" in args:
+                raise RuntimeError("controlled Rspamd restart failure")
+        with patch.object(setup, "run", side_effect=fail_restart):
+            with self.assertRaisesRegex(RuntimeError, "restart failure"):
+                setup.rollback_update(self.root)
+        self.assertTrue(setup.JOURNAL.exists())
+        setup.recover(self.root)
+        self.assertEqual(setup.load_state()["revision"], "b" * 40)
         self.assertFalse(setup.JOURNAL.exists())
 
 

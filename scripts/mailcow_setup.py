@@ -326,14 +326,17 @@ def _key() -> str:
     return value
 
 
-def sync_policy(root: Path, url: str) -> None:
+def sync_policy(root: Path, url: str, *, dry_run: bool = False) -> None:
     script = RUNTIME / "sync_domain_policy.py"
     if checked_regular(script) is None:
         raise ValueError("Domain synchronization helper is missing")
     policy_url = url.removesuffix(ENGINE_SUFFIX) + "/api/v1/mail/domain-policy"
     destination = root / "data/conf/rspamd" / POLICY_REL
-    run([sys.executable, str(script), "--url", policy_url,
-         "--key-file", str(SECRET), "--output", str(destination)])
+    command = [sys.executable, str(script), "--url", policy_url,
+               "--key-file", str(SECRET), "--output", str(destination)]
+    if dry_run:
+        command.append("--dry-run")
+    run(command)
 
 
 
@@ -491,9 +494,16 @@ def status(root: Path) -> None:
             raise ValueError("Missing or locally modified managed installer")
     conf = (root / "data/conf/rspamd/rspamd.conf.local").read_text()
     split_config(conf, state)
-    run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
-         "--output", str(root / "data/conf/rspamd" / POLICY_REL)])
-    print("Configured files and local policy validated; activation_status="
+    policy_path = root / "data/conf/rspamd" / POLICY_REL
+    if checked_regular(policy_path) is None:
+        if state.get("activation_status") == "prepared":
+            print("Local domain policy PENDING; will be installed during explicit activation")
+        else:
+            raise ValueError("Missing installed local domain policy; cannot claim configured status")
+    else:
+        run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
+             "--output", str(policy_path)])
+    print("Configured file hashes validated; activation_status="
           + state.get("activation_status", "unknown-legacy") + "; SMTP delivery NOT tested")
 
 
@@ -606,7 +616,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             if policy_directory.is_symlink():
                 raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
             policy_directory.mkdir(parents=True, exist_ok=True, mode=0o755)
-            sync_policy(root, url)
+            sync_policy(root, url, dry_run=True)
         except Exception:
             if existing_sync is None:
                 local_sync.unlink(missing_ok=True)

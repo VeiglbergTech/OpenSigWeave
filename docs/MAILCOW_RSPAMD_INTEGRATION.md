@@ -54,10 +54,14 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    paste the key into the UI, shell command, URL, chat, logs or issue tracker.
    First-time preparation stores the key under
    /etc/opensigweave-mailcow/engine.key (0600, root-owned).
-4. Preparation downloads the domain policy from
-   GET /api/v1/mail/domain-policy using verified HTTPS and that engine key.
-   A missing, invalid, unauthenticated or stale initial policy **blocks
-   activation**; no missing snapshot is reported as operational.
+4. Preparation **validates without installing** the domain policy from
+   GET /api/v1/mail/domain-policy using verified HTTPS and the engine key.
+   It uses the authenticated sync helper's `--dry-run` mode, so an update
+   does not prematurely replace the running Mailcow policy snapshot.
+   Explicit activation then performs the real authenticated policy sync.
+   A missing, invalid, unauthenticated or stale policy **blocks
+   activation**; a first-time prepared installation without a local policy
+   reports the snapshot as **pending**, not operational.
    It installs four Lua modules and manages only a delimited section of the
    existing Mailcow rspamd.conf.local, leaving unrelated sections unchanged.
    For an existing **unmanaged** OpenSigWeave section, the installer refuses

@@ -108,6 +108,11 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertNotIn("ENGINE_API_KEY=", cmd)
         self.assertIn("activate", info["verify"])
         self.assertEqual(cmd.count("sha256sum -c --status"), 6)
+        self.assertIn(".opensigweave-mailcow-source.json", cmd)
+        self.assertIn("Release asset hash changed during preparation", cmd)
+        self.assertIn('diff --mailcow-root', cmd)
+        self.assertIn('read -r OSW_CONFIRM', cmd)
+        self.assertIn('[ "$OSW_CONFIRM" = PREPARE ]', cmd)
         subprocess.run(["bash", "-n"], input=cmd, text=True, check=True,
                        capture_output=True)
         self.assertEqual(info["config"], "")
