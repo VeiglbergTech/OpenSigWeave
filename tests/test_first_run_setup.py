@@ -196,6 +196,8 @@ class BrowserBootstrapTests(unittest.TestCase):
             self.assertEqual(good.status_code, 200, good.text)
         verified = self.client.get("/api/admin/mail-adapter-setup").json()
         self.assertTrue(verified["setup_completed"])
+        self.assertFalse(verified["smtp_verified"])
+        self.assertEqual(verified["verification_scope"], "authenticated-engine-request-only")
         self.assertEqual(verified["connection_status"], "Active")
         self.assertIsNotNone(verified["last_authenticated_at"])
         with self.Session() as reopened:

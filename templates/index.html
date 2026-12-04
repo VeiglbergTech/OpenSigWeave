@@ -1026,6 +1026,7 @@
                 <span x-text="lastAuthenticatedDisplay" class="text-xs text-gray-400">Never connected</span>
               </div>
               <p class="text-xs text-gray-400">Active durations show time since the last authenticated interaction. No outgoing email can mean inactivity; this is not a continuous reachability or SMTP check.</p>
+              <p role="status" class="text-xs text-amber-300">SMTP signature insertion, message acceptance, delivery, attachments and DKIM remain unverified until a separate real mailflow acceptance test. An authenticated Engine request does not certify signing.</p>
               <p x-show="mailServer === 'mailcow_rspamd'" class="text-xs text-gray-400">Mailcow system mails: authenticated user submissions may be eligible. Auto-generated service mail requires an explicit Mailcow-host sender allowlist. DSN/bounces, automatic replies, inbound mail and bypassed services are not signed. Adapter connection status does not prove that any system mail was signed. See docs/MAILCOW_SYSTEM_MAILS.md.</p>
               <div x-show="!adapterSetupCompleted || adapterReconfigureOpen" x-cloak class="space-y-4 border-t border-gray-700 pt-4">
                 <p x-show="!adapterSetupCompleted" class="text-sm text-amber-300" role="status">Integration not yet verified. Save the settings, configure your mail server, then make one authenticated adapter request. Saving or checking Rspamd modules alone cannot verify the connection.</p>

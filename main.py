@@ -1958,6 +1958,7 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
             "monitoring_enabled": False,
             "monitoring_interval": 300, "controller_url": "", "engine_url": "",
             "setup_completed": False, "last_authenticated_at": None,
+            "smtp_verified": False, "verification_scope": "no-live-mailflow-evidence",
             "connection_status": "Unverified",
             "last_monitor_status": "not_checked", "last_monitor_detail": "",
             "last_monitored_at": None,
@@ -1981,6 +1982,10 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         "controller_url": row.controller_url,
         "engine_url": row.engine_url or "",
         "setup_completed": bool(row.setup_completed and row.last_authenticated_at),
+        # Adapter activity proves an authenticated Engine call, not Rspamd
+        # injection, Postfix acceptance, mailbox delivery or final DKIM.
+        "smtp_verified": False,
+        "verification_scope": "authenticated-engine-request-only",
         "last_authenticated_at": (row.last_authenticated_at.isoformat()
                                   if row.last_authenticated_at else None),
         "connection_status": status,

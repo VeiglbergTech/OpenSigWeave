@@ -32,7 +32,7 @@ DEFAULTS = {
     "POSTGRES_DB": "opensigweave",
     "POSTGRES_USER": "opensigweave",
     "SIGNATURE_STORAGE_PATH": "/data/signatures",
-    "APP_BIND_ADDRESS": "0.0.0.0",  # nosec B104 - explicitly requested default; firewall restriction required
+    "APP_BIND_ADDRESS": "127.0.0.1",  # Safe default; remote proxies require an explicit private bind IP
     "APP_PORT": "8085",
     "MANAGEMENT_API_KEY": "",
     "STALWART_HOOK_TOKEN": "",

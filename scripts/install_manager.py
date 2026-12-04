@@ -9,7 +9,8 @@ import sys
 from deploy_common import (
     ROOT, DeploymentError, CHANNELS, compose, current_channel, current_sha,
     exclusive_lock, healthcheck, info, ok, parse_env, pristine, service_state, git,
-    system_checks, validate_config, warn, verify_release_image, bundle_mode,
+    system_checks, validate_config, warn, verify_release_image,
+    verify_running_release_container, bundle_mode,
 )
 from config_manager import ENV, create_config, migrate_config, _available
 from release_target import latest_release, release_tag_sha
@@ -88,6 +89,9 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                 info("Existing configuration detected; inspecting/resuming services without replacing secrets")
             else:
                 if not bundle_mode():
+                    if selected == "main":
+                        verify_release_image(env, current_sha())
+                        verify_running_release_container(env)
                     ok("OpenSigWeave is already installed and healthy; no changes needed")
                     return
                 if env.get("OSW_IMAGE_TAG") == release_tag:
@@ -134,6 +138,8 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             compose("up", "-d", "--build", "--wait", "--wait-timeout", "240",
                     "opensigweave", timeout=1800)
         healthcheck(env)
+        if selected == "main":
+            verify_running_release_container(env)
         ok("Installation successful")
         print(f"Channel: {selected} | Commit: {current_sha()}")
         print(f"Directory: {ROOT}")

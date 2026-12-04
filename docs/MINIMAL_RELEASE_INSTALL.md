@@ -1,6 +1,6 @@
 # Minimal verified stable installation (prepared, not yet published)
 
-> **Availability as of 28 November 2026:** GitHub Releases currently contains
+> **Availability checked 4 December 2026:** GitHub Releases currently contains
 > only `2026.11-alpha`, which has **no minimal installer asset**. The stable,
 > Git-free installation procedure below is **not yet available for a published
 > release**. Do not invent a stable tag or claim Release 2 is live. Until the
@@ -175,14 +175,32 @@ Installation checks prerequisites and package contents, safely creates or
 reuses a protected `.env`, starts PostgreSQL and pulls the exact application
 image without a local build. Container health, Alembic revision, signature
 storage, identity-provider storage and application HTTP reachability are
-validated. When prompted, use a **private bind IP** or `127.0.0.1` for a
-same-host reverse proxy; the default `0.0.0.0` must not be exposed publicly.
+validated. New installs bind to `127.0.0.1` by default, for a same-host HTTPS
+reverse proxy. A proxy on a different host requires explicitly selecting
+a private interface address and restricting ingress to the proxy.
 
 Read the one-time `.admin-setup-token` (0600) on the host. Open
 `https://<your-authorized-host>/setup` through your HTTPS reverse proxy,
 complete the administrator setup, then securely delete the token file.
+The browser assistant refuses first-run setup over untrusted HTTP; configure
+`TRUSTED_PROXY_CIDRS` for a separate, trusted TLS-terminating proxy so
+forwarded HTTPS protocol headers are honored. The setup token is not accepted
+after the initial administrator record is committed. A browser configuration
+marked complete only proves authenticated adapter activity, never actual
+SMTP injection, mailbox delivery or DKIM. For an offline emergency password
+reset of an already-created web administrator, see
+[the installation contract](PROJECT_INSTALLATION_CONTRACT.md).
 TLS termination, proxy access controls, DNS and certificates are operator
 responsibilities. Never expose the unencrypted management port publicly.
+
+
+**Release integrity:** before the main installer starts the container, it
+compares the exact version-specific image tag to the approved source SHA,
+OCI revision/version labels and embedded `OSW_RELEASE_TAG` and
+`OSW_RELEASE_SHA` metadata. It also checks that the started Compose
+container uses the locally verified Docker image ID, not an unrelated image.
+This is **local image consistency checking**, not the outstanding independent
+GHCR registry-manifest digest security gate in Issue #36.
 
 ## Normal Git-free updates
 

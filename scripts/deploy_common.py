@@ -101,18 +101,47 @@ def release_image_ref(env: dict[str, str]) -> str:
 
 
 def verify_release_image(env: dict[str, str], revision: str) -> None:
-    """Refuse a GHCR tag pointing at any revision other than the approved main SHA."""
+    """Require release-specific tag, OCI revision/version and build-time identity.
+
+    This proves the locally pulled image matches the selected release metadata;
+    it is NOT the separately required GHCR registry manifest-digest gate (#36).
+    """
+    from release_target import TAG
+    tag = env.get("OSW_IMAGE_TAG", "")
+    if not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in ("alpha", "beta"):
+        raise DeploymentError("Main requires an exact published version tag, not a mutable channel alias", 4)
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise DeploymentError("Invalid approved release revision", 4)
     image = release_image_ref(env)
-    actual = docker(
-        "image", "inspect", "--format",
-        '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-        image,
-    )
-    if actual.strip() != revision:
+    actual = docker("image", "inspect", "--format",
+                    '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+                    image).strip()
+    version = docker("image", "inspect", "--format",
+                     '{{ index .Config.Labels "org.opencontainers.image.version" }}',
+                     image).strip()
+    environment = docker("image", "inspect", "--format",
+                         '{{range .Config.Env}}{{println .}}{{end}}', image).splitlines()
+    if (actual != revision or version != tag or
+            "OSW_RELEASE_SHA=" + revision not in environment or
+            "OSW_RELEASE_TAG=" + tag not in environment):
         raise DeploymentError(
-            f"GHCR image {image} does not match approved source SHA. "
-            "Check the published image/tag before starting or migrating.", 4
+            "Published GHCR image metadata differs from approved release tag/revision; "
+            "refusing to start or migrate.", 4
         )
+
+
+def verify_running_release_container(env: dict[str, str]) -> None:
+    """The actual Compose container must use the exact locally verified image ID."""
+    image = release_image_ref(env)
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", image).strip()
+    cid = compose("ps", "-q", "opensigweave").strip()
+    if not cid or not re.fullmatch(r"[0-9a-f]{12,64}", cid):
+        raise DeploymentError("Cannot identify the running OpenSigWeave container", 6)
+    running_id = docker("container", "inspect", "--format", "{{.Image}}", cid).strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        raise DeploymentError("Cannot verify the exact pulled image ID", 6)
+    if running_id != image_id:
+        raise DeploymentError("Running container does not use the verified GHCR image", 6)
 
 
 def parse_env(path: Path) -> dict[str, str]:

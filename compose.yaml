@@ -35,9 +35,9 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      # Default 0.0.0.0 listens on all IPv4 interfaces. Restrict access with a
-      # host firewall, or set 127.0.0.1 for same-host reverse proxy only.
-      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-8085}:8085"
+      # Loopback by default for same-host HTTPS reverse proxy. Remote proxies
+      # require an explicit private interface address and host firewall.
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8085}:8085"
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request; host=os.environ['APP_ALLOWED_HOSTS'].split(',')[0].strip(); req=urllib.request.Request('http://127.0.0.1:8085/livez', headers={'Host':host}); urllib.request.urlopen(req, timeout=3).close()"]
       interval: 30s

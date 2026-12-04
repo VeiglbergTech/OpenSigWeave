@@ -107,6 +107,9 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertNotIn("REPLACE_WITH_TESTED_COMMIT", cmd)
         self.assertNotIn("ENGINE_API_KEY=", cmd)
         self.assertIn("activate", info["verify"])
+        # One host install block plus exactly two Mailcow terminal blocks.
+        self.assertEqual(sum(bool(x.strip()) for x in
+                             ("./install.sh", info["commands"], info["verify"])), 3)
         self.assertEqual(cmd.count("sha256sum -c --status"), 6)
         self.assertIn(".opensigweave-mailcow-source.json", cmd)
         self.assertIn("Release asset hash changed during preparation", cmd)

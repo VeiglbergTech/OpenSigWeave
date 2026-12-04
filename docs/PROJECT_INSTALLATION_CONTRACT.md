@@ -25,12 +25,63 @@ The wizard should:
 2. Select the mail-server type and adapter.
 3. Display only the relevant server-side configuration instructions, with
    no more than the remaining total copy/paste block budget.
-4. Verify the integration before marking setup complete; explain when only
-   partial verification is available.
+4. Verify the authenticated Engine connection before marking the
+   configuration step complete; the SMTP/signature acceptance must remain
+   explicitly **unverified** until separately evidenced by real mailflow.
+   Setup completion is not SMTP completion.
 
 Supported adapters and unavailable capabilities must be labeled truthfully.
 Do not claim universal mail-server support merely because the core is
 adapter-neutral.
+
+
+## Explicit disposable beta rehearsal (not a stable release)
+
+Only the existing, CI-promoted `beta` branch is eligible. A beta checkout
+is **never** a Git-free published stable installer, and must not pull the
+moving `alpha` GHCR image: `compose.build.yaml` builds locally from the
+exact checked-out revision. Use a separate directory and Compose project,
+private test DNS and mailboxes, and no existing production volumes. For a
+disposable **development/test host**, after setting up Docker and a private
+HTTPS reverse proxy, one example is:
+
+```bash
+git clone --branch beta --single-branch https://github.com/VeiglbergTech/OpenSigWeave.git opensigweave-beta-rehearsal
+cd opensigweave-beta-rehearsal
+./install.sh --channel beta --hostname beta-lab.example.test --allowed-hosts beta-lab.example.test
+```
+
+This beta rehearsal is a **separate path**, not a substitute for the approved
+stable `main` installer. The default 127.0.0.1 bind is suitable only when
+the test HTTPS proxy runs on the same host; specify a protected private
+interface bind interactively for a proxy on another host. Do not copy
+production `.env`, volumes, secrets, mail identities or adapter settings
+into the rehearsal host. Do not point any live mail server at it.
+
+## Emergency local administrator recovery (not normal onboarding)
+
+After a browser-created local administrator exists, an authorized Docker
+administrator can recover that account from an **interactive console**
+without re-enabling `/setup` or creating a default administrator:
+
+```bash
+docker compose exec opensigweave python scripts/recover_local_admin.py --confirm-offline
+```
+
+The password is entered twice through hidden terminal prompts, never in the
+command or a logged environment variable. The script refuses noninteractive
+execution and missing accounts; it updates only the existing local database
+password hash. This is an emergency action and **not** an additional
+copy/paste block for normal installation. For older accounts defined only
+in the protected host `.env`, use the established encrypted configuration
+recovery procedure rather than creating a second administrator.
+
+A password reset does not automatically revoke every already signed
+browser-session cookie. If account compromise is suspected, rotate the
+application session secret through a separately planned, backed-up
+maintenance operation and recheck all dependent configurations. Keep an
+offline backup of the protected `.env`, and do not publish the one-time setup
+code or administrator password.
 
 ## Update: at most two copy/paste blocks
 

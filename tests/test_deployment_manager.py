@@ -335,7 +335,14 @@ class ReleaseImageTests(unittest.TestCase):
         self.assertEqual(common.release_image_ref(env),
                          "ghcr.io/veiglbergtech/opensigweave:alpha")
         env["OSW_IMAGE_TAG"] = "2026.11-alpha1"
-        with patch.object(common, "docker", return_value="a" * 40):
+        def inspected(*args, **kwargs):
+            template = args[3]
+            if "image.revision" in template:
+                return "a" * 40
+            if "image.version" in template:
+                return "2026.11-alpha1"
+            return "OSW_RELEASE_SHA=" + "a" * 40 + "\\nOSW_RELEASE_TAG=2026.11-alpha1\\n"
+        with patch.object(common, "docker", side_effect=inspected):
             common.verify_release_image(env, "a" * 40)
         with patch.object(common, "docker", return_value="b" * 40):
             with self.assertRaises(common.DeploymentError):
@@ -343,6 +350,40 @@ class ReleaseImageTests(unittest.TestCase):
         env["OSW_IMAGE_TAG"] = "alpha;bad"
         with self.assertRaises(common.DeploymentError):
             common.release_image_ref(env)
+
+
+    def test_release_image_rejects_mutable_alias_wrong_version_or_build_identity(self):
+        env = sample_env()
+        with patch.object(common, "docker") as inspect:
+            with self.assertRaisesRegex(common.DeploymentError, "exact published version"):
+                common.verify_release_image(env, "a" * 40)
+            inspect.assert_not_called()
+        env["OSW_IMAGE_TAG"] = "2026.11"
+        def inspected(*args, **kwargs):
+            template = args[3]
+            if "image.revision" in template:
+                return "a" * 40
+            if "image.version" in template:
+                return "2026.10"
+            return "OSW_RELEASE_SHA=" + "a" * 40 + "\\nOSW_RELEASE_TAG=2026.11\\n"
+        with patch.object(common, "docker", side_effect=inspected):
+            with self.assertRaisesRegex(common.DeploymentError, "metadata differs"):
+                common.verify_release_image(env, "a" * 40)
+
+    def test_running_container_must_use_exact_verified_local_image(self):
+        env = sample_env() | {"OSW_IMAGE_TAG": "2026.11"}
+        iid = "sha256:" + "1" * 64
+        cid = "2" * 64
+        def docker(*args, **kwargs):
+            return iid if args[0] == "image" else iid
+        with patch.object(common, "docker", side_effect=docker), \
+             patch.object(common, "compose", return_value=cid):
+            common.verify_running_release_container(env)
+        with patch.object(common, "docker", side_effect=lambda *a, **k:
+                          iid if a[0] == "image" else "sha256:" + "3" * 64), \
+             patch.object(common, "compose", return_value=cid):
+            with self.assertRaisesRegex(common.DeploymentError, "does not use"):
+                common.verify_running_release_container(env)
 
     def test_main_uses_no_build_overlay(self):
         with patch.dict(os.environ, {"COMPOSE_FILE": ""}), patch.object(
