@@ -13,6 +13,7 @@ on:
       - 'scripts/seed_admin_backend_benchmark.py'
       - 'scripts/benchmark_sampler.py'
       - 'tests/test_backend_benchmark_profiles.py'
+      - 'docs/BACKEND_PERFORMANCE.md'
       - '.github/workflows/backend-benchmark.yml'
   workflow_dispatch:
 
