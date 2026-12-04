@@ -55,6 +55,15 @@ def validate_origin(origin):
     return origin.rstrip("/")
 
 
+def validate_profile_shape(pool_size: int, max_overflow: int, signatures: int, domains: int) -> None:
+    if type(pool_size) is not int or not 1 <= pool_size <= 50:
+        raise ValueError("Pool size must be 1..50")
+    if type(max_overflow) is not int or not 0 <= max_overflow <= 50:
+        raise ValueError("Pool overflow must be 0..50")
+    from scripts.seed_admin_backend_benchmark import validate_fixture_shape
+    validate_fixture_shape(signatures, domains)
+
+
 async def run(origin, email, password, samples, stages, label):
     async with httpx.AsyncClient(base_url=origin, follow_redirects=False,
                                  timeout=httpx.Timeout(20.0), trust_env=False) as client:
@@ -121,6 +130,11 @@ def main():
     parser.add_argument("--origin", default="http://127.0.0.1:8085")
     parser.add_argument("--samples", type=int, default=80)
     parser.add_argument("--workers", type=int, choices=(1, 2), required=True)
+    parser.add_argument("--profile", choices=("baseline", "dense"), default="baseline")
+    parser.add_argument("--pool-size", type=int, default=5)
+    parser.add_argument("--max-overflow", type=int, default=10)
+    parser.add_argument("--catalog-signatures", type=int, default=60)
+    parser.add_argument("--catalog-domains", type=int, default=1)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     if os.getenv("BENCHMARK_DISPOSABLE_DB") != "1":
@@ -128,11 +142,22 @@ def main():
     if not 30 <= args.samples <= 1000:
         raise ValueError("Samples must be between 30 and 1000")
     origin = validate_origin(args.origin)
+    validate_profile_shape(args.pool_size, args.max_overflow,
+                           args.catalog_signatures, args.catalog_domains)
     email = os.getenv("PERF_ADMIN_EMAIL", "")
     password = os.getenv("PERF_ADMIN_PASSWORD", "")
     if not email or not password:
         raise RuntimeError("Disposable administrator credentials are required")
     report = asyncio.run(run(origin, email, password, args.samples, (1, 8, 24), args.workers))
+    report["fixture"] = {
+        "profile": args.profile,
+        "workers": args.workers,
+        "pool_size_per_worker": args.pool_size,
+        "max_overflow_per_worker": args.max_overflow,
+        "max_app_connections": args.workers * (args.pool_size + args.max_overflow),
+        "signatures": args.catalog_signatures,
+        "domains": args.catalog_domains,
+    }
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
