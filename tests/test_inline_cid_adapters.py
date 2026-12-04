@@ -92,7 +92,7 @@ class CIDTransportTests(unittest.TestCase):
         for html in cases:
             with self.subTest(html=html):
                 message = BytesParser(policy=policy.default).parsebytes(
-                    ("Content-Type: text/html; charset=utf-8\\r\\n\\r\\n" + html).encode()
+                    ("Content-Type: text/html; charset=utf-8\r\n\r\n" + html).encode()
                 )
                 original = message.as_bytes()
                 with self.assertRaisesRegex(InlineImageError, "Unreferenced managed image"):
@@ -101,7 +101,7 @@ class CIDTransportTests(unittest.TestCase):
 
     def test_img_cid_casefold_and_selfclosing_are_allowed(self):
         item, raw = asset()
-        original = (f'Content-Type: text/html; charset=utf-8\\r\\n\\r\\n'
+        original = (f'Content-Type: text/html; charset=utf-8\r\n\r\n'
                     f'<IMG SRC="CID:{item["content_id"].upper()}" />')
         message = BytesParser(policy=policy.default).parsebytes(original.encode())
         self.assertTrue(attach_inline_images(message, [item]))
@@ -118,7 +118,7 @@ class CIDTransportTests(unittest.TestCase):
             "content_type": "image/webp", "base64": base64.b64encode(crafted).decode()
         }
         message = BytesParser(policy=policy.default).parsebytes(
-            (f'Content-Type: text/html; charset=utf-8\\r\\n\\r\\n'
+            (f'Content-Type: text/html; charset=utf-8\r\n\r\n'
              f'<img src="cid:{cid}">').encode()
         )
         before = message.as_bytes()
