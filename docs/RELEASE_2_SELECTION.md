@@ -10,7 +10,7 @@ certify real SMTP acceptance or authorize tests on WAL-TEST-01.
 | --- | --- | --- |
 | 0 | Unknown or inactive domain, or administrator-disabled personal override | No signature; no fallback to bypass administrator policy |
 | 1 | Valid explicit signature name and 4-hex SHA-256 prefix marker received via the trusted Engine adapter | Only one active signature assigned to the envelope sender's domain, or one global signature; a missing, ambiguous, inactive, wrong-checksum or foreign-domain marker is ignored and cannot suppress automatic rules |
-| 2 | Highest-priority enabled active schedule for the current domain | Domain-specific scope breaks ties; a schedule targeting an inaccessible signature or empty group does not authorize an out-of-scope signature |
+| 2 | Highest-priority **eligible** active schedule for the current domain | Domain-specific scope breaks ties; a schedule targeting an inactive, deleted or foreign-domain signature or an empty/disabled group is skipped, allowing the next eligible schedule or normal override/rule policy |
 | 3 | Enabled personal HTML override when the domain permits it | Standard non-timebound rules do not replace the personal override; an active time-window rule takes precedence when no schedule already applies |
 | 4 | Persisted matching rules | Active time windows first, then descending priority and ascending rule ID; all conditions within a rule are AND. If the first target is inactive/deleted or out of domain, try the next eligible rule |
 | 5 | Explicit matching `NONE` rule | Intentional no-signature; never silently replaced by a lower rule |
