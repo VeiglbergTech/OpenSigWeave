@@ -40,8 +40,13 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    Copy the **first** terminal block from the UI. It checks the published
    GitHub Release tag against the exact image revision, downloads **six small
    files** only from that immutable revision and independently validates the
-   SHA-256 digest of every file before running the installer. No Git clone,
-   new daemon, container or Docker port is needed.
+   SHA-256 digest of every file before running the installer. The bootstrap
+   writes a private source manifest binding the six files to that revision;
+   `mailcow_setup.py prepare` and `diff` reject missing or changed manifests.
+   A pre-prepare **hash-only diff** is printed without displaying the Engine
+   key or the complete configuration. An interactive `PREPARE` confirmation
+   is required before changes to the host. No Git clone, new daemon,
+   container or Docker port is needed.
 3. At the masked terminal prompt, enter the existing
    **ENGINE_API_KEY from the protected OpenSigWeave .env on the application
    host**. For separate hosts, transfer it using an administrator-controlled
@@ -120,11 +125,44 @@ systemctl status opensigweave-mailcow-policy.timer
 
 Stop future synchronization with
 sudo systemctl disable --now opensigweave-mailcow-policy.timer.
-An intentional rollback is:
-sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback --mailcow-root "$PWD".
-It first checks managed file hashes and refuses administrator edits. The
-protected engine secret and last-known-good local domain snapshot are retained
-for deliberate operator cleanup, not silently deleted.
+For an **existing managed installation**, each changed preparation retains
+one root-owned, 0600 previous-revision checkpoint at
+`/etc/opensigweave-mailcow/previous-managed.json`. To return to the
+immediately previous managed adapter revision (and retain the current
+ENGINE_API_KEY and last-known-good domain policy), explicitly run:
+
+~~~bash
+sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback-update --mailcow-root "$PWD"
+~~~
+
+The return-to-previous operation verifies managed file hashes and the
+checkpoint, refuses a changed unrelated Rspamd section, runs
+`rspamadm configtest` and restarts **only** `rspamd-mailcow`. To uninstall
+the managed adapter completely or restore the original deliberately adopted
+legacy files, use the separate `rollback` command:
+
+~~~bash
+sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback --mailcow-root "$PWD"
+~~~
+
+It first checks managed file hashes and refuses administrator edits.
+The protected engine secret and last-known-good local domain snapshot are
+retained for deliberate operator cleanup, not silently deleted.
+
+**Crash recovery:** Each prepare/activate/rollback-update writes a root-only
+`transaction-pending.json` before changing managed files. A process
+interruption leaves the journal in place; `status`, `prepare`, `sync` and
+`activate` refuse to present the installation as healthy. Inspect the
+environment and explicitly run
+`sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py recover --mailcow-root "$PWD"`
+to restore the pre-transaction files. If a failure occurred after a Rspamd
+restart was attempted, recovery of disk files **does not restore the already
+running process**. Validate `rspamadm configtest`, restart the Rspamd
+container if appropriate, inspect the timer and independently repeat the
+approved authenticated SMTP/DKIM tests. Recovery does not falsely mark an
+installation as SMTP-accepted. Do not recover an actively running transaction
+or delete a journal just to silence an error. Serialize administrator
+operations; do not invoke competing installation commands.
 
 After the first real API-key-authenticated adapter request OpenSigWeave
 persists setup completion and collapses the configuration behind

@@ -19,8 +19,13 @@ FILES = (
     "/etc/rspamd/plugins.d/opensigweave_guard.lua",
     "/etc/rspamd/lua/opensigweave_mime.lua",
     "/etc/rspamd/lua/opensigweave_cid.lua",
+    "/etc/rspamd/lua/opensigweave_domain_policy.lua",
 )
-MODULES = ("opensigweave", "opensigweave_guard")
+# Guard is explicitly opt-in defense-in-depth and is not part of the four-file
+# managed adapter deployment. A missing guard must never be reported as a
+# failed mandatory module.
+OPTIONAL_GUARD = "/etc/rspamd/plugins.d/opensigweave_guard.lua"
+MODULES = ("opensigweave",)
 
 
 def run_command(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -42,7 +47,7 @@ def parse_modules(output: str) -> tuple[set[str], set[str]] | None:
 
 def inspect(mailcow_dir: str, policy: str = "enabled",
             runner=run_command) -> tuple[int, dict]:
-    required_modules = MODULES if policy == "enabled" else ("opensigweave",)
+    required_modules = MODULES
     messages: list[str] = []
     prefix = ["docker", "compose", "exec", "-T", "rspamd-mailcow"]
     try:
@@ -55,8 +60,9 @@ def inspect(mailcow_dir: str, policy: str = "enabled",
             return 2, {"status": "UNKNOWN", "messages": ["File inspection failed"]}
         absent = [line.partition(":")[2] for line in file_result.stdout.splitlines()
                   if line.startswith("MISSING:")]
-        if policy == "disabled":
-            absent = [p for p in absent if not p.endswith("/opensigweave_guard.lua")]
+        # The optional guard is not a mandatory file even for Enabled; the
+        # managed installer only deploys the injector plus three Lua helpers.
+        absent = [p for p in absent if p != OPTIONAL_GUARD]
         messages.extend(f"Missing/unreadable: {p}" for p in absent)
 
         module_result = runner(prefix + ["rspamadm", "configdump", "-m"], mailcow_dir)
@@ -82,7 +88,7 @@ def inspect(mailcow_dir: str, policy: str = "enabled",
         "status": "FAIL" if messages else "PASS",
         "policy": policy,
         "messages": messages or ["Required module files and configuration are present"],
-        "note": "Configuration-level only; live SMTP signature insertion is not verified",
+        "note": "Injector and managed helpers only; optional guard and live SMTP are not verified",
     }
 
 

@@ -25,8 +25,19 @@ class MailcowSetupTests(unittest.TestCase):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
+        manifest = {
+            "revision": "a" * 40,
+            "files": {name: setup.digest((self.source / name).read_bytes())
+                      for name in (*setup.FILES, "scripts/sync_domain_policy.py",
+                                   "scripts/mailcow_setup.py")},
+        }
+        (self.source / ".opensigweave-mailcow-source.json").write_text(
+            setup.json.dumps(manifest), encoding="utf-8")
         self.patches = [
             patch.object(setup, "RUNTIME", base / "runtime"),
+            patch.object(setup, "UPDATE_BACKUP", base / "etc/previous-managed.json"),
+            patch.object(setup, "JOURNAL", base / "etc/transaction-pending.json"),
+            patch.object(setup, "SERVICE", base / "etc/opensigweave-mailcow-policy.service"),
             patch.object(setup, "SECRET", base / "etc/engine.key"),
             patch.object(setup, "STATE", base / "etc/install-state.json"),
             patch.object(setup, "LEGACY_BACKUP", base / "etc/legacy-backup.json"),
@@ -38,6 +49,18 @@ class MailcowSetupTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
+
+    def _set_revision(self, revision, *, change_files=False):
+        if change_files:
+            (self.source / "rspamd/opensigweave.lua").write_text(
+                "-- revised pinned adapter code", encoding="utf-8")
+        files = (*setup.FILES, "scripts/sync_domain_policy.py",
+                 "scripts/mailcow_setup.py")
+        (self.source / ".opensigweave-mailcow-source.json").write_text(
+            setup.json.dumps({"revision": revision,
+                              "files": {name: setup.digest((self.source / name).read_bytes())
+                                        for name in files}}),
+            encoding="utf-8")
 
     def test_prepare_preserves_unrelated_configuration_and_is_repeatable(self):
         setup.prepare(self.root, self.source, "a" * 40,
@@ -191,6 +214,7 @@ class MailcowSetupTests(unittest.TestCase):
         setup.prepare(self.root, self.source, "a" * 40, url)
         self.assertEqual(state, setup.load_state())
         # A later release must keep the original unmanaged restoration data.
+        self._set_revision("b" * 40)
         setup.prepare(self.root, self.source, "b" * 40, url)
         self.assertEqual(setup.load_state()["legacy_backup_sha256"],
                          state["legacy_backup_sha256"])
@@ -243,6 +267,7 @@ class MailcowSetupTests(unittest.TestCase):
         setup.LEGACY_BACKUP.unlink()
         with self.assertRaisesRegex(ValueError, "Legacy recovery backup"):
             setup.status(self.root)
+        self._set_revision("b" * 40)
         with self.assertRaisesRegex(ValueError, "Legacy recovery backup"):
             setup.prepare(self.root, self.source, "b" * 40, url)
         self.assertIn(setup.BEGIN, self.config_path.read_text())
@@ -302,6 +327,162 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual(self.config_path.read_text(), original)
         self.assertFalse(setup.LEGACY_BACKUP.exists())
         self.assertFalse(setup.SECRET.exists())
+
+
+    def test_update_rollback_update_with_owned_files_only(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        before_config = self.config_path.read_bytes()
+        before_modules = {rel: (self.conf / rel).read_bytes() for rel in setup.FILES.values()}
+        self._set_revision("b" * 40, change_files=True)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertEqual(setup.load_state()["revision"], "b" * 40)
+        self.assertEqual(setup.load_state()["activation_status"], "prepared")
+        self.assertTrue(setup.UPDATE_BACKUP.exists())
+        setup.status(self.root)
+        setup.rollback_update(self.root)
+        self.assertEqual(setup.load_state()["revision"], "a" * 40)
+        self.assertEqual(self.config_path.read_bytes(), before_config)
+        self.assertEqual({rel: (self.conf / rel).read_bytes()
+                          for rel in setup.FILES.values()}, before_modules)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertEqual(setup.load_state()["revision"], "b" * 40)
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_repeated_prepare_never_overwrites_rollback_checkpoint(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40, change_files=True)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        saved = setup.UPDATE_BACKUP.read_bytes()
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertEqual(saved, setup.UPDATE_BACKUP.read_bytes())
+        setup.status(self.root)
+
+    def test_interrupted_update_blocks_status_and_recovers_exact_files(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        before = {name: setup.checked_regular(path)
+                  for name, path in setup._transaction_paths(self.root).items()}
+        self._set_revision("b" * 40, change_files=True)
+        original_atomic = setup.atomic
+        def interrupted(path, content, mode=0o644):
+            if path == self.conf / "plugins.d/opensigweave.lua":
+                raise KeyboardInterrupt("simulated abrupt termination")
+            return original_atomic(path, content, mode)
+        with patch.object(setup, "atomic", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertTrue(setup.JOURNAL.exists())
+        with self.assertRaisesRegex(ValueError, "Interrupted"):
+            setup.status(self.root)
+        with self.assertRaisesRegex(ValueError, "Interrupted"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        setup.recover(self.root)
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertEqual(
+            {name: setup.checked_regular(path)
+             for name, path in setup._transaction_paths(self.root).items()}, before)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+
+    def test_failed_policy_sync_restores_previous_policy_and_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        policy = self.conf / setup.POLICY_REL
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_bytes(b'{"trusted":"previous"}')
+        before = {name: setup.checked_regular(path)
+                  for name, path in setup._transaction_paths(self.root).items()}
+        self._set_revision("b" * 40, change_files=True)
+        def fail_sync(_root, _url):
+            policy.write_bytes(b'{"partial":"untrusted"}')
+            raise RuntimeError("controlled sync failure")
+        with patch.object(setup, "sync_policy", side_effect=fail_sync):
+            with self.assertRaisesRegex(RuntimeError, "controlled sync failure"):
+                setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertEqual(
+            {name: setup.checked_regular(path)
+             for name, path in setup._transaction_paths(self.root).items()}, before)
+
+    def test_managed_update_rejects_missing_file_and_drifted_installer(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40)
+        lua = self.conf / "plugins.d/opensigweave.lua"
+        lua.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or edited"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        lua.write_text("-- pinned asset: rspamd/opensigweave.lua")
+        (setup.RUNTIME / "mailcow_setup.py").write_text("modified")
+        with self.assertRaisesRegex(ValueError, "Locally edited managed installer"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_unverified_or_modified_source_manifest_is_rejected(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        marker = self.source / ".opensigweave-mailcow-source.json"
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing verified"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("a" * 40)
+        (self.source / "rspamd/opensigweave.lua").write_text("-- tampered")
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertFalse(setup.STATE.exists())
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_update_rollback_rejects_foreign_config_changes(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40, change_files=True)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        custom = self.config_path.read_text() + "\nunrelated_new { enabled = true; }\n"
+        self.config_path.write_text(custom)
+        with self.assertRaisesRegex(ValueError, "Unrelated Rspamd configuration changed"):
+            setup.rollback_update(self.root)
+        self.assertEqual(self.config_path.read_text(), custom)
+        self.assertTrue(setup.UPDATE_BACKUP.exists())
+
+    def test_invalid_checkpoint_blocks_reupdate_and_rollback(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self._set_revision("b" * 40, change_files=True)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        setup.UPDATE_BACKUP.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            setup.status(self.root)
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            setup.rollback_update(self.root)
+
+    def test_activated_state_does_not_claim_smtp_delivery(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        self.assertEqual(setup.load_state()["activation_status"], "configured-unverified")
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertTrue(setup.SERVICE.exists())
+        self.assertTrue(setup.TIMER.exists())
+
+    def test_activation_failure_before_restart_restores_original_units(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        original = {name: setup.checked_regular(path)
+                    for name, path in setup._transaction_paths(self.root).items()}
+        def broken_run(args, cwd=None):
+            if "configtest" in args:
+                raise RuntimeError("controlled configtest failure")
+        with patch.object(setup, "_systemd_available", return_value=True), \
+             patch.object(setup, "run", side_effect=broken_run):
+            with self.assertRaisesRegex(RuntimeError, "configtest"):
+                setup.activate(self.root)
+        self.assertEqual({name: setup.checked_regular(path)
+                          for name, path in setup._transaction_paths(self.root).items()},
+                         original)
+        self.assertFalse(setup.JOURNAL.exists())
 
 
 

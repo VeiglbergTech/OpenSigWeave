@@ -35,6 +35,8 @@ RUNTIME = Path("/usr/local/lib/opensigweave-mailcow")
 SECRET = Path("/etc/opensigweave-mailcow/engine.key")
 STATE = Path("/etc/opensigweave-mailcow/install-state.json")
 LEGACY_BACKUP = Path("/etc/opensigweave-mailcow/legacy-backup.json")
+UPDATE_BACKUP = Path("/etc/opensigweave-mailcow/previous-managed.json")
+JOURNAL = Path("/etc/opensigweave-mailcow/transaction-pending.json")
 SERVICE = Path("/etc/systemd/system/opensigweave-mailcow-policy.service")
 TIMER = Path("/etc/systemd/system/opensigweave-mailcow-policy.timer")
 POLICY_REL = "local.d/opensigweave-policy/policy.json"
@@ -64,7 +66,17 @@ def checked_regular(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
+def _safe_parents(path: Path) -> None:
+    parent = path.parent
+    while parent != parent.parent:
+        if parent.is_symlink():
+            raise ValueError("Refusing symlinked Mailcow destination parent")
+        parent = parent.parent
+
+
 def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
+    _safe_parents(path)
+    checked_regular(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".osw-stage-", dir=path.parent)
     try:
@@ -115,7 +127,8 @@ def load_state() -> dict | None:
     if (not isinstance(value, dict)
             or not {"root", "revision", "engine_url", "files", "sync_hash"} <= set(value)
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
-                             "failure_policy", "adapter_settings", "legacy_backup_sha256"}
+                             "failure_policy", "adapter_settings", "legacy_backup_sha256",
+                             "update_backup_sha256", "activation_status", "installer_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -123,6 +136,12 @@ def load_state() -> dict | None:
             or ("adapter_settings" in value and not valid_adapter_settings(value["adapter_settings"]))
             or ("legacy_backup_sha256" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
+            or ("update_backup_sha256" in value and not re.fullmatch(
+                r"[a-f0-9]{64}", str(value["update_backup_sha256"])))
+            or ("installer_hash" in value and not re.fullmatch(
+                r"[a-f0-9]{64}", str(value["installer_hash"])))
+            or ("activation_status" in value and value["activation_status"] not in
+                ("prepared", "configured-unverified", "uncertain"))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
             or not all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v)
                        for v in value["files"].values())):
@@ -317,6 +336,129 @@ def sync_policy(root: Path, url: str) -> None:
          "--key-file", str(SECRET), "--output", str(destination)])
 
 
+
+# Only these paths are ever included in a transaction; no arbitrary extraction.
+# The 0600 snapshots can include the protected Engine key and must stay local.
+def _transaction_paths(root: Path) -> dict[str, Path]:
+    base = root / "data/conf/rspamd"
+    return {
+        "config": base / "rspamd.conf.local",
+        **{"adapter:" + src: base / rel for src, rel in FILES.items()},
+        "policy": base / POLICY_REL,
+        "runtime:sync": RUNTIME / "sync_domain_policy.py",
+        "runtime:installer": RUNTIME / "mailcow_setup.py",
+        "state": STATE,
+        "key": SECRET,
+        "legacy": LEGACY_BACKUP,
+        "service": SERVICE,
+        "timer": TIMER,
+        "update-backup": UPDATE_BACKUP,
+    }
+
+
+def _snapshot(root: Path) -> bytes:
+    entries = {}
+    for label, path in _transaction_paths(root).items():
+        contents = checked_regular(path)
+        entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
+    return (json.dumps({"version": 1, "root": str(root), "files": entries},
+                       sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = ()) -> None:
+    data = json.loads(payload)
+    paths = _transaction_paths(root)
+    if (not isinstance(data, dict) or set(data) != {"version", "root", "files"}
+            or data["version"] != 1 or data["root"] != str(root)
+            or not isinstance(data["files"], dict) or set(data["files"]) != set(paths)):
+        raise ValueError("Invalid or foreign Mailcow recovery snapshot")
+    records = {}
+    for label, path in paths.items():
+        encoded = data["files"][label]
+        if encoded is not None and not isinstance(encoded, str):
+            raise ValueError("Invalid recovery entry")
+        raw = None if encoded is None else base64.b64decode(encoded, validate=True)
+        if raw is not None and len(raw) > MAX_SIZE:
+            raise ValueError("Oversized recovery entry")
+        # Validate all target types before modifying any file.
+        _safe_parents(path)
+        checked_regular(path)
+        records[label] = raw
+    for label, path in paths.items():
+        if label in retain:
+            continue
+        raw = records[label]
+        if raw is None:
+            path.unlink(missing_ok=True)
+        else:
+            mode = (0o600 if label in {"config", "state", "key", "legacy",
+                                      "update-backup"} else
+                    0o755 if label == "runtime:installer" else 0o644)
+            atomic(path, raw, mode)
+
+
+def _require_no_pending_transaction() -> None:
+    if checked_regular(JOURNAL) is not None:
+        raise ValueError("Interrupted Mailcow transaction: run 'recover' and inspect status first")
+
+
+def recover(root: Path) -> None:
+    """Explicit, operator-owned recovery after interruption; never implicit."""
+    payload = checked_regular(JOURNAL)
+    if payload is None:
+        raise ValueError("No interrupted Mailcow transaction to recover")
+    _restore_snapshot(root, payload)
+    JOURNAL.unlink()
+    print("Pre-transaction files restored; validate Rspamd and SMTP before reactivation")
+
+
+def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
+    """Accept only a pinned, independently SHA-256-verified source directory.
+
+    The admin's bootstrap validates the published release digest. The local
+    helper also accepts a source SHA manifest for a second integrity check.
+    """
+    if not COMMIT.fullmatch(revision):
+        raise ValueError("A pinned 40-character release revision is required")
+    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py")
+    values = {}
+    for name in files:
+        payload = checked_regular(source / name)
+        if payload is None:
+            raise ValueError("Missing verified release artifact: " + name)
+        values[name] = payload
+    manifest = source / ".opensigweave-mailcow-source.json"
+    raw_manifest = checked_regular(manifest)
+    if raw_manifest is None:
+        raise ValueError("Missing verified Mailcow release source hash manifest")
+    metadata = json.loads(raw_manifest)
+    if (not isinstance(metadata, dict) or set(metadata) != {"revision", "files"}
+            or metadata["revision"] != revision or not isinstance(metadata["files"], dict)
+            or set(metadata["files"]) != set(files)
+            or any(not isinstance(metadata["files"][name], str)
+                   or not hmac.compare_digest(metadata["files"][name], digest(values[name]))
+                   for name in files)):
+        raise ValueError("Verified Mailcow release source hash mismatch")
+    return values
+
+
+def diff(root: Path, source: Path, revision: str) -> None:
+    """Review file hashes without exposing the Engine key or modifying Mailcow."""
+    _require_no_pending_transaction()
+    values = _assert_source(source, revision)
+    previous = load_state()
+    if previous:
+        status(root)
+    elif checked_regular(root / "data/conf/rspamd/rspamd.conf.local") is not None:
+        print("No managed state; manual legacy adoption requires explicit review")
+    for src, rel in FILES.items():
+        old = checked_regular(root / "data/conf/rspamd" / rel)
+        new = values[src]
+        print(f"{rel}: " + ("unchanged" if old == new else
+                           f"change sha256 {digest(old) if old else 'absent'} -> {digest(new)}"))
+    print(f"Release revision: {revision}; only OpenSigWeave-owned files are in scope")
+    print("Secret, policy content, SMTP acceptance and effective running config are not displayed")
+
 def _require_legacy_backup(state: dict) -> None:
     if state.get("legacy_backup_sha256"):
         content = checked_regular(LEGACY_BACKUP)
@@ -326,10 +468,16 @@ def _require_legacy_backup(state: dict) -> None:
 
 
 def status(root: Path) -> None:
+    _require_no_pending_transaction()
     state = load_state()
     if not state or state["root"] != str(root):
         raise ValueError("This Mailcow installation has no matching managed state")
     _require_legacy_backup(state)
+    if state.get("update_backup_sha256"):
+        backup = checked_regular(UPDATE_BACKUP)
+        if backup is None or not hmac.compare_digest(
+                digest(backup), state["update_backup_sha256"]):
+            raise ValueError("Managed update rollback checkpoint missing or modified")
     for source, rel in FILES.items():
         current = checked_regular(root / "data/conf/rspamd" / rel)
         if current is None or digest(current) != state["files"][source]:
@@ -337,18 +485,23 @@ def status(root: Path) -> None:
     helper = checked_regular(RUNTIME / "sync_domain_policy.py")
     if helper is None or digest(helper) != state["sync_hash"]:
         raise ValueError("Missing or modified synchronization helper")
+    if state.get("installer_hash"):
+        installer = checked_regular(RUNTIME / "mailcow_setup.py")
+        if installer is None or digest(installer) != state["installer_hash"]:
+            raise ValueError("Missing or locally modified managed installer")
     conf = (root / "data/conf/rspamd/rspamd.conf.local").read_text()
     split_config(conf, state)
     run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
          "--output", str(root / "data/conf/rspamd" / POLICY_REL)])
-    print("Configured files, managed block, and local policy validated; SMTP delivery NOT tested")
+    print("Configured files and local policy validated; activation_status="
+          + state.get("activation_status", "unknown-legacy") + "; SMTP delivery NOT tested")
 
 
 def prepare(root: Path, source: Path, revision: str, url: str,
             failure_policy: str | None = None, adopt_unmanaged: bool = False,
             system_senders: list[str] | None = None) -> None:
-    if not COMMIT.fullmatch(revision):
-        raise ValueError("A pinned 40-character release revision is required")
+    _require_no_pending_transaction()
+    values = _assert_source(source, revision)
     url = engine_url(url)
     policy_was_requested = failure_policy is not None
     previous = load_state()
@@ -364,12 +517,17 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Existing installer state refers to another Mailcow installation")
     if previous:
         _require_legacy_backup(previous)
-    values = {}
-    for src in (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py"):
-        payload = checked_regular(source / src)
-        if payload is None:
-            raise ValueError("Missing verified release artifact: " + src)
-        values[src] = payload
+        if previous.get("update_backup_sha256"):
+            update_checkpoint = checked_regular(UPDATE_BACKUP)
+            if update_checkpoint is None or not hmac.compare_digest(
+                    digest(update_checkpoint), previous["update_backup_sha256"]):
+                raise ValueError("Managed update rollback checkpoint missing or modified")
+        # Update must not replace a locally edited installer, even if the Lua
+        # and policy helper happen to match their saved hashes.
+        if previous.get("installer_hash"):
+            installer = checked_regular(RUNTIME / "mailcow_setup.py")
+            if installer is None or digest(installer) != previous["installer_hash"]:
+                raise ValueError("Locally edited managed installer; refusing update")
     conf_path = root / "data/conf/rspamd/rspamd.conf.local"
     raw_conf = checked_regular(conf_path)
     original_conf = raw_conf.decode("utf-8") if raw_conf is not None else ""
@@ -406,9 +564,17 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     for src, rel in FILES.items():
         target = root / "data/conf/rspamd" / rel
         existing = checked_regular(target)
-        if existing is not None and (not previous or digest(existing) != previous["files"][src]):
-            if existing != values[src] and not adopt_unmanaged:
-                raise ValueError("Unmanaged or locally edited adapter file: " + str(target))
+        if previous:
+            if existing is None or digest(existing) != previous["files"][src]:
+                raise ValueError("Missing or edited managed adapter file: " + rel)
+        elif existing is not None and existing != values[src] and not adopt_unmanaged:
+            raise ValueError("Unmanaged or locally edited adapter file: " + str(target))
+    if previous and revision == previous["revision"]:
+        if (any(digest(values[src]) != previous["files"][src] for src in FILES)
+                or digest(values["scripts/sync_domain_policy.py"]) != previous["sync_hash"]
+                or (previous.get("installer_hash")
+                    and digest(values["scripts/mailcow_setup.py"]) != previous["installer_hash"])):
+            raise ValueError("Release content hashes changed without changing pinned revision")
     key = legacy["engine_api_key"] if legacy else _key()
     if len(key) < 32 or "\n" in key or "\r" in key:
         raise ValueError("Invalid saved ENGINE_API_KEY")
@@ -424,85 +590,116 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Existing, unmanaged synchronization helper")
     if legacy and checked_regular(RUNTIME / "mailcow_setup.py") is not None:
         raise ValueError("Existing installer runtime requires manual review")
-    if legacy:
-        atomic(LEGACY_BACKUP, legacy_payload, 0o600)
-        atomic(SECRET, (key + "\n").encode(), 0o600)
-    # Synchronize first and fail closed: do not activate incomplete offline policies.
+    before = _snapshot(root)
+    atomic(JOURNAL, before, 0o600)
     try:
-        RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
-        atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
-        policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
-        if policy_directory.is_symlink():
-            raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
-        policy_directory.mkdir(parents=True, exist_ok=True, mode=0o755)
-        sync_policy(root, url)
-    except Exception:
-        if existing_sync is None:
-            local_sync.unlink(missing_ok=True)
-        else:
-            atomic(local_sync, existing_sync, 0o644)
+        if previous:
+            atomic(UPDATE_BACKUP, before, 0o600)
         if legacy:
-            (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
-            SECRET.unlink(missing_ok=True)
-            LEGACY_BACKUP.unlink(missing_ok=True)
-        raise
-    block = managed_block(url, key, failure_policy, adapter_settings)
-    new_config = (rest + "\n\n" if rest else "") + block + "\n"
-    if original_conf == new_config and previous and previous["revision"] == revision:
-        print("Already prepared at the same revision; configuration left unchanged")
-        return
-    conf_mode = stat.S_IMODE(conf_path.stat().st_mode) if raw_conf is not None else 0o644
-    backup = {str(conf_path): raw_conf}
-    for src, rel in FILES.items():
-        path = root / "data/conf/rspamd" / rel
-        backup[str(path)] = checked_regular(path)
-    try:
-        for src, rel in FILES.items():
-            atomic(root / "data/conf/rspamd" / rel, values[src], 0o644)
-        # Config contains the secret: prevent ordinary host users from reading it.
-        atomic(conf_path, new_config.encode(), 0o600)
-        atomic(RUNTIME / "mailcow_setup.py", values["scripts/mailcow_setup.py"], 0o755)
-        next_state = {
-            "root": str(root), "revision": revision, "engine_url": url,
-            "failure_policy": failure_policy,
-            "files": {src: digest(values[src]) for src in FILES},
-            "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
-        }
-        if adapter_settings:
-            next_state["adapter_settings"] = adapter_settings
-        if legacy:
-            next_state["legacy_backup_sha256"] = digest(legacy_payload)
-        elif previous and previous.get("legacy_backup_sha256"):
-            # Never lose the original manual-install recovery path on upgrade.
-            next_state["legacy_backup_sha256"] = previous["legacy_backup_sha256"]
-        atomic(STATE, (json.dumps(next_state, sort_keys=True) + "\n").encode(), 0o600)
-        run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
-             "rspamadm", "configtest"], root)
-    except Exception:
-        for path, content in backup.items():
-            target = Path(path)
-            if content is None:
-                target.unlink(missing_ok=True)
-            else:
-                atomic(target, content, conf_mode if target == conf_path else 0o644)
-        if previous is None:
-            STATE.unlink(missing_ok=True)
-        else:
-            atomic(STATE, (json.dumps(previous, sort_keys=True) + "\n").encode(), 0o600)
-        if legacy:
-            (RUNTIME / "mailcow_setup.py").unlink(missing_ok=True)
-            (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
+            atomic(LEGACY_BACKUP, legacy_payload, 0o600)
+            atomic(SECRET, (key + "\n").encode(), 0o600)
+        # Synchronize first and fail closed: do not activate incomplete offline policies.
+        try:
+            RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
+            atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
+            policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
+            if policy_directory.is_symlink():
+                raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
+            policy_directory.mkdir(parents=True, exist_ok=True, mode=0o755)
+            sync_policy(root, url)
+        except Exception:
             if existing_sync is None:
                 local_sync.unlink(missing_ok=True)
-            SECRET.unlink(missing_ok=True)
-            LEGACY_BACKUP.unlink(missing_ok=True)
+            else:
+                atomic(local_sync, existing_sync, 0o644)
+            if legacy:
+                (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
+                SECRET.unlink(missing_ok=True)
+                LEGACY_BACKUP.unlink(missing_ok=True)
+            raise
+        block = managed_block(url, key, failure_policy, adapter_settings)
+        new_config = (rest + "\n\n" if rest else "") + block + "\n"
+        if original_conf == new_config and previous and previous["revision"] == revision:
+            # Even no-op preparation may have synchronized a newer policy;
+            # keep that valid policy, but never replace the previous rollback
+            # checkpoint with a copy of the exact same managed revision.
+            earlier = json.loads(before)["files"]["update-backup"]
+            if earlier is None:
+                UPDATE_BACKUP.unlink(missing_ok=True)
+            else:
+                atomic(UPDATE_BACKUP, base64.b64decode(earlier, validate=True), 0o600)
+            print("Already prepared at the same revision; configuration left unchanged")
+            JOURNAL.unlink()
+            return
+        conf_mode = stat.S_IMODE(conf_path.stat().st_mode) if raw_conf is not None else 0o644
+        backup = {str(conf_path): raw_conf}
+        for src, rel in FILES.items():
+            path = root / "data/conf/rspamd" / rel
+            backup[str(path)] = checked_regular(path)
+        try:
+            for src, rel in FILES.items():
+                atomic(root / "data/conf/rspamd" / rel, values[src], 0o644)
+            # Config contains the secret: prevent ordinary host users from reading it.
+            atomic(conf_path, new_config.encode(), 0o600)
+            atomic(RUNTIME / "mailcow_setup.py", values["scripts/mailcow_setup.py"], 0o755)
+            next_state = {
+                "root": str(root), "revision": revision, "engine_url": url,
+                "failure_policy": failure_policy,
+                "files": {src: digest(values[src]) for src in FILES},
+                "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
+            "installer_hash": digest(values["scripts/mailcow_setup.py"]),
+            "activation_status": "prepared",
+            }
+            if adapter_settings:
+                next_state["adapter_settings"] = adapter_settings
+            if legacy:
+                next_state["legacy_backup_sha256"] = digest(legacy_payload)
+            elif previous and previous.get("legacy_backup_sha256"):
+                # Never lose the original manual-install recovery path on upgrade.
+                next_state["legacy_backup_sha256"] = previous["legacy_backup_sha256"]
+            atomic(STATE, (json.dumps(next_state, sort_keys=True) + "\n").encode(), 0o600)
+            run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+                 "rspamadm", "configtest"], root)
+        except Exception:
+            for path, content in backup.items():
+                target = Path(path)
+                if content is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    atomic(target, content, conf_mode if target == conf_path else 0o644)
+            if previous is None:
+                STATE.unlink(missing_ok=True)
+            else:
+                atomic(STATE, (json.dumps(previous, sort_keys=True) + "\n").encode(), 0o600)
+            if legacy:
+                (RUNTIME / "mailcow_setup.py").unlink(missing_ok=True)
+                (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
+                if existing_sync is None:
+                    local_sync.unlink(missing_ok=True)
+                SECRET.unlink(missing_ok=True)
+                LEGACY_BACKUP.unlink(missing_ok=True)
+            raise
+        print("Prepared and passed rspamadm configtest. Activation is a separate explicit step.")
+
+    except Exception:
+        # Preserve *all* original files, including synchronized policy,
+        # installer runtime and previous update checkpoint. A process kill
+        # keeps JOURNAL for an explicit 'recover' instead.
+        _restore_snapshot(root, before)
+        JOURNAL.unlink()
         raise
-    print("Prepared and passed rspamadm configtest. Activation is a separate explicit step.")
+    else:
+        JOURNAL.unlink()
+
+
+def _systemd_available() -> bool:
+    return shutil.which("systemctl") is not None and Path("/run/systemd/system").is_dir()
 
 
 def activate(root: Path) -> None:
+    _require_no_pending_transaction()
     status(root)
-    if shutil.which("systemctl") is None or not Path("/run/systemd/system").is_dir():
+    if not _systemd_available():
         raise ValueError("Automatic synchronization requires a systemd timer; configure an equivalent root cron job manually")
     state = load_state()
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
@@ -521,23 +718,99 @@ def activate(root: Path) -> None:
         old = checked_regular(target)
         if old is not None and b"OpenSigWeave" not in old:
             raise ValueError("Refusing to overwrite an unrelated systemd unit")
-        atomic(target, content.encode(), 0o644)
-    sync_policy(root, state["engine_url"])
-    run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
-    # A valid host file alone cannot prove that the running Rspamd container
-    # sees the same mounted policy and adapter files.
-    run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "sh", "-c",
-         "test -r /etc/rspamd/local.d/opensigweave-policy/policy.json && "
-         "test -r /etc/rspamd/lua/opensigweave_domain_policy.lua && "
-         "test -r /etc/rspamd/plugins.d/opensigweave.lua"], root)
-    run(["docker", "compose", "restart", "rspamd-mailcow"], root)
-    run(["systemctl", "daemon-reload"])
-    run(["systemctl", "enable", "--now", TIMER.name])
-    print("Rspamd restarted; 5-minute domain synchronization enabled.")
-    print("Send and inspect a real authenticated SMTP message. HTTP/configtest is NOT SMTP acceptance.")
+    before = _snapshot(root)
+    atomic(JOURNAL, before, 0o600)
+    restart_attempted = False
+    try:
+        # Validate policy and config *before* any running-service change. The
+        # active Milter is not inferred solely from this static configtest.
+        sync_policy(root, state["engine_url"])
+        run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
+             "--output", str(destination)])
+        run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+             "rspamadm", "configtest"], root)
+        run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "sh", "-c",
+             "test -r /etc/rspamd/local.d/opensigweave-policy/policy.json && "
+             "test -r /etc/rspamd/lua/opensigweave_domain_policy.lua && "
+             "test -r /etc/rspamd/plugins.d/opensigweave.lua"], root)
+        for target, content in ((SERVICE, service), (TIMER, timer)):
+            atomic(target, content.encode(), 0o644)
+        restart_attempted = True
+        run(["docker", "compose", "restart", "rspamd-mailcow"], root)
+        run(["systemctl", "daemon-reload"])
+        run(["systemctl", "enable", "--now", TIMER.name])
+        state["activation_status"] = "configured-unverified"
+        atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+    except Exception:
+        if restart_attempted:
+            # A restart may already have taken effect. Automatic file rollback
+            # here would create an unknown runtime/config split. Leave the
+            # journal and require explicit recovery plus SMTP retesting.
+            state["activation_status"] = "uncertain"
+            atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+        else:
+            _restore_snapshot(root, before)
+            JOURNAL.unlink()
+        raise
+    else:
+        JOURNAL.unlink()
+    print("Rspamd restarted and policy timer configured; SMTP acceptance is NOT verified.")
+    print("Send and inspect a real authenticated SMTP message in an approved test environment.")
+
+
+def rollback_update(root: Path) -> None:
+    """Restore the immediately previous managed revision, not uninstall."""
+    _require_no_pending_transaction()
+    status(root)
+    state = load_state()
+    expected = state.get("update_backup_sha256")
+    if not expected:
+        raise ValueError("No previous managed release checkpoint; use rollback for uninstall")
+    archive = checked_regular(UPDATE_BACKUP)
+    if archive is None or not hmac.compare_digest(digest(archive), expected):
+        raise ValueError("Previous managed release checkpoint is missing or corrupted")
+    prior = json.loads(archive)
+    prior_state_blob = prior["files"].get("state")
+    if not isinstance(prior_state_blob, str):
+        raise ValueError("Previous managed checkpoint has no valid installation state")
+    prior_state = json.loads(base64.b64decode(prior_state_blob, validate=True))
+    if prior_state.get("root") != str(root):
+        raise ValueError("Checkpoint refers to a different Mailcow installation")
+    old_config = base64.b64decode(prior["files"]["config"], validate=True).decode("utf-8")
+    current_config = (root / "data/conf/rspamd/rspamd.conf.local").read_text()
+    old_rest, _ = split_config(old_config, prior_state, key=_key())
+    current_rest, _ = split_config(current_config, state)
+    if old_rest != current_rest:
+        raise ValueError("Unrelated Rspamd configuration changed after update; refusing rollback")
+    before = _snapshot(root)
+    atomic(JOURNAL, before, 0o600)
+    restart_attempted = False
+    try:
+        # Preserve current trusted policy and Engine key across version
+        # rollback. The snapshot contains only OpenSigWeave-owned paths.
+        _restore_snapshot(root, archive, retain=("policy", "key"))
+        run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+             "rspamadm", "configtest"], root)
+        restart_attempted = True
+        run(["docker", "compose", "restart", "rspamd-mailcow"], root)
+    except Exception:
+        if restart_attempted:
+            current = load_state()
+            current["activation_status"] = "uncertain"
+            atomic(STATE, (json.dumps(current, sort_keys=True) + "\n").encode(), 0o600)
+        else:
+            _restore_snapshot(root, before)
+            JOURNAL.unlink()
+        raise
+    else:
+        JOURNAL.unlink()
+    print("Previous managed adapter revision restored. SMTP acceptance remains unverified.")
+
+
 
 
 def rollback(root: Path) -> None:
+    _require_no_pending_transaction()
     state = load_state()
     if not state or state["root"] != str(root):
         raise ValueError("No matching managed installation")
@@ -584,12 +857,14 @@ def rollback(root: Path) -> None:
         for src, rel in FILES.items():
             (root / "data/conf/rspamd" / rel).unlink()
     STATE.unlink()
+    UPDATE_BACKUP.unlink(missing_ok=True)
     print("Managed adapter rolled back; restored legacy files where available.")
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="OpenSigWeave Mailcow integration (run as root)")
-    parser.add_argument("action", choices=("prepare", "activate", "status", "sync", "rollback"))
+    parser.add_argument("action", choices=("prepare", "activate", "status", "sync",
+                                           "rollback", "rollback-update", "recover", "diff"))
     parser.add_argument("--mailcow-root", default=".")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
@@ -607,7 +882,13 @@ def main(argv=None) -> int:
     try:
         root_only()
         root = mailcow_root(args.mailcow_root)
-        if args.action == "prepare":
+        if args.action == "recover":
+            recover(root)
+        elif args.action == "diff":
+            if args.source is None:
+                raise ValueError("--source is required for diff")
+            diff(root, args.source, args.revision)
+        elif args.action == "prepare":
             if args.source is None:
                 raise ValueError("--source is required")
             prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
@@ -618,10 +899,13 @@ def main(argv=None) -> int:
         elif args.action == "status":
             status(root)
         elif args.action == "sync":
+            _require_no_pending_transaction()
             state = load_state()
             if not state or state["root"] != str(root):
                 raise ValueError("Mailcow integration not installed")
             sync_policy(root, state["engine_url"])
+        elif args.action == "rollback-update":
+            rollback_update(root)
         else:
             rollback(root)
         return 0

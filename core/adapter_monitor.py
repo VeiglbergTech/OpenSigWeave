@@ -203,6 +203,25 @@ def _mailcow_install_commands(engine_url: str, failure_policy: str = "enabled") 
             + "\" | sha256sum -c --status",
         ))
     lines.extend((
+        "# Bind the independently verified asset hashes and pinned release",
+        "# revision to the installer's own read-only source verification.",
+        "python3 - \"$OSW_TMP\" \"$OSW_REV\" <<'PY'",
+        "import json, pathlib, sys",
+        "directory, revision = pathlib.Path(sys.argv[1]), sys.argv[2]",
+        "expected = " + repr(hashes),
+        "for name, checksum in expected.items():",
+        "    import hashlib",
+        "    if hashlib.sha256((directory / name).read_bytes()).hexdigest() != checksum:",
+        "        raise SystemExit('Release asset hash changed during preparation')",
+        "manifest = {'revision': revision, 'files': expected}",
+        "(directory / '.opensigweave-mailcow-source.json').write_text(json.dumps(manifest, sort_keys=True))",
+        "PY",
+        "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" diff "
+        "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\"",
+        "if [ ! -t 0 ]; then echo 'Interactive review required before preparation' >&2; exit 1; fi",
+        "printf 'Type PREPARE to apply the verified adapter files and managed configuration: '",
+        "IFS= read -r OSW_CONFIRM",
+        "[ \"$OSW_CONFIRM\" = PREPARE ] || { echo 'Preparation cancelled'; exit 1; }",
         "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" prepare "
         "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\" "
         "--engine-url \"$OSW_ENGINE_URL\" --failure-policy \"$OSW_FAILURE_POLICY\"",

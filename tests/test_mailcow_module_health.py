@@ -35,11 +35,11 @@ class MailcowHealthTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(FILES[0], "\n".join(result["messages"]))
 
-    def test_missing_guard_fails_in_enabled(self):
+    def test_missing_optional_guard_does_not_falsely_fail_enabled(self):
         code, result = inspect("/mailcow", runner=fake_run(
             missing=(FILES[1],), enabled=("opensigweave",)))
-        self.assertEqual(code, 1)
-        self.assertIn("opensigweave_guard", "\n".join(result["messages"]))
+        self.assertEqual(code, 0, result)
+        self.assertIn("optional guard", result["note"])
 
     def test_missing_guard_allowed_in_disabled(self):
         code, result = inspect("/mailcow", "disabled", fake_run(
