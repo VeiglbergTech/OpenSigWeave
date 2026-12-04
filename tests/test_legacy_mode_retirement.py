@@ -37,8 +37,8 @@ TEXT_SUFFIXES = {
 # Ignore only known private adapter-contract identifiers, not a retired
 # signature MODE value. A path-wide exemption would hide real regressions.
 _PRIVATE_CONTRACT_IDENTIFIERS = re.compile(
-    r"\\b(?:INTERNAL_CONTRACT_VERSION|SUPPORTED_INTERNAL_VERSIONS|"
-    r"INTERNAL_ADAPTER_CONTRACT\\.md)\\b"
+    r"\b(?:INTERNAL_CONTRACT_VERSION|SUPPORTED_INTERNAL_VERSIONS|"
+    r"INTERNAL_ADAPTER_CONTRACT\.md)\b"
 )
 
 
