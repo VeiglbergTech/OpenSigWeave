@@ -128,6 +128,9 @@ class SignatureEngineServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result.html, "<p>Sales signature</p>")
+        self.assertEqual(result.selected_signature_id, signature.id)
+        self.assertEqual(result.selection_source, "explicit_selector")
+        self.assertNotIn("selected_signature_id", result.to_payload())
         store.read.assert_called_once()
         resolver.assert_awaited_once()
 
