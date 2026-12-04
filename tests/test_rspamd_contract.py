@@ -39,6 +39,23 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertNotIn("request_headers['X-OpenSigWeave-Mode']", SOURCE)
         self.assertNotIn("requested_mode", SOURCE)
 
+    def test_authored_html_comments_do_not_forge_idempotency(self):
+        # The source-level contract asserts comment filtering occurs BEFORE
+        # comparing the selected signature against authored message bytes.
+        # It complements the real Lua smoke test, not a cryptographic proof
+        # that a user cannot paste an entire visible signature into an email.
+        splice = SOURCE.split("local function splice_body_logic(", 1)[1]
+        check = splice.split("-- Insert at the LAST authored marker", 1)[0]
+        self.assertIn('if is_html then', check)
+        self.assertIn('authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")', check)
+        self.assertIn("if authored:find(probe, 1, true) then", check)
+        self.assertNotIn("spliced:sub(1, authored_end - 1):find(probe", check)
+        # Neither an arbitrary injected header nor a From header may act as
+        # a sender authentication or already-signed proof.
+        self.assertNotIn("task:get_header('X-OpenSigWeave-Injected')", SOURCE)
+        self.assertIn("task:get_from(1)", SOURCE)
+        self.assertIn("task:get_user()", SOURCE)
+
     def test_plaintext_signature_preserves_link_targets(self):
         self.assertIn("html_signature_to_plain", SOURCE)
         self.assertIn('lower_href:sub(1, 7) == "mailto:"', SOURCE)
