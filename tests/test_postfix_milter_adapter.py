@@ -140,6 +140,30 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                                     inject_on_replies=True)
                 self.assertEqual(body, original)
 
+    def test_postfix_preflight_rejects_invalid_utf8_without_silent_replacement(self):
+        headers = [("MIME-Version", "1.0"),
+                   ("Content-Type", 'multipart/alternative; boundary="alt"')]
+        original = (
+            b"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+            b"Hello\xff world\r\n"
+            b"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body>Valid HTML</body></html>\r\n--alt--\r\n"
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be decoded safely"):
+            rewrite_message(headers, original, "<p>Signature</p>",
+                            inject_on_replies=True)
+        self.assertIn(b"\xff", original)
+
+    def test_postfix_preflight_rejects_corrupted_base64_text_part(self):
+        headers = [("Content-Type", "text/plain; charset=utf-8"),
+                   ("Content-Transfer-Encoding", "base64")]
+        malformed = b"!!!"
+        with self.assertRaisesRegex(ValueError, "cannot be decoded safely"):
+            rewrite_message(headers, malformed, "<p>Signature</p>",
+                            inject_on_replies=True)
+        self.assertEqual(malformed, b"!!!")
+
     def test_postfix_preflight_rejects_unrepresentable_signature_charset(self):
         headers = [("Content-Type", "text/plain; charset=iso-8859-1")]
         body = b"Hallo fuer Outlook"
