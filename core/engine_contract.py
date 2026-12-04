@@ -66,7 +66,7 @@ class SignatureEngineResult:
     template_html: str = ""
 
     def to_payload(self) -> dict[str, object]:
-        """Serialize the stable public engine response without transport types."""
+        """Serialize the legacy-compatible internal engine wire response."""
         return {
             "html": self.html,
             "inject_on_replies": self.inject_on_replies,
