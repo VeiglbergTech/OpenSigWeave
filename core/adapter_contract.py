@@ -24,6 +24,7 @@ MAX_CORRELATION_BYTES = 80
 MAX_ADAPTER_VERSION_BYTES = 48
 _ID_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _ADAPTER_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
+_AUTH_ID = re.compile(r"^[^\\s\\x00-\\x1f\\x7f]+$")
 
 
 class ContractError(ValueError):
@@ -148,7 +149,7 @@ def prepare_adapter_context(
         raise ContractError("INVALID_MESSAGE_KIND")
     if message_kind not in (MessageKind.NEW, MessageKind.REPLY, MessageKind.FORWARD):
         raise ContractError("UNSUPPORTED_MESSAGE_KIND")
-    _token(authenticated_principal, MAX_PRINCIPAL_BYTES, "INVALID_AUTHENTICATED_PRINCIPAL")
+    _token(authenticated_principal, MAX_PRINCIPAL_BYTES, "INVALID_AUTHENTICATED_PRINCIPAL", _AUTH_ID)
     _token(adapter_name, 48, "INVALID_ADAPTER_NAME", _ADAPTER_NAME)
     _token(adapter_version, MAX_ADAPTER_VERSION_BYTES, "INVALID_ADAPTER_VERSION")
     if header_from is not None and (
