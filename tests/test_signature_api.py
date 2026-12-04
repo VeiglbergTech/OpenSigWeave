@@ -61,6 +61,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
             ))
         self.assertEqual(response, {"action": "accept"})
 
+    def test_stalwart_hook_rejects_malformed_authenticated_principal_before_engine(self):
+        payload = {
+            "context": {"stage": "data", "sasl": {"login": "user\\r\\nInjected: yes"}},
+            "envelope": {"from": {"address": "sender@example.org"}},
+            "message": {
+                "headers": [["From", " forged@example.net\\r\\n"]],
+                "contents": "Hello",
+            },
+        }
+        request = SimpleNamespace(json=AsyncMock(return_value=payload))
+        with (
+            patch.dict(os.environ, {"STALWART_HOOK_TOKEN": "expected-token"}),
+            patch.object(main, "resolve_signature_engine", new=AsyncMock()) as engine,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(main.stalwart_mta_hook(
+                    request, "Bearer expected-token", self.db
+                ))
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertNotIn("Injected", str(raised.exception.detail))
+        engine.assert_not_awaited()
+
     def test_stalwart_hook_uses_authenticated_envelope_sender_and_shared_engine(self):
         payload = {
             "context": {"stage": "data", "sasl": {"login": "user@example.org"}},
