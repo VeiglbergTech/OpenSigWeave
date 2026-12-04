@@ -279,7 +279,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
     def test_engine_route_normalizes_request_and_returns_shared_result_payload(self):
         response = Response()
         result = SignatureEngineResult(
-            "<p>Rendered</p>", True, False, True
+            "<p>Rendered</p>", True, False, True,
+            selected_signature_id="a" * 32,
+            selection_source="rule_signature",
         )
         with (
             patch.object(main, "ENGINE_API_KEY", "engine-secret"),
