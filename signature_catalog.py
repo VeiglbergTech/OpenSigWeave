@@ -1,7 +1,7 @@
 """Transactional catalog operations for signature metadata and HTML assets."""
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from models import (
@@ -19,6 +19,21 @@ class SignatureNotFoundError(LookupError):
 
 class SignatureVersionNotFoundError(LookupError):
     pass
+
+
+
+def _lock_catalog_name(session: Session, name: str) -> None:
+    """Serialize casefold-equivalent catalog names on the production database.
+
+    The name is a SQL parameter, not interpolated SQL. Advisory locks last only
+    for the caller's transaction and prevent concurrent create/rename races
+    from bypassing the application-level Unicode casefold uniqueness check.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:name, 0))"),
+            {"name": "opensigweave:catalog-name:" + name.casefold()},
+        )
 
 
 def _persist_version(
@@ -62,6 +77,7 @@ def create_signature(
     if assigned_domain_ids and any(session.get(DomainDB, item) is None for item in assigned_domain_ids):
         raise ValueError("One or more domain_ids do not exist")
 
+    _lock_catalog_name(session, name.strip())
     existing_names = session.execute(select(SignatureDB.name)).scalars().all()
     if any(existing.casefold() == name.strip().casefold() for existing in existing_names):
         raise ValueError("A signature with this name already exists")
@@ -229,6 +245,7 @@ def update_signature(
 
     old_name = signature.name
     new_name = name.strip()
+    _lock_catalog_name(session, new_name)
     existing_names = session.execute(
         select(SignatureDB.name).where(SignatureDB.id != signature_id)
     ).scalars().all()
