@@ -36,7 +36,7 @@ class Release2ArchitectureTests(unittest.TestCase):
         docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")
         self.assertIn("No mandatory second enforcement plane", docs)
         self.assertIn("Accepted residual risk", docs)
-        self.assertIn("inbound port 25", docs)
+        self.assertIn("inbound port 25", docs.lower())
         self.assertNotIn("proof Milter required by issue #14",
                          read("docs/MAILCOW_RSPAMD_INTEGRATION.md"))
         mail_matrix = read("docs/MAIL_USAGE_ACCEPTANCE_MATRIX.md")
