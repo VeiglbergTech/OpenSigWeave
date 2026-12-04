@@ -15,6 +15,17 @@ No adapter may duplicate signature-selection or template-rendering logic. No ada
 
 The framework-independent service is implemented and documented in [ENGINE_SERVICE.md](ENGINE_SERVICE.md). HTTP/Rspamd and in-process adapters share the same typed request/result contract and selection/rendering implementation. External adapters use the versioned HTTP endpoint; in-process adapters call the shared service directly. Direct service, route and adapter regression tests are part of the CI verification.
 
+## Internal Release-2 capability and outcome contract
+
+The adapter-specific metadata model and validated capability/outcome types are
+[documented here](INTERNAL_ADAPTER_CONTRACT.md). It distinguishes trusted
+MTA principal/envelope sender from untrusted header `From`, checks internal
+version 1 and declared MIME/placement capabilities, rejects unsupported
+systemmail/inbound/DSN classes until the dedicated integration work, and
+separates selected HTML from successfully rewritten MIME. The existing HTTP
+response fields remain unchanged for installed Rspamd adapters; the internal
+version is **not** a public stability guarantee.
+
 ## Versioned engine contract
 
 Adapters running as separate processes or on separate hosts MUST call:
