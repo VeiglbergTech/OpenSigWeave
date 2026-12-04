@@ -59,7 +59,7 @@ test administrator, for example:
 BENCHMARK_DISPOSABLE_DB=1 \
 PERF_ADMIN_EMAIL=admin@example.test \
 PERF_ADMIN_PASSWORD='<disposable-local-password>' \
-python scripts/benchmark_admin_backend.py --workers 1 \
+python -m scripts.benchmark_admin_backend --workers 1 \
   --output benchmark-results/backend-workers-1.json
 ```
 
@@ -140,3 +140,21 @@ hardware/CPU/RAM-bounded capacity tests and performance at representative
 external identity-provider latencies before defining a deployment capacity
 limit. There is no reason to introduce speculative framework, cache, database
 index or worker-default changes absent a measured bottleneck.
+
+### Benchmark harness import fix (4 December 2026)
+
+The first four-profile backend benchmark on commit `7fef235a81ff534d2acb47a752e9594a12d212cc`
+failed **before any measured HTTP requests**, with `ModuleNotFoundError: No module
+named 'scripts'`. Database fixture seeding completed for both 60-signature/one-domain
+and 240-signature/twelve-domain profiles, so that failure did **not** show an
+application performance regression. Root cause: GitHub Actions invoked
+`python scripts/benchmark_admin_backend.py` as a file, making the direct
+`scripts.*` import unresolvable from its script directory.
+
+The benchmark runner and documented manual reproduction now invoke
+`python -m scripts.benchmark_admin_backend` from the repository root.
+A unit regression test runs the real module's `--help` and verifies the CI
+command, without opening a database or sending HTTP requests. This fix does
+not change engine queries, production pool defaults or SMTP processing.
+The previous benchmark result is **invalid** for a capacity conclusion;
+new SHA-matched benchmark artifacts are required.

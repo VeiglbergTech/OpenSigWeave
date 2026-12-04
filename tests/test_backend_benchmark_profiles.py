@@ -1,5 +1,8 @@
 """Guard disposable backend benchmark fixture and pool profiles."""
 import os
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +28,20 @@ class BackendBenchmarkProfilesTests(unittest.TestCase):
             with self.subTest(values=values):
                 with self.assertRaises(ValueError):
                     validate_profile_shape(*values)
+
+    def test_cli_module_invocation_matches_benchmark_workflow(self):
+        # The former bare script invocation hid the repository package root
+        # and raised ModuleNotFoundError for scripts.seed_admin_backend_benchmark.
+        repo = Path(__file__).resolve().parents[1]
+        workflow = (repo / ".github/workflows/backend-benchmark.yml").read_text(encoding="utf-8")
+        self.assertIn("python -m scripts.benchmark_admin_backend", workflow)
+        self.assertNotIn("python scripts/benchmark_admin_backend.py", workflow)
+        result = subprocess.run(
+            [sys.executable, "-m", "scripts.benchmark_admin_backend", "--help"],
+            cwd=repo, capture_output=True, text=True, timeout=20, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--catalog-signatures", result.stdout)
 
     def test_seed_rejects_production_before_opening_a_database_session(self):
         with patch.dict(os.environ, {"BENCHMARK_DISPOSABLE_DB": "0",

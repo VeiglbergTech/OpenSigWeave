@@ -104,7 +104,7 @@ jobs:
             sampler_pid=$!
             if ! BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
               PERF_ADMIN_PASSWORD=backend-benchmark-password \
-              python scripts/benchmark_admin_backend.py \
+              python -m scripts.benchmark_admin_backend \
                 --workers "$workers" --samples 80 --profile "$profile" \
                 --pool-size "$pool" --max-overflow "$overflow" \
                 --catalog-signatures "$signatures" --catalog-domains "$domains" \
