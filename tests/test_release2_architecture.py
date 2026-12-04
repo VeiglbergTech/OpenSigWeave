@@ -49,7 +49,14 @@ class Release2ArchitectureTests(unittest.TestCase):
         self.assertIn('type(user) ~= "string" or user == ""', lua)
         docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")
         self.assertIn("system-generated emails", docs)
-        self.assertIn("not yet implemented/proven", docs)
+        self.assertIn("isolated real-Mailcow acceptance remains unproven", docs)
+        policy = read("docs/MAILCOW_SYSTEM_MAILS.md")
+        self.assertIn("**Not a live Mailcow acceptance.**", policy)
+        self.assertIn("SMTP AUTH", policy)
+        self.assertIn("DSN/bounce/MDN", policy)
+        self.assertIn("Watchdog outage notice", policy)
+        self.assertIn("No row above represents a verified live signing result", policy)
+        self.assertIn("system_mail_skip_reason", lua)
 
     def test_auto_beta_manual_main_branch_policy(self):
         beta = read(".github/workflows/auto-promote-beta.yml")
