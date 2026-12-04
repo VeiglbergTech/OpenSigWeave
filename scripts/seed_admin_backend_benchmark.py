@@ -12,7 +12,16 @@ from models import (
 )
 
 
-def seed():
+def validate_fixture_shape(signatures: int, domains: int) -> None:
+    """Bound database fixture growth before any transaction is opened."""
+    if type(signatures) is not int or not 1 <= signatures <= 500:
+        raise ValueError("Benchmark signatures must be 1..500")
+    if type(domains) is not int or not 1 <= domains <= 60 or domains > signatures:
+        raise ValueError("Benchmark domains must be 1..min(60, signatures)")
+
+
+def seed(signatures: int = 60, domains: int = 1):
+    validate_fixture_shape(signatures, domains)
     if os.getenv("BENCHMARK_DISPOSABLE_DB") != "1":
         raise RuntimeError("BENCHMARK_DISPOSABLE_DB=1 is required")
     if not os.getenv("DATABASE_URL", "").startswith("postgresql"):
@@ -22,10 +31,16 @@ def seed():
             DomainDB, IdentityCacheDB, SignatureDB, SignatureGroupDB, SignatureRuleDB,
         )):
             raise RuntimeError("Refusing to modify a non-empty database")
-        domain = DomainDB(domain_name="bench-admin.example.test", is_active=True)
-        db.add(domain)
+        domain_rows = []
+        for domain_index in range(domains):
+            name = ("bench-admin.example.test" if domain_index == 0 else
+                    f"bench-admin-{domain_index}.example.test")
+            domain = DomainDB(domain_name=name, is_active=True)
+            db.add(domain)
+            domain_rows.append(domain)
         db.flush()
-        for index in range(60):
+        for index in range(signatures):
+            domain = domain_rows[index % domains]
             sid = uuid.uuid4().hex
             db.add(SignatureDB(id=sid, name=f"Benchmark signature {index:03d}",
                                domain_id=domain.id, scope="DOMAIN",
@@ -56,11 +71,15 @@ def seed():
                         rule_id=rid, kind="sender", key=f"field-{sub}",
                         value=f"benchmark-{index}-{sub}",
                     ))
-    print("Seeded 60 signatures, 120 versions, 40 groups, 40 rules (disposable database).")
+    print(f"Seeded {signatures} signatures, {signatures * 2} versions, "
+          f"{min(40, signatures)} groups, {min(40, signatures)} rules, "
+          f"{domains} domains (disposable database).")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable", action="store_true", required=True)
-    parser.parse_args()
-    seed()
+    parser.add_argument("--signatures", type=int, default=60)
+    parser.add_argument("--domains", type=int, default=1)
+    args = parser.parse_args()
+    seed(signatures=args.signatures, domains=args.domains)
