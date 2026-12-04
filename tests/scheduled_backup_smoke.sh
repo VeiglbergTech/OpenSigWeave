@@ -68,6 +68,7 @@ fi
 # never create a new local file in the empty mountpoint.
 mkdir -p "$WORK/remote"
 printf 'existing verified archive' > "$WORK/remote/protected.age"
+: > "$CALL_LOG"
 before_count="$(wc -l < "$CALL_LOG")"
 if MOUNTED=no bash "$SCRIPT" >/dev/null 2>&1; then
   echo "Expected a disconnected backup share to fail before creation" >&2
