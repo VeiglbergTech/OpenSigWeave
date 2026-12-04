@@ -5,6 +5,7 @@ on:
     branches: [dev]
     paths:
       - 'tests/benchmark_web.cjs'
+      - 'tests/test_static_assets.py'
       - '.github/workflows/web-benchmark.yml'
       - 'docs/WEB_PERFORMANCE_BASELINE.md'
       - 'templates/**'
@@ -120,6 +121,14 @@ jobs:
                   rows.append(f"| {key} | {value['p50']} | {value['p95']} |")
               for tab, value in report['metrics']['tabs'].items():
                   rows.append(f"| tab_{tab}_ms | {value['p50']} | {value['p95']} |")
+              # Paired A/B startup measurements use the SAME application build.
+              # Positive delta means the blocking control took longer.
+              for key in ('paired_blocking_ready_ms', 'paired_deferred_ready_ms',
+                          'paired_ready_delta_ms', 'paired_blocking_fcp_ms',
+                          'paired_deferred_fcp_ms'):
+                  value = report['metrics'].get(key)
+                  if value:
+                      rows.append(f"| {key} | {value['p50']} | {value['p95']} |")
               if report.get('error'):
                   rows.append('Error: ' + report['error'].splitlines()[0])
           else:
