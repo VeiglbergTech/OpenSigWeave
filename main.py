@@ -58,6 +58,11 @@ from core.engine_contract import (
     normalize_engine_request,
 )
 from core.engine_service import SignatureEngineService
+from core.access_control import (
+    Role as AccessRole, Capability as AccessCapability, allowed as access_allowed,
+    role_from_session, session_is_active, managed_login_still_authorized,
+    SESSION_TTL_SECONDS,
+)
 from core.adapter_contract import (
     AdapterCapabilities,
     AdapterOutcome,
@@ -596,6 +601,37 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _managed_session_is_current(user: dict) -> bool:
+    # Each call owns its database session; no remote IdP call is performed here.
+    with SessionLocal() as db:
+        return managed_login_still_authorized(db, user)
+
+
+class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
+    """Invalidate browser sessions after local domain/provider revocation.
+
+    An independent, valid machine management key does not rely on a cookie.
+    The local emergency administrator is deliberately IdP-independent.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        user = request.session.get("user")
+        if isinstance(user, dict) and user.get("auth_source") in {"ldap", "oidc"}:
+            if not session_is_active(user):
+                request.session.clear()
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            if not has_valid_management_key(request):
+                try:
+                    current = await to_thread.run_sync(_managed_session_is_current, user)
+                except SQLAlchemyError as exc:
+                    logger.error("Managed session validation unavailable (%s)", type(exc).__name__)
+                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+                if not current:
+                    request.session.clear()
+                    return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        return await call_next(request)
+
+
 # SessionMiddleware must wrap CSRFProtectionMiddleware so the session is available
 # while validating the anti-CSRF token.
 app.add_middleware(
@@ -616,6 +652,7 @@ app.add_middleware(
     },
 )
 app.add_middleware(CSRFProtectionMiddleware)
+app.add_middleware(ManagedSessionGuardMiddleware)
 app.add_middleware(
     SessionMiddleware,
     secret_key=session_secret,
@@ -776,7 +813,7 @@ def branding_favicon(db: Session = Depends(get_db), request: Request = None):
 
 def session_user(request: Request) -> dict:
     user = request.session.get("user")
-    if not isinstance(user, dict):
+    if not session_is_active(user):
         raise HTTPException(status_code=401, detail="Authentication required")
     email = user.get("email")
     if not isinstance(email, str) or len(email) > 254 or email.count("@") != 1 or any(ch.isspace() for ch in email):
@@ -789,16 +826,13 @@ def session_user(request: Request) -> dict:
 
 def is_admin_user(request: Request):
     user = request.session.get("user")
-    groups = user.get("groups", []) if isinstance(user, dict) else []
-    if isinstance(groups, (list, tuple, set)) and "signature-admins" in groups:
-        return True
-    return has_valid_management_key(request)
+    return (access_allowed(role_from_session(user), AccessCapability.ADMIN_READ)
+            or has_valid_management_key(request))
 
 
 def require_signature_user(request: Request) -> dict:
     user = session_user(request)
-    groups = user.get("groups", [])
-    if not isinstance(groups, (list, tuple, set)) or not ({"signature-admins", "signature-users"} & set(groups)):
+    if role_from_session(user) not in {AccessRole.ADMINISTRATOR, AccessRole.SIGNATURE_USER}:
         raise HTTPException(status_code=403, detail="Signature portal access required")
     return user
 
@@ -1072,6 +1106,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "groups": ["signature-admins", "signature-users"],
             "attributes": {},
             "auth_source": "local",
+            "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
         request.session["csrf_token"] = secrets.token_urlsafe(32)
         return RedirectResponse(url="/", status_code=303)
@@ -1113,6 +1148,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 },
                 "auth_source": "ldap",
                 "auth_provider_id": provider_id,
+                "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
             request.session["csrf_token"] = secrets.token_urlsafe(32)
             return RedirectResponse(url="/", status_code=303)
@@ -1153,6 +1189,17 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email.rsplit("@", 1)[1]).first()
         if domain is None or not domain.is_active or domain.authentication_provider_id != provider_id:
             raise ValueError("Email domain is no longer assigned to this OIDC provider")
+        # Expiration supplied by the already validated OIDC token is a ceiling
+        # on the session; it must not be used to extend the server's one-hour TTL.
+        issued_at = int(datetime.now(timezone.utc).timestamp())
+        expires_at = issued_at + SESSION_TTL_SECONDS
+        provider_expiry = token.get("expires_at")
+        if provider_expiry is not None:
+            if (isinstance(provider_expiry, bool) or
+                    not isinstance(provider_expiry, (int, float)) or
+                    not (issued_at < provider_expiry < float("inf"))):
+                raise ValueError("OIDC token expired or has invalid expiration")
+            expires_at = min(expires_at, int(provider_expiry))
         raw_attributes = user.get("attributes")
         if not isinstance(raw_attributes, dict):
             raw_attributes = {}
@@ -1212,6 +1259,8 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
+            "issued_at": issued_at,
+            "auth_expires_at": expires_at,
         }
     except Exception as exc:
         logger.warning(
@@ -1302,9 +1351,9 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
         return RedirectResponse(url='/login', status_code=303)
     csrf_token = request.session.setdefault("csrf_token", secrets.token_urlsafe(32))
 
-    user_groups = user.get('groups', [])
-    is_admin = 'signature-admins' in user_groups
-    is_user = 'signature-users' in user_groups
+    current_role = role_from_session(user)
+    is_admin = current_role == AccessRole.ADMINISTRATOR
+    is_user = current_role == AccessRole.SIGNATURE_USER
     if not is_admin and not is_user:
         return templates.TemplateResponse(request, "error.html", {"request": request, "message": "You do not have permission to access the Signature Portal.", "csrf_token": csrf_token}, status_code=403)
 
@@ -2101,6 +2150,14 @@ async def portal_realtime_socket(websocket: WebSocket):
     except HTTPException:
         await websocket.close(code=1008)
         return
+    if user.get("auth_source") in {"ldap", "oidc"}:
+        try:
+            if not await to_thread.run_sync(_managed_session_is_current, user):
+                await websocket.close(code=1008)
+                return
+        except SQLAlchemyError:
+            await websocket.close(code=1011)
+            return
     is_admin = "signature-admins" in user.get("groups", [])
     queue = portal_realtime_hub.subscribe()
     subscribed = False
@@ -2117,6 +2174,14 @@ async def portal_realtime_socket(websocket: WebSocket):
                     event = await asyncio.wait_for(queue.get(), timeout=20)
                 except asyncio.TimeoutError:
                     event = None
+                if user.get("auth_source") in {"ldap", "oidc"}:
+                    try:
+                        if not await to_thread.run_sync(_managed_session_is_current, user):
+                            await websocket.close(code=1008)
+                            return
+                    except SQLAlchemyError:
+                        await websocket.close(code=1011)
+                        return
                 if event and event.get("type") == "resource-changed" and is_admin:
                     await websocket.send_json(event)
                 if backups_subscribed:
