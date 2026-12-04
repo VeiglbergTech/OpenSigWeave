@@ -59,6 +59,7 @@ from core.engine_contract import (
 from core.engine_service import SignatureEngineService
 from core.adapter_contract import (
     AdapterCapabilities,
+    AdapterOutcome,
     Capability,
     MessageKind,
     prepare_adapter_context,
@@ -3851,11 +3852,14 @@ async def stalwart_mta_hook(
         logger.warning("Rejected malformed Stalwart MTA hook message")
         raise HTTPException(status_code=400, detail="Invalid Stalwart message structure")
 
+    # Only the adapter's actual body replacement may advance rotation. An
+    # Engine-selected template alone cannot be reported as successfully applied.
     modifications = hook_response.get("modifications", [])
     if any(
         isinstance(item, dict) and item.get("type") == "replaceContents"
         for item in modifications
     ):
+        AdapterOutcome.applied(engine_result, mutation_verified=True)
         db.commit()
     else:
         db.rollback()
