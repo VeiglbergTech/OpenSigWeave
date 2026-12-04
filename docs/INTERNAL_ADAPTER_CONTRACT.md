@@ -82,7 +82,7 @@ The internal `SignatureEngineResult` also carries optional
 available only when an actual catalog signature was selected; a user override
 or preview has no such ID. `AdapterOutcome.from_engine()` preserves these
 fields, and `AdapterOutcome.applied()` may be called only after actual MIME
-mutation. Both internal metadata fields are excluded from `to_payload()`.
+mutation. Both internal metadata fields are excluded from `to_payload()`. The `applied()` transition additionally requires `mutation_verified=True` from the transport after a real `replaceContents`/MIME rewrite; selection alone cannot be promoted to an applied result.
 
 The existing HTTP Engine wire response remains unchanged to protect deployed
 adapters. Its empty HTML is the legacy `NO_SIGNATURE` encoding; HTTP
