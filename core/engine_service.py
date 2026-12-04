@@ -430,6 +430,9 @@ class SignatureEngineService:
                 "INVALID_TEMPLATE", "Invalid signature template"
             )
 
+        # Capture provenance before a commit may expire ORM objects, avoiding
+        # an unnecessary lazy SQL refresh or database read after rotation commit.
+        selected_catalog_id = selected_signature.id if selected_signature is not None else None
         if commit_selection and selected_from_group:
             db.commit()
 
@@ -439,6 +442,6 @@ class SignatureEngineService:
             trim_whitespace=domain_obj.trim_whitespace,
             strip_device_signatures=domain_obj.strip_device_signatures,
             template_html=source_template,
-            selected_signature_id=selected_signature.id if selected_signature is not None else None,
+            selected_signature_id=selected_catalog_id,
             selection_source=selection_source,
         )
