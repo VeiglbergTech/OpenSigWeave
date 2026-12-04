@@ -10,6 +10,9 @@ fastapi==0.165.0
 greenlet==3.5.6
 h11==0.16.0
 nh3==0.3.8
+# FastAPI 0.165.0 calls the pre-1.46 OpenTelemetry get_logger API.
+# 1.46.0 changed its positional-argument signature and breaks every ASGI request.
+opentelemetry-api==1.45.3
 httpx2==2.16.2
 idna==3.20
 itsdangerous==2.2.0
