@@ -239,3 +239,15 @@ is not authorized by these results.
 documentation changes on `dev` if a regression is demonstrated. Backend API
 contracts, database and mail flow are unchanged; `beta` remains solely
 CI-promoted and `main` unchanged.
+
+### A/B harness correction after first candidate run
+
+The first paired run on commit `4b7ef76bb0e4ad0cc0dec3a4884078879d3547ea`
+failed its **new harness assertion**, not the existing application unit tests:
+Chromium surfaced the blocked `navigator.serviceWorker` access from an
+intentionally isolated preview iframe (sandbox without `allow-same-origin`).
+Changing the preview sandbox would weaken a security boundary and is **not**
+an option. The corrected harness records occurrences of **that exact browser
+message** under `sandboxed_preview_service_worker_errors`, while rejecting
+all other page-level JavaScript exceptions. No timing claims are made from the
+failed run. This distinction must be maintained in later benchmark reviews.
