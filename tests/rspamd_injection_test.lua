@@ -680,7 +680,9 @@ assert(callback(persisted) and not persisted_result.pre_result and not persisted
 -- An API failure must never rewrite even a plain message containing a selector.
 local tagged = '<---[Sales]--[a1b2]--->'
 local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)
-marked.get_header_count = function() return 1 end
+marked.get_header_count = function(_, field)
+  return field:lower() == 'x-opensigweave-mode' and 1 or 0
+end
 marked.modify_header = function() marked_result.header_mutated = true end
 assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
   and not marked_result.header_mutated,
