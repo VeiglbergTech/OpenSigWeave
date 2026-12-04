@@ -1,5 +1,15 @@
 # Mailcow / Rspamd adapter integration (staging only)
 
+**Release-2 architecture (2 December 2026):** The supported normal path is
+authenticated Submission -> Postfix -> Rspamd -> OpenSigWeave Lua -> Engine API.
+No second required Submission Gate, proof Milter, PyMilter host package,
+dedicated mail-processing systemd service or public Rspamd listener is needed.
+A host-side policy-sync timer, if used, is configuration maintenance rather
+than an independent SMTP enforcement layer. Eligible **outbound system-generated
+mail** still needs a distinct, safely authenticated source/sender integration
+and real acceptance. Never expand incoming unauthenticated port 25 or trust a
+spoofable `From` header merely to enable systemmail signing.
+
 **Status:** MIME rewrite regression tests run on `dev` with Lua fixtures parsed again by Python's real MIME parser (including nested sibling multipart, Unicode, long headers, inline CIDs and binary attachments). On 24 November 2026, an operator additionally reported successful CID delivery and correct SOGo 5.12.13 reply-signature placement on isolated Mailcow, plus an observed SMTP `4.7.1` temporary rejection on an OpenSigWeave injection failure. Those operator observations are **partial live acceptance only**: no sanitized raw-message evidence or post-injection external DKIM verification is archived here, and Outlook/Thunderbird, Milter outages, binary attachments and the complete usage matrix remain pending. Do **not** enable this on a production mail flow until the remaining acceptance checks succeed on a disposable Mailcow instance. Track cases in [mail usage acceptance matrix](MAIL_USAGE_ACCEPTANCE_MATRIX.md).
 
 OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rspamd. Do not merge or replace Mailcow's bundled `rspamd.local.lua`.
@@ -53,7 +63,8 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    A successful prepare is not activation: inspect the diff, run the usual
    `activate` action, and test actual SMTP before enabling production
    traffic. Neither this adoption nor normal activation installs the
-   independent Postfix proof Milter required by issue #14.
+   an independent Postfix proof Milter. That extra Milter is **not required**
+   by Issue #14 under the revised Mailcow architecture.
    It checks rspamadm configtest before returning success.
 5. Copy the **second** terminal block. It repeats validation, restarts only
    rspamd-mailcow, installs/enables a root-owned systemd timer to sync policy
@@ -152,10 +163,12 @@ upgrades never repeat an unmanaged takeover. Existing independent
 `opensigweave_guard.lua` remains administrator-owned; it is **not**
 silently replaced or brought under installer state management.
 
-**Do not install or activate the optional proof Milter as part of this
-adoption.** That requires a separate, independently reviewed deployment
-and real isolated-mailbox acceptance on each authenticated submission path,
-including the both-Lua-modules-missing case.
+**Do not install the historical independent proof Gate/Milter in normal
+Mailcow deployments.** Its source remains archived research for a future
+standalone Postfix adapter. Both OpenSigWeave Lua enforcement modules being
+absent while Rspamd is healthy is a deliberately **documented residual risk**,
+not an unsatisfied second-Milter Release-2 prerequisite. See
+[canonical adapter architecture](MAIL_ADAPTER_ARCHITECTURE.md).
 
 ## Independent missing-plugin guard (experimental, opt-in; isolated Mailcow only)
 
