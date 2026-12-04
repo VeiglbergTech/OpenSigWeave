@@ -178,13 +178,19 @@ def rewrite_message(headers, body, signature_html, *, inject_on_replies, trim_wh
         transfer = str(part.get("Content-Transfer-Encoding", "7bit")).strip().casefold()
         if transfer not in {"7bit", "8bit", "binary", "quoted-printable", "base64"}:
             raise ValueError("Unsupported text MIME transfer encoding")
+        charset = part.get_content_charset() or "utf-8"
         try:
-            content = part.get_content()
+            raw_content = part.get_payload(decode=True)
+            if not isinstance(raw_content, bytes):
+                raise ValueError("Invalid MIME decoded text bytes")
+            # EmailMessage.get_content() defaults to errors="replace" and can
+            # silently turn invalid UTF-8 bytes into U+FFFD. Preserve the
+            # original mail instead of corrupting a client's text alternative.
+            content = raw_content.decode(charset, errors="strict")
+            if part.defects:
+                raise ValueError("Malformed text transfer encoding")
         except (LookupError, UnicodeError, TypeError, ValueError) as exc:
             raise ValueError("MIME text part cannot be decoded safely") from exc
-        if not isinstance(content, str):
-            raise ValueError("MIME text part has an invalid decoded representation")
-        charset = part.get_content_charset() or "utf-8"
         # Ensure the injected text can be represented without replacing bytes
         # or changing a client's explicitly declared charset.
         replacement = signature_html if content_type == "text/html" else plain_signature
