@@ -615,6 +615,14 @@ class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        protected = (path == "/" or path == "/user" or
+                     path.startswith("/admin") or path.startswith("/domains/") or
+                     path.startswith("/api/"))
+        # Authentication, logout and static resources must remain available
+        # while an IdP is disabled or the browser is clearing an old cookie.
+        if not protected or path in {"/login", "/logout"}:
+            return await call_next(request)
         user = request.session.get("user")
         if isinstance(user, dict) and user.get("auth_source") in {"ldap", "oidc"}:
             if not session_is_active(user):
