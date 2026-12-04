@@ -36,6 +36,58 @@ from signature_sanitizer import sanitize_signature_html
 from signature_storage import SignatureStorageError
 
 
+
+def _authorized_marker_target(
+    db: Session,
+    domain_id: int,
+    signature_name: str | None,
+    signature_code: str | None,
+) -> SignatureDB | None:
+    """Resolve only a valid, unambiguous in-domain selector.
+
+    A user-supplied marker is *never* sender authentication or an opt-out from
+    mandatory automatic selection. Invalid, stale and out-of-scope markers are
+    ignored so the ordinary schedule/rule policy still applies.
+    """
+    if not isinstance(signature_name, str) or not isinstance(signature_code, str):
+        return None
+    marker_name = signature_name.strip()
+    marker_code = signature_code.strip().casefold()
+    if not marker_name or len(marker_name.encode("utf-8")) > 255 or len(marker_code) != 4:
+        return None
+    expected = hashlib.sha256(marker_name.casefold().encode("utf-8")).hexdigest()[:4]
+    if not hmac.compare_digest(marker_code, expected):
+        return None
+
+    # Compare Unicode names with Python casefold to retain existing wire
+    # semantics; SQLite lower() cannot express general Unicode casefold.
+    eligible = db.query(SignatureDB).filter(
+        SignatureDB.is_active.is_(True),
+        (
+            SignatureDB.id.in_(
+                db.query(SignatureDomainDB.signature_id).filter(
+                    SignatureDomainDB.domain_id == domain_id
+                )
+            )
+            | ~SignatureDB.id.in_(db.query(SignatureDomainDB.signature_id))
+        ),
+    ).all()
+    matching = [item for item in eligible if item.name.casefold() == marker_name.casefold()]
+    if not matching:
+        return None
+    assigned = {
+        row.signature_id
+        for row in db.query(SignatureDomainDB).filter(
+            SignatureDomainDB.domain_id == domain_id
+        ).all()
+    }
+    exact = [item for item in matching if item.id in assigned]
+    # A corrupt duplicate name must fail closed instead of selecting whichever
+    # happened to be first in the database.
+    candidates = exact if exact else matching
+    return candidates[0] if len(candidates) == 1 else None
+
+
 class SignatureEngineService:
     """Resolve one sender's signature without depending on an HTTP framework.
 
@@ -90,9 +142,15 @@ class SignatureEngineService:
         selection_source = "none"
         selected_group_id = None
         selected_group_signature = None
-        marker_requested = request.marker_requested
-        signature_name = request.signature_name
-        signature_code = request.signature_code
+        # Never allow an invalid or unauthorized marker/header to suppress
+        # an applicable schedule or rule. The sender is always the envelope
+        # identity supplied by the already authenticated adapter context.
+        marker_signature = (
+            _authorized_marker_target(
+                db, domain_obj.id, request.signature_name, request.signature_code
+            ) if request.marker_requested and preview_template_html is None else None
+        )
+        marker_requested = marker_signature is not None
 
         active_schedule = None
         if not marker_requested:
@@ -108,64 +166,10 @@ class SignatureEngineService:
             raw_template = preview_template_html
         elif marker_requested:
             selection_source = "explicit_selector"
-            # A text marker is a selector, not an authentication mechanism. It is
-            # accepted only when its four-character SHA-256 check matches exactly.
-            marker_name = (signature_name or "").strip()
-            marker_code = (signature_code or "").strip().casefold()
-            expected_code = hashlib.sha256(marker_name.casefold().encode("utf-8")).hexdigest()[:4]
-            if (
-                not marker_name
-                or len(marker_name) > 255
-                or len(marker_code) != 4
-                or not hmac.compare_digest(marker_code, expected_code)
-            ):
-                return empty_result
-
+            selected_signature = marker_signature
             identity_attributes = await self.identity_resolver(
                 db, normalized_email, domain_obj.identity_provider_id
             )
-            matching_signatures = (
-                db.query(SignatureDB)
-                .filter(
-                    SignatureDB.is_active.is_(True),
-                    (
-                        SignatureDB.id.in_(
-                            db.query(SignatureDomainDB.signature_id).filter(
-                                SignatureDomainDB.domain_id == domain_obj.id
-                            )
-                        )
-                        | ~SignatureDB.id.in_(
-                            db.query(SignatureDomainDB.signature_id)
-                        )
-                    ),
-                )
-                .all()
-            )
-            matching_signatures = [
-                item for item in matching_signatures
-                if item.name.casefold() == marker_name.casefold()
-            ]
-            assigned_ids = {
-                row.signature_id
-                for row in db.query(SignatureDomainDB).filter(
-                    SignatureDomainDB.domain_id == domain_obj.id
-                ).all()
-            }
-            any_assigned_ids = {
-                row.signature_id for row in db.query(SignatureDomainDB).all()
-            }
-            domain_matches = [
-                item for item in matching_signatures if item.id in assigned_ids
-            ]
-            global_matches = [
-                item for item in matching_signatures if item.id not in any_assigned_ids
-            ]
-            # Prefer one exact-domain signature; otherwise accept exactly one global
-            # signature. Duplicate names are ambiguous and must not select arbitrarily.
-            candidates = domain_matches if domain_matches else global_matches
-            if len(candidates) != 1:
-                return empty_result
-            selected_signature = candidates[0]
             latest_version = (
                 db.query(SignatureVersionDB)
                 .filter(SignatureVersionDB.signature_id == selected_signature.id)
