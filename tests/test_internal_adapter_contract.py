@@ -150,6 +150,30 @@ class InternalAdapterContractTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             context(required_features=("cid_images",))
 
+    def test_verified_selection_metadata_not_exposed_on_wire(self):
+        selected = SignatureEngineResult(
+            "<p>Signature</p>", True, True, False,
+            selected_signature_id="a" * 32,
+            selection_source="rule_signature",
+        )
+        self.assertNotIn("selected_signature_id", selected.to_payload())
+        self.assertNotIn("selection_source", selected.to_payload())
+        choice = AdapterOutcome.from_engine(selected)
+        self.assertEqual(choice.selected_signature_id, "a" * 32)
+        self.assertEqual(choice.selection_source, "rule_signature")
+        applied = AdapterOutcome.applied(selected)
+        self.assertEqual(applied.kind, OutcomeKind.SIGNATURE_APPLIED)
+        self.assertEqual(applied.selected_signature_id, choice.selected_signature_id)
+        self.assertEqual(applied.selection_source, choice.selection_source)
+        with self.assertRaises(ContractError):
+            AdapterOutcome(OutcomeKind.NO_SIGNATURE,
+                           selected_signature_id="a" * 32)
+        with self.assertRaises(ContractError):
+            AdapterOutcome.from_engine(SignatureEngineResult(
+                "<p>x</p>", True, True, True,
+                selected_signature_id="bad\r\nvalue",
+            ))
+
     def test_selection_not_confused_with_successful_mime_mutation(self):
         self.assertEqual(AdapterOutcome.from_engine(result("")).kind,
                          OutcomeKind.NO_SIGNATURE)
