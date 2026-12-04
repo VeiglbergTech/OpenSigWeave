@@ -81,6 +81,23 @@ class CIDTransportTests(unittest.TestCase):
         image = next(p for p in parsed.walk() if p.get("Content-ID") == f'<{item["content_id"]}>')
         self.assertEqual(image.get_payload(decode=True), raw)
 
+    def test_plain_only_text_signature_does_not_create_orphan_cid(self):
+        item, _ = asset()
+        headers = [("Content-Type", "text/plain; charset=utf-8")]
+        result = rewrite_message(
+            headers, b"Hello",
+            f'<p>Contact support <img src="cid:{item["content_id"]}"></p>',
+            inject_on_replies=True, inline_assets=[item],
+        )
+        self.assertTrue(result.changed)
+        parsed = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+            + result.body
+        )
+        self.assertIn("Contact support", parsed.get_content())
+        self.assertNotIn(b"Content-ID:", result.body)
+
     def test_cid_metadata_in_html_comments_or_attributes_is_not_a_displayed_image(self):
         item, _ = asset()
         cases = (
