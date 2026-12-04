@@ -558,9 +558,8 @@ class BetaRebuildContractTests(unittest.TestCase):
              patch.object(update, "validate_config"), \
              patch.object(update, "migrate_config"), \
              patch.object(update, "clear_update_journal"), \
-             patch.object(update, "_env_sha256", return_value="a" * 64), \
-             patch.object(update, "assert_pinned_running_image"), \
-             patch.object(update, "healthcheck"), \
+             patch.multiple(update, _env_sha256=Mock(return_value="a" * 64),
+                            assert_pinned_running_image=Mock(), healthcheck=Mock()), \
              patch.object(update, "capture_migration_integrity", return_value={
                  "format": "opensigweave-migration-integrity-v1",
                  "source_revision": "0017_backup_rule_management",
@@ -825,9 +824,8 @@ class UpdateTests(unittest.TestCase):
                  "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
              }), \
              patch.object(update, "verify_migration_integrity") as verified, \
-             patch.object(update, "_env_sha256", return_value="a" * 64), \
-             patch.object(update, "assert_pinned_running_image"), \
-             patch.object(update, "healthcheck"):
+             patch.multiple(update, _env_sha256=Mock(return_value="a" * 64),
+                            assert_pinned_running_image=Mock(), healthcheck=Mock()):
             update.apply_update("dev", "b" * 40, yes=True,
                                 approve_breaking=False, skip_start=False)
         self.assertEqual([c["stage"] for c in calls],
