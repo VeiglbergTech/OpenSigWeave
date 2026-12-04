@@ -11,6 +11,8 @@ on:
       - 'core/**'
       - 'scripts/benchmark_admin_backend.py'
       - 'scripts/seed_admin_backend_benchmark.py'
+      - 'scripts/benchmark_sampler.py'
+      - 'tests/test_backend_benchmark_profiles.py'
       - '.github/workflows/backend-benchmark.yml'
   workflow_dispatch:
 
@@ -75,28 +77,44 @@ jobs:
           SESSION_COOKIE_NAME=backend-benchmark-session
           SESSION_COOKIE_SECURE=false
           APP_BIND_ADDRESS=127.0.0.1
-          DB_POOL_SIZE=5
-          DB_MAX_OVERFLOW=10
           BACKUP_RULE_SCHEDULER_ENABLED=false
           BENCHMARK_DISPOSABLE_DB=1
           EOF
           benchmark_failed=0
-          for workers in 1 2; do
-            echo "UVICORN_WORKERS=$workers" >> .env
+          # Each tuple is a separate disposable PostgreSQL volume and app stack.
+          # Compare worker counts only within the SAME catalog and pool profile.
+          for spec in "baseline:1:5:10:60:1" "baseline:2:5:10:60:1" \
+                      "dense:1:3:3:240:12" "dense:2:3:3:240:12"; do
+            IFS=: read -r profile workers pool overflow signatures domains <<< "$spec"
+            {
+              echo "UVICORN_WORKERS=$workers"
+              echo "DB_POOL_SIZE=$pool"
+              echo "DB_MAX_OVERFLOW=$overflow"
+            } >> .env
             docker compose up -d --build --wait --wait-timeout 180
-            docker compose exec -T opensigweave python -m scripts.seed_admin_backend_benchmark --confirm-disposable
+            docker compose exec -T opensigweave python -m scripts.seed_admin_backend_benchmark \
+              --confirm-disposable --signatures "$signatures" --domains "$domains"
+            # Capture only aggregate DB contention and container resource snapshots.
+            BENCHMARK_DISPOSABLE_DB=1 POSTGRES_USER=opensigweave_backend_benchmark \
+              POSTGRES_DB=opensigweave_backend_benchmark UVICORN_WORKERS="$workers" \
+              DB_POOL_SIZE="$pool" DB_MAX_OVERFLOW="$overflow" \
+              python scripts/benchmark_sampler.py --interval 2 \
+                --output "benchmark-results/backend-$profile-workers-$workers-resources.jsonl" &
+            sampler_pid=$!
             if ! BENCHMARK_DISPOSABLE_DB=1 PERF_ADMIN_EMAIL=admin@example.test \
               PERF_ADMIN_PASSWORD=backend-benchmark-password \
               python scripts/benchmark_admin_backend.py \
-                --workers "$workers" --samples 80 \
-                --output "benchmark-results/backend-workers-$workers.json"; then
-              echo "::error::Worker $workers did not pass the complete load profile"
+                --workers "$workers" --samples 80 --profile "$profile" \
+                --pool-size "$pool" --max-overflow "$overflow" \
+                --catalog-signatures "$signatures" --catalog-domains "$domains" \
+                --output "benchmark-results/backend-$profile-workers-$workers.json"; then
+              echo "::error::Profile $profile worker $workers reported errors"
               benchmark_failed=1
             fi
-            docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}' \
-              >> benchmark-results/backend-host.txt || true
+            kill "$sampler_pid" 2>/dev/null || true
+            wait "$sampler_pid" 2>/dev/null || true
             docker compose down --volumes --remove-orphans
-            sed -i '/^UVICORN_WORKERS=/d' .env
+            sed -i '/^UVICORN_WORKERS=/d;/^DB_POOL_SIZE=/d;/^DB_MAX_OVERFLOW=/d' .env
           done
           test "$benchmark_failed" -eq 0
       - name: Summarize worker and API latency
@@ -107,19 +125,35 @@ jobs:
           import json, os
           from pathlib import Path
           lines = ["## Admin backend (disposable local PostgreSQL)",
-                   "Identical CI runner; sequential 1-worker and 2-worker runs; 60 signatures/40 groups/40 rules.",
-                   "80 requests per stage and endpoint; authentication and server-side authorization preserved.",
-                   "| Workers | API | Concurrent | P50 ms | P95 ms | P99 ms | Errors |",
-                   "|---:|---|---:|---:|---:|---:|---:|"]
-          for workers in (1, 2):
-              filename = Path(f"benchmark-results/backend-workers-{workers}.json")
-              if not filename.exists():
-                  lines.append(f"Worker {workers}: no completed measurements")
-                  continue
+                   "Compare worker counts only within the SAME profile. Snapshot maxima are not guaranteed peaks.",
+                   "80 requests per endpoint at concurrency 1/8/24. Live IdP, WAN and full MIME delivery are excluded.",
+                   "| Profile | Workers | Pool+overflow / worker | Domains | Signatures | Endpoint | Concurrent | P50 ms | P95 ms | P99 ms | Errors |",
+                   "|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"]
+          for filename in sorted(Path("benchmark-results").glob("backend-*.json")):
               result = json.loads(filename.read_text())
+              f = result["fixture"]
               for endpoint, stages in result["results"].items():
                   for concurrency, stats in stages.items():
-                      lines.append(f"| {workers} | {endpoint} | {concurrency} | {stats['p50_ms']} | {stats['p95_ms']} | {stats['p99_ms']} | {stats['failures']} |")
+                      lines.append(
+                          f"| {f['profile']} | {f['workers']} | {f['pool_size_per_worker']}+{f['max_overflow_per_worker']} "
+                          f"| {f['domains']} | {f['signatures']} | {endpoint} | {concurrency} "
+                          f"| {stats['p50_ms']} | {stats['p95_ms']} | {stats['p99_ms']} | {stats['failures']} |")
+              samples = filename.with_name(filename.stem + "-resources.jsonl")
+              snapshots = []
+              if samples.exists():
+                  for line in samples.read_text().splitlines():
+                      try:
+                          snapshots.append(json.loads(line))
+                      except json.JSONDecodeError:
+                          pass
+              if snapshots:
+                  database = [row["postgres_activity"] for row in snapshots if row.get("postgres_activity")]
+                  if database:
+                      lines.append(
+                          f"Sampled {f['profile']} / {f['workers']} workers: "
+                          f"maximum observed PostgreSQL connections={max(row.get('connections', 0) for row in database)}, "
+                          f"lock waiters={max(row.get('lock_waiters', 0) for row in database)}; "
+                          f"{len(snapshots)} resource snapshots. Not a continuous peak measurement.")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               summary.write("\n".join(lines) + "\n")
           PY
