@@ -341,7 +341,7 @@ class ReleaseImageTests(unittest.TestCase):
                 return "a" * 40
             if "image.version" in template:
                 return "2026.11-alpha1"
-            return "OSW_RELEASE_SHA=" + "a" * 40 + "\\nOSW_RELEASE_TAG=2026.11-alpha1\\n"
+            return "OSW_RELEASE_SHA=" + "a" * 40 + "\nOSW_RELEASE_TAG=2026.11-alpha1\n"
         with patch.object(common, "docker", side_effect=inspected):
             common.verify_release_image(env, "a" * 40)
         with patch.object(common, "docker", return_value="b" * 40):
