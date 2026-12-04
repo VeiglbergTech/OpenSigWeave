@@ -32,6 +32,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import main
+import rate_limiter
 from core.access_control import (
     Capability, Role, PERMISSIONS, allowed, managed_login_still_authorized,
     role_from_session, session_is_active,
@@ -108,6 +109,11 @@ class AuthorizationHTTPTests(unittest.TestCase):
             poolclass=StaticPool,
         )
         Base.metadata.create_all(self.engine)
+        # Shared rate limiting is intentionally fail-closed in production.
+        # The HTTP fixture must point that separate SQL connection at the
+        # *same disposable schema*, rather than the runner's default DB.
+        self.rate_limiter_patch = patch.object(rate_limiter, "engine", self.engine)
+        self.rate_limiter_patch.start()
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.app_override = main.app.dependency_overrides.get(main.get_db)
 
@@ -131,6 +137,7 @@ class AuthorizationHTTPTests(unittest.TestCase):
         else:
             main.app.dependency_overrides[main.get_db] = self.app_override
         self.client.close()
+        self.rate_limiter_patch.stop()
         self.engine.dispose()
 
     def signed_session(self, session: dict):
