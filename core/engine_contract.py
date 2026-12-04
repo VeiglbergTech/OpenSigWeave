@@ -20,12 +20,30 @@ def normalize_engine_request(
     signature_code: Optional[str] = None,
 ) -> SignatureEngineRequest:
     """Normalize transport inputs without depending on FastAPI or HTTP objects."""
+    # Keep the existing wire format and Unicode support, but reject malformed
+    # in-process inputs and unbounded transport metadata before DB/LDAP work.
+    if not isinstance(email, str):
+        raise ValueError("Invalid sender email")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in email):
+        raise ValueError("Invalid sender email")
     normalized_email = email.strip().casefold()
-    if normalized_email.count("@") != 1 or any(ch.isspace() for ch in normalized_email):
+    if (not normalized_email or len(normalized_email.encode("utf-8")) > 254
+            or normalized_email.count("@") != 1
+            or any(ch.isspace() or ch in '<>\\/?#' for ch in normalized_email)):
         raise ValueError("Invalid sender email")
     local_part, domain = normalized_email.split("@", 1)
-    if not local_part or not domain:
+    if (not local_part or not domain
+            or len(local_part.encode("utf-8")) > 64
+            or len(domain.encode("utf-8")) > 253
+            or domain.startswith(".") or domain.endswith(".")):
         raise ValueError("Invalid sender email")
+    for selector, maximum in ((signature_name, 255), (signature_code, 64)):
+        if selector is not None and (
+            not isinstance(selector, str)
+            or len(selector.encode("utf-8")) > maximum
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in selector)
+        ):
+            raise ValueError("Invalid signature selector")
 
     marker_requested = isinstance(signature_name, str) or isinstance(signature_code, str)
     return SignatureEngineRequest(
