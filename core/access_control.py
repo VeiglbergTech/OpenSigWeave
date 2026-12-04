@@ -60,14 +60,16 @@ def valid_group_claim(groups: Any) -> bool:
     )
 
 
-def session_is_active(user: Any, *, now: float | None = None) -> bool:
-    """Reject malformed/expired expiry values; never trust a group by itself."""
+def session_identity_is_active(user: Any, *, now: float | None = None) -> bool:
+    """Validate signed-session identity and expiry independently of roles.
+
+    A signed, temporally valid account without valid role groups is
+    authenticated but forbidden (403), not an unauthenticated caller (401).
+    """
     if not isinstance(user, dict):
         return False
     source = user.get("auth_source")
     if source is not None and source not in {"local", "ldap", "oidc"}:
-        return False
-    if not valid_group_claim(user.get("groups", [])):
         return False
     if source in {"ldap", "oidc"}:
         provider_id = user.get("auth_provider_id")
@@ -87,6 +89,12 @@ def session_is_active(user: Any, *, now: float | None = None) -> bool:
         if field == "auth_expires_at" and value <= instant:
             return False
     return True
+
+
+def session_is_active(user: Any, *, now: float | None = None) -> bool:
+    """An active signed session must also have structurally valid groups."""
+    return (session_identity_is_active(user, now=now)
+            and valid_group_claim(user.get("groups", [])))
 
 
 def role_from_session(user: Any, *, now: float | None = None) -> Role:
