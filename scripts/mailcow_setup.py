@@ -129,7 +129,7 @@ def load_state() -> dict | None:
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
-                             "service_hash", "timer_hash"
+                             "service_hash", "timer_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
