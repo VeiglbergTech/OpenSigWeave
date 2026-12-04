@@ -18,7 +18,11 @@ def read(path: str) -> str:
 class Release2ArchitectureTests(unittest.TestCase):
     def test_mailcow_managed_install_does_not_deploy_second_mailflow(self):
         installer = read("scripts/mailcow_setup.py")
-        self.assertIn('choices=("prepare", "activate", "status", "sync", "rollback")', installer)
+        self.assertIn('parser.add_argument("action", choices=', installer)
+        for action in ("prepare", "activate", "status", "sync", "rollback",
+                       "rollback-update", "recover", "diff"):
+            with self.subTest(action=action):
+                self.assertIn('"' + action + '"', installer)
         self.assertIn("opensigweave_domain_policy.lua", installer)
         for token in ("opensigweave_submission_gate", "opensigweave_submission_milter",
                       "prepare-full", "activate-full", "rollback-all"):
