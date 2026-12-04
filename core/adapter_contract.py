@@ -24,7 +24,7 @@ MAX_CORRELATION_BYTES = 80
 MAX_ADAPTER_VERSION_BYTES = 48
 _ID_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _ADAPTER_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
-_AUTH_ID = re.compile(r"^[^\\s\\x00-\\x1f\\x7f]+$")
+_AUTH_ID = re.compile(r"^[^\s\x00-\x1f\x7f]+$")
 
 
 class ContractError(ValueError):
