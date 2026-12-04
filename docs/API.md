@@ -175,7 +175,7 @@ Comparisons are case-insensitive. Negative attribute/claim comparisons match onl
 
 ## Adapter-neutral engine endpoint
 
-`GET /api/v1/engine/signatures/{email}` is the versioned, mail-server-neutral engine contract. It accepts the same authentication and selection headers as the Rspamd integration below and returns the same rendered signature and policy fields. New adapters MUST use this versioned path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments.
+`GET /api/v1/engine/signatures/{email}` is the existing **internally versioned** mail-server-neutral Engine endpoint. This is not a public stability promise or guaranteed third-party adapter SDK in Release 2. Current adapters use this path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments. Typed internal version, trusted sender context, MIME capabilities and result states are described in [the internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md), without adding or changing HTTP response fields.
 
 The shared response shape is JSON:
 
