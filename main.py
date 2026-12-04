@@ -60,8 +60,8 @@ from core.engine_contract import (
 from core.engine_service import SignatureEngineService
 from core.access_control import (
     Role as AccessRole, Capability as AccessCapability, allowed as access_allowed,
-    role_from_session, session_is_active, managed_login_still_authorized,
-    SESSION_TTL_SECONDS,
+    role_from_session, session_is_active, session_identity_is_active,
+    managed_login_still_authorized, SESSION_TTL_SECONDS,
 )
 from core.adapter_contract import (
     AdapterCapabilities,
@@ -821,7 +821,7 @@ def branding_favicon(db: Session = Depends(get_db), request: Request = None):
 
 def session_user(request: Request) -> dict:
     user = request.session.get("user")
-    if not session_is_active(user):
+    if not session_identity_is_active(user):
         raise HTTPException(status_code=401, detail="Authentication required")
     email = user.get("email")
     if not isinstance(email, str) or len(email) > 254 or email.count("@") != 1 or any(ch.isspace() for ch in email):
