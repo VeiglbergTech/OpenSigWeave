@@ -38,6 +38,11 @@ versions, settings and message-format paths.
   part. A malformed alternative triggers the sidecar's temporary SMTP failure
   rather than silently accepting a mismatched multipart/alternative. Unrelated
   binary attachment bytes must remain unchanged.
+- Stalwart's experimental hook now strictly decodes UTF-8/legacy charset
+  and base64 text alternatives before editing. If it encounters undecodable
+  content it preserves the original message rather than silently replacing
+  invalid bytes with the Unicode replacement character. This remains a
+  **skip**, not a certified SMTP fail-closed policy for mandatory signatures.
 - The shared HTML quote detector uses real parsed elements (including SOGo
   blockquotes, Thunderbird cite containers and Outlook reply IDs). A copied
   <blockquote> in an HTML comment, an attribute, or an unrelated decorative
