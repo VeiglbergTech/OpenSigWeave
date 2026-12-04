@@ -20,7 +20,8 @@ from release_target import latest_release, release_tag_sha
 
 CRITICAL_PATHS = (
     "migrations/", "adapters/", "rspamd/", "core/engine_contract.py",
-    "core/engine_service.py", "main.py", "models.py", "database.py", "alembic.ini",
+    "core/engine_service.py", "core/migration_integrity.py",
+    "scripts/migration_integrity.py", "main.py", "models.py", "database.py", "alembic.ini",
     "compose.yaml", "Dockerfile", ".env.example", "backup_",
 )
 UPDATE_JOURNAL = ROOT / (".opensigweave" if bundle_mode() else ".git") / "opensigweave-update-state.json"
@@ -53,12 +54,16 @@ def ensure_no_incomplete_update() -> None:
 
 
 def write_update_journal(*, channel: str, installed: str, target: str,
-                         backup: dict, stage: str = "source-switch") -> None:
+                         backup: dict, stage: str = "source-switch",
+                         migration_integrity: dict | None = None) -> None:
     """Atomically persist backup provenance and the current update stage (0600)."""
     record = {
         "channel": channel, "installed": installed, "target": target,
         "backup": backup, "stage": stage,
     }
+    if migration_integrity is not None:
+        # Only counts/hashes, never stored HTML, identity data or credentials.
+        record["migration_integrity"] = migration_integrity
     if UPDATE_JOURNAL.is_symlink():
         raise DeploymentError("Unsafe update journal path", 8)
     if stage == "source-switch":
@@ -360,6 +365,59 @@ def parse_alembic_revision(output: str) -> str:
     return found[0]
 
 
+MIGRATION_INTEGRITY_PREFIX = "OSW_MIGRATION_INTEGRITY:"
+
+
+def _parse_integrity_result(output: str) -> dict:
+    # Docker Compose can prepend build/status lines; require exactly one
+    # machine-readable result instead of treating process logs as evidence.
+    records = [
+        line.removeprefix(MIGRATION_INTEGRITY_PREFIX)
+        for line in output.splitlines()
+        if line.startswith(MIGRATION_INTEGRITY_PREFIX)
+    ]
+    if len(records) != 1 or len(records[0].encode("utf-8")) > 32768:
+        raise DeploymentError("Missing or ambiguous migration-integrity result", 8)
+    try:
+        record = json.loads(records[0])
+    except ValueError as exc:
+        raise DeploymentError("Invalid migration-integrity result", 8) from exc
+    if not isinstance(record, dict) or record.get("format") != "opensigweave-migration-integrity-v1":
+        raise DeploymentError("Unexpected migration-integrity format", 8)
+    return record
+
+
+def capture_migration_integrity() -> dict:
+    """Read-only snapshot of durable rows from the STOPPED application's DB."""
+    output = compose(
+        "run", "--rm", "--no-deps", "opensigweave",
+        "python", "scripts/migration_integrity.py", "snapshot", timeout=300,
+    )
+    record = _parse_integrity_result(output)
+    if (not isinstance(record.get("tables"), dict) or
+            not record["tables"] or
+            not isinstance(record.get("source_revision"), str) or
+            not isinstance(record.get("target_revision"), str)):
+        raise DeploymentError("Incomplete migration-integrity snapshot", 8)
+    return record
+
+
+def verify_migration_integrity(snapshot_record: dict) -> None:
+    """Require the target schema and every pre-upgrade preserved value."""
+    output = compose(
+        "run", "--rm", "--no-deps", "opensigweave",
+        "python", "scripts/migration_integrity.py", "verify",
+        "--snapshot-json", json.dumps(snapshot_record, sort_keys=True, separators=(",", ":")),
+        timeout=300,
+    )
+    result = _parse_integrity_result(output)
+    if (result.get("status") != "verified" or
+            result.get("source_revision") != snapshot_record.get("source_revision") or
+            result.get("target_revision") != snapshot_record.get("target_revision") or
+            result.get("verified_tables") != sorted(snapshot_record.get("tables", {}))):
+        raise DeploymentError("Post-migration data integrity was not confirmed", 8)
+
+
 def apply_update(channel: str, remote: str, *, yes: bool,
                  approve_breaking: bool, skip_start: bool,
                  continue_without_backup: bool = False,
@@ -450,6 +508,12 @@ def apply_update(channel: str, remote: str, *, yes: bool,
         info("Stopping application to serialize Alembic migration")
         compose("stop", "--timeout", "30", "opensigweave", timeout=120)
         try:
+            evidence = capture_migration_integrity()
+            write_update_journal(
+                channel=channel, installed=installed, target=fetched,
+                backup=backup, stage="migration-snapshot",
+                migration_integrity=evidence,
+            )
             compose("run", "--rm", "--no-deps", "opensigweave", "alembic", "upgrade", "head", timeout=1200)
             current_output = compose(
                 "run", "--rm", "--no-deps", "opensigweave", "alembic", "current", timeout=120
@@ -463,7 +527,8 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                 raise DeploymentError(
                     f"Post-migration Alembic mismatch: current={revision}, head={heads}", 8
                 )
-            info(f"Alembic after migration: {revision}")
+            verify_migration_integrity(evidence)
+            info(f"Alembic and persisted-row integrity verified: {revision}")
         except DeploymentError as exc:
             raise DeploymentError(
                 "Database migration failed. Do NOT roll back application code on a "
@@ -570,6 +635,12 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
             info("Stopping application for serialized Alembic migration")
             compose("stop", "--timeout", "30", "opensigweave", timeout=120)
             try:
+                evidence = capture_migration_integrity()
+                write_update_journal(
+                    channel="main", installed=installed, target=remote,
+                    backup=backup, stage="migration-snapshot",
+                    migration_integrity=evidence,
+                )
                 compose("run", "--rm", "--no-deps", "opensigweave",
                         "alembic", "upgrade", "head", timeout=1200)
                 current_output = compose(
@@ -582,6 +653,7 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
                 )
                 if parse_alembic_revision(current_output) != parse_alembic_revision(heads_output):
                     raise DeploymentError("Post-migration revision does not match Alembic head", 8)
+                verify_migration_integrity(evidence)
             except DeploymentError as exc:
                 raise DeploymentError(
                     "Migration failed. Do NOT roll back application code on a potentially "
