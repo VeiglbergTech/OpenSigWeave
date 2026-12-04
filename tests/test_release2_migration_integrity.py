@@ -53,10 +53,16 @@ class MigrationIntegrityFixtureTests(unittest.TestCase):
         # group scope, and application branding. These rows predate the final
         # Release-2 schema; empty freshly generated databases cannot prove them.
         with sqlite3.connect(self.database_path) as c:
-            c.execute("INSERT INTO domains (id, domain_name, is_active, template_html) "
-                      "VALUES (101, 'legacy.example.test', 1, '<p>Legacy branding</p>')")
-            c.execute("INSERT INTO user_overrides (id, user_email, html_content, is_disabled) "
-                      "VALUES (202, 'user@legacy.example.test', '<p>Stay intact</p>', 0)")
+            # Revision 0012 introduced the source-preserving HTML columns,
+            # so data created by an 0013-era application must populate them.
+            c.execute("INSERT INTO domains "
+                      "(id, domain_name, is_active, template_html, template_html_source) "
+                      "VALUES (101, 'legacy.example.test', 1, "
+                      "'<p>Legacy branding</p>', '<p>Legacy branding</p>')")
+            c.execute("INSERT INTO user_overrides "
+                      "(id, user_email, html_content, html_content_source, is_disabled) "
+                      "VALUES (202, 'user@legacy.example.test', "
+                      "'<p>Stay intact</p>', '<p>Stay intact</p>', 0)")
             c.execute(
                 "INSERT INTO signatures (id, name, domain_id, scope, mode, is_active) "
                 "VALUES ('s_legacy_001', 'Legacy sales', 101, 'DOMAIN', 'AUTO', 1)"
