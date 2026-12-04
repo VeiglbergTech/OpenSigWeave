@@ -149,8 +149,8 @@ class LegacyModeRetirementTests(unittest.TestCase):
                     'mode: ' + token
                 ))
         self.assertEqual(retired_mode_tokens(
-            "INTERNAL_CONTRACT_VERSION = 1\\n"
-            "SUPPORTED_INTERNAL_VERSIONS = {1}\\n"
+            "INTERNAL_CONTRACT_VERSION = 1\n"
+            "SUPPORTED_INTERNAL_VERSIONS = {1}\n"
             "link: INTERNAL_ADAPTER_CONTRACT.md"
         ), [])
 
