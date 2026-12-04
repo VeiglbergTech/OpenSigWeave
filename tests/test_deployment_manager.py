@@ -435,6 +435,13 @@ class BetaRebuildContractTests(unittest.TestCase):
              patch.object(update, "migrate_config"), \
              patch.object(update, "clear_update_journal"), \
              patch.object(update, "healthcheck"), \
+             patch.object(update, "capture_migration_integrity", return_value={
+                 "format": "opensigweave-migration-integrity-v1",
+                 "source_revision": "0017_backup_rule_management",
+                 "target_revision": "0023_mail_failure_policy",
+                 "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+             }), \
+             patch.object(update, "verify_migration_integrity"), \
              patch.object(update, "compose", return_value="0020_system_setup") as compose:
             update.apply_update("beta", sha, yes=True, approve_breaking=False,
                                 skip_start=False)
@@ -476,6 +483,42 @@ class BetaImageAndMigrationTests(unittest.TestCase):
             self.assertFalse(update.beta_image_current(revision))
         with patch.object(update, "docker", return_value="old-commit"):
             self.assertFalse(update.beta_image_current(revision))
+
+    def test_integrity_parser_rejects_missing_ambiguous_and_invalid_records(self):
+        manifest = {
+            "format": "opensigweave-migration-integrity-v1",
+            "source_revision": "0017_backup_rule_management",
+            "target_revision": "0023_mail_failure_policy",
+            "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+        }
+        line = update.MIGRATION_INTEGRITY_PREFIX + json.dumps(manifest)
+        self.assertEqual(update._parse_integrity_result("#1 DONE\\n" + line), manifest)
+        for malformed in ("#1 DONE", line + "\\n" + line, line + "invalid", "OSW_MIGRATION_INTEGRITY:{}"):
+            with self.subTest(malformed=malformed[:45]), self.assertRaises(common.DeploymentError):
+                update._parse_integrity_result(malformed)
+
+    def test_snapshot_verification_fails_closed_before_further_updates(self):
+        manifest = {
+            "format": "opensigweave-migration-integrity-v1",
+            "source_revision": "0017_backup_rule_management",
+            "target_revision": "0023_mail_failure_policy",
+            "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+        }
+        with patch.object(update, "compose", return_value="") as compose:
+            with self.assertRaises(common.DeploymentError):
+                update.capture_migration_integrity()
+            compose.assert_called_once()
+        bad = update.MIGRATION_INTEGRITY_PREFIX + json.dumps({
+            **manifest, "status": "verified", "verified_tables": [],
+        })
+        with patch.object(update, "compose", return_value=bad):
+            with self.assertRaises(common.DeploymentError):
+                update.verify_migration_integrity(manifest)
+        good = update.MIGRATION_INTEGRITY_PREFIX + json.dumps({
+            **manifest, "status": "verified", "verified_tables": ["domains"],
+        })
+        with patch.object(update, "compose", return_value=good):
+            update.verify_migration_integrity(manifest)
 
     def test_migration_parser_ignores_build_logs(self):
         buildkit = (
@@ -649,12 +692,21 @@ class UpdateTests(unittest.TestCase):
              patch.object(update, "validate_config"), \
              patch.object(update, "migrate_config"), \
              patch.object(update, "compose", side_effect=compose), \
+             patch.object(update, "capture_migration_integrity", return_value={
+                 "format": "opensigweave-migration-integrity-v1",
+                 "source_revision": "0017_backup_rule_management",
+                 "target_revision": "0023_mail_failure_policy",
+                 "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+             }), \
+             patch.object(update, "verify_migration_integrity") as verified, \
              patch.object(update, "healthcheck"):
             update.apply_update("dev", "b" * 40, yes=True,
                                 approve_breaking=False, skip_start=False)
         self.assertEqual([c["stage"] for c in calls],
-                         ["source-switch", "migration", "migration-complete"])
+                         ["source-switch", "migration", "migration-snapshot", "migration-complete"])
         self.assertTrue(all(c["backup"]["status"] == "not_configured" for c in calls))
+        self.assertIn("migration_integrity", calls[2])
+        verified.assert_called_once_with(calls[2]["migration_integrity"])
 
     def test_failure_before_backup_never_changes_git_or_volumes(self):
         with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
