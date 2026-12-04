@@ -57,6 +57,12 @@ from core.engine_contract import (
     normalize_engine_request,
 )
 from core.engine_service import SignatureEngineService
+from core.adapter_contract import (
+    AdapterCapabilities,
+    Capability,
+    MessageKind,
+    prepare_adapter_context,
+)
 from core.cid_assets import build_cid_payload
 from core.support_alert_status import read_support_alert_status
 from core.portal_realtime import portal_realtime_hub
@@ -3793,11 +3799,29 @@ async def stalwart_mta_hook(
     signature_code = code_values[0] if len(code_values) == 1 else None
 
     try:
-        engine_request = normalize_engine_request(
-            sender, signature_name, signature_code
-        )
+        # Internal-only provenance and capability validation. The header From
+        # is *never* allowed to override the authenticated envelope sender.
+        # Unauthenticated inbound requests returned above without processing.
+        from_values = header_values("From")
+        kind = (MessageKind.REPLY
+                if header_values("In-Reply-To") or header_values("References")
+                else MessageKind.NEW)
+        engine_request = prepare_adapter_context(
+            sender,
+            authenticated_principal=sasl["login"],
+            adapter_name="stalwart",
+            adapter_version="experimental-1",
+            message_kind=kind,
+            capabilities=AdapterCapabilities(frozenset({
+                Capability.PLAIN, Capability.HTML,
+                Capability.REPLY_PLACEMENT, Capability.FORWARD_PLACEMENT,
+            })),
+            header_from=from_values[0] if len(from_values) == 1 else None,
+            signature_name=signature_name,
+            signature_code=signature_code,
+        ).engine_request
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail="Invalid authenticated adapter context") from exc
     try:
         # The adapter may still decline to modify this MIME message (for example,
         # signed mail or a reply excluded by policy). Keep rotation updates pending
