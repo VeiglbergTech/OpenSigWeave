@@ -327,6 +327,33 @@ class SignatureEngineServiceTests(unittest.TestCase):
         ))
         self.assertEqual(other_result.selected_signature_id, fallback.id)
 
+    def test_explicit_none_rule_remains_final_after_fallback_hardening(self):
+        self.db.add(DomainDB(domain_name="example.org", is_active=True))
+        signature = self._add_versioned_signature(
+            "Should not be selected", "<p>Hidden by NONE</p>",
+        )
+        self.db.add_all([
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="Explicit no signature",
+                priority=100, action_mode="NONE", is_enabled=True,
+            ),
+            SignatureRuleDB(
+                id=uuid.uuid4().hex, name="Lower default",
+                priority=1, action_mode="SIGNATURE",
+                signature_id=signature.id, is_enabled=True,
+            ),
+        ])
+        self.db.commit()
+        service, resolver, store = self._service()
+        outcome = asyncio.run(service.resolve(
+            self.db,
+            normalize_engine_request("ada@example.org", "Not-real", "0000"),
+        ))
+        self.assertEqual(outcome.html, "")
+        self.assertIsNone(outcome.selected_signature_id)
+        resolver.assert_awaited_once()
+        store.read.assert_not_called()
+
     def test_allowed_personal_override_is_rendered_before_automatic_rules(self):
         self.db.add(DomainDB(
             domain_name="example.org",
