@@ -151,6 +151,19 @@ class AuthorizationHTTPTests(unittest.TestCase):
         user = {"email": email, "groups": groups or ["signature-users"], **extra}
         self.signed_session({"user": user, "csrf_token": "known-csrf"})
 
+    def test_signed_but_unauthorized_group_is_403_and_expired_identity_is_401(self):
+        for groups in ("signature-users", None, ["unknown-group"]):
+            with self.subTest(groups=groups):
+                self.signed_session({"user": {
+                    "email": "alice@example.test", "groups": groups,
+                }})
+                self.assertEqual(self.client.get("/api/session/status").status_code, 403)
+        self.signed_session({"user": {
+            "email": "alice@example.test", "groups": ["signature-users"],
+            "issued_at": int(time.time()) - 4000,
+        }})
+        self.assertEqual(self.client.get("/api/session/status").status_code, 401)
+
     def test_regular_user_cannot_access_admin_data_or_other_domains(self):
         self.login_cookie()
         for path in (
