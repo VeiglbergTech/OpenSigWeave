@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import base64
 import json
+import inspect
 import os
+from urllib.parse import urlencode
+from unittest.mock import AsyncMock
 import time
 import unittest
 from unittest.mock import patch
@@ -31,6 +34,21 @@ from models import DomainDB, IdentityProviderDB
 
 
 class AuthorizationMatrixTests(unittest.TestCase):
+    def test_every_registered_admin_or_domain_handler_has_a_server_guard(self):
+        required = ("/api/admin/", "/domains/")
+        for route in main.app.routes:
+            path = getattr(route, "path", "")
+            if not path.startswith(required):
+                continue
+            with self.subTest(path=path):
+                code = inspect.getsource(route.endpoint)
+                self.assertTrue(
+                    ("is_admin_user(request)" in code or
+                     "_require_backup_location_admin(request)" in code or
+                     "_retired_backup_api(request)" in code),
+                    "Missing server-side guard for " + path,
+                )
+
     def test_explicit_matrix_never_grants_cross_role_admin_or_engine(self):
         self.assertEqual(PERMISSIONS[Role.ANONYMOUS], frozenset())
         self.assertFalse(allowed(Role.SIGNATURE_USER, Capability.ADMIN_READ))
@@ -108,15 +126,16 @@ class AuthorizationHTTPTests(unittest.TestCase):
         self.client.close()
         self.engine.dispose()
 
-    def login_cookie(self, email="alice@example.test", groups=None, **extra):
-        user = {"email": email, "groups": groups or ["signature-users"], **extra}
+    def signed_session(self, session: dict):
         payload = base64.b64encode(json.dumps(
-            {"user": user, "csrf_token": "known-csrf"},
-            separators=(",", ":",
-            ),
+            session, separators=(",", ":"),
         ).encode("utf-8"))
         signed = TimestampSigner(main.session_secret).sign(payload).decode("utf-8")
         self.client.cookies.set(self.COOKIE, signed)
+
+    def login_cookie(self, email="alice@example.test", groups=None, **extra):
+        user = {"email": email, "groups": groups or ["signature-users"], **extra}
+        self.signed_session({"user": user, "csrf_token": "known-csrf"})
 
     def test_regular_user_cannot_access_admin_data_or_other_domains(self):
         self.login_cookie()
@@ -183,6 +202,59 @@ class AuthorizationHTTPTests(unittest.TestCase):
                               groups=["signature-admins"], auth_source="local",
                               issued_at=now)
             self.assertEqual(self.client.get("/api/admin/system-status").status_code, 200)
+
+    def test_ldap_provider_failure_denies_login_without_local_fallback(self):
+        from identity.providers.base import IdentityProviderUnavailable
+        with self.Session.begin() as db:
+            db.add(IdentityProviderDB(
+                id="ldap-outage", display_name="Offline AD", provider_type="ldap",
+                is_enabled=True,
+            ))
+            db.query(DomainDB).filter(
+                DomainDB.domain_name == "example.test"
+            ).one().authentication_provider_id = "ldap-outage"
+        self.signed_session({"login_csrf": "form-token"})
+        form = {
+            "csrf_token": "form-token",
+            "email": "alice@example.test",
+            "password": "no-password-is-shared-with-a-real-provider",
+        }
+        with patch.object(main.identity_provider_registry, "authenticate",
+                          new=AsyncMock(side_effect=IdentityProviderUnavailable("private directory detail"))):
+            response = self.client.post(
+                "/login", data=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                follow_redirects=False,
+            )
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertNotIn("private directory detail", response.text)
+        self.assertNotIn("signature-admins", response.text)
+
+    def test_oidc_expired_token_is_rejected_before_signed_session(self):
+        with self.Session.begin() as db:
+            db.add(IdentityProviderDB(
+                id="oidc-expiry", display_name="OIDC", provider_type="oidc",
+                is_enabled=True,
+            ))
+            db.query(DomainDB).filter(
+                DomainDB.domain_name == "example.test"
+            ).one().authentication_provider_id = "oidc-expiry"
+        self.signed_session({"pending_managed_login": {
+            "email": "alice@example.test", "provider_id": "oidc-expiry",
+        }})
+        token = {
+            "expires_at": int(time.time()) - 30,
+            "userinfo": {"sub": "u1", "email": "alice@example.test",
+                         "email_verified": True, "groups": ["signature-admins"]},
+        }
+        client = type("OIDC", (), {
+            "authorize_access_token": AsyncMock(return_value=token),
+        })()
+        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+            response = self.client.get("/auth/oidc-expiry", follow_redirects=False)
+        self.assertEqual(response.status_code, 303, response.text)
+        self.assertEqual(response.headers["location"], "/login?error=authentication_failed")
+        self.assertEqual(self.client.get("/api/session/status").status_code, 401)
 
     def test_reassignment_and_deactivation_revoke_managed_sessions(self):
         with self.Session.begin() as db:
