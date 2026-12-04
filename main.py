@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from dataclasses import replace
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from fastapi import FastAPI, Depends, HTTPException, Request, Header, Response, WebSocket, WebSocketDisconnect
+from fastapi.params import Header as HeaderParameter
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -3709,8 +3710,14 @@ async def get_engine_signature(
         raise HTTPException(status_code=401, detail="Unauthorized Engine Request")
 
     try:
+        # FastAPI resolves Header defaults to str/None in HTTP requests. Direct
+        # Python callers (including legacy API regression tests) instead receive
+        # the Header descriptor for omitted optional arguments; treat only that
+        # framework sentinel as absent, never arbitrary malformed values.
+        selector_name = None if isinstance(x_signature_name, HeaderParameter) else x_signature_name
+        selector_code = None if isinstance(x_signature_code, HeaderParameter) else x_signature_code
         engine_request = normalize_engine_request(
-            email, x_signature_name, x_signature_code
+            email, selector_name, selector_code
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3822,6 +3829,10 @@ async def stalwart_mta_hook(
             signature_code=signature_code,
         ).engine_request
     except ValueError as exc:
+        # Context failures must not leave the caller-owned SQLAlchemy session
+        # in a potentially dirty state. This also covers malformed From input
+        # rejected earlier than the MIME rewriter after the new preflight.
+        db.rollback()
         raise HTTPException(status_code=400, detail="Invalid authenticated adapter context") from exc
     try:
         # The adapter may still decline to modify this MIME message (for example,
