@@ -603,7 +603,14 @@ local function inject_signature(task)
             local probe = signature:gsub("^%s+", ""):gsub("%s+$", "")
             if #probe >= 12 then
                 local authored_end = quote_hint or first_quote_boundary(spliced, splitters) or (#spliced + 1)
-                if spliced:sub(1, authored_end - 1):find(probe, 1, true) then
+                local authored = spliced:sub(1, authored_end - 1)
+                if is_html then
+                    -- HTML comments are invisible, user-controlled content.
+                    -- A copied signature inside one must never count as a
+                    -- visible, previously injected signature.
+                    authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")
+                end
+                if authored:find(probe, 1, true) then
                     rspamd_logger.infox(task, "OpenSigWeave: selected signature already present in authored content")
                     return decoded_payload, false
                 end
