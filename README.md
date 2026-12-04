@@ -118,10 +118,10 @@ installations receive the changes.
 
 ### Configure the listening address and reverse proxy
 
-**Default:** `APP_BIND_ADDRESS=0.0.0.0` listens on **all IPv4 network interfaces**. This does **not** enable HTTPS or configure your firewall. **Block public access to the application port** and allow only your intended reverse proxy. For a reverse proxy running on the same host, select `127.0.0.1`.
+**Default:** `APP_BIND_ADDRESS=127.0.0.1` listens only on the **local loopback interface**. This does **not** enable HTTPS or configure your firewall. **Block public access to the application port** and allow only your intended reverse proxy. A same-host HTTPS reverse proxy can use the loopback default. For a reverse proxy on another host, explicitly select a private interface address and restrict the host firewall to the proxy.
 
 Both entrypoints ask for the listening address **during the initial interactive
-configuration**, with `0.0.0.0` offered as the default:
+configuration**, with `127.0.0.1` offered as the default:
 
 ```bash
 ./install.sh
@@ -129,8 +129,9 @@ configuration**, with `0.0.0.0` offered as the default:
 ./generate_config.sh
 ```
 
-At the `Application bind IP` question, press Enter to accept `0.0.0.0`,
-or enter `127.0.0.1` for a reverse proxy on the same host. No
+At the `Application bind IP` question, press Enter to accept `127.0.0.1`
+for a reverse proxy on the same host. Select a different private-interface IP
+only for a remote trusted reverse proxy, and restrict access by firewall. No
 `--bind-address` option is required or supported.
 
 The installation wizard also configures `APP_ALLOWED_HOSTS` and optional `TRUSTED_PROXY_CIDRS`. Trust only the IP address or narrow CIDR range of an actual reverse proxy; trusting a proxy does not replace firewall rules. The bind-address question is asked for **new** configurations only. To change an existing deployment, edit `APP_BIND_ADDRESS` in the protected `.env` and recreate the affected application container; upgrades preserve existing values.
