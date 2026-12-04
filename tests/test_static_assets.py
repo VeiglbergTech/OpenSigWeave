@@ -32,6 +32,19 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('GZipMiddleware, minimum_size=1024',source)
         self.assertIn('ETag',source)
 
+    def test_noncritical_head_helpers_deferred_in_dependency_order(self):
+        source=(ROOT/"templates"/"index.html").read_text(encoding="utf-8")
+        scripts=re.findall(r'<script(?:\\s+defer)?\\s+src="([^"]+)"',source)
+        for script in ("email-zoom.js", "editor-assets.js"):
+            self.assertIn(f'<script defer src="/static/js/{script}?v={{{{ static_version() }}}}"',source)
+            self.assertNotIn(f'<script src="/static/js/{script}?v=',source)
+        self.assertIn('<script defer src="/static/vendor/alpine/3.17.5/cdn.min.js',source)
+        self.assertLess(scripts.index("/static/js/editor-assets.js?v={{ static_version() }}"),
+                        scripts.index("/static/vendor/alpine/3.17.5/cdn.min.js?v={{ static_version() }}"))
+        # Theme is intentionally synchronous to avoid a light/dark flash.
+        self.assertIn('<script src="/static/js/theme.js?v={{ static_version() }}"',source)
+        self.assertIn('<script src="/static/js/portal.js?v={{ static_version() }}"',source)
+
     def test_only_public_assets_minified(self):
         script=(ROOT/"scripts"/"build_frontend_assets.cjs").read_text()
         self.assertIn("minifyIdentifiers:false",script)

@@ -18,6 +18,19 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
   try {
     assert.equal((await page.goto(baseURL + "/admin/system")).status(), 200);
     await page.waitForFunction(() => Boolean(document.body._x_dataStack?.length));
+    const headScripts = await page.locator("head script[src]").evaluateAll(nodes => nodes.map(node =>
+      ({path:new URL(node.src).pathname, defer:node.defer})));
+    for (const path of ["/static/js/email-zoom.js", "/static/js/editor-assets.js",
+      "/static/vendor/alpine/3.17.5/cdn.min.js"]) {
+      assert.equal(headScripts.find(item => item.path === path)?.defer, true,
+        "Expected an ordered nonblocking helper: " + path);
+    }
+    assert.equal(headScripts.find(item => item.path === "/static/js/theme.js")?.defer, false,
+      "The initial theme must remain synchronous to prevent a flash");
+    assert.equal(await page.evaluate(() => typeof window.OpenSigWeaveEditorAssets?.load),
+      "function", "Deferred editor loader must be ready after Alpine startup");
+    assert.equal(await page.evaluate(() => typeof window.OpenSigWeaveEmailZoom?.factor),
+      "function", "Deferred email-zoom helper must be ready after Alpine startup");
     await pause(500);
     const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
       "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];

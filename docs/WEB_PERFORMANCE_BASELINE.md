@@ -196,3 +196,46 @@ In `main.py` `SecurityHeadersMiddleware`, the immutable-cache condition requires
 5. **P2 (evidence quality):** Repeat benchmark with at least 10 matched runs and representative fixture sizes before using P95/P99 as a release or framework-migration gate. The existing three-sample P95/P99 values are descriptive, not statistically robust.
 
 **CI / promotion status at audit time:** Latest source `236787d3` had a successful security scan while the `Tests` workflow was still in progress (its Docker smoke-test step had already failed); this is *not* an all-green verification. Commits marked `[no-beta-promotion]` do not invoke automatic beta promotion. Only `dev` can be edited directly; `beta` remains solely under the existing CI-gated promotion workflow, and `main` is unchanged.
+
+## Release 2 Prompt 15 — noncritical head-script scheduling (4 December 2026)
+
+**Verified starting point:** `dev`/`beta` commit `410420452fda029ea91b2aed793181822b35feeb`,
+successful Tests, Security and web benchmark run
+[47428397457](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/47428397457).
+That disposable three-sample Chromium run measured cold portal-ready P50 **197.26 ms**
+(P95 **250.38 ms**), warm P50 **106.68 ms** (P95 **116.27 ms**),
+FCP P50 **88 ms** (P95 **124 ms**), first editor opening P50
+**214.09 ms** (P95 **217.65 ms**). The first visit made one API
+request; no CKEditor assets were fetched until opening the editor.
+
+**Measured issue (from source):** `email-zoom.js` and `editor-assets.js`
+were parser-blocking scripts in the document head, despite being noncritical
+until a preview or editor is requested. Both are now `defer` scripts, preserving
+execution order before the deferred Alpine runtime. `theme.js` deliberately
+stays synchronous to prevent a theme flash. The bottom-of-body `portal.js`
+still registers Alpine handlers before Alpine runs. No new JS/CSS packages or
+external CDNs were introduced. The existing content hash invalidates any
+changed static content; authenticated responses remain private and uncached.
+
+**Matched A/B contract:** `tests/benchmark_web.cjs` now measures parser-blocking
+versus deferred helper scripts on the **same disposable image, PostgreSQL fixture
+and Chromium build**, using separate fresh authenticated contexts and
+alternating their execution order. Both arms intercept exactly the same
+`/admin/system` HTML; the control removes only these two `defer` attributes.
+It records portal-ready, FCP, DOMContentLoaded and parser-blocking head scripts.
+The normal benchmark still records cold/warm portal, all tabs, first/repeat
+CKEditor open, request counts and API latencies.
+
+**Important:** This is a safe parser-work reduction, **not yet a proven
+user-visible speedup**. Inspect the new benchmark artifact and compare A/B
+delta, sample noise and errors **before** claiming an improvement. Three
+samples provide descriptive P50/P95 values only, not a latency SLO. No
+cross-host Caddy or public TLS benchmark is performed in this CI workflow.
+The Vue prototype is not feature-equivalent; Alpine remains the maintained
+Release-2 frontend. A full migration, backend rewrite or public SPA endpoint
+is not authorized by these results.
+
+**Rollback:** Revert the small HTML `defer` change and its associated test/
+documentation changes on `dev` if a regression is demonstrated. Backend API
+contracts, database and mail flow are unchanged; `beta` remains solely
+CI-promoted and `main` unchanged.

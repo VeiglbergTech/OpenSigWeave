@@ -126,6 +126,59 @@ async function pageMetrics(page) {
     };
   });
 }
+// Matched A/B runs against exactly the same disposable application build.
+// Only the two script attributes change; both variants use a Playwright
+// interception so the route-fulfillment overhead is present in both arms.
+// Separate contexts and alternating order limit cache/order bias.
+async function measureHeadScriptVariant(browser, sessionCookies, variant) {
+  assert.ok(["blocking", "deferred"].includes(variant));
+  const context = await browser.newContext({
+    viewport: {width: 1440, height: 900}, serviceWorkers: "block"
+  });
+  try {
+    await context.addCookies(sessionCookies);
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/admin/system", async route => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, "The benchmark must receive authorized HTML");
+      let html = await response.text();
+      for (const script of ["/static/js/email-zoom.js", "/static/js/editor-assets.js"]) {
+        const deferred = '<script defer src="' + script + '?v=';
+        assert.ok(html.includes(deferred), "Expected deployed deferred helper: " + script);
+        if (variant === "blocking") {
+          html = html.replace(deferred, '<script src="' + script + '?v=');
+        }
+      }
+      await route.fulfill({ response, body: html });
+    });
+    const start = performance.now();
+    const response = await page.goto(origin + "/admin/system",
+      {waitUntil:"load", timeout:60000});
+    assert.equal(response.status(), 200);
+    await portalReady(page);
+    const elapsed = Math.round((performance.now() - start) * 100) / 100;
+    const timing = await pageMetrics(page);
+    const scripts = await page.locator("head script[src]").evaluateAll(nodes =>
+      nodes.filter(node => !node.defer && !node.async).map(node =>
+        new URL(node.src).pathname));
+    assert.deepEqual(scripts.sort(), (variant === "blocking"
+      ? ["/static/js/email-zoom.js", "/static/js/editor-assets.js", "/static/js/theme.js"]
+      : ["/static/js/theme.js"]).sort(),
+      "Only the color-theme bootstrap may block parsing in the optimized variant");
+    // All dynamic code has had time to initialize; do not disguise runtime
+    // exceptions as a performance improvement.
+    assert.deepEqual(errors, [], "Startup JavaScript exceptions in " + variant);
+    return {
+      portal_ready_wall_ms: elapsed, first_contentful_paint_ms: timing.fcp_ms,
+      dom_content_loaded_ms: timing.dom_content_loaded_ms,
+      blocking_head_scripts: scripts.length
+    };
+  } finally { await context.close(); }
+}
+
 async function oneSample(browser, number) {
   const context = await browser.newContext({
     viewport: {width: 1440, height: 900}, serviceWorkers: "block"
@@ -234,6 +287,14 @@ async function oneSample(browser, number) {
       ["script","stylesheet","image"].includes(r.type))
       .map(r => ({path:r.path, phase:r.phase, bytes:r.bytes, status:r.status,
         encoding:r.encoding, etag:r.etag, cache_control:r.cache_control}));
+    const cookies = await context.cookies();
+    result.head_script_variants = {};
+    // Same exact SHA, server, credentials, fixture and browser in paired runs.
+    for (const variant of number % 2
+      ? ["blocking", "deferred"] : ["deferred", "blocking"]) {
+      result.head_script_variants[variant] =
+        await measureHeadScriptVariant(browser, cookies, variant);
+    }
     return result;
   } finally { await context.close(); }
 }
@@ -264,6 +325,21 @@ async function main() {
     repeated_editor_open_ms:stats(runs.map(r => r.editor_repeat_open.visible_ms)),
     repeated_editor_asset_requests:stats(runs.map(r => r.editor_repeat_open.asset_requests)),
     hidden_alpine_components:stats(runs.map(r => r.loads.first_load.initialized_hidden_alpine_components)),
+    parser_blocking_head_scripts:stats(runs.map(r =>
+      r.head_script_variants.blocking.blocking_head_scripts)),
+    deferred_head_scripts:stats(runs.map(r =>
+      r.head_script_variants.deferred.blocking_head_scripts)),
+    paired_blocking_ready_ms:stats(runs.map(r =>
+      r.head_script_variants.blocking.portal_ready_wall_ms)),
+    paired_deferred_ready_ms:stats(runs.map(r =>
+      r.head_script_variants.deferred.portal_ready_wall_ms)),
+    paired_ready_delta_ms:stats(runs.map(r =>
+      r.head_script_variants.blocking.portal_ready_wall_ms -
+      r.head_script_variants.deferred.portal_ready_wall_ms)),
+    paired_blocking_fcp_ms:stats(runs.map(r =>
+      r.head_script_variants.blocking.first_contentful_paint_ms)),
+    paired_deferred_fcp_ms:stats(runs.map(r =>
+      r.head_script_variants.deferred.first_contentful_paint_ms)),
     tabs:Object.fromEntries(tabs.map(([,key]) =>
       [key,stats(runs.map(r => r.tabs[key].route_visible_ms))])),
     first_tab_api_requests:Object.fromEntries(tabs.map(([,key]) =>
@@ -277,7 +353,7 @@ async function main() {
   fs.writeFileSync(output, JSON.stringify({
     measured_at_utc:new Date().toISOString(), sample_count:samples,
     completed:runs.length, origin_hostname:new URL(origin).hostname,
-    methodology:"Isolated Chromium, fresh authenticated browser context per cold load; reload per warm load; 900ms post-ready request window; six sequential read-only API requests",
+    methodology:"Isolated Chromium, fresh authenticated browser context per cold load; reload per warm load; 900ms post-ready request window; six sequential read-only API requests; paired fresh-context blocking/deferred head-script A/B on the same disposable build, alternating order and identical HTML interception",
     metrics, runs, error:error || null
   }, null, 2));
   console.log(JSON.stringify({output, metrics, error}, null, 2));

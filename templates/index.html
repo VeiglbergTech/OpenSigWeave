@@ -7,8 +7,9 @@
     {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
     
     <link href="/static/css/tailwind.css?v={{ static_version() }}" rel="stylesheet">
-    <script src="/static/js/email-zoom.js?v={{ static_version() }}"></script>
-    <script src="/static/js/editor-assets.js?v={{ static_version() }}"></script>
+    <!-- Ordered deferred helpers do not block HTML parsing. Alpine still runs after both. -->
+    <script defer src="/static/js/email-zoom.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/editor-assets.js?v={{ static_version() }}"></script>
     <script defer src="/static/vendor/alpine/3.17.5/cdn.min.js?v={{ static_version() }}"></script>
 
     <link href="/static/css/portal.css?v={{ static_version() }}" rel="stylesheet">
