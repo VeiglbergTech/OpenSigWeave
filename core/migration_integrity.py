@@ -15,7 +15,7 @@ from typing import Any
 
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, text
+from sqlalchemy import column, inspect, select, table as sql_table, text
 from sqlalchemy.engine import Connection
 
 # The fields below are deliberately unaffected by historical data-conversion
@@ -98,9 +98,12 @@ def _canonical(value: Any) -> Any:
 
 
 def _digest_rows(connection: Connection, table: str, columns: tuple[str, ...]) -> dict[str, Any]:
-    # Identifiers here are constants above, never user-controlled input.
-    query = text("SELECT " + ", ".join(columns) + " FROM " + table +
-                 " ORDER BY " + ", ".join(columns[:1]))
+    # Use SQLAlchemy's identifier quoting rather than generating SQL strings.
+    # This also makes the fixed-table whitelist safe against future refactors.
+    source = sql_table(table, *(column(name) for name in columns))
+    query = select(*(source.c[name] for name in columns)).order_by(
+        source.c[columns[0]]
+    )
     checksum = hashlib.sha256()
     count = 0
     for row in connection.execute(query):
@@ -118,10 +121,13 @@ def _verify_relations(connection: Connection, present: set[str]) -> None:
     for source, source_key, target, target_key in ORPHAN_RELATIONS:
         if source not in present or target not in present:
             continue
-        statement = text(
-            f"SELECT 1 FROM {source} AS src "
-            f"LEFT JOIN {target} AS dst ON src.{source_key} = dst.{target_key} "
-            f"WHERE src.{source_key} IS NOT NULL AND dst.{target_key} IS NULL LIMIT 1"
+        src = sql_table(source, column(source_key))
+        dst = sql_table(target, column(target_key))
+        statement = (
+            select(src.c[source_key])
+            .select_from(src.outerjoin(dst, src.c[source_key] == dst.c[target_key]))
+            .where(src.c[source_key].is_not(None), dst.c[target_key].is_(None))
+            .limit(1)
         )
         if connection.execute(statement).first() is not None:
             raise MigrationIntegrityError(f"ORPHAN_REFERENCE:{source}.{source_key}")
