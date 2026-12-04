@@ -463,6 +463,10 @@ class MailcowSetupTests(unittest.TestCase):
         with patch.object(setup, "_systemd_available", return_value=True):
             setup.activate(self.root)
         self.assertEqual(setup.load_state()["activation_status"], "configured-unverified")
+        self.assertEqual(setup.load_state()["service_hash"],
+                         setup.digest(setup.SERVICE.read_bytes()))
+        self.assertEqual(setup.load_state()["timer_hash"],
+                         setup.digest(setup.TIMER.read_bytes()))
         self.assertFalse(setup.JOURNAL.exists())
         self.assertTrue(setup.SERVICE.exists())
         self.assertTrue(setup.TIMER.exists())
@@ -604,6 +608,21 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertTrue(setup.TIMER.exists())
         self.assertEqual(setup.load_state()["revision"], "a" * 40)
 
+
+    def test_managed_unit_drift_blocks_status_activation_and_update(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        setup.TIMER.write_text(setup.TIMER.read_text() + "# administrator edit\n")
+        with self.assertRaisesRegex(ValueError, "Managed systemd unit"):
+            setup.status(self.root)
+        with self.assertRaisesRegex(ValueError, "Managed systemd unit"):
+            setup.activate(self.root)
+        self._set_revision("b" * 40)
+        with self.assertRaisesRegex(ValueError, "Managed systemd unit"):
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertFalse(setup.JOURNAL.exists())
 
 
 if __name__ == "__main__":

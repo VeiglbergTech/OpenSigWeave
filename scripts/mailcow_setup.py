@@ -128,7 +128,8 @@ def load_state() -> dict | None:
             or not {"root", "revision", "engine_url", "files", "sync_hash"} <= set(value)
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
-                             "update_backup_sha256", "activation_status", "installer_hash"}
+                             "update_backup_sha256", "activation_status", "installer_hash",
+                             "service_hash", "timer_hash"
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -140,6 +141,8 @@ def load_state() -> dict | None:
                 r"[a-f0-9]{64}", str(value["update_backup_sha256"])))
             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
+            or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
+                   for name in ("service_hash", "timer_hash"))
             or ("activation_status" in value and value["activation_status"] not in
                 ("prepared", "configured-unverified", "uncertain"))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
@@ -462,6 +465,15 @@ def diff(root: Path, source: Path, revision: str) -> None:
     print(f"Release revision: {revision}; only OpenSigWeave-owned files are in scope")
     print("Secret, policy content, SMTP acceptance and effective running config are not displayed")
 
+def _verify_managed_units(state: dict) -> None:
+    for label, path in (("service_hash", SERVICE), ("timer_hash", TIMER)):
+        recorded = state.get(label)
+        if recorded:
+            contents = checked_regular(path)
+            if contents is None or not hmac.compare_digest(digest(contents), recorded):
+                raise ValueError("Managed systemd unit missing or locally modified: " + path.name)
+
+
 def _require_legacy_backup(state: dict) -> None:
     if state.get("legacy_backup_sha256"):
         content = checked_regular(LEGACY_BACKUP)
@@ -476,6 +488,7 @@ def status(root: Path) -> None:
     if not state or state["root"] != str(root):
         raise ValueError("This Mailcow installation has no matching managed state")
     _require_legacy_backup(state)
+    _verify_managed_units(state)
     if state.get("update_backup_sha256"):
         backup = checked_regular(UPDATE_BACKUP)
         if backup is None or not hmac.compare_digest(
@@ -527,6 +540,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Existing installer state refers to another Mailcow installation")
     if previous:
         _require_legacy_backup(previous)
+        _verify_managed_units(previous)
         if previous.get("update_backup_sha256"):
             update_checkpoint = checked_regular(UPDATE_BACKUP)
             if update_checkpoint is None or not hmac.compare_digest(
@@ -670,11 +684,16 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "failure_policy": failure_policy,
                 "files": {src: digest(values[src]) for src in FILES},
                 "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
-            "installer_hash": digest(values["scripts/mailcow_setup.py"]),
-            "activation_status": "prepared",
+                "installer_hash": digest(values["scripts/mailcow_setup.py"]),
+                "activation_status": "prepared",
             }
             if adapter_settings:
                 next_state["adapter_settings"] = adapter_settings
+            if previous:
+                next_state["update_backup_sha256"] = digest(before)
+                for label in ("service_hash", "timer_hash"):
+                    if label in previous:
+                        next_state[label] = previous[label]
             if legacy:
                 next_state["legacy_backup_sha256"] = digest(legacy_payload)
             elif previous and previous.get("legacy_backup_sha256"):
@@ -763,6 +782,8 @@ def activate(root: Path) -> None:
         run(["systemctl", "daemon-reload"])
         run(["systemctl", "enable", "--now", TIMER.name])
         state["activation_status"] = "configured-unverified"
+        state["service_hash"] = digest(service.encode())
+        state["timer_hash"] = digest(timer.encode())
         atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
     except Exception:
         if restart_attempted:

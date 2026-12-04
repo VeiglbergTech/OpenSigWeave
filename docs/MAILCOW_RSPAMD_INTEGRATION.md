@@ -145,7 +145,11 @@ sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback-updat
 The return-to-previous operation verifies managed file hashes and the
 checkpoint, refuses a changed unrelated Rspamd section, runs
 `rspamadm configtest`, restarts **only** `rspamd-mailcow` and reloads the
-managed systemd timer definition when systemd is available. To uninstall
+managed systemd timer definition when systemd is available. Activation records
+SHA-256 digests of the managed systemd service and timer; subsequent status,
+activation and update checks refuse silently overwriting locally modified
+units. The adapter's `activation_status=configured-unverified` is never
+claimed as successful SMTP delivery. To uninstall
 the managed adapter completely or restore the original deliberately adopted
 legacy files, use the separate `rollback` command:
 
