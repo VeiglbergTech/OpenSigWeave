@@ -20,6 +20,7 @@ from models import (
     DomainDB,
     GroupSelectionStateDB,
     SignatureDB,
+    SignatureDomainDB,
     SignatureGroupDB,
     SignatureGroupMemberDB,
     SignatureRuleConditionDB,
@@ -163,7 +164,7 @@ class SignatureEngineServiceTests(unittest.TestCase):
         self.assertNotIn("<script", result.html.lower())
         store.read.assert_called_once()
 
-    def test_invalid_body_marker_returns_empty_without_identity_lookup(self):
+    def test_invalid_body_marker_does_not_veto_automatic_policy(self):
         self.db.add(DomainDB(domain_name="example.org", is_active=True))
         self.db.commit()
         service, resolver, store = self._service()
@@ -176,8 +177,73 @@ class SignatureEngineServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result.html, "")
-        resolver.assert_not_awaited()
+        resolver.assert_awaited_once()
         store.read.assert_not_called()
+
+    def test_invalid_or_foreign_marker_falls_back_to_sender_rule(self):
+        domain = DomainDB(domain_name="example.org", is_active=True)
+        other = DomainDB(domain_name="another.org", is_active=True)
+        self.db.add_all([domain, other])
+        self.db.flush()
+        target = self._add_versioned_signature("Rule-default", "<p>Default</p>")
+        foreign = self._add_versioned_signature("Another-only", "<p>Other</p>")
+        self.db.add(SignatureDomainDB(signature_id=foreign.id, domain_id=other.id))
+        self.db.add(SignatureRuleDB(
+            id=uuid.uuid4().hex, name="Default for example.org",
+            priority=30, action_mode="SIGNATURE",
+            signature_id=target.id, is_enabled=True,
+        ))
+        self.db.commit()
+        store = Mock()
+        store.read.side_effect = lambda name, *_: f"<p>{name}</p>"
+        service, resolver, _ = self._service(file_store=store)
+
+        for name, code in (
+            ("Rule-default", "0000"),                # wrong checksum
+            ("Another-only", hashlib.sha256(b"another-only").hexdigest()[:4]),
+            ("Deleted-name", hashlib.sha256(b"deleted-name").hexdigest()[:4]),
+            ("Rule-default", ""),                    # incomplete transport headers
+        ):
+            with self.subTest(name=name, code=code):
+                result = asyncio.run(service.resolve(
+                    self.db, normalize_engine_request("ada@example.org", name, code)
+                ))
+                self.assertEqual(result.html, "<p>Rule-default</p>")
+                self.assertEqual(result.selected_signature_id, target.id)
+                self.assertEqual(result.selection_source, "rule_signature")
+        self.assertEqual(resolver.await_count, 4)
+
+        valid = asyncio.run(service.resolve(
+            self.db,
+            normalize_engine_request(
+                "ada@example.org", "Rule-default",
+                hashlib.sha256(b"rule-default").hexdigest()[:4],
+            ),
+        ))
+        self.assertEqual(valid.selection_source, "explicit_selector")
+        self.assertEqual(valid.selected_signature_id, target.id)
+
+    def test_invalid_marker_cannot_suppress_active_schedule(self):
+        domain = DomainDB(domain_name="example.org", is_active=True)
+        self.db.add(domain)
+        self.db.flush()
+        chosen = self._add_versioned_signature("Scheduled", "<p>Scheduled</p>")
+        now = datetime.now(timezone.utc)
+        self.db.add(SignatureScheduleDB(
+            id=uuid.uuid4().hex, name="Active", domain_id=domain.id,
+            target_type="SIGNATURE", signature_id=chosen.id,
+            starts_at=now - timedelta(minutes=5),
+            ends_at=now + timedelta(minutes=5),
+            priority=100, is_enabled=True,
+        ))
+        self.db.commit()
+        service, _, store = self._service()
+        store.read.return_value = "<p>Scheduled</p>"
+        result = asyncio.run(service.resolve(
+            self.db, normalize_engine_request("ada@example.org", "Invalid", "0000")
+        ))
+        self.assertEqual(result.html, "<p>Scheduled</p>")
+        self.assertEqual(result.selection_source, "schedule")
 
     def test_allowed_personal_override_is_rendered_before_automatic_rules(self):
         self.db.add(DomainDB(
