@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import socket
 import sys
 
@@ -22,10 +23,39 @@ def port_available(bind: str, port: int) -> bool:
     return _available(bind, port)
 
 
+def _beta_rehearsal_project(*, explicit: bool) -> str:
+    """Fresh beta installs must not reuse the default/production Compose namespace."""
+    if not explicit:
+        raise DeploymentError(
+            "Fresh beta installation requires --disposable-rehearsal on a dedicated test host", 4)
+    if any(os.environ.get(key) for key in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST",
+                                           "DOCKER_CONTEXT")):
+        raise DeploymentError(
+            "Disposable beta rehearsal refuses external Compose/Docker environment overrides", 4)
+    # Docker Compose reads this from .env on every later invocation. The
+    # cryptographically random suffix avoids existing projects/volumes.
+    return "osw-beta-" + secrets.token_hex(6)
+
+
+def _check_existing_rehearsal_environment(env: dict[str, str]) -> None:
+    name = env.get("COMPOSE_PROJECT_NAME", "")
+    if not name.startswith("osw-beta-"):
+        # Historical beta checkouts are not silently reclassified as isolated.
+        warn("Existing beta installation has no verified disposable project; inspect manually")
+        return
+    if (len(name) != len("osw-beta-") + 12
+            or any(c not in "0123456789abcdef" for c in name[len("osw-beta-"):])):
+        raise DeploymentError("Unrecognized disposable beta project name", 4)
+    if any(os.environ.get(key) for key in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST",
+                                           "DOCKER_CONTEXT")):
+        raise DeploymentError("Disposable beta rehearsal refuses external Docker/Compose overrides", 4)
+
+
 def perform_install(channel: str | None, *, hostname: str | None = None,
                     admin_email: str | None = None,
                     allowed_hosts: str | None = None, trusted_proxy_cidrs: str | None = None,
-                    generate_admin_password: bool = False) -> None:
+                    generate_admin_password: bool = False,
+                    disposable_rehearsal: bool = False) -> None:
     with exclusive_lock():
         if bundle_mode():
             # Check journal before manifest: an interrupted file switch may
@@ -41,6 +71,14 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             )
         if selected != "main":
             warn(f"{selected} is not a production-stable release channel")
+        # A rehearsal flag cannot turn main or dev into an official beta.
+        if disposable_rehearsal and selected != "beta":
+            raise DeploymentError("--disposable-rehearsal is exclusively for the beta channel", 4)
+        # Decide before creating secrets/files or starting any Docker service.
+        rehearsal_project = (
+            _beta_rehearsal_project(explicit=disposable_rehearsal)
+            if selected == "beta" and not ENV.exists() else None
+        )
         system_checks()
         release_tag = None
         if selected == "main" and bundle_mode():
@@ -75,6 +113,8 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         if ENV.exists():
             env = parse_env(ENV)
             validate_config(env)
+            if selected == "beta":
+                _check_existing_rehearsal_environment(env)
             if bundle_mode() and env.get("OSW_IMAGE_TAG") not in (None, "", release_tag):
                 raise DeploymentError(
                     "Existing image version differs from this installer bundle. "
@@ -103,7 +143,8 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             create_config(hostname=hostname, admin_email=admin_email,
                           allowed_hosts=allowed_hosts, trusted_proxy_cidrs=trusted_proxy_cidrs,
                           generate_admin_password=generate_admin_password,
-                          web_setup=admin_email is None and not generate_admin_password)
+                          web_setup=admin_email is None and not generate_admin_password,
+                          compose_project_name=rehearsal_project)
             env = parse_env(ENV)
         if release_tag:
             pin_release_image_tag(release_tag)
@@ -168,12 +209,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-proxy-cidrs", help="Comma-separated trusted proxy IPs/CIDRs (empty by default)")
     parser.add_argument("--generate-admin-password", action="store_true",
                         help="Save a generated first-login password in a 0600 file")
+    parser.add_argument("--disposable-rehearsal", action="store_true",
+                        help="Explicit, isolated beta first installation; not a stable release")
     args = parser.parse_args(argv)
     try:
         perform_install(args.channel, hostname=args.hostname,
                         admin_email=args.admin_email, allowed_hosts=args.allowed_hosts,
                         trusted_proxy_cidrs=args.trusted_proxy_cidrs,
-                        generate_admin_password=args.generate_admin_password)
+                        generate_admin_password=args.generate_admin_password,
+                        disposable_rehearsal=args.disposable_rehearsal)
         return 0
     except (DeploymentError, OSError, EOFError, KeyboardInterrupt, ValueError) as exc:
         code = exc.code if isinstance(exc, DeploymentError) else 4

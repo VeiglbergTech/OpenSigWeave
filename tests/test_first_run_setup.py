@@ -67,6 +67,27 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(match, response.text[:500])
         return match.group(1)
 
+    def test_browser_setup_refuses_plain_http_even_with_correct_bootstrap_token(self):
+        insecure = TestClient(main.app, base_url="http://app.example.org",
+                              follow_redirects=False)
+        try:
+            page = insecure.get("/setup")
+            self.assertEqual(page.status_code, 403)
+            self.assertIn("HTTPS", page.text)
+            reply = insecure.post("/setup", data={
+                "csrf_token": "untrusted", "setup_token": self.token,
+                "email": "newadmin@example.org",
+                "password": "another correct horse battery",
+                "confirm_password": "another correct horse battery",
+            })
+            self.assertEqual(reply.status_code, 403)
+        finally:
+            insecure.close()
+        with self.Session() as session:
+            self.assertIsNone(session.get(LocalAdminDB, 1))
+        self.assertEqual(self.client.get("/setup").status_code, 200,
+                         "A trusted HTTPS reverse proxy remains supported")
+
     def test_setup_token_required_and_one_time(self):
         self.assertEqual(self.client.get("/login").headers.get("location"), "/setup")
         start = self.client.get("/setup")

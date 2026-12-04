@@ -12,6 +12,16 @@ Prerequisites such as Docker, firewall rules and DNS must be documented
 upfront and not disguised as extra installer steps. Never claim that external
 infrastructure setup is automatic when it is not.
 
+**Counted ordinary Mailcow path:** (1) verified stable core download/installer
+as one terminal block on the application host; (2) release-verified Mailcow
+adapter preparation/diff with interactive confirmation as one mailserver
+block; (3) explicit Mailcow adapter activation as one mailserver block.
+**Three blocks total**, with one remaining within the four-block limit.
+The browser's one-time administrator setup and mailserver selection happen
+in the protected web wizard, not in additional terminal blocks. Docker,
+private HTTPS reverse proxy, DNS and firewall prerequisites are external
+infrastructure work documented before installation, not hidden commands.
+
 Use an interactive, restart-safe installer that automatically creates secrets,
 pulls the approved image, applies migrations and starts services. Configuration
 of the local administrator and mail server belongs in a protected first-run
@@ -48,15 +58,26 @@ HTTPS reverse proxy, one example is:
 ```bash
 git clone --branch beta --single-branch https://github.com/VeiglbergTech/OpenSigWeave.git opensigweave-beta-rehearsal
 cd opensigweave-beta-rehearsal
-./install.sh --channel beta --hostname beta-lab.example.test --allowed-hosts beta-lab.example.test
+./install.sh --channel beta --disposable-rehearsal --hostname beta-lab.example.test --allowed-hosts beta-lab.example.test
 ```
 
 This beta rehearsal is a **separate path**, not a substitute for the approved
-stable `main` installer. The default 127.0.0.1 bind is suitable only when
+stable `main` installer. The explicit `--disposable-rehearsal` switch is
+required for **fresh** beta installations. It generates an independent
+`COMPOSE_PROJECT_NAME=osw-beta-<random>` inside the private .env, separating
+named Docker volumes and container names from an ordinary installation.
+The command rejects inherited `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME`,
+`DOCKER_HOST` and `DOCKER_CONTEXT` overrides. It must run on a dedicated
+disposable Docker host; existing beta deployments without this marker are
+legacy installations and must not be described as isolated. The default
+127.0.0.1 bind is suitable only when
 the test HTTPS proxy runs on the same host; specify a protected private
 interface bind interactively for a proxy on another host. Do not copy
 production `.env`, volumes, secrets, mail identities or adapter settings
-into the rehearsal host. Do not point any live mail server at it.
+into the rehearsal host. Do not point any live mail server at it. Since
+unreleased beta source builds lack an approved published release tag, the
+normal release-pinned Mailcow adapter commands are **intentionally
+unavailable** in that image; do not make up a public download route for it.
 
 ## Emergency local administrator recovery (not normal onboarding)
 

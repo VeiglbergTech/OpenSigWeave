@@ -25,6 +25,21 @@ class ReleaseDocumentationTests(unittest.TestCase):
         self.assertNotIn("explicit/default mode", contract)
         self.assertIn("legacy mode selectors have no effect", contract)
 
+    def test_installation_contract_counts_real_terminal_blocks(self):
+        contract = (ROOT / "docs" / "PROJECT_INSTALLATION_CONTRACT.md").read_text(
+            encoding="utf-8")
+        minimal = (ROOT / "docs" / "MINIMAL_RELEASE_INSTALL.md").read_text(
+            encoding="utf-8")
+        self.assertIn("Three blocks total", contract)
+        for expected in ("block 1", "block 2", "block 3"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, minimal.lower())
+        self.assertIn("--disposable-rehearsal", contract)
+        self.assertIn("not be described as isolated", contract)
+        self.assertIn("intentionally\n", contract)
+        self.assertIn("not yet available", minimal)
+        self.assertIn("real published asset", minimal)
+
     def test_release_notes_are_not_marked_published(self):
         notes = (ROOT / "docs" / "RELEASE_NOTES_v2026.11.md").read_text(encoding="utf-8")
         for title in ("Highlights", "Breaking changes", "Upgrade", "Security-related", "Known limitations"):

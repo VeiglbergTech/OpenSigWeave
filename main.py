@@ -984,10 +984,19 @@ def _setup_response(request: Request, db: Session, *, error: bool = False, statu
     }, status_code=status_code)
 
 
+def _require_secure_browser_setup(request: Request) -> None:
+    # Browser bootstrap credentials must never traverse an HTTP connection.
+    # Uvicorn only accepts forwarded protocol headers from explicitly trusted
+    # proxy IPs (see Dockerfile / TRUSTED_PROXY_CIDRS).
+    if request.url.scheme != "https":
+        raise HTTPException(status_code=403, detail="Browser administrator setup requires HTTPS")
+
+
 @app.get("/setup")
 def browser_admin_setup(request: Request, db: Session = Depends(get_db)):
     if not _web_admin_setup_pending(db):
         return RedirectResponse("/login", status_code=303)
+    _require_secure_browser_setup(request)
     return _setup_response(request, db)
 
 
@@ -995,6 +1004,7 @@ def browser_admin_setup(request: Request, db: Session = Depends(get_db)):
 async def submit_browser_admin_setup(request: Request, db: Session = Depends(get_db)):
     if not _web_admin_setup_pending(db):
         raise HTTPException(status_code=404, detail="Setup unavailable")
+    _require_secure_browser_setup(request)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         raise HTTPException(status_code=415, detail="Setup form must be URL encoded")
     if len(request.headers.get("content-length", "")) > 12:

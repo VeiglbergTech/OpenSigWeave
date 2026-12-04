@@ -90,7 +90,7 @@ class ConfigTests(unittest.TestCase):
             values = cfg.create_values(generate_admin_password=True)
         self.assertEqual(values["APP_ALLOWED_HOSTS"], "localhost")
         self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "")
-        self.assertEqual(values["APP_BIND_ADDRESS"], "0.0.0.0")
+        self.assertEqual(values["APP_BIND_ADDRESS"], "127.0.0.1")
         self.assertEqual(values["LOCAL_ADMIN_EMAIL"], "admin@localhost.localdomain")
         self.assertIn("_GENERATED_ADMIN_PASSWORD", values)
 
@@ -163,7 +163,7 @@ class ConfigTests(unittest.TestCase):
             select_port.assert_called_once_with("127.0.0.1")
             self.assertEqual(prompt.call_args.args[0],
                              "Application bind IP (0.0.0.0 = all IPv4 interfaces)")
-            self.assertEqual(prompt.call_args.args[1], "0.0.0.0")
+            self.assertEqual(prompt.call_args.args[1], "127.0.0.1")
         for invalid in ("example.com", "127.0.0.1:8085", "not-an-ip"):
             with self.subTest(bind=invalid), patch.object(
                 cfg, "prompt", side_effect=["portal.example.test", "", invalid]
@@ -231,7 +231,7 @@ class ConfigTests(unittest.TestCase):
         del existing["APP_BIND_ADDRESS"]
         additions = cfg.missing_options(existing)
         self.assertEqual(additions["APP_BIND_ADDRESS"], "127.0.0.1")
-        self.assertEqual(cfg.DEFAULTS["APP_BIND_ADDRESS"], "0.0.0.0")
+        self.assertEqual(cfg.DEFAULTS["APP_BIND_ADDRESS"], "127.0.0.1")
 
     def test_migrate_replaces_empty_backup_key_without_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -446,6 +446,89 @@ class InstallTests(unittest.TestCase):
             install.perform_install(None)
             create.assert_not_called()
             compose.assert_not_called()
+
+
+class DisposableBetaOnboardingTests(unittest.TestCase):
+    def test_explicit_rehearsal_required_before_host_checks_or_secrets(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "current_channel", return_value="beta"), \
+             patch.object(install, "ENV", Mock(**{"exists.return_value": False})), \
+             patch.object(install, "system_checks") as checks, \
+             patch.object(install, "create_config") as create:
+            with self.assertRaisesRegex(common.DeploymentError, "disposable-rehearsal"):
+                install.perform_install("beta")
+            checks.assert_not_called()
+            create.assert_not_called()
+
+    def test_non_beta_rehearsal_flag_rejected_before_changes(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "current_channel", return_value="main"), \
+             patch.object(install, "system_checks") as checks, \
+             self.assertRaisesRegex(common.DeploymentError, "exclusively"):
+            install.perform_install("main", disposable_rehearsal=True)
+            checks.assert_not_called()
+
+    def test_rehearsal_project_persists_privately_without_default_volume_namespace(self):
+        with tempfile.TemporaryDirectory() as work:
+            env_file = Path(work) / ".env"
+            setup_code = Path(work) / ".admin-setup-token"
+            with patch.object(cfg, "ENV", env_file), \
+                 patch.object(cfg, "ADMIN_BOOTSTRAP_FILE", setup_code), \
+                 patch.object(cfg, "_free_port", return_value=8085), \
+                 patch.object(cfg, "prompt", return_value="127.0.0.1"), \
+                 patch.object(cfg.sys, "stdin", Terminal(False)), \
+                 patch.dict(os.environ, {}, clear=True):
+                project = install._beta_rehearsal_project(explicit=True)
+                self.assertRegex(project, r"^osw-beta-[a-f0-9]{12}$")
+                cfg.create_config(hostname="beta-lab.example.test",
+                                  allowed_hosts="beta-lab.example.test",
+                                  web_setup=True, compose_project_name=project)
+                config = common.parse_env(env_file)
+                self.assertEqual(config["COMPOSE_PROJECT_NAME"], project)
+                self.assertEqual(config["APP_BIND_ADDRESS"], "127.0.0.1")
+                self.assertEqual(config["LOCAL_ADMIN_PASSWORD_HASH"], "")
+                self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(setup_code.stat().st_mode), 0o600)
+                self.assertNotEqual(config["POSTGRES_PASSWORD"], config["ENGINE_API_KEY"])
+                install._check_existing_rehearsal_environment(config)
+                self.assertNotEqual(install._beta_rehearsal_project(explicit=True), project)
+
+    def test_disposable_beta_rejects_external_docker_or_compose_context(self):
+        for key in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            with self.subTest(key=key), patch.dict(
+                os.environ, {key: "remote-production"}, clear=True
+            ), self.assertRaisesRegex(common.DeploymentError, "override"):
+                install._beta_rehearsal_project(explicit=True)
+        for name in ("beta", "opensigweave", "osw-beta-", "osw-beta-UNSAFE",
+                     "osw-beta-" + "0" * 11 + "!"):
+            with self.subTest(name=name), patch.dict(os.environ, {}, clear=True), \
+                 self.assertRaises(common.DeploymentError):
+                install._check_existing_rehearsal_environment(
+                    {"COMPOSE_PROJECT_NAME": name if name.startswith("osw-beta-") else
+                     "osw-beta-" + name})
+        with patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "existing"}, clear=True), \
+             self.assertRaisesRegex(common.DeploymentError, "override"):
+            install._check_existing_rehearsal_environment(
+                {"COMPOSE_PROJECT_NAME": "osw-beta-" + "a" * 12})
+
+    def test_disposable_beta_project_does_not_change_stable_bundle(self):
+        with patch.object(install, "current_channel", return_value="main"), \
+             patch.object(install, "ENV", Mock(**{"exists.return_value": False})), \
+             patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "system_checks"), \
+             patch.object(install, "bundle_mode", return_value=True), \
+             patch.object(install, "ensure_no_incomplete_update"), \
+             patch.object(install, "create_config") as create, \
+             patch("release_bundle.read_manifest", return_value={
+                 "tag": "2026.11", "revision": "a" * 40,
+             }), patch("release_bundle.release_commit_sha", return_value="b" * 40), \
+             patch.object(install, "current_sha", return_value="a" * 40), \
+             self.assertRaisesRegex(common.DeploymentError, "approved published release"):
+            install.perform_install("main")
+            create.assert_not_called()
 
 
 class BetaRebuildContractTests(unittest.TestCase):

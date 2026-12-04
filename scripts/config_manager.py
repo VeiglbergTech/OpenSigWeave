@@ -129,7 +129,8 @@ def _fernet_key() -> str:
 
 def create_values(*, hostname: str | None = None, admin_email: str | None = None,
                   allowed_hosts: str | None = None, trusted_proxy_cidrs: str | None = None,
-                  generate_admin_password: bool = False, web_setup: bool = False) -> dict[str, str]:
+                  generate_admin_password: bool = False, web_setup: bool = False,
+                  compose_project_name: str | None = None) -> dict[str, str]:
     from auth_config import hash_local_admin_password, is_valid_email
 
     host = hostname or prompt("Hostname (localhost for local-only use)", _hostname_default())
@@ -176,6 +177,9 @@ def create_values(*, hostname: str | None = None, admin_email: str | None = None
         local_hash = "" if web_setup else hash_local_admin_password(password)
     except ValueError as exc:
         raise DeploymentError(str(exc), 4) from exc
+    if compose_project_name is not None and not re.fullmatch(
+            r"osw-beta-[a-f0-9]{12}", compose_project_name):
+        raise DeploymentError("Disposable beta rehearsal requires an isolated Compose project", 4)
     values = dict(DEFAULTS)
     values.update({
         "POSTGRES_PASSWORD": secrets.token_urlsafe(48),
@@ -190,6 +194,8 @@ def create_values(*, hostname: str | None = None, admin_email: str | None = None
         "LOCAL_ADMIN_PASSWORD_HASH": local_hash,
         "LOCAL_ADMIN_BOOTSTRAP_HASH": hashlib.sha256(bootstrap_token.encode("ascii")).hexdigest() if web_setup else "",
     })
+    if compose_project_name is not None:
+        values["COMPOSE_PROJECT_NAME"] = compose_project_name
     values["DATABASE_URL"] = (
         "postgresql+psycopg://" + values["POSTGRES_USER"] + ":" +
         quote(values["POSTGRES_PASSWORD"], safe="") + "@postgres:5432/" +
@@ -233,17 +239,21 @@ def _save_generated_password(password: str) -> None:
 
 def create_config(*, hostname: str | None = None, admin_email: str | None = None,
                   allowed_hosts: str | None = None, trusted_proxy_cidrs: str | None = None,
-                  generate_admin_password: bool = False, web_setup: bool = False) -> None:
+                  generate_admin_password: bool = False, web_setup: bool = False,
+                  compose_project_name: str | None = None) -> None:
     values = create_values(hostname=hostname, admin_email=admin_email,
                            allowed_hosts=allowed_hosts, trusted_proxy_cidrs=trusted_proxy_cidrs,
-                           generate_admin_password=generate_admin_password, web_setup=web_setup)
+                           generate_admin_password=generate_admin_password, web_setup=web_setup,
+                           compose_project_name=compose_project_name)
     content = "# OpenSigWeave protected local configuration (never commit)\n"
     for key in ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
                 "DATABASE_URL", "SIGNATURE_STORAGE_PATH", "APP_BIND_ADDRESS",
                 "APP_PORT", "SECRET_KEY", "ENGINE_API_KEY", "BACKUP_LOCATIONS_KEY",
                 "APP_ALLOWED_HOSTS", "TRUSTED_PROXY_CIDRS",
                 "LOCAL_ADMIN_EMAIL", "LOCAL_ADMIN_PASSWORD_HASH",
-                "LOCAL_ADMIN_BOOTSTRAP_HASH"):
+                "LOCAL_ADMIN_BOOTSTRAP_HASH", "COMPOSE_PROJECT_NAME"):
+        if key == "COMPOSE_PROJECT_NAME" and key not in values:
+            continue
         # Compose interpolates $ in double quotes; preserve the literal scrypt separators.
         value = ("'" + values[key] + "'") if key == "LOCAL_ADMIN_PASSWORD_HASH" else dotenv_quote(values.get(key, ""))
         content += f"{key}={value}\n"

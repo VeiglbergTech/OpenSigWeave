@@ -39,17 +39,21 @@ protected local `.env` and its embedded revision is compared to Git.
 Fresh installations default to **browser administrator setup**. On the host,
 read the one-time token in `.admin-setup-token` (file permissions `0600`).
 Use `https://<hostname>/setup` via a restricted HTTPS reverse proxy;
-enter the code, administrator email and a strong password. The code only works
-while no web administrator exists. Remove the token file after setup. Never
+enter the code, administrator email and a strong password. Both the setup
+page and setup submission are refused over HTTP, including if the token is
+valid. The code only works while no web administrator exists. Remove the
+token file after setup. Never
 publish the token, store it in version control or expose the management port
 without protection.
 
 After login open **Admin → System → Mail Server**, save the HTTPS engine URL,
 and copy the two release-pinned Mailcow-host terminal blocks. Run them from
 the Mailcow Compose checkout directory. The first validates the Git release
-and all six downloaded file hashes, then securely prompts for ENGINE_API_KEY
-and initializes the local domain policy. The second runs rspamadm configtest,
-activates Rspamd and enables a five-minute root systemd sync timer.
+and all six downloaded file hashes, then securely prompts for ENGINE_API_KEY and performs a read-only authenticated
+policy validation. It reviews a hash-only diff and requires explicit
+interactive PREPARE confirmation. The second synchronizes the trusted policy,
+runs rspamadm configtest, activates Rspamd and enables a five-minute root
+systemd sync timer.
 No additional permanent container or public Rspamd controller is required.
 The normal first-installation flow now uses two additional Mailcow-host blocks,
 within the four-block installation target. Releases lacking OSW_RELEASE_TAG and
@@ -67,10 +71,9 @@ Installation does not install Docker, create DNS records, change the firewall,
 configure HTTPS, or automatically edit a remote mail server. For other mail
 servers see [adapter documentation](ADAPTERS.md).
 
-**Security:** by default `APP_BIND_ADDRESS=0.0.0.0` listens on **all IPv4
-interfaces**. **Do not publicly expose the management port.** Restrict access
-with a host firewall to your HTTPS reverse proxy, or enter
-`127.0.0.1` at the interactive bind-address prompt for a same-host reverse proxy. If your proxy
+**Security:** by default `APP_BIND_ADDRESS=127.0.0.1` binds to the
+**local loopback interface only**. **Do not publicly expose the management
+port.** For a same-host HTTPS reverse proxy, retain this default. If your proxy
 runs on a separate host, binding to a specific private-interface IP is
 safer than binding to every interface; also limit the port to the proxy IP. `TRUSTED_PROXY_CIDRS` controls which immediate peers Uvicorn
 trusts for forwarded headers; it does **not** change the listening address,
@@ -78,9 +81,9 @@ open a firewall, or authorize arbitrary `Host` headers. The allowed hostname
 list is enforced by the application. TLS must terminate at a trusted reverse
 proxy; do not expose plaintext management endpoints to the internet.
 Both `./install.sh` and `./generate_config.sh` ask for the bind address
-**interactively during first-time configuration**, with `0.0.0.0` as the
+**interactively during first-time configuration**, with `127.0.0.1` as the
 default. Neither script accepts a `--bind-address` option. Noninteractive
-installation retains the default. An existing `.env` is never silently
+installation retains the loopback default. An existing `.env` is never silently
 overwritten: change `APP_BIND_ADDRESS` in the protected file
 deliberately, then recreate the affected application container for the new
 port binding to take effect. Existing proxy/host allowlists are preserved

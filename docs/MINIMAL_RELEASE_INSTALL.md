@@ -78,6 +78,15 @@ HTTPS reverse proxy. Docker access itself grants privileged host control.
 
 ## Fresh installation: download, verify, extract, install
 
+This entire download/verification/extraction/installation shell section is
+**terminal block 1 of at most 4** for a standard app + Mailcow setup.
+Completing the browser wizard needs no additional terminal block. The
+release-pinned Mailcow `diff` + `prepare` action is **block 2**, and its
+separate `activate` action is **block 3**. The emergency recovery and optional
+diagnostics shown later are not steps in a normal installation; Docker,
+TLS-terminating reverse proxy, firewall and DNS are separately documented
+prerequisites, not automatically provisioned.
+
 **Only after a stable release and matching asset are published**, substitute
 the exact authorized tag for `APPROVED_STABLE_TAG`. Use a new empty directory
 that you own. No Git checkout or GitHub CLI is required.
@@ -182,9 +191,12 @@ a private interface address and restricting ingress to the proxy.
 Read the one-time `.admin-setup-token` (0600) on the host. Open
 `https://<your-authorized-host>/setup` through your HTTPS reverse proxy,
 complete the administrator setup, then securely delete the token file.
-The browser assistant refuses first-run setup over untrusted HTTP; configure
-`TRUSTED_PROXY_CIDRS` for a separate, trusted TLS-terminating proxy so
-forwarded HTTPS protocol headers are honored. The setup token is not accepted
+The browser assistant refuses both GET and POST first-run setup over HTTP,
+even with a valid one-time token; configure `TRUSTED_PROXY_CIDRS` for the
+actual immediate proxy address on a separate, trusted TLS-terminating proxy so
+Uvicorn's explicitly restricted `--forwarded-allow-ips` can set the
+verified HTTPS scheme. Do not trust a wildcard proxy CIDR or expose the
+plaintext upstream publicly. The setup token is not accepted
 after the initial administrator record is committed. A browser configuration
 marked complete only proves authenticated adapter activity, never actual
 SMTP injection, mailbox delivery or DKIM. For an offline emergency password
@@ -244,7 +256,13 @@ image tag conflicting with the package is not silently rewritten by running
 Existing Git checkout installations remain supported. No automatic migration
 to bundle mode occurs, and no existing source checkout or secrets are removed.
 Development and beta installations continue using the explicit source-build
-Compose overlay and their existing branching policy. The legacy main/alpha
+Compose overlay and their existing branching policy. **Fresh beta** requires
+`./install.sh --channel beta --disposable-rehearsal` in a dedicated,
+non-production checkout and Docker environment. This records a random
+`osw-beta-<12 hex characters>` Docker Compose project name in .env and
+refuses potentially unsafe inherited Docker/Compose environment overrides.
+It does not pretend a beta source image has an official published-release
+Mailcow adapter download. The legacy main/alpha
 checkout instructions remain accurate while only the alpha release exists.
 Migration to the bundle format requires a reviewed, backed-up procedure and
 is **not** automated by this release task.
