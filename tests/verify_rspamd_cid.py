@@ -4,6 +4,11 @@ from email.parser import BytesParser
 from pathlib import Path
 import sys
 
+# CI fixture evidence must not turn green when PYTHONOPTIMIZE=1 removes all
+# plain "assert" checks. Fail BEFORE reading the fixture in that mode.
+if not __debug__:
+    raise SystemExit("Fixture validation requires Python assertions enabled")
+
 message = BytesParser(policy=policy.default).parsebytes(Path(sys.argv[1]).read_bytes())
 assert message.get_content_type() == "multipart/related"
 assert message.get_param("type") == "multipart/alternative"
