@@ -55,6 +55,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
         for path in ("main.py", "database.py", "models.py",
                      "core/group_selection_repository.py", "identity/cache.py",
                      "scripts/benchmark_admin_backend.py",
+                     "scripts/auto_promote_beta.py", "tests/test_auto_promote_beta.py",
                      "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW):
             with self.subTest(path=path):
                 self.assertTrue(requires_backend_benchmark([path]))

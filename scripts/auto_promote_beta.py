@@ -24,6 +24,8 @@ BACKEND_PATHS = frozenset({
     "scripts/seed_admin_backend_benchmark.py",
     "scripts/benchmark_sampler.py",
     "tests/test_backend_benchmark_profiles.py",
+    "tests/test_auto_promote_beta.py",
+    "scripts/auto_promote_beta.py",
     "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW,
 })
 BACKEND_DIR_PREFIXES = ("identity/", "core/")
