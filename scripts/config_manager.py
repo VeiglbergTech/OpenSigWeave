@@ -152,7 +152,7 @@ def create_values(*, hostname: str | None = None, admin_email: str | None = None
     )
     bind = prompt(
         "Application bind IP (0.0.0.0 = all IPv4 interfaces)",
-        "0.0.0.0" if native_https else DEFAULTS["APP_BIND_ADDRESS"],
+        "0.0.0.0" if native_https else DEFAULTS["APP_BIND_ADDRESS"],  # nosec B104 - opt-in native HTTPS bind shown to administrator before port confirmation
     ).strip()
     try:
         ipaddress.ip_address(bind)
