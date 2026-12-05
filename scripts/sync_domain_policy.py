@@ -191,6 +191,29 @@ def _read_key(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+def offline_status_report(snapshot: dict, *, expected_version: str | None = None,
+                          now: int | None = None) -> dict:
+    """Host-local policy evidence, without asserting a timer last-success time."""
+    checked = int(time.time()) if now is None else int(now)
+    installed = snapshot.get("policy_version") if snapshot["format"] == FORMAT else None
+    age = max(0, checked - snapshot["generated_at"])
+    match = None if expected_version is None else installed == expected_version
+    return {
+        "status": "version_mismatch" if match is False else
+                  "installed_v2" if installed else "legacy_installed",
+        "installed_version": installed,
+        "expected_version": expected_version,
+        "version_match": match,
+        "snapshot_generated_at": snapshot["generated_at"],
+        "snapshot_age_seconds": age,
+        "domain_count": len(snapshot["domains"]),
+        "last_successful_sync_at": None,
+        "last_successful_sync_age_seconds": None,
+        "evidence": "verified_mailserver_local_snapshot_only",
+        "smtp_verified": False,
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Sync and acknowledge a protected offline domain policy")
     parser.add_argument("--url", help="HTTPS domain-policy endpoint")
@@ -198,11 +221,14 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True, type=Path, help="Mailcow host Rspamd local.d JSON file")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and validate without installing")
     parser.add_argument("--status", action="store_true", help="Show last installed trusted policy version offline")
+    parser.add_argument("--json", action="store_true", help="Emit sanitized JSON with --status only")
     parser.add_argument("--expect-version", help="Require a specific 64-character desired policy version")
     args = parser.parse_args(argv)
     try:
         if args.expect_version and not VERSION.fullmatch(args.expect_version):
             raise ValueError("Invalid --expect-version fingerprint")
+        if args.json and not args.status:
+            raise ValueError("--json is supported only with --status")
         if args.status:
             if args.url or args.key_file or args.dry_run:
                 raise ValueError("--status only accepts --output and optional --expect-version")
@@ -210,9 +236,16 @@ def main(argv=None) -> int:
             if not saved:
                 raise ValueError("No verified mailserver-local policy installed")
             version = saved.get("policy_version", "legacy-v1")
-            print("INSTALLED policy_version=%s generated_at=%s domains=%d format=%s" %
-                  (version, saved["generated_at"], len(saved["domains"]), saved["format"]))
-            if args.expect_version and version != args.expect_version:
+            report = offline_status_report(saved, expected_version=args.expect_version)
+            if args.json:
+                print(json.dumps(report, sort_keys=True))
+            else:
+                print("INSTALLED policy_version=%s generated_at=%s domains=%d format=%s snapshot_age_seconds=%s" %
+                      (version, saved["generated_at"], len(saved["domains"]),
+                       saved["format"], report["snapshot_age_seconds"]))
+            if report["version_match"] is False:
+                if args.json:
+                    return 3
                 raise PendingPolicyError("WARNING: desired policy version is NOT installed on this mailserver")
             return 0
         if not args.url or not args.key_file:
@@ -236,7 +269,10 @@ def main(argv=None) -> int:
         print(str(exc) + "; existing local policy retained", file=sys.stderr)
         return 3
     except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-        print("Domain policy sync failed; existing last-known-good policy retained: %s" % exc, file=sys.stderr)
+        # Remote HTTP/TLS exceptions can contain a hostname, URL or untrusted
+        # body: emit only the bounded local exception class, never str(exc).
+        print("Domain policy sync failed; existing last-known-good policy retained "
+              "(error_type=%s)" % type(exc).__name__, file=sys.stderr)
         return 1
 
 

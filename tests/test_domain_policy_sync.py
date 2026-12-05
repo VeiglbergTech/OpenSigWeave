@@ -1,5 +1,6 @@
 """Deterministic policy synchronization tests without external network access."""
 import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -131,6 +132,43 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync.validate_snapshot(saved, now=1000 + 25 * 86400), saved)
         with self.assertRaises(ValueError):
             sync.validate_snapshot(saved, now=1000 + 301, fresh=True)
+
+    def test_offline_json_reports_desired_policy_difference_and_age(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "policy.json"
+            snapshot = self.example(now=1000)
+            sync.atomic_install(snapshot, target, now=1000)
+            output = io.StringIO()
+            args = ["--output", str(target), "--status", "--json",
+                    "--expect-version", snapshot["policy_version"]]
+            with patch.object(sync.time, "time", return_value=1400), redirect_stdout(output):
+                self.assertEqual(sync.main(args), 0)
+            result = json.loads(output.getvalue())
+            self.assertTrue(result["version_match"])
+            self.assertEqual(result["snapshot_age_seconds"], 400)
+            self.assertIsNone(result["last_successful_sync_at"])
+            self.assertFalse(result["smtp_verified"])
+            self.assertNotIn("api_key", output.getvalue().lower())
+            with patch.object(sync.time, "time", return_value=1400):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(sync.main(args[:-1] + ["f" * 64]), 3)
+                self.assertEqual(json.loads(output.getvalue())["status"], "version_mismatch")
+
+    def test_failure_does_not_log_untrusted_url_or_key(self):
+        with tempfile.TemporaryDirectory() as root:
+            key = Path(root) / "key"
+            key.write_text("k" * 40)
+            key.chmod(0o600)
+            stderr = io.StringIO()
+            with patch.object(sync, "fetch_snapshot", side_effect=ValueError(
+                    "https://user:secret@example.test?token=leak")), redirect_stderr(stderr):
+                code = sync.main(["--url", "https://osw.example.test/api/v1/mail/domain-policy",
+                                  "--key-file", str(key), "--output",
+                                  str(Path(root) / "policy.json"), "--dry-run"])
+            self.assertEqual(code, 1)
+            self.assertNotIn("secret", stderr.getvalue())
+            self.assertNotIn("token=leak", stderr.getvalue())
 
     def test_expected_version_acknowledgment_and_pending_exit(self):
         with tempfile.TemporaryDirectory() as root:

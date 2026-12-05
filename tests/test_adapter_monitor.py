@@ -2,6 +2,7 @@
 import json
 import subprocess
 import unittest
+from urllib.request import ProxyHandler
 from urllib.error import HTTPError
 from unittest.mock import patch
 from core.adapter_monitor import probe, validate_controller_url, adapter_instructions
@@ -79,6 +80,45 @@ class AdapterHealthTests(unittest.TestCase):
         guard_only = json.dumps([{"name": "OPENSIGWEAVE_GUARD"}]).encode()
         self.assertEqual(probe("rspamd", "http://10.0.0.9:11334",
                                fetch=lambda _: guard_only)["status"], "missing")
+
+    def test_structured_probe_errors_are_safe_and_not_smtp_proof(self):
+        secret = "password=NEVER_LOG_ENGINE_KEY"
+        def timeout(_):
+            raise TimeoutError("https://user:" + secret + "@10.0.0.9")
+        result = probe("rspamd", "http://10.0.0.9:11334", fetch=timeout)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["code"], "CONTROLLER_TIMEOUT")
+        self.assertRegex(result["probe_id"], r"^[0-9a-f]{16}$")
+        self.assertFalse(result["smtp_verified"])
+        self.assertIsNone(result["adapter_version"])
+        self.assertNotIn(secret, str(result))
+        result = probe("rspamd", "http://10.0.0.9:11334",
+                       fetch=lambda _: json.dumps([{"name": "OPENSIGWEAVE_INJECT"}]).encode())
+        self.assertEqual(result["evidence"], "controller_symbols")
+        self.assertFalse(result["smtp_verified"])
+
+    def test_probe_ignores_environment_proxy_configuration(self):
+        opener = type("ReadOnlyOpener", (), {})()
+        request_args = []
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *_): return None
+            def read(self, *_): return b'[{"name":"OPENSIGWEAVE_INJECT"}]'
+        def do_open(req, timeout):
+            request_args.append(req.full_url)
+            return Response()
+        opener.open = do_open
+        def factory(*handlers):
+            proxy = next(h for h in handlers if isinstance(h, ProxyHandler))
+            self.assertEqual(proxy.proxies, {})
+            return opener
+        with patch("core.adapter_monitor.build_opener", side_effect=factory), \
+             patch.dict("os.environ", {"HTTP_PROXY": "http://public-proxy.example",
+                                      "HTTPS_PROXY": "http://public-proxy.example"}):
+            result = probe("rspamd", "http://10.0.0.9:11334")
+        self.assertEqual(result["status"], "configured")
+        self.assertEqual(request_args, ["http://10.0.0.9:11334/symbols"])
 
     def test_unavailable_not_healthy(self):
         def broken(_):
