@@ -1,7 +1,9 @@
 # OpenSigWeave – architecture and implementation boundaries
 
+> **Current Release-2 status:** [source/CI versus real and production evidence](RELEASE_2_DOCUMENTATION_STATUS.md). Historical design statements below are not final Mailcow deployment certification.
+
 **Document status:** Current beta/release-candidate architecture and explicit support boundaries  
-**Last reviewed:** 2026-11-19
+**Base architecture originally reviewed:** 2026-11-19; Release-2 deployment boundary reconciled 2026-12-05
 
 ## 1. Product boundary
 
@@ -11,7 +13,7 @@ The intended long-term product boundary is:
 
 - **OpenSigWeave core:** signature catalog, versions, variants, rules, rendering, identity abstraction, management API and web UI.
 - **Mail adapters:** independently deployable integrations for Rspamd, Postfix/Milter, Stalwart, Exim, Haraka, OpenSMTPD, Exchange and other compatible systems. They consume the versioned adapter-neutral engine API and must not make the core depend on a particular mail server. Availability depends on each product’s supported extension points; a planned adapter is not a supported integration until it has implementation and end-to-end tests.
-- **Native Mailcow integration:** a separate future project. It may add Mailcow-specific authentication, user discovery and UI integration without requiring changes to the standalone core.
+- **Mailcow/Rspamd native mail adapter:** currently implemented as an optional adapter to the independent Core; deeper Mailcow-specific account provisioning and UI integration remain potential future work.
 
 Managed identity providers are the only external authentication path. Installations configure an independent local administrator emergency account and create providers in the portal. Each provider's settings and secrets live in `.idp/{provider-id}/.env`. Domains select a login provider and a profile-attribute provider independently. No root-level/global OIDC compatibility path exists.
 
@@ -107,7 +109,7 @@ The application container:
 - Exposes port 8085 on host loopback by default; a remote reverse proxy requires an explicit private-interface bind via `APP_BIND_ADDRESS` and a host-firewall allowlist for the proxy IP only.
 - Persists signature assets in a separate named volume.
 
-The deployment requires a reverse proxy for browser-facing HTTPS. A proxy on the same host can use `http://127.0.0.1:8085`. A proxy on a separate host requires `APP_BIND_ADDRESS` set to the application host private-interface IP, an inbound host-firewall rule allowing TCP/8085 only from the proxy private IP, and `TRUSTED_PROXY_CIDRS` restricted to that exact proxy source (`/32` or `/128`). This CIDR is used only for client-IP resolution in rate limiting; it is not a substitute for the firewall. Use an authenticated encrypted tunnel or TLS for the upstream if the path is not already trusted and encrypted. Do not expose the application port to the public internet.
+Legacy/proxy mode requires externally terminated HTTPS. **New Release-2 native HTTPS mode** is a supported implementation alternative at installation time: Uvicorn TLS on internal port 8443, HTTP redirect on 8085, interactive validated host port selection and a persistent server-certificate volume. Existing proxy installs are not silently migrated. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). A proxy on the same host can use `http://127.0.0.1:8085`. A proxy on a separate host requires `APP_BIND_ADDRESS` set to the application host private-interface IP, an inbound host-firewall rule allowing TCP/8085 only from the proxy private IP, and `TRUSTED_PROXY_CIDRS` restricted to that exact proxy source (`/32` or `/128`). This CIDR is used only for client-IP resolution in rate limiting; it is not a substitute for the firewall. Use an authenticated encrypted tunnel or TLS for the upstream if the path is not already trusted and encrypted. Do not expose the application port to the public internet.
 
 The Compose stack does not install Rspamd, change Mailcow, or configure a mail server.
 

@@ -523,6 +523,26 @@
       ],
       "automated_outcome": "required_not_certified_by_manifest",
       "live_state": "out_of_scope"
+    },
+    {
+      "test_id": "NATIVE-HTTPS-PORTS",
+      "priority": "P1",
+      "requirement": "Native portal HTTPS with host/Docker port conflicts, explicit port confirmation, persistent verified TLS and isolation of old proxy installations",
+      "test_type": "unit-docker-e2e",
+      "environment": "offline Python port fixtures plus disposable Docker TLS 18080/18443",
+      "automated_checks": [
+        "tests/test_native_https.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Conflicting ports, malformed port input, untrusted or mismatched TLS, spoofed Host, plaintext POST and mode switching are rejected",
+      "live_remainder": [
+        "Rehearse interactive first install with 80/443 and fallback ports, IPv6 binding, custom trust and previous proxy configuration on isolated host"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
     }
   ]
 }

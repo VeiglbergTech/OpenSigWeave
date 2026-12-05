@@ -1,6 +1,8 @@
 # Release 2 — native HTTPS installation (development; not production-approved)
 
-**Status:** Implemented on `dev`, pending the complete CI, isolated Docker smoke tests and final Release-2 acceptance. This feature is **not part of the published 2026.11-alpha image**. Do not copy these settings into a deployed alpha installation.
+> See [verified pre-documentation CI and remaining manual acceptance](RELEASE_2_DOCUMENTATION_STATUS.md) and [R2-26](RELEASE_2_ACCEPTANCE_MATRIX.md).
+
+**Status:** Implemented. All source CI and the disposable native HTTPS Docker TLS/redirect/restart test passed at the *pre-documentation* SHA `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`. The final documentation commit still needs its own CI; the real host installation, migration and Release-2 acceptance are pending. This feature is **not part of the published 2026.11-alpha image**. Do not copy these settings into a deployed alpha installation.
 
 ## Two mutually exclusive deployment modes
 
@@ -15,7 +17,7 @@
 4. A protected `.env` records `APP_WEB_MODE=native`, `APP_HTTP_PORT`, `APP_HTTPS_PORT`, legacy-compatible `APP_PORT` (equal to HTTP), the validated host bind IP, and `COMPOSE_FILE=compose.yaml:compose.native-https.yaml`. For IPv6, `APP_DOCKER_BIND_ADDRESS` uses bracketed Compose syntax. The native overlay adds **only** HTTPS port publishing and one persistent named certificate volume.
 5. The application generates a P-256 self-signed X.509 server certificate on first start, including DNS SANs for the configured allowlist, `localhost`, loopback addresses and the non-wildcard bind IP, if provided. Certificate and private key reside in `opensigweave-tls` at `/app/tls/server.crt` and `/app/tls/server.key`. The container runs as UID 10001, with read-only root filesystem, a private `0700` directory and `0600` key. Neither file is replaced on a normal restart or image update. Missing half-pairs, unexpected permissions, mismatched key/certificate, missing SANs and expired certificates **fail closed** and need administrator recovery.
 6. The installer reports `https://<allowed-host>[:nonstandard-port]` and the certificate **SHA-256 fingerprint** and expiration date. A browser displays a trust warning for the self-signed certificate. Verify the fingerprint through an independently controlled channel before trusting it. Public production-facing deployments should use a valid certificate and separately reviewed operational renewal.
-7. Native HTTP accepts only GET/HEAD and immediately issues a host-allowlisted 308 redirect to the actual HTTPS host and port. It never forwards HTTP bodies or login POST requests to the application. Do **not** enter credentials on an HTTP URL: a client can transmit HTTP request bytes before receiving any redirect. On the HTTPS listener, browser setup, login, secure session cookies, CSRF, trusted-host and header policies remain active.
+7. Native HTTP accepts only GET/HEAD and issues a host-allowlisted 308 redirect to the configured HTTPS host and port. The safe redirect retains only fixed paths `/login` or `/setup`; other paths redirect to `/`, and query strings are discarded. It never forwards HTTP bodies or login POST requests to the application. Do **not** enter credentials on an HTTP URL: a client can transmit HTTP request bytes before receiving any redirect. On the HTTPS listener, browser setup, login, secure session cookies, CSRF, trusted-host and header policies remain active.
 
 ## Existing configurations and upgrades
 
@@ -42,7 +44,7 @@ This last command outputs only the public certificate fingerprint and expiry; it
 
 ## Unresolved checks before Release 2 acceptance
 
-* CI must pass on one exact `dev` SHA; full Docker-built HTTPS, browser onboarding, redirect and Postfix/Engine tests are still required.
+* Baseline exact-SHA dev CI and disposable Docker TLS/redirect/restart passed; the **next documentation SHA** needs separate full CI. Interactive browser onboarding, first-install real port 80/443 and Mailcow Engine TLS trust remain separate isolated acceptance cases.
 * Interactive first install, repeated install, real port 80/443 and 8080/8443 NAT mappings, IPv6 listeners and reversions must be rehearsed on a **disposable host**.
 * A self-signed certificate does not become trusted by Mailcow, an administrator's browser or OIDC automatically. Enrollment/trust must be deliberate. Never disable TLS verification in clients.
 * Custom certificate replacement and expiration recovery require an explicit operator procedure and a safe backup; there is no unattended self-signed renewal yet.

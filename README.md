@@ -4,6 +4,8 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
 
+**Release-2 source and acceptance status:** [verified capabilities, CI and unresolved blockers](docs/RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered release-test matrix](docs/RELEASE_2_ACCEPTANCE_MATRIX.md). Source CI does not authorize actual Mailcow deployment or a stable release.
+
 **OpenSigWeave** is a free, open-source, self-hosted **email signature manager** for organizations that need to create, manage and automatically insert professional **HTML email signatures**. Its first integration targets **Mailcow** and **Rspamd**, enabling centrally controlled, server-side email signatures instead of maintaining a different signature on every device.
 
 Manage company-wide email signatures across multiple domains with a web-based signature editor, sender and domain rules, signature groups, rotation and scheduled campaigns. OpenSigWeave can resolve user information from **LDAP / Active Directory** and **Authentik / OIDC**, with configurable per-domain fallback attributes.
@@ -62,8 +64,9 @@ Refer to [client compatibility](docs/CLIENT_COMPATIBILITY.md), [adapter architec
 
 **Requirements:** Linux (x86_64/aarch64), Docker Engine 24+, Docker Compose
 2.20+, Git (source installs only), Python 3, Docker daemon access, at least 2 GiB RAM and 6 GiB free
-space. DNS, TLS reverse proxy, firewall and the mail server are prerequisites
-that are **not configured by the installer**.
+space. DNS, firewall and a mail server remain independent prerequisites.
+The *published alpha* additionally requires an externally configured TLS reverse proxy;
+unreleased Release-2 development alternatively offers native HTTPS.
 
 **Installation, terminal step 1 (copy once):**
 
