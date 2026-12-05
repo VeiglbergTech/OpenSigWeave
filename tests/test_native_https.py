@@ -143,6 +143,21 @@ class ConfigurationTests(unittest.TestCase):
         common.validate_config(result)
 
 
+    def test_compose_uses_overlay_only_for_native_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / ".env"
+            with patch.object(common, "ROOT", Path(temp)), \
+                 patch.object(common, "current_channel", return_value="dev"), \
+                 patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
+                 patch.object(common, "docker", return_value="") as docker:
+                path.write_text('APP_WEB_MODE=native\\n')
+                common.compose("config", "--quiet")
+                self.assertIn("compose.native-https.yaml", docker.call_args.args)
+                path.write_text('APP_PORT=8085\\n')
+                common.compose("config", "--quiet")
+                self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
+
+
 class CertificateTests(unittest.TestCase):
     def test_persistent_san_private_key_and_explicit_recovery(self):
         with tempfile.TemporaryDirectory() as temp:
