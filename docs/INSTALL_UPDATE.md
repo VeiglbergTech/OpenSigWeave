@@ -1,10 +1,19 @@
 > **Release-2 development only:** A new interactive installer can use native HTTPS with a
+
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
 > persistent certificate and validated HTTP/HTTPS port choices. The released
 > alpha remains on its documented external-proxy path. Existing installations
 > are never silently migrated. See [native HTTPS](NATIVE_HTTPS.md) for all port,
 > trust, backup, rollback and migration requirements.\n\n# Installation, configuration and safe channel-bound updates
 
 > Published alpha installations use a manually approved `main` version tag and pull a prebuilt GitHub Container Registry image. `dev`/`beta` remain source-testing channels; this does not certify production use.
+
+### Release-2 native HTTPS / existing proxy modes
+
+A **fresh, interactive, isolated** Release-2 source installation can select `native` or run `./install.sh --native-https`. The installer checks read-only host listeners and Docker published TCP ports, proposes 80/8080… and 443/8443…, validates both chosen ports and requires explicit confirmation before creating the protected configuration. Inside the same non-root app container, HTTP redirect uses port 8085 and TLS uses 8443; certificate/key live in the new persistent `opensigweave-tls` volume. No extra container or host daemon is required.
+
+For Caddy/Nginx and existing HTTP upstreams use `./install.sh --proxy-mode` on a **fresh** installation; existing `.env` installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
 
 ## Host requirements
 

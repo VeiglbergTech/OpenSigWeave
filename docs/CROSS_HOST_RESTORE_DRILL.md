@@ -1,6 +1,11 @@
 # Cross-host disaster-recovery drill
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Status:** Operator runbook; the repository CI currently validates a fresh restore on one Docker host. This procedure describes the required two-host acceptance drill. Do not mark cross-host recovery as verified until the drill has been executed and its evidence recorded.
+
+**Release-2 native HTTPS recovery case:** in a *disposable* separately authorized restore, include the protected `opensigweave-tls` key/certificate volume as an independent asset, verify exact SHA-256 certificate fingerprint and HTTPS certificate chain, and confirm the explicit HTTP/HTTPS host bindings after restoration. Application archive decryption alone does not demonstrate TLS continuity. Never recover keys into CI logs or user-visible issue comments.
 
 ## 1. Test topology
 

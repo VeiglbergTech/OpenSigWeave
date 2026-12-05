@@ -1,5 +1,8 @@
 # Release 2 — Mailcow system-mail source and signing policy (Prompt 08)
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Status:** source audit plus synthetic adapter fixtures. **Not a live Mailcow acceptance.**
 The service-mail decision precedes the Engine request and MIME mutation. A class
 that bypasses authenticated Rspamd processing is never reported as signed.
@@ -27,6 +30,8 @@ own sender restrictions; incoming port 25 disables SMTP AUTH; quarantine
 590, BCC reinjection 591 and watchdog check 589 explicitly disable Milters.
 The sender identity exported on a particular SOGo or internal-service
 transaction remains subject to **live validation**, not assumption.
+
+**Explicit release boundary:** system mail is eligible only when provenance and authenticated service mailbox plus permitted envelope sender have actually been established. A visible `From`, `Auto-Submitted`, loopback source or presence in Rspamd does not by itself authorize a signature. Quarantine, BCC reinjection, DSN, local pickup, inbound and unverified Mailcow UI notifications are not automatically signed. Supported status is source implementation/synthetic fixtures; real authenticated SOGo invitation and Mailcow system routes remain unverified.
 
 ## Policy and security invariant
 

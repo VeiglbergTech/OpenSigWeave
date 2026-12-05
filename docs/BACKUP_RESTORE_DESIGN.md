@@ -1,5 +1,8 @@
 # Backup and disaster recovery design
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 > **New in-container application-profile backup (dev):** The host-side full
 > image/Compose snapshot and restore described below are retained for legacy
 > archive compatibility. The new Backup Rules create encrypted
@@ -59,6 +62,8 @@ risk deleting the last recoverable copy. The API exposes
 until a validated application-profile restore attestation exists; monitor
 capacity, retain off-host backups and do not call a transfer-only success a
 tested disaster recovery.
+
+**Native HTTPS addition:** `opensigweave-tls` is an additional persistent Docker named volume containing `/app/tls/server.crt` and `server.key`. A PostgreSQL/signature/IDP application-profile snapshot does **not automatically contain** this key pair. Inventory, separately encrypt, protect and verify its recovery; a different key changes the fingerprint and breaks clients with pinned trust. Test this in the disposable cross-host recovery drill before treating native-HTTPS restore as complete.
 
 ## 2. Data inventory
 

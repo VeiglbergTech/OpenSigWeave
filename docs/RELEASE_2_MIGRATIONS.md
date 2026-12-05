@@ -1,8 +1,13 @@
 # Release 2 — database integrity, migrations and upgrade proof
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Scope:** Prompt 04; read-only migration preflight and preservation verification.
 No production Mailcow / WAL-TEST-01 access, no schema rewrite, and no new
 Alembic revision. This is not a two-host restore or a production upgrade.
+
+**Native HTTPS configuration transition:** `APP_WEB_MODE=native`, explicit HTTP/HTTPS ports and the separate persisted TLS volume are created only after a new interactive first-install selection. Existing deployments remain in proxy mode without a port/certificate rewrite. Database migrations must preserve credentials, source revision and already provisioned certificate state; a secure tested migration to native mode is a separate host acceptance task, not implicit in Alembic or `generate_config.sh --migrate`.
 
 ## Existing database model retained
 

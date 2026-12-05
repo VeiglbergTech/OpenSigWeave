@@ -1,6 +1,11 @@
 # Mailcow/Rspamd: durable offline domain signature requirements
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Scope:** Authenticated outbound submissions when OpenSigWeave is unavailable but **Mailcow/Rspamd and the Milter remain healthy**. This feature does not handle complete Rspamd failures. It needs no new permanent daemon or Docker container.
+
+**Operational acceptance:** A protected local snapshot version/ACK proves only that an offline policy was stored, **not** that a real mail was signed or SMTP-rejected. With Enabled, a missing/invalid/unknown rule cannot be silently interpreted as an explicit Off exemption. Live sync, listener and EOM evidence remain pending in R2-13–R2-18.
 
 ## Domain behavior
 

@@ -1,5 +1,8 @@
 # Mailcow / Rspamd adapter integration (staging only)
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Release-2 architecture (2 December 2026):** The supported normal path is
 authenticated Submission -> Postfix -> Rspamd -> OpenSigWeave Lua -> Engine API.
 No second required Submission Gate, proof Milter, PyMilter host package,
@@ -22,6 +25,8 @@ preflight, policy snapshot and mutation failure semantics, plus the later
 isolated 4xx/recovery acceptance. It is not a live SMTP certificate.
 
 OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rspamd. Do not merge or replace Mailcow's bundled `rspamd.local.lua`.
+
+**Normal Release-2 path:** authenticated Submission → Postfix → Rspamd → OpenSigWeave Lua → Engine API. There is **no required second Submission Gate/Milter, host PyMilter installation, extra container or publicly exposed Rspamd port**. This document contains opt-in historical research; commands under legacy/manual/independent-guard headings must not be interpreted as default production instructions. In particular do not enable new mailflow interception, change inbound port 25, restart a live Mailcow instance or trust a spoofable `From` header without a separate approved host-specific change. With Enabled + Signature required, technical processing errors should produce a temporary SMTP 4xx where the existing Rspamd/Postfix path can enforce it; simultaneous absence of all OpenSigWeave Lua enforcement modules is a known unsigned-bypass risk. Actual DATA/EOM, failure and final recipient DKIM remain pending isolated acceptance.
 
 ## Normal release installation — one path for local and remote Mailcow
 

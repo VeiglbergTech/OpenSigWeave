@@ -1,5 +1,8 @@
 # Mail client compatibility
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Status:** Automated format-level regression tests; real-client acceptance tests remain open.
 
 OpenSigWeave is a server-side signature injector. SOGo, Outlook and Thunderbird are
@@ -78,6 +81,8 @@ versions, settings and message-format paths.
   required, with before/after raw MIME, headers, attachments, CID resolution,
   reply/forward placement and DKIM verification. Do **not** make this claim
   from CI-only results.
+
+**Release-2 limitation:** parser fixtures are not claims of client-version compatibility. The real acceptance must capture delivered MIME from SOGo, Thunderbird and Outlook for plaintext/HTML/replies/forwards/CID, verify original attachment SHA-256 and independent DKIM after the mutation, and report any Outlook color/VML differences. Do not describe every client as fully supported until those cases are recorded for the specific candidate.
 
 ## Acceptance status
 

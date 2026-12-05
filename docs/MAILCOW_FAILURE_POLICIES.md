@@ -1,5 +1,8 @@
 # Mailcow failure policy and module health checks
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Scope:** OpenSigWeave application/API unavailable while Mailcow, Rspamd and
 the existing Milter keep working. This is not Rspamd-wide failure handling.
 
@@ -8,6 +11,8 @@ the existing Milter keep working. This is not Rspamd-wide failure handling.
 This includes bounded MIME preflight rejection and post-mutation integrity
 handling; neither a successful CI run nor a local policy ACK is proof of
 final SMTP acceptance.
+
+**Release-2 P1 acceptance note:** Enabled + Signature required On is tested synthetically but still requires authenticated, listener-specific SMTP DATA/EOM evidence, including Postfix `milter_default_action=tempfail` where effective and unchanged inbound port 25. Disabled is unsigned pass on OpenSigWeave-specific errors only, subject to independent Postfix/Rspamd policy. Guard/module checks do not protect the joint failure where **all** OpenSigWeave Lua enforcement modules disappear while Rspamd still runs. This is explicitly unresolved fail-closed coverage, not successful delivery evidence.
 
 ## Two settings, one decision
 
