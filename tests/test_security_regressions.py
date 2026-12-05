@@ -376,7 +376,12 @@ class SecurityRegressionTests(unittest.TestCase):
 
         # Default binds to loopback. A remote proxy must explicitly select
         # a private interface and restrict the host firewall to that proxy.
-        self.assertIn('${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8085}:8085', compose)
+        # Explicit native HTTPS host mappings fall back to the same loopback
+        # and APP_PORT defaults as the original single-port proxy deployment.
+        self.assertIn(
+            '${APP_DOCKER_BIND_ADDRESS:-${APP_BIND_ADDRESS:-127.0.0.1}}:'
+            '${APP_HTTP_PORT:-${APP_PORT:-8085}}:8085', compose
+        )
         self.assertNotIn('${APP_BIND_ADDRESS:-0.0.0.0}', compose)
         self.assertIn('APP_PORT="8085"', env_example)
         self.assertIn('APP_BIND_ADDRESS="127.0.0.1"', env_example)
