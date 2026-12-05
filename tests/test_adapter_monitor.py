@@ -3,7 +3,7 @@ import json
 import subprocess
 import unittest
 from urllib.request import ProxyHandler
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 from core.adapter_monitor import probe, validate_controller_url, adapter_instructions
 
@@ -92,6 +92,10 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertFalse(result["smtp_verified"])
         self.assertIsNone(result["adapter_version"])
         self.assertNotIn(secret, str(result))
+        wrapped = probe("rspamd", "http://10.0.0.9:11334",
+                        fetch=lambda _: (_ for _ in ()).throw(URLError(TimeoutError(secret))))
+        self.assertEqual(wrapped["code"], "CONTROLLER_TIMEOUT")
+        self.assertNotIn(secret, str(wrapped))
         result = probe("rspamd", "http://10.0.0.9:11334",
                        fetch=lambda _: json.dumps([{"name": "OPENSIGWEAVE_INJECT"}]).encode())
         self.assertEqual(result["evidence"], "controller_symbols")
