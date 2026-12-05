@@ -23,7 +23,7 @@ def parse_port(value: str) -> int:
 
 def _overlaps(a: str, b: str) -> bool:
     """Conservative Docker collision test; unspecified IPv6 may cover IPv4."""
-    if a in ("", "0.0.0.0", "::") or b in ("", "0.0.0.0", "::"):
+    if a in ("", "0.0.0.0", "::") or b in ("", "0.0.0.0", "::"):  # nosec B104 - strings only compared, not used to listen
         return True
     try:
         return ipaddress.ip_address(a) == ipaddress.ip_address(b)
