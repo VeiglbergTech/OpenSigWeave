@@ -6,7 +6,8 @@ from scripts.check_image_cve_baseline import check, REVIEWED_CVE_SOURCE
 def sample(items):
     return {"schema_version": 1, "unique_cve_source_pairs": len(items),
             "findings": [{"vulnerability_id": cve, "source_package": source,
-                          "severity": "HIGH", "risk_accepted": False}
+                          "severity": "HIGH", "risk_accepted": False,
+                          "fix_available": False}
                          for cve, source in items]}
 
 
@@ -33,6 +34,21 @@ class CveBaselineTests(unittest.TestCase):
             check(data)
         data = sample([("CVE-2026-54369", "acl")] * 2)
         with self.assertRaises(ValueError):
+            check(data)
+
+    def test_reviewed_cve_severity_escalation_is_not_silently_accepted(self):
+        data = sample([("CVE-2026-54369", "acl")])
+        data["findings"][0]["severity"] = "CRITICAL"
+        with self.assertRaisesRegex(ValueError, "escalated"):
+            check(data)
+
+    def test_new_fixed_version_or_missing_fix_evidence_blocks(self):
+        data = sample([("CVE-2026-54369", "acl")])
+        data["findings"][0]["fix_available"] = True
+        with self.assertRaisesRegex(ValueError, "fix is available"):
+            check(data)
+        del data["findings"][0]["fix_available"]
+        with self.assertRaisesRegex(ValueError, "fix availability"):
             check(data)
 
     def test_automatic_risk_acceptance_prohibited(self):

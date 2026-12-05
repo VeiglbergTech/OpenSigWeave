@@ -31,16 +31,49 @@ class RuntimeHardeningTests(unittest.TestCase):
                     validate_compose(obj)
 
     def test_explicit_root_user_is_rejected(self):
-        obj = base()
-        obj["services"]["opensigweave"]["user"] = "0:0"
-        with self.assertRaises(ValueError):
-            validate_compose(obj)
+        for value in ("0:0", "0:10001", "root", "root:10001", 0):
+            with self.subTest(value=value):
+                obj = base()
+                obj["services"]["opensigweave"]["user"] = value
+                with self.assertRaises(ValueError):
+                    validate_compose(obj)
 
     def test_missing_caps(self):
         obj = base()
         obj["services"]["opensigweave"]["cap_drop"] = ["NET_ADMIN"]
         with self.assertRaises(ValueError):
             validate_compose(obj)
+
+    def test_cap_drop_does_not_override_cap_add(self):
+        for value in (["SYS_ADMIN"], ["DAC_READ_SEARCH"]):
+            with self.subTest(value=value):
+                obj = base()
+                obj["services"]["opensigweave"]["cap_add"] = value
+                with self.assertRaisesRegex(ValueError, "re-add"):
+                    validate_compose(obj)
+
+    def test_host_namespace_and_device_bypasses(self):
+        for field in ("pid", "network_mode", "ipc", "uts", "userns_mode", "cgroup"):
+            with self.subTest(field=field):
+                obj = base()
+                obj["services"]["opensigweave"][field] = "host"
+                with self.assertRaisesRegex(ValueError, "namespace"):
+                    validate_compose(obj)
+        for field in ("devices", "device_cgroup_rules"):
+            with self.subTest(field=field):
+                obj = base()
+                obj["services"]["opensigweave"][field] = ["/dev/kvm:/dev/kvm"]
+                with self.assertRaisesRegex(ValueError, "device"):
+                    validate_compose(obj)
+
+    def test_explicit_security_profile_disabling(self):
+        for flag in ("seccomp=unconfined", "apparmor=unconfined",
+                     "label=disable", "no-new-privileges:false"):
+            with self.subTest(flag=flag):
+                obj = base()
+                obj["services"]["opensigweave"]["security_opt"].append(flag)
+                with self.assertRaisesRegex(ValueError, "isolation"):
+                    validate_compose(obj)
 
     def test_host_docker_socket(self):
         obj = base()

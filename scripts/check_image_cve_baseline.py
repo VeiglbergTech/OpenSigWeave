@@ -47,6 +47,15 @@ def check(data: dict) -> dict:
             raise ValueError("Unexpected severity")
         if item.get("risk_accepted") is not False:
             raise ValueError("Triage data must not grant automatic risk acceptance")
+        # Every previously reviewed vulnerability was HIGH, not CRITICAL.
+        # A severity escalation changes risk and requires renewed triage even
+        # when its CVE/source identity is unchanged.
+        if pair in REVIEWED_CVE_SOURCE and item["severity"] == "CRITICAL":
+            raise ValueError("Reviewed CVE severity escalated to CRITICAL: " + pair[0])
+        if item.get("fix_available") is True:
+            raise ValueError("A fix is available; rebuild and re-scan: " + pair[0])
+        if type(item.get("fix_available")) is not bool:
+            raise ValueError("Missing or invalid fix availability evidence")
     unknown = seen - REVIEWED_CVE_SOURCE
     if unknown:
         raise ValueError("New unreviewed HIGH/CRITICAL image CVEs: " +
