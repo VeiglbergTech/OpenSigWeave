@@ -30,7 +30,15 @@ def _hosts() -> list[str]:
 def _sans(hosts: list[str]):
     from cryptography import x509
     names = []
-    for host in [*hosts, "localhost", "127.0.0.1", "::1"]:
+    binding = os.environ.get("APP_BIND_ADDRESS", "")
+    extra = []
+    try:
+        ip = ipaddress.ip_address(binding)
+        if not ip.is_unspecified:
+            extra.append(binding)
+    except ValueError:
+        pass
+    for host in [*hosts, "localhost", "127.0.0.1", "::1", *extra]:
         try:
             entry = x509.IPAddress(ipaddress.ip_address(host))
         except ValueError:
@@ -105,10 +113,10 @@ def ensure_certificate(hosts: list[str]):
 def certificate_status(certificate) -> str:
     from cryptography.hazmat.primitives import hashes
     return (
-        "Self-signed portal TLS certificate SHA-256 fingerprint: "
+        "Portal TLS certificate SHA-256 fingerprint: "
         + certificate.fingerprint(hashes.SHA256()).hex().upper()
         + "\nValid until: " + certificate.not_valid_after_utc.isoformat()
-        + "\nBrowsers will warn until the certificate is explicitly trusted."
+        + "\nA self-signed certificate causes browser warnings until trusted."
     )
 
 
