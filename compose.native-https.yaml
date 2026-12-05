@@ -3,7 +3,7 @@
 services:
   opensigweave:
     ports:
-      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_HTTPS_PORT:?Configure APP_HTTPS_PORT}:8443"
+      - "${APP_DOCKER_BIND_ADDRESS:-${APP_BIND_ADDRESS:-127.0.0.1}}:${APP_HTTPS_PORT:?Configure APP_HTTPS_PORT}:8443"
     volumes:
       - opensigweave-tls:/app/tls
 
