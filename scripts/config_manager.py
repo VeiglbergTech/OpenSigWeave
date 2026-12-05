@@ -204,6 +204,7 @@ def create_values(*, hostname: str | None = None, admin_email: str | None = None
             "APP_WEB_MODE": "native", "APP_HTTP_PORT": str(native_ports[0]),
             "APP_HTTPS_PORT": str(native_ports[1]),
             "COMPOSE_FILE": "compose.yaml:compose.native-https.yaml",
+            "APP_DOCKER_BIND_ADDRESS": f"[{bind}]" if ":" in bind else bind,
         })
     if compose_project_name is not None:
         values["COMPOSE_PROJECT_NAME"] = compose_project_name
@@ -264,8 +265,9 @@ def create_config(*, hostname: str | None = None, admin_email: str | None = None
                 "APP_ALLOWED_HOSTS", "TRUSTED_PROXY_CIDRS",
                 "LOCAL_ADMIN_EMAIL", "LOCAL_ADMIN_PASSWORD_HASH",
                 "LOCAL_ADMIN_BOOTSTRAP_HASH", "COMPOSE_PROJECT_NAME",
-                "APP_WEB_MODE", "APP_HTTP_PORT", "APP_HTTPS_PORT", "COMPOSE_FILE"):
-        if key in ("COMPOSE_PROJECT_NAME", "APP_WEB_MODE", "APP_HTTP_PORT", "APP_HTTPS_PORT", "COMPOSE_FILE") and key not in values:
+                "APP_WEB_MODE", "APP_HTTP_PORT", "APP_HTTPS_PORT", "COMPOSE_FILE",
+                "APP_DOCKER_BIND_ADDRESS"):
+        if key in ("COMPOSE_PROJECT_NAME", "APP_WEB_MODE", "APP_HTTP_PORT", "APP_HTTPS_PORT", "COMPOSE_FILE", "APP_DOCKER_BIND_ADDRESS") and key not in values:
             continue
         # Compose interpolates $ in double quotes; preserve the literal scrypt separators.
         value = ("'" + values[key] + "'") if key == "LOCAL_ADMIN_PASSWORD_HASH" else dotenv_quote(values.get(key, ""))
