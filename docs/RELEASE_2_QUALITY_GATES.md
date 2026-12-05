@@ -42,7 +42,7 @@ matrix, path existence, mandatory test stages and absence of pre-declared
 success. A failed/missing row stops `tests.yml` early, before expensive
 Docker tests. After the **full test job's previous steps have succeeded**,
 `python -m scripts.validate_release2_coverage --sha "$GITHUB_SHA"
---output test-artifacts/release2-quality-evidence.json` emits a
+--output "$RUNNER_TEMP/release2-quality-evidence.json"` emits a
 JSON manifest with the exact source SHA, SHA-256 of the matrix,
 requirement counts and explicit `NOT_TESTED` live status.
 
@@ -136,3 +136,12 @@ is unexpectedly absent. For final provenance compare exact
 conclusions, the uploaded test-stage quality evidence JSON and the
 separate security image scan. Do not confuse an artifact label with
 a passed cross-workflow result.
+
+
+**CI path ownership:** Browser screenshot directories under `test-artifacts/`
+may be created from a root-owned disposable Playwright container. The
+quality-evidence writer therefore uses `$RUNNER_TEMP` (owned by the GitHub
+runner process) for its JSON output and the artifact upload points to
+`runner.temp`. This avoids making a valid test suite appear failed by a
+false filesystem-permission dependency; the job still fails closed if
+it cannot produce a complete evidence file.

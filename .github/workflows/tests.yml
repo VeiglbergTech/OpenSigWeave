@@ -355,14 +355,14 @@ jobs:
         run: |
           python -m scripts.validate_release2_coverage \
             --sha "$GH_SHA" \
-            --output test-artifacts/release2-quality-evidence.json
+            --output "$RUNNER_TEMP/release2-quality-evidence.json"
 
       - name: Upload Release-2 test-stage quality evidence
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release2-quality-${{ github.sha }}
-          path: test-artifacts/release2-quality-evidence.json
+          path: ${{ runner.temp }}/release2-quality-evidence.json
           if-no-files-found: error
 
       - name: Upload UI theme and modal screenshots

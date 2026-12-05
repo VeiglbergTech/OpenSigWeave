@@ -169,9 +169,11 @@ def main(argv=None) -> int:
             print("Release 2 test-stage coverage evidence generated for SHA " +
                   evidence["candidate_sha"] + "; not a live/Release approval")
         return 0
-    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError):
-        print("::error::Release 2 coverage evidence invalid or incomplete",
-              file=sys.stderr)
+    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError) as exc:
+        # Never echo arbitrary file paths, source content or server replies.
+        # The error class identifies permission/validation failures safely.
+        print("::error::Release 2 coverage evidence invalid or incomplete "
+              f"({type(exc).__name__})", file=sys.stderr)
         return 1
 
 
