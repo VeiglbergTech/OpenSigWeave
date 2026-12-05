@@ -14,6 +14,7 @@ from deploy_common import (
     verify_running_release_container, bundle_mode,
 )
 from config_manager import ENV, create_config, migrate_config, _available
+from native_ports import docker_bindings, port_free
 from release_target import latest_release, release_tag_sha
 from update_manager import pin_release_image_tag, ensure_no_incomplete_update
 
@@ -55,7 +56,8 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                     admin_email: str | None = None,
                     allowed_hosts: str | None = None, trusted_proxy_cidrs: str | None = None,
                     generate_admin_password: bool = False,
-                    disposable_rehearsal: bool = False) -> None:
+                    disposable_rehearsal: bool = False,
+                    native_https: bool | None = None) -> None:
     with exclusive_lock():
         if bundle_mode():
             # Check journal before manifest: an interrupted file switch may
@@ -140,11 +142,21 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                     return
                 info("Existing services are healthy but image tag differs from the verified release; resuming")
         else:
+            if native_https is None:
+                if sys.stdin.isatty():
+                    choice = input("Web mode [native/proxy] [native]: ").strip().lower() or "native"
+                    if choice not in ("native", "proxy"):
+                        raise DeploymentError("Web mode must be native or proxy", 4)
+                    native_https = choice == "native"
+                else:
+                    native_https = False
+                    info("Non-interactive installation preserves the reverse-proxy mode; use an interactive console for native HTTPS")
             create_config(hostname=hostname, admin_email=admin_email,
                           allowed_hosts=allowed_hosts, trusted_proxy_cidrs=trusted_proxy_cidrs,
                           generate_admin_password=generate_admin_password,
                           web_setup=admin_email is None and not generate_admin_password,
-                          compose_project_name=rehearsal_project)
+                          compose_project_name=rehearsal_project,
+                          native_https=native_https)
             env = parse_env(ENV)
         if release_tag:
             pin_release_image_tag(release_tag)
@@ -153,9 +165,20 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         os.chmod(ENV, 0o600)
         bind = env.get("APP_BIND_ADDRESS", "0.0.0.0")  # nosec B104 - configured listening address
         if bind in ("0.0.0.0", "::"):  # nosec B104 - warns about wide host binding
-            warn("Application binds to all interfaces: restrict the port in the host firewall and use an HTTPS reverse proxy.")
+            warn("Application binds to all interfaces: restrict the published ports with a firewall.")
         port = int(env.get("APP_PORT", "8085"))
-        if not port_available(bind, port):
+        if env.get("APP_WEB_MODE") == "native":
+            published = docker_bindings()
+            for port_to_check in (int(env["APP_HTTP_PORT"]), int(env["APP_HTTPS_PORT"])):
+                if not port_free(bind, port_to_check, published):
+                    existing = compose("ps", "-q", "opensigweave")
+                    if not existing:
+                        raise DeploymentError(
+                            f"Native HTTPS host port {bind}:{port_to_check} is occupied; "
+                            "inspect Docker publications and listeners before activating", 4
+                        )
+                    info("Published host port may belong to existing Compose project; Compose will validate ownership")
+        elif not port_available(bind, port):
             existing = compose("ps", "-q", "opensigweave")
             if not existing:
                 raise DeploymentError(
@@ -185,15 +208,23 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         print(f"Channel: {selected} | Commit: {current_sha()}")
         print(f"Directory: {ROOT}")
         host = env["APP_ALLOWED_HOSTS"].split(",")[0]
-        if host == "localhost":
+        if env.get("APP_WEB_MODE") == "native":
+            https_port = int(env["APP_HTTPS_PORT"])
+            suffix = "" if https_port == 443 else f":{https_port}"
+            print(f"Native HTTPS URL: https://{host}{suffix}")
+            print(f"HTTP redirect: {bind}:{env['APP_HTTP_PORT']} -> HTTPS {https_port}")
+            print(compose("exec", "-T", "opensigweave", "python",
+                          "scripts/web_runtime.py", "--certificate-status"))
+        elif host == "localhost":
             print(f"Local URL: http://localhost:{port}")
         else:
             print(f"Public URL after configuring TLS reverse proxy: https://{host}")
         print(f"Container status:\n{compose('ps')}")
-        if bind in ("0.0.0.0", "::"):  # nosec B104 - warns about wide host binding
-            print(f"Reverse-proxy upstream: http://<server-private-ip>:{port} (binds {bind})")
-        else:
-            print(f"Reverse-proxy upstream: http://{bind}:{port}")
+        if env.get("APP_WEB_MODE") != "native":
+            if bind in ("0.0.0.0", "::"):  # nosec B104 - warns about wide host binding
+                print(f"Reverse-proxy upstream: http://<server-private-ip>:{port} (binds {bind})")
+            else:
+                print(f"Reverse-proxy upstream: http://{bind}:{port}")
         if env.get("LOCAL_ADMIN_BOOTSTRAP_HASH") and not env.get("LOCAL_ADMIN_PASSWORD_HASH"):
             print("First login: open /setup in your browser and use the one-time token in .admin-setup-token (chmod 600)")
         print("Commands: ./generate_config.sh --check | ./update.sh --check | ./update.sh")
@@ -209,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-proxy-cidrs", help="Comma-separated trusted proxy IPs/CIDRs (empty by default)")
     parser.add_argument("--generate-admin-password", action="store_true",
                         help="Save a generated first-login password in a 0600 file")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native-https", action="store_true", help="Interactive native HTTPS on first install")
+    mode.add_argument("--proxy-mode", action="store_true", help="Use existing external proxy deployment mode")
     parser.add_argument("--disposable-rehearsal", action="store_true",
                         help="Explicit, isolated beta first installation; not a stable release")
     args = parser.parse_args(argv)
@@ -217,7 +251,8 @@ def main(argv: list[str] | None = None) -> int:
                         admin_email=args.admin_email, allowed_hosts=args.allowed_hosts,
                         trusted_proxy_cidrs=args.trusted_proxy_cidrs,
                         generate_admin_password=args.generate_admin_password,
-                        disposable_rehearsal=args.disposable_rehearsal)
+                        disposable_rehearsal=args.disposable_rehearsal,
+                        native_https=True if args.native_https else False if args.proxy_mode else None)
         return 0
     except (DeploymentError, OSError, EOFError, KeyboardInterrupt, ValueError) as exc:
         code = exc.code if isinstance(exc, DeploymentError) else 4
