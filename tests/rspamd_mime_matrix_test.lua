@@ -66,7 +66,12 @@ local alternative2 = part('multipart','alternative','a2','outer','Content-Type: 
 local plain2 = part('text','plain','a2',nil,'Content-Type: text/plain; charset=utf-8\r\n','New response\r\nOn Wednesday wrote:\r\n> Original',nil,false)
 local html2 = part('text','html','a2',nil,'Content-Type: text/html; charset=utf-8\r\n','<html><body>New response<div class="gmail_quote">Original</div></body></html>',nil,false)
 local attachment = part('application','octet-stream','outer',nil,'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="document.bin"\r\nX-File-Trace: intact\r\n','AQIDBA==',nil,true)
-local all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment}
+-- SOGo invitation fixture: iCalendar payload is not a signature text target.
+local ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:opensigweave@example.test\r\nSUMMARY:Calendar invite\r\nEND:VEVENT\r\nEND:VCALENDAR'
+local calendar = part('text','calendar','outer',nil,
+  'Content-Type: text/calendar; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n',
+  ics,nil,false)
+local all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 local h = 'From: sender@example.com\r\nTo: recipient@example.com\r\nSubject: Long header\r\n\t' .. string.rep('X', 1500) .. '\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="outer"\r\nX-Trace: value\r\n'
 local task = {}
 function task:get_parts() return all end
@@ -91,7 +96,9 @@ assert(output:find('And an epilogue.',1,true), 'MIME epilogue lost')
 assert(output:find('X-Body-Trace: 123',1,true), 'nested header lost')
 assert(output:find('X-File-Trace: intact',1,true), 'attachment header lost')
 assert(output:find('AAEC/w==\r\n--rel--',1,true), 'inline image/boundary separator broken')
-assert(output:find('AQIDBA==\r\n--outer--',1,true), 'attachment/boundary separator broken')
+assert(output:find('AQIDBA==\r\n--outer\r\n',1,true), 'attachment/calendar boundary broken')
+assert(output:find(ics,1,true), 'iCalendar invitation payload must remain byte-identical')
+assert(not ics:find('OSW_INSERT',1,true), 'calendar data must not receive text signature')
 assert(output:find('--rel--\r\n--a1--\r\n--outer\r\n',1,true), 'nested sibling boundaries malformed')
 local outpath = assert(arg[1], 'output file path required')
 local f = assert(io.open(outpath, 'wb'))

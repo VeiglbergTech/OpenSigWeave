@@ -84,6 +84,12 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn('@app.get("/logout")', self.source)
         self.assertIn('fetch("/logout"', (ROOT / "static" / "js" / "logout.js").read_text(encoding="utf-8"))
 
+    def test_login_and_first_run_setup_enforce_script_csp(self):
+        self.assertIn('if request.url.path in {"/login", "/setup"}:', self.source)
+        self.assertIn('response.headers["Content-Security-Policy"]', self.source)
+        self.assertIn('"default-src \'none\'; script-src \'self\'; script-src-attr \'none\'; "', self.source)
+        self.assertIn('"form-action \'self\'; base-uri \'none\'; "', self.source)
+
     def test_html_import_uses_dom_nodes_instead_of_regex_tag_filter(self):
         portal = (ROOT / "static" / "js" / "portal.js").read_text(encoding="utf-8")
         self.assertIn("doc.querySelectorAll('script')", portal)
@@ -204,7 +210,10 @@ class SecurityRegressionTests(unittest.TestCase):
         service_source = (ROOT / "core" / "engine_service.py").read_text(encoding="utf-8")
         self.assertIn("class SignatureEngineService", service_source)
         self.assertIn("from core.rule_repository import load_signature_rules", service_source)
-        self.assertIn("evaluate_rules(load_signature_rules(db), context)", service_source)
+        self.assertIn("remaining_rules = load_signature_rules(db)", service_source)
+        self.assertIn("evaluate_rules(remaining_rules, context)", service_source)
+        self.assertIn("_rule_target_eligible(", service_source)
+        self.assertIn("_authorized_marker_target(", service_source)
         self.assertNotIn("select_and_record_variant", service_source)
         self.assertNotIn("explicit_mode", service_source)
         self.assertNotIn("SignatureMode", service_source)
@@ -252,7 +261,9 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('"signature.html"', storage)
         self.assertIn('".versions"', storage)
         self.assertIn("store.rename_signature(old_name, new_name)", catalog)
-        self.assertIn("version.relative_path.replace(", catalog)
+        self.assertIn("old_prefix = f\"signatur/{old_name}/\"", catalog)
+        self.assertIn("version.relative_path.startswith(old_prefix)", catalog)
+        self.assertIn("store.rename_signature(new_name, old_name)", catalog)
 
     def test_rspamd_removes_incomplete_html_escaped_and_quoted_printable_markers(self):
         lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
@@ -313,13 +324,32 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('Alpine.data("previewModal", previewModal)', portal_js)
         self.assertIn('Alpine.data("domainSettingsModal", domainSettingsModal)', portal_js)
 
-    def test_content_security_policy_is_report_only_until_browser_migration_is_complete(self):
-        self.assertIn("Content-Security-Policy-Report-Only", self.source)
-        self.assertNotIn('"Content-Security-Policy"', self.source)
-        self.assertIn("script-src-attr 'none'", self.source)
-        self.assertIn("style-src-attr 'none'", self.source)
-        self.assertNotIn("'unsafe-inline'", self.source)
-        self.assertNotIn("'unsafe-eval'", self.source)
+    def test_login_setup_enforce_csp_while_interactive_portal_stays_report_only(self):
+        # Authentication and setup now use enforced CSP. The CKEditor/Alpine
+        # portal still reports violations until its migration is complete.
+        # Regression guards must not accidentally demand removal of the
+        # stronger headers on credential-handling pages.
+        middleware = self.source.split(
+            "class SecurityHeadersMiddleware(BaseHTTPMiddleware):", 1
+        )[1].split("class CSRFProtectionMiddleware(BaseHTTPMiddleware):", 1)[0]
+        portal_policy, protected_policy = middleware.split(
+            'if request.url.path in {"/login", "/setup"}:', 1
+        )
+        self.assertIn('"Content-Security-Policy-Report-Only"', portal_policy)
+        self.assertNotIn('response.headers["Content-Security-Policy"]', portal_policy)
+        self.assertIn('response.headers["Content-Security-Policy"]', protected_policy)
+        self.assertEqual(
+            middleware.count('response.headers["Content-Security-Policy"]'), 1
+        )
+        self.assertIn("script-src-attr 'none'", portal_policy)
+        self.assertIn("style-src-attr 'none'", portal_policy)
+        self.assertIn("script-src-attr 'none'", protected_policy)
+        self.assertNotIn("'unsafe-inline'", portal_policy)
+        self.assertNotIn("'unsafe-eval'", middleware)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", middleware)
+        # Style exception is scoped to the enforced login/setup pages; no
+        # inline script exception is permitted for either policy.
+        self.assertIn("style-src 'self' 'unsafe-inline'", protected_policy)
 
 
 
@@ -337,19 +367,24 @@ class SecurityRegressionTests(unittest.TestCase):
 
 
 
-    def test_public_bind_default_documents_explicit_firewall_boundary(self):
+    def test_loopback_bind_default_documents_explicit_firewall_boundary(self):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
         config = (ROOT / "scripts" / "config_manager.py").read_text(encoding="utf-8")
 
-        # The bind-all default is explicitly requested for NEW installations.
-        # It is NOT a firewall or permission policy: documentation must warn
-        # about reachable management ports and explain safe local binding.
-        self.assertIn('${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-8085}:8085', compose)
+        # Default binds to loopback. A remote proxy must explicitly select
+        # a private interface and restrict the host firewall to that proxy.
+        # Explicit native HTTPS host mappings fall back to the same loopback
+        # and APP_PORT defaults as the original single-port proxy deployment.
+        self.assertIn(
+            '${APP_DOCKER_BIND_ADDRESS:-${APP_BIND_ADDRESS:-127.0.0.1}}:'
+            '${APP_HTTP_PORT:-${APP_PORT:-8085}}:8085', compose
+        )
+        self.assertNotIn('${APP_BIND_ADDRESS:-0.0.0.0}', compose)
         self.assertIn('APP_PORT="8085"', env_example)
-        self.assertIn('APP_BIND_ADDRESS="0.0.0.0"', env_example)
+        self.assertIn('APP_BIND_ADDRESS="127.0.0.1"', env_example)
         self.assertIn('DEFAULTS["APP_BIND_ADDRESS"]', config)
         self.assertIn("Block public access", readme)
         self.assertIn("reverse proxy", readme)
@@ -378,7 +413,12 @@ class SecurityRegressionTests(unittest.TestCase):
         template = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
         portal_css = (ROOT / "static" / "css" / "portal.css").read_text(encoding="utf-8")
         editor_adapter = (ROOT / "static" / "js" / "rich-editor.js").read_text(encoding="utf-8")
-        self.assertIn("/static/vendor/ckeditor5/49.1.0/ckeditor5.js", template)
+        asset_loader = (ROOT / "static" / "js" / "editor-assets.js").read_text(encoding="utf-8")
+        self.assertIn("/static/vendor/ckeditor5/49.1.0/ckeditor5.js", asset_loader)
+        self.assertIn("/static/vendor/ckeditor5/49.1.0/ckeditor5.css", asset_loader)
+        self.assertIn("/static/js/editor-assets.js", template)
+        self.assertNotIn("/static/vendor/ckeditor5/49.1.0/ckeditor5.js", template)
+        self.assertNotIn("/static/vendor/ckeditor5/49.1.0/ckeditor5.css", template)
         self.assertIn("ClassicEditor.create", editor_adapter)
         self.assertNotIn("quill", template.lower())
         self.assertNotIn(".ql-", portal_css)

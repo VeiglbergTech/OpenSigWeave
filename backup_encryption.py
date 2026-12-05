@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 
@@ -16,6 +17,13 @@ from backup_archive import BackupArchiveError, verify_archive
 
 class BackupEncryptionError(Exception):
     """Raised when age encryption or decryption fails."""
+
+
+def _require_private_identity(identity: Path) -> None:
+    if identity.is_symlink() or not identity.is_file():
+        raise BackupEncryptionError("The age identity file is missing or unsafe")
+    if os.name == "posix" and stat.S_IMODE(identity.stat().st_mode) & 0o077:
+        raise BackupEncryptionError("The age identity file must be private (0600)")
 
 
 def _run_age(
@@ -105,8 +113,7 @@ def decrypt_and_verify_archive(
     identity = Path(identity_file)
     if source.is_symlink() or not source.is_file():
         raise BackupEncryptionError("Encrypted backup must be a regular file")
-    if identity.is_symlink() or not identity.is_file():
-        raise BackupEncryptionError("The age identity file is missing or unsafe")
+    _require_private_identity(identity)
     temporary: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(prefix="opensigweave-verify-", suffix=".tar.gz", delete=False) as stream:
@@ -143,8 +150,9 @@ def decrypt_archive(
     target = Path(destination).expanduser().absolute()
     if target.exists() or target.is_symlink():
         raise BackupEncryptionError("Decrypted archive destination already exists")
-    if source.is_symlink() or not source.is_file() or identity.is_symlink() or not identity.is_file():
-        raise BackupEncryptionError("Encrypted backup or age identity is missing or unsafe")
+    if source.is_symlink() or not source.is_file():
+        raise BackupEncryptionError("Encrypted backup is missing or unsafe")
+    _require_private_identity(identity)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
@@ -231,8 +239,7 @@ def decrypt_file(
     target = Path(destination).expanduser().absolute()
     if source.is_symlink() or not source.is_file():
         raise BackupEncryptionError("Encrypted file is missing or unsafe")
-    if identity.is_symlink() or not identity.is_file():
-        raise BackupEncryptionError("The age identity file is missing or unsafe")
+    _require_private_identity(identity)
     if target.exists() or target.is_symlink():
         raise BackupEncryptionError("Decrypted file destination already exists")
     target.parent.mkdir(parents=True, exist_ok=True)

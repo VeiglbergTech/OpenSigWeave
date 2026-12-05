@@ -7,13 +7,26 @@ local rspamd_util = require "rspamd_util"
 package.path = package.path .. ";/etc/rspamd/lua/?.lua"
 local mime_rewriter = require "opensigweave_mime"
 local cid_rewriter = require "opensigweave_cid"
-
 -- ==========================================
 -- OPENSIGWEAVE CONFIGURATION
 -- ==========================================
 -- Runtime configuration is supplied by the Rspamd configuration section:
 -- opensigweave { api_url = "..."; engine_api_key = "..."; timeout = 5.0; }
 local module_options = rspamd_config:get_all_opt("opensigweave") or {}
+-- Keep legacy three-module installations working without any offline policy
+-- module. When opted in, a missing or invalid module must NOT exempt mail.
+local domain_policy = nil
+local domain_policy_unavailable = false
+if module_options.domain_policy_file ~= nil then
+    local loaded, candidate = pcall(require, "opensigweave_domain_policy")
+    if loaded and type(candidate) == "table" and type(candidate.must_tempfail) == "function" then
+        domain_policy = candidate
+    else
+        domain_policy_unavailable = true
+        rspamd_logger.errx(rspamd_config,
+            "OpenSigWeave: configured offline domain policy module is unavailable; technical failures will be temporarily rejected")
+    end
+end
 local ENGINE_API_KEY = module_options.engine_api_key
 local API_URL_BASE = module_options.api_url
 local REQUEST_TIMEOUT = tonumber(module_options.timeout) or 5.0
@@ -24,19 +37,54 @@ if INLINE_IMAGE_MODE ~= "external" and INLINE_IMAGE_MODE ~= "cid" then
 end
 local MAX_RESPONSE_SIZE = tonumber(module_options.max_response_size)
     or (INLINE_IMAGE_MODE == "cid" and 6291456 or 65536)
--- Optional policy; Postfix must also use an appropriate Milter failure action.
-local FAILURE_POLICY = module_options.failure_policy or "fail_open"
-if FAILURE_POLICY ~= "fail_open" and FAILURE_POLICY ~= "tempfail" then
-    rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid failure_policy; adapter disabled")
+-- Enabled rejects technical failures; disabled allows them. Historical
+-- standard and tempfail names remain accepted for existing installations.
+local FAILURE_POLICY = module_options.failure_policy or "disabled"
+-- This is an optional additional proof for the independent Submission
+-- Milter. It does NOT add a third administrator-visible failure policy.
+local SUBMISSION_RECEIPT_URL = module_options.submission_receipt_url
+local SUBMISSION_RECEIPT_KEY = module_options.submission_receipt_key
+-- Legacy names are accepted for upgrades only; the UI exposes Enabled/Disabled.
+if FAILURE_POLICY == "fail_open" or FAILURE_POLICY == "none" then FAILURE_POLICY = "disabled" end
+if FAILURE_POLICY == "tempfail" or FAILURE_POLICY == "standard"
+    or FAILURE_POLICY == "strict" or FAILURE_POLICY == "light" then FAILURE_POLICY = "enabled" end
+if FAILURE_POLICY ~= "disabled" and FAILURE_POLICY ~= "enabled" then
+    rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid failure_policy; use enabled or disabled")
     return
 end
-local function technical_failure(task, reason)
+-- When enabled, an incomplete receipt configuration must not be interpreted
+-- as a successful signing path. The independent Milter will reject if a
+-- receipt cannot be issued; existing installs without a gate are unchanged.
+if SUBMISSION_RECEIPT_URL ~= nil or SUBMISSION_RECEIPT_KEY ~= nil then
+    if FAILURE_POLICY ~= "enabled" or type(SUBMISSION_RECEIPT_URL) ~= "string"
+        or not SUBMISSION_RECEIPT_URL:match("^https?://")
+        or type(SUBMISSION_RECEIPT_KEY) ~= "string" or #SUBMISSION_RECEIPT_KEY < 32 then
+        rspamd_logger.errx(rspamd_config,
+            "OpenSigWeave: invalid independent submission receipt configuration")
+        return
+    end
+end
+
+local function should_tempfail(task)
+    -- Disabled wins even when the optional domain snapshot is missing or corrupt.
+    if FAILURE_POLICY == "disabled" then return false end
+    if domain_policy_unavailable then return true end
+    if not domain_policy then return FAILURE_POLICY ~= "disabled" end
+    -- An invalid/unexpected policy implementation must never create an exemption.
+    local ok, required = pcall(domain_policy.must_tempfail, task, FAILURE_POLICY, module_options)
+    return not ok or required ~= false
+end
+
+local function technical_failure(task, reason, mutation_attempted)
     local failure_id = rspamd_util.random_hex(8)
     rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=%s policy=%s",
         failure_id, reason, FAILURE_POLICY)
-    if FAILURE_POLICY == "tempfail" then
+    -- Once a message mutation was attempted, a technical failure cannot
+    -- safely accept a potentially partially rewritten email, even for Off.
+    local defer = mutation_attempted or should_tempfail(task)
+    if defer then
         task:set_pre_result("soft reject",
-            "OpenSigWeave: Signatur konnte nicht eingefuegt werden; bitte spaeter erneut versuchen. Fehler-ID: "
+            "OpenSigWeave: Your email could not be sent because the signature could not be applied. Please try again later. Error ID: "
                 .. failure_id, "opensigweave", nil, 3)
     end
 end
@@ -62,7 +110,57 @@ local function url_encode(value)
     end))
 end
 
+-- A receipt is delivered only after a fully successful signed/intentional
+-- skip outcome. Both Rspamd modules missing => no receipt can be issued.
+-- The last-in-chain independent Milter consumes it once before accepting mail.
+local function submission_receipt(task, decision)
+    if SUBMISSION_RECEIPT_URL == nil then return true end
+    local ok_id, queue_id = pcall(task.get_queue_id, task)
+    local ok_from, from = pcall(task.get_from, task, 1)
+    local ok_user, user = pcall(task.get_user, task)
+    local sender = ok_from and type(from) == "table" and from[1] and from[1].addr
+    if not ok_id or type(queue_id) ~= "string" or #queue_id > 64
+        or not queue_id:match("^[A-Za-z0-9]+$")
+        or not ok_user or type(user) ~= "string" or user == ""
+        or not ok_from or type(sender) ~= "string" or sender == "" then
+        technical_failure(task, "SUBMISSION_RECEIPT_IDENTITY_MISSING", true)
+        return false
+    end
+    local body = "queue_id=" .. url_encode(queue_id)
+        .. "&sender=" .. url_encode(sender)
+        .. "&username=" .. url_encode(user)
+        .. "&decision=" .. url_encode(decision)
+    local ok, scheduled = pcall(rspamd_http.request, {
+        url = SUBMISSION_RECEIPT_URL,
+        task = task,
+        method = 'POST',
+        headers = {
+            ['X-OSW-Receipt-Key'] = SUBMISSION_RECEIPT_KEY,
+            ['Content-Type'] = 'application/x-www-form-urlencoded'
+        },
+        body = body,
+        timeout = 3.0,
+        max_size = 2048,
+        no_ssl_verify = false,
+        callback = function(err, code)
+            if err or tonumber(code) ~= 204 then
+                technical_failure(task, "SUBMISSION_RECEIPT_DELIVERY_FAILED", true)
+            end
+        end,
+    })
+    if not ok or not scheduled then
+        technical_failure(task, "SUBMISSION_RECEIPT_NOT_SCHEDULED", true)
+        return false
+    end
+    return true
+end
+
 local html_splitters = {
+    -- Thunderbird wraps authored text and forwarded content in the SAME
+    -- moz-forward-container. Split at the forwarded-message separator,
+    -- never at the container opening (which would precede authored text).
+    '%-%-+%s*[Ff]orwarded%s+[Mm]essage%s*%-%-+',
+    '%-%-+%s*[Ww]eitergeleitete%s+[Nn]achricht%s*%-%-+',
     '<br[^>]*>[%s\r\n]*<br[^>]*>[%s\r\n]*<br[^>]*>[^<]*On .- wrote:',
     '<br[^>]*>[%s\r\n]*<br[^>]*>[^<]*On .- wrote:',
     '<br[^>]*>[%s\r\n]*[^<]*On .- wrote:',
@@ -95,6 +193,10 @@ local html_splitters = {
 }
 
 local plain_splitters = {
+    -- Before forwarded headers, which may contain a misleading From/To
+    -- pair and otherwise split a new signature into the header block.
+    '\r?\n%-+%s*[Ff]orwarded%s+[Mm]essage%s*%-+',
+    '\r?\n%-+%s*[Ww]eitergeleitete%s+[Nn]achricht%s*%-+',
     '\r?\n%-+ Original Message %-+',
     '\r?\nOn .- wrote:',
     '\r?\n[ \t]*Am[^\r\n]-schrieb%s+[^\r\n]-:',
@@ -114,91 +216,99 @@ local function remove_deprecated_selector_markers(html)
 end
 
 local function find_signature_text_marker(task, is_reply)
-    local unique_markers = {}
-    local unique_count = 0
-    local total_found = 0
-    local duplicate_within_part = false
+    -- MIME text/plain and text/html are two representations, not two messages.
+    -- The last authored marker is authoritative; prefer HTML when both exist.
+    -- Markers in quoted history must never select the new signature.
+    local last_html, last_plain = nil, nil
     local marker_prefix_found = false
-    local parts = task:get_text_parts() or {}
-    for _, part in ipairs(parts) do
+    for _, part in ipairs(task:get_text_parts() or {}) do
         local data = part:get_content("raw_utf")
         local content = data and tostring(data) or ""
         if content ~= "" then
             local is_html = part:is_html()
             local quote_start = #content + 1
-            local splitters = is_html and html_splitters or plain_splitters
-            for _, pattern in ipairs(splitters) do
+            for _, pattern in ipairs(is_html and html_splitters or plain_splitters) do
                 local start_pos = string.find(content, pattern)
                 if start_pos and start_pos < quote_start then quote_start = start_pos end
             end
             if not (is_reply and quote_start == #content + 1) then
                 local current = string.sub(content, 1, quote_start - 1)
-                -- HTML clients may encode angle brackets in text nodes.
+                -- Encoded HTML text nodes are equivalent to literal markers.
                 current = current:gsub("&lt;", "<"):gsub("&gt;", ">")
                 if current:find("<%-%-%-%[") then marker_prefix_found = true end
-                local part_found = 0
-                for name, code in string.gmatch(current, "<%-%-%-%[(.-)%]%-%-%[(.-)%]%-%-%->") do
-                    part_found = part_found + 1
-                    total_found = total_found + 1
-                    -- multipart/alternative normally contains the same visible
-                    -- marker once in text/plain and once in text/html. Treat
-                    -- those as one selector, while still rejecting two markers
-                    -- in the same representation or conflicting selectors.
-                    local key = name .. "\0" .. code
-                    if not unique_markers[key] then
-                        unique_markers[key] = { name = name, code = code }
-                        unique_count = unique_count + 1
-                    end
+                local last_in_part = nil
+                for name, code in current:gmatch("<%-%-%-%[(.-)%]%-%-%[(.-)%]%-%-%->") do
+                    last_in_part = { name = name, code = code }
                 end
-                if part_found > 1 then duplicate_within_part = true end
+                if last_in_part then
+                    if is_html then last_html = last_in_part else last_plain = last_in_part end
+                end
             end
         end
     end
-    if total_found == 0 then
+    local marker = last_html or last_plain
+    if not marker then
         if marker_prefix_found then return { cleanup = true, valid = false, name = "", code = "" } end
         return nil
     end
-    local marker = nil
-    for _, item in pairs(unique_markers) do
-        marker = item
-        break
-    end
     marker.raw = "<---[" .. marker.name .. "]--[" .. marker.code .. "]--->"
     marker.cleanup = true
-    marker.cleanup_all = total_found > 1
-    marker.valid = unique_count == 1 and not duplicate_within_part
-        and marker.name ~= "" and #marker.name <= 255
+    marker.valid = marker.name ~= "" and #marker.name <= 255
         and #marker.code == 4 and marker.code:match("^[%w][%w][%w][%w]$") ~= nil
     if not marker.valid then
-        -- Send an explicitly invalid selector so a malformed marker cannot fall back silently.
+        -- Keep the invalid last marker from falling back to an earlier selector.
         marker.name = ""
         marker.code = ""
-        rspamd_logger.warnx(task, "OpenSigWeave: malformed or ambiguous signature text marker")
+        rspamd_logger.warnx(task, "OpenSigWeave: invalid final signature text marker")
     end
     return marker
 end
 
 local function inject_signature(task)
+    local mutation_attempted = false
+    local processing_failed = false
+    local message_processed = false
+    local function fail(reason)
+        processing_failed = true
+        technical_failure(task, reason, mutation_attempted)
+    end
     local envfrom = task:get_from(1)
     local uname = task:get_user()
     if type(envfrom) ~= "table" or type(envfrom[1]) ~= "table"
         or type(envfrom[1].addr) ~= "string" or envfrom[1].addr == ""
         or type(uname) ~= "string" or uname == "" then return false end
+    local class_reason = mime_rewriter.system_mail_skip_reason(task, module_options)
+    if class_reason then
+        -- This is an intentional unchanged skip, not a successful signature.
+        rspamd_logger.infox(task, "OpenSigWeave: system mail not signed (%s)", class_reason)
+        return false
+    end
     local eligible, reason = mime_rewriter.preflight(task)
     if not eligible then
-        rspamd_logger.infox(task, "OpenSigWeave: skipped unsafe mail (%s)", reason)
+        -- Only protected signed/encrypted/embedded content is a deliberate
+        -- policy skip. Processing limits indicate an unsafe technical path:
+        -- fail closed for required domains, but allow unchanged mail for Off.
+        if reason == "signed, encrypted or embedded message" then
+            submission_receipt(task, "protected_skip")
+        else
+            fail("MIME_PREFLIGHT_UNSAFE")
+        end
+        rspamd_logger.infox(task, "OpenSigWeave: MIME preflight did not allow rewriting")
         return false
     end
     local original_headers = task:get_raw_headers()
     if original_headers and #original_headers > 256 * 1024 then
-        rspamd_logger.warnx(task, "OpenSigWeave: header block exceeds processing limit")
+        fail("MESSAGE_HEADERS_TOO_LARGE")
         return false
     end
 
     local sender_email = tostring(envfrom[1].addr):lower()
     local subject = (type(task.get_subject) == "function" and task:get_subject())
         or task:get_header_raw("Subject")
-    local is_forward = subject and tostring(subject):lower():match("^%s*fw[d]?:") ~= nil
+    local is_forward = subject and (
+        tostring(subject):lower():match("^%s*fw[d]?:") ~= nil
+        or tostring(subject):lower():match("^%s*wg:") ~= nil
+    )
     -- Forwards have no In-Reply-To header in many clients. Detect their
     -- subject so quote boundaries receive the same placement safeguards.
     local is_reply = task:get_header_raw('in-reply-to') ~= nil
@@ -208,8 +318,21 @@ local function inject_signature(task)
     -- Only authenticated submissions reach this point (task:get_user() is required above).
     -- A deprecated mode selector is ignored, but stripped so it cannot leak downstream.
     local deprecated_mode_header_count = task:get_header_count('X-OpenSigWeave-Mode')
-    if deprecated_mode_header_count > 0 then
-        task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })
+    -- Defer mutation until a valid engine response: an outage must never
+    -- remove even deprecated control headers from an exempt original email.
+    local function remove_deprecated_mode_header()
+        if deprecated_mode_header_count == 0 then return true end
+        -- This can be a partial Milter mutation. Never announce success or
+        -- accept unchanged if the mutation returns false or raises.
+        mutation_attempted = true
+        local ok, applied = pcall(function()
+            return task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })
+        end)
+        if not ok or applied == false then
+            fail("CONTROL_HEADER_CLEANUP_FAILED")
+            return false
+        end
+        return true
     end
     local signature_marker = find_signature_text_marker(task, has_quoted_history)
 
@@ -227,7 +350,12 @@ local function inject_signature(task)
         local headers = headers_data and tostring(headers_data) or ""
         local function remove_literal_once(value, literal)
             if not literal or literal == "" then return value, false end
-            local first, last = string.find(value, literal, 1, true)
+            local first, last, search = nil, nil, 1
+            while true do
+                local s, e = string.find(value, literal, search, true)
+                if not s then break end
+                first, last, search = s, e, e + 1
+            end
             if not first then return value, false end
             return string.sub(value, 1, first - 1) .. string.sub(value, last + 1), true
         end
@@ -238,17 +366,17 @@ local function inject_signature(task)
             repeat
                 remaining, removed = remove_literal_once(remaining, signature_marker.raw)
                 changed = changed or removed
-            until not removed or not signature_marker.cleanup_all
+            until true
             local escaped = signature_marker.raw:gsub("<", "&lt;"):gsub(">", "&gt;")
             repeat
                 remaining, removed = remove_literal_once(remaining, escaped)
                 changed = changed or removed
-            until not removed or not signature_marker.cleanup_all
+            until true
             local quoted_printable = signature_marker.raw:gsub("<", "=3C"):gsub(">", "=3E")
             repeat
                 remaining, removed = remove_literal_once(remaining, quoted_printable)
                 changed = changed or removed
-            until not removed or not signature_marker.cleanup_all
+            until true
             body = remaining
         else
             local cleaned, count = body:gsub("<%-%-%-%[[^\r\n]*", "")
@@ -257,14 +385,22 @@ local function inject_signature(task)
             if count + escaped_count + qp_count > 0 then body = qp_cleaned; changed = true end
         end
         if changed then
-            task:set_message(headers:gsub("[\r\n]+$", "") .. "\r\n\r\n" .. body)
+            mutation_attempted = true
+            local ok, applied = pcall(task.set_message, task,
+                headers:gsub("[\r\n]+$", "") .. "\r\n\r\n" .. body)
+            if not ok or applied ~= true then
+                fail("POLICY_SKIP_MARKER_CLEANUP_FAILED")
+                return false
+            end
         end
+        return true
     end
 
 
     local function fail_api(reason)
-        if FAILURE_POLICY == "fail_open" then remove_text_marker_from_message() end
-        technical_failure(task, reason)
+        -- Technical API failures must leave original headers, MIME and
+        -- user-authored selector markers unchanged for both On and Off.
+        fail(reason)
     end
 
     local inline_assets = nil
@@ -304,18 +440,20 @@ local function inject_signature(task)
                     if line then detail = "CID_WRAPPER_EXCEPTION_LINE_" .. line end
                 end
                 rspamd_logger.errx(task, "OpenSigWeave CID wrap failure detail=%s", detail)
-                technical_failure(task, "CID_MIME_REWRITE_FAILED")
+                fail("CID_MIME_REWRITE_FAILED")
                 return false
             end
             message = wrapped
             cid_related_type = related_type
         end
+        mutation_attempted = true
         local ok, applied = pcall(task.set_message, task, message)
         if not ok or applied ~= true then
-            technical_failure(task, "MESSAGE_MUTATION_FAILED")
+            fail("MESSAGE_MUTATION_FAILED")
             return false
         end
-        rspamd_logger.infox(task, "OpenSigWeave processing_success adapter=rspamd")
+        if not remove_deprecated_mode_header() then return false end
+        message_processed = true
         return true
     end
 
@@ -368,13 +506,17 @@ local function inject_signature(task)
         local content_type = task:get_header_raw("Content-Type")
         local multipart_message = content_type and tostring(content_type):lower():match("^%s*multipart/") ~= nil
         if not html_sig or html_sig == "" then
-            remove_text_marker_from_message()
+            if not remove_deprecated_mode_header() then return end
+            if not remove_text_marker_from_message() then return end
+            if not processing_failed then submission_receipt(task, "policy_skip") end
             return
         end
 
         if is_reply and not inject_on_replies then
-            remove_text_marker_from_message()
+            if not remove_deprecated_mode_header() then return end
+            if not remove_text_marker_from_message() then return end
             rspamd_logger.infox(task, "OpenSigWeave: Reply detected, API flag is FALSE. Skipping.")
+            if not processing_failed then submission_receipt(task, "policy_skip") end
             return
         end
         local function html_signature_to_plain(html)
@@ -485,52 +627,67 @@ local function inject_signature(task)
             local probe = signature:gsub("^%s+", ""):gsub("%s+$", "")
             if #probe >= 12 then
                 local authored_end = quote_hint or first_quote_boundary(spliced, splitters) or (#spliced + 1)
-                if spliced:sub(1, authored_end - 1):find(probe, 1, true) then
+                local authored = spliced:sub(1, authored_end - 1)
+                if is_html then
+                    -- HTML comments are invisible, user-controlled content.
+                    -- A copied signature inside one must never count as a
+                    -- visible, previously injected signature.
+                    authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")
+                end
+                if authored:find(probe, 1, true) then
                     rspamd_logger.infox(task, "OpenSigWeave: selected signature already present in authored content")
                     return decoded_payload, false
                 end
             end
 
-            -- A validly-shaped text marker is replaced at its exact position.
-            -- The API has already verified its four-character SHA-256 check.
+            -- Insert at the LAST authored marker, regardless of whether earlier
+            -- markers select the same signature or a different one. Earlier
+            -- markers remain literal text. The engine validates the selected
+            -- (HTML-preferred) marker's four-character checksum.
             if signature_marker and signature_marker.valid then
-                local marker_pattern = "<%-%-%-%[" .. signature_marker.name:gsub("([^%w])", "%%%1")
-                    .. "%]%-%-%[" .. signature_marker.code .. "%]%-%-%->"
-                local replaced, count = spliced:gsub(marker_pattern, function() return signature end, 1)
-                if count == 0 and is_html then
-                    local escaped_pattern = "&lt;---%[" .. signature_marker.name:gsub("([^%w])", "%%%1")
-                        .. "%]%-%-%[" .. signature_marker.code .. "%]%-%-%-&gt;"
-                    replaced, count = spliced:gsub(escaped_pattern, function() return signature end, 1)
+                local authored_end = quote_hint or first_quote_boundary(spliced, splitters) or (#spliced + 1)
+                local authored = spliced:sub(1, authored_end - 1)
+                local last_start, last_after = nil, nil
+                local function consider(pattern)
+                    for start_pos, _, _, after_pos in authored:gmatch(pattern) do
+                        if not last_start or start_pos > last_start then
+                            last_start, last_after = start_pos, after_pos
+                        end
+                    end
                 end
-                if count > 0 then
+                consider("()<%-%-%-%[(.-)%]%-%-%[(.-)%]%-%-%->()")
+                if is_html then
+                    consider("()&lt;%-%-%-%[(.-)%]%-%-%[(.-)%]%-%-%-&gt;()")
+                end
+                if last_start then
+                    local replaced = spliced:sub(1, last_start - 1) .. signature .. spliced:sub(last_after)
                     if strip_device_signatures then
-                        replaced = replaced:gsub("\r?\n[Ss]ent from my [^\r\n<]+", "")
-                        replaced = replaced:gsub("\r?\n[Gg]et Outlook for [^\r\n<]+", "")
+                        replaced = replaced:gsub("\\r?\\n[Ss]ent from my [^\\r\\n<]+", "")
+                        replaced = replaced:gsub("\\r?\\n[Gg]et Outlook for [^\\r\\n<]+", "")
                         replaced = replaced:gsub("<[bB][rR]%s*/?>[Ss]ent from my [^<]+", "")
                         replaced = replaced:gsub("<[bB][rR]%s*/?>[Gg]et Outlook for [^<]+", "")
                     end
                     replaced = is_html and clean_trailing_html(replaced) or clean_trailing_plain(replaced)
-                    rspamd_logger.infox(task, "OpenSigWeave: replaced explicit signature text marker")
+                    rspamd_logger.infox(task, "OpenSigWeave: replaced last explicit signature text marker")
                     return replaced, true
                 end
             elseif signature_marker and signature_marker.cleanup then
                 local removed = false
                 if signature_marker.raw then
-                    local first, last
-                    repeat
-                        first, last = string.find(spliced, signature_marker.raw, 1, true)
-                        if first then
-                            spliced = string.sub(spliced, 1, first - 1) .. string.sub(spliced, last + 1)
-                            removed = true
+                    local function remove_last(value, literal)
+                        local first, last, cursor = nil, nil, 1
+                        while true do
+                            local s, e = string.find(value, literal, cursor, true)
+                            if not s then break end
+                            first, last, cursor = s, e, e + 1
                         end
-                    until not first or not signature_marker.cleanup_all
-                    if is_html then
+                        if not first then return value, false end
+                        return value:sub(1, first - 1) .. value:sub(last + 1), true
+                    end
+                    spliced, removed = remove_last(spliced, signature_marker.raw)
+                    if is_html and not removed then
                         local escaped = signature_marker.raw:gsub("<", "&lt;"):gsub(">", "&gt;")
-                        local a, b
-                        repeat
-                            a, b = string.find(spliced, escaped, 1, true)
-                            if a then spliced = string.sub(spliced, 1, a - 1) .. string.sub(spliced, b + 1); removed = true end
-                        until not a or not signature_marker.cleanup_all
+                        spliced, removed = remove_last(spliced, escaped)
                     end
                 else
                     local cleaned, count = spliced:gsub("<%-%-%-%[[^\r\n]*", "")
@@ -624,7 +781,7 @@ local function inject_signature(task)
             
             local decoded = decoded_flat_body(false)
             if not decoded then
-                technical_failure(task, "FLAT_TEXT_DECODE_FAILED")
+                fail("FLAT_TEXT_DECODE_FAILED")
                 return
             end
 
@@ -708,7 +865,7 @@ local function inject_signature(task)
             local full_msg = new_headers_str .. "\r\n\r\n" .. new_multipart_body
             if not set_checked_message(full_msg) then return end
             
-            local reply_ok = pcall(task.set_milter_reply, task, {
+            local reply_ok, applied = pcall(task.set_milter_reply, task, {
                 remove_headers = {
                     ['Content-Type'] = 0,
                     ['Content-Transfer-Encoding'] = 0
@@ -718,14 +875,14 @@ local function inject_signature(task)
                     ['Content-Transfer-Encoding'] = { value = '7bit', order = 1 }
                 }
             })
-            if not reply_ok then technical_failure(task, "MILTER_REPLY_FAILED") end
+            if not reply_ok or applied == false then fail("MILTER_REPLY_FAILED") end
             
         elseif is_flat_html then
             local enc_raw = task:get_header_raw('Content-Transfer-Encoding')
             local encoding = (enc_raw and tostring(enc_raw) or "7bit"):lower()
             local decoded = decoded_flat_body(true)
             if not decoded then
-                technical_failure(task, "FLAT_HTML_DECODE_FAILED")
+                fail("FLAT_HTML_DECODE_FAILED")
                 return
             end
             decoded = remove_deprecated_selector_markers(decoded)
@@ -744,14 +901,14 @@ local function inject_signature(task)
             local new_headers = table.concat(kept_headers):gsub("[\r\n]+$", "")
             if not set_checked_message(new_headers .. "\r\nContent-Type: text/html; charset=utf-8\r\n"
                 .. "Content-Transfer-Encoding: quoted-printable\r\n\r\n" .. encoded_html) then return end
-            local reply_ok = pcall(task.set_milter_reply, task, {
+            local reply_ok, applied = pcall(task.set_milter_reply, task, {
                 remove_headers = { ['Content-Type'] = 0, ['Content-Transfer-Encoding'] = 0 },
                 add_headers = {
                     ['Content-Type'] = { value = cid_related_type or 'text/html; charset=utf-8', order = 1 },
                     ['Content-Transfer-Encoding'] = { value = cid_related_type and '7bit' or 'quoted-printable', order = 1 }
                 }
             })
-            if not reply_ok then technical_failure(task, "MILTER_REPLY_FAILED") end
+            if not reply_ok or applied == false then fail("MILTER_REPLY_FAILED") end
         elseif is_multipart then
             -- Rspamd parses MIME boundaries; only decoded text is passed to the
             -- existing reply-placement algorithm. Attachments are unchanged.
@@ -765,7 +922,7 @@ local function inject_signature(task)
                 return rewritten
             end)
             if not rewrite_ok then
-                technical_failure(task, "MULTIPART_REWRITE_EXCEPTION")
+                fail("MULTIPART_REWRITE_EXCEPTION")
             elseif message then
                 if not set_checked_message(message) then return end
                 -- The Rspamd Milter replaces the message body separately from
@@ -779,27 +936,36 @@ local function inject_signature(task)
                         }
                     })
                     if not reply_ok or applied == false then
-                        technical_failure(task, "CID_MILTER_HEADER_UPDATE_FAILED")
+                        fail("CID_MILTER_HEADER_UPDATE_FAILED")
                         return
                     end
                 end
                 rspamd_logger.infox(task, "OpenSigWeave: rewritten %s multipart MIME text parts", changed_or_reason)
             elseif changed_or_reason ~= "no editable text was changed" or not already_present then
-                technical_failure(task, "MULTIPART_REWRITE_FAILED")
+                fail("MULTIPART_REWRITE_FAILED")
             else
+                if not remove_deprecated_mode_header() then return end
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")
+                if not processing_failed then submission_receipt(task, "already_signed") end
+                return
             end
         else
-            technical_failure(task, "UNSUPPORTED_MESSAGE_TYPE")
+            fail("UNSUPPORTED_MESSAGE_TYPE")
+        end
+        if not processing_failed and message_processed then
+            -- Do not emit positive processing evidence before the required
+            -- final Milter header update has actually succeeded.
+            rspamd_logger.infox(task, "OpenSigWeave processing_success adapter=rspamd")
+            submission_receipt(task, "signed")
         end
     end
 
     -- Rspamd invokes this after the asynchronous HTTP request; exceptions here
-    -- would otherwise bypass the strict failure policy and permit unsigned mail.
+    -- would otherwise bypass the enabled failure policy and permit unsigned mail.
     local function guarded_http_callback(err, code, body, headers)
         local ok = pcall(http_callback, err, code, body, headers)
         if not ok then
-            technical_failure(task, "ENGINE_CALLBACK_EXCEPTION")
+            fail("ENGINE_CALLBACK_EXCEPTION")
         end
     end
 
@@ -824,8 +990,7 @@ local function inject_signature(task)
     })
 
     if not request_ok or not scheduled then
-        if FAILURE_POLICY == "fail_open" then remove_text_marker_from_message() end
-        technical_failure(task, "ENGINE_REQUEST_NOT_SCHEDULED")
+        fail("ENGINE_REQUEST_NOT_SCHEDULED")
     end
     return true
 end

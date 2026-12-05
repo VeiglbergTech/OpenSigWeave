@@ -11,7 +11,8 @@ import re
 from datetime import datetime, timezone
 from dataclasses import replace
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
-from fastapi import FastAPI, Depends, HTTPException, Request, Header, Response
+from fastapi import FastAPI, Depends, HTTPException, Request, Header, Response, WebSocket, WebSocketDisconnect
+from fastapi.params import Header as HeaderParameter
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -25,9 +26,12 @@ from dotenv import load_dotenv
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from core.static_assets import static_asset_revision
 from starlette.responses import JSONResponse
 from authlib.integrations.starlette_client import OAuth
 from jinja2 import TemplateError
+from markupsafe import Markup
 
 load_dotenv()
 
@@ -36,13 +40,16 @@ from database import get_db, SessionLocal
 from models import DomainDB, UserOverrideDB, SignatureDB, SignatureDomainDB, SignatureVersionDB, SignatureRuleDB, SignatureRuleConditionDB, IdentityCacheDB, SignatureGroupDB, SignatureGroupDomainDB, SignatureGroupMemberDB, GroupSelectionStateDB, SignatureScheduleDB, BrandingSettingsDB
 from rate_limiter import RateLimitMiddleware
 
-from signature_renderer import render_signature_template
+from signature_renderer import render_signature_template, prepare_group_placeholders, strip_group_placeholders
 from identity.providers.authentik import AuthentikAttributeProvider
 from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB
+from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB
+from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
+from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
+from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
 from core.group_selection_repository import get_group_preview_signature
 from core.slug import slugify
 from core.engine_contract import (
@@ -52,8 +59,22 @@ from core.engine_contract import (
     normalize_engine_request,
 )
 from core.engine_service import SignatureEngineService
+from core.access_control import (
+    Role as AccessRole, Capability as AccessCapability, allowed as access_allowed,
+    role_from_session, session_is_active, session_identity_is_active,
+    managed_login_still_authorized, SESSION_TTL_SECONDS,
+)
+from core.adapter_contract import (
+    AdapterCapabilities,
+    AdapterOutcome,
+    Capability,
+    MessageKind,
+    prepare_adapter_context,
+)
 from core.cid_assets import build_cid_payload
 from core.support_alert_status import read_support_alert_status
+from core.portal_realtime import portal_realtime_hub
+from core.mail_activity import connection_label, record_verified_adapter_activity, reset_activity_cache
 from core.branding import (
     DEFAULT_APP_COLOR,
     DEFAULT_APP_NAME,
@@ -64,6 +85,10 @@ from core.branding import (
 )
 from signature_catalog import SignatureNotFoundError, SignatureVersionNotFoundError, add_signature_version, create_signature, restore_signature_version, update_signature
 from signature_storage import SignatureFileStore, SignatureStorageError, MAX_SIGNATURE_IMAGE_BYTES, DEFAULT_SIGNATURE_IMAGE_BYTES
+from signature_deletion import (
+    inspect_signature_deletion, delete_signature_with_cleanup,
+    reconcile_staged_signature_deletes,
+)
 from signature_image_import import import_image_from_url, SignatureImageImportError
 from admin_export import AdminExportError, build_admin_export, MAX_EXPORT_BYTES
 from admin_import import AdminImportError, inspect_admin_import, apply_admin_import
@@ -90,6 +115,7 @@ logger = logging.getLogger(__name__)
 LOCAL_ADMIN_EMAIL = os.environ.get("LOCAL_ADMIN_EMAIL", "").strip().casefold()
 LOCAL_ADMIN_PASSWORD_HASH = os.environ.get("LOCAL_ADMIN_PASSWORD_HASH", "")
 LOCAL_ADMIN_CONFIGURED = bool(LOCAL_ADMIN_EMAIL or LOCAL_ADMIN_PASSWORD_HASH)
+LOCAL_ADMIN_BOOTSTRAP_HASH = os.environ.get("LOCAL_ADMIN_BOOTSTRAP_HASH", "").strip().lower()
 # Fail-closed is opt-in for legacy compatibility; only actual provider faults trigger it.
 IDENTITY_LOOKUP_FAIL_CLOSED = os.environ.get("IDENTITY_LOOKUP_FAIL_CLOSED", "false").strip().casefold() in {"1", "true", "yes", "on"}
 
@@ -207,6 +233,7 @@ class DomainFallbackSettings(BaseModel):
 class DomainCreate(DomainFallbackSettings):
     domain_name: str = Field(min_length=3, max_length=253)
     is_active: bool = True
+    signature_required: bool = False
     identity_provider_id: Optional[str] = Field(default=None, max_length=64)
     authentication_provider_id: Optional[str] = Field(default=None, max_length=64)
 
@@ -216,6 +243,7 @@ class DomainUpdate(DomainFallbackSettings):
     inject_on_replies: bool
     trim_whitespace: bool
     strip_device_signatures: bool
+    signature_required: Optional[bool] = None  # Older API clients may omit this setting.
     template_html: Optional[str] = Field(default=None, max_length=65536)  # Retired, accepted for old clients only
     identity_provider_id: Optional[str] = Field(default=None, max_length=64)
     authentication_provider_id: Optional[str] = Field(default=None, max_length=64)
@@ -340,6 +368,44 @@ class BrandingUpdateRequest(BaseModel):
     reset_favicon: bool = False
 
 
+class MailAdapterSystemSettings(BaseModel):
+    mail_server: Literal["unconfigured", "mailcow_rspamd", "rspamd", "stalwart", "other"]
+    # Optional on PUT to preserve policies for older API clients.
+    failure_policy: Optional[Literal["enabled", "disabled"]] = None
+    monitoring_enabled: bool = False
+    monitoring_interval: int = Field(default=300, ge=30, le=3600)
+    controller_url: str = Field(default="", max_length=255)
+    engine_url: str = Field(default="", max_length=512)
+
+    @field_validator("engine_url")
+    @classmethod
+    def validate_engine_url(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        parts = urlsplit(value)
+        # Endpoint is embedded in an Rspamd UCL string; prevent config injection.
+        if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", parts.netloc):
+            raise ValueError("Invalid engine URL hostname")
+        if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+                or parts.query or parts.fragment or parts.path.rstrip("/") not in
+                {"", "/api/v1/engine/signatures"}):
+            raise ValueError("Use an HTTPS OpenSigWeave URL without credentials or query parameters")
+        try:
+            _ = parts.port
+        except ValueError:
+            raise ValueError("Invalid engine URL port") from None
+        return f"https://{parts.netloc}/api/v1/engine/signatures/"
+
+    @field_validator("controller_url")
+    @classmethod
+    def validate_controller(cls, value: str) -> str:
+        try:
+            return validate_controller_url(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from None
+
+
 class SignatureScheduleRequest(NoLegacySignatureSelectionRequest):
     name: str = Field(min_length=1, max_length=255)
     target_type: Literal["SIGNATURE", "GROUP"]
@@ -353,6 +419,13 @@ class SignatureScheduleRequest(NoLegacySignatureSelectionRequest):
 
 # 3. FastAPI App Initialization
 app = FastAPI(title="OpenSigWeave API", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.on_event("startup")
+def recover_interrupted_signature_deletions():
+    """Reconcile quarantined HTML with committed SQL before serving requests."""
+    with SessionLocal() as db:
+        reconcile_staged_signature_deletes(db, signature_file_store)
 
 @app.on_event("startup")
 def migrate_legacy_identity_provider_configuration():
@@ -401,6 +474,16 @@ def disable_legacy_profile_attribute_fallback():
     """After migration, profile lookups use domain-assigned providers only."""
     global attribute_provider
     attribute_provider = None
+
+@app.on_event("startup")
+def launch_mail_adapter_monitor():
+    start_mail_adapter_monitor(SessionLocal, on_change=lambda: portal_realtime_hub.publish("/api/admin/mail-adapter-check"))
+
+
+@app.on_event("shutdown")
+def halt_mail_adapter_monitor():
+    stop_mail_adapter_monitor()
+
 
 @app.on_event("startup")
 def launch_backup_rule_scheduler():
@@ -461,6 +544,10 @@ class BackupSnapshotGateMiddleware(BaseHTTPMiddleware):
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and 200 <= response.status_code < 400 and (
+            request.url.path.startswith(("/api/admin/", "/domains/"))
+        ):
+            portal_realtime_hub.publish(request.url.path)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault(
@@ -468,19 +555,40 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
             "form-action 'self'; script-src 'self' https://cdn.jsdelivr.net; script-src-attr 'none'; "
             "style-src 'self'; style-src-attr 'none'; img-src 'self' data: https:; "
-            "font-src 'self' data:; connect-src 'self'; frame-src 'self'"
+            "font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'"
         )
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-        if is_management_api_path(request.url.path) or request.url.path == "/login" or (
-            "session" in request.scope
-            and request.session.get("user")
-            and not request.url.path.startswith(("/static/", "/branding/"))
-        ):
-            response.headers.setdefault("Cache-Control", "no-store, private")
+        # Enforce a strict script policy on password and first-run setup pages.
+        # The interactive CKEditor/Alpine portal stays report-only until its
+        # dynamic styles and CSP-compatible controls are regression-tested.
+        if request.url.path in {"/login", "/setup"}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; script-src-attr 'none'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "font-src 'self' data:; connect-src 'self'; "
+                "form-action 'self'; base-uri 'none'; "
+                "frame-ancestors 'none'; object-src 'none'"
+            )
+        # Immutable caching is limited to URLs with the actual content revision.
+        path = request.url.path
+        if path.startswith("/static/"):
+            fresh = (
+                response.status_code == 200 and request.method in {"GET", "HEAD"}
+                and path.endswith((".js", ".css"))
+                and len(request.query_params) == 1
+                and request.query_params.get("v") == static_asset_revision()
+            )
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable" if fresh
+                else "no-cache, must-revalidate"
+            )
+        elif not path.startswith(("/branding/", "/signature-assets/")):
+            # No shared caching for HTML, API, sessions, authentication or errors.
+            response.headers["Cache-Control"] = "no-store, private"
         return response
 
 
@@ -494,23 +602,66 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _managed_session_is_current(user: dict) -> bool:
+    # Each call owns its database session; no remote IdP call is performed here.
+    with SessionLocal() as db:
+        return managed_login_still_authorized(db, user)
+
+
+class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
+    """Invalidate browser sessions after local domain/provider revocation.
+
+    An independent, valid machine management key does not rely on a cookie.
+    The local emergency administrator is deliberately IdP-independent.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        protected = (path == "/" or path == "/user" or
+                     path.startswith("/admin") or path.startswith("/domains/") or
+                     path.startswith("/api/"))
+        # Authentication, logout and static resources must remain available
+        # while an IdP is disabled or the browser is clearing an old cookie.
+        if not protected or path in {"/login", "/logout"}:
+            return await call_next(request)
+        user = request.session.get("user")
+        if isinstance(user, dict) and user.get("auth_source") in {"ldap", "oidc"}:
+            if not session_is_active(user):
+                request.session.clear()
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            if not has_valid_management_key(request):
+                try:
+                    current = await to_thread.run_sync(_managed_session_is_current, user)
+                except SQLAlchemyError as exc:
+                    logger.error("Managed session validation unavailable (%s)", type(exc).__name__)
+                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+                if not current:
+                    request.session.clear()
+                    return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        return await call_next(request)
+
+
 # SessionMiddleware must wrap CSRFProtectionMiddleware so the session is available
 # while validating the anti-CSRF token.
 app.add_middleware(
     PathAwareRequestBodyLimitMiddleware,
     default_max_body_size=1024 * 1024,
     path_limits={
+        "/setup": 4096,
+        "/api/admin/mail-adapter-setup": 2048,
         "/api/admin/imports/preview": MAX_EXPORT_BYTES,
         "/api/admin/imports/apply": MAX_EXPORT_BYTES,
         # Branding uploads are base64-encoded in JSON; keep a bounded budget
         # above the combined validated binary logo/favicon limits.
         "/api/admin/branding": 51 * 1024 * 1024,
         "/api/admin/signature-assets": MAX_SIGNATURE_IMAGE_BYTES,
+        "/api/signature-assets": MAX_SIGNATURE_IMAGE_BYTES,
         # MTA hooks carry the complete message, including MIME attachments.
         "/api/v1/adapters/stalwart/mta-hook": 20 * 1024 * 1024,
     },
 )
 app.add_middleware(CSRFProtectionMiddleware)
+app.add_middleware(ManagedSessionGuardMiddleware)
 app.add_middleware(
     SessionMiddleware,
     secret_key=session_secret,
@@ -538,8 +689,8 @@ if LOCAL_ADMIN_CONFIGURED:
         raise RuntimeError("LOCAL_ADMIN_EMAIL must be a valid email address when local administrator access is configured")
     if not is_valid_password_hash(LOCAL_ADMIN_PASSWORD_HASH):
         raise RuntimeError("LOCAL_ADMIN_PASSWORD_HASH must be a valid scrypt hash when local administrator access is configured")
-else:
-    raise RuntimeError("Configure local administrator credentials; managed identity providers are configured in the administrator portal")
+elif not re.fullmatch(r"[a-f0-9]{64}", LOCAL_ADMIN_BOOTSTRAP_HASH):
+    raise RuntimeError("Configure a local administrator or a valid LOCAL_ADMIN_BOOTSTRAP_HASH for one-time browser setup")
 
 # Host validation runs before rate limiting so invalid Host requests cannot consume buckets.
 app.add_middleware(RateLimitMiddleware)
@@ -548,9 +699,34 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 # SecurityHeadersMiddleware wraps both middlewares, including 400/429/503 responses.
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BackupSnapshotGateMiddleware)
+# Direct Uvicorn delivery also supports gzip; proxies must preserve Vary.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 templates = Jinja2Templates(directory="templates")
+templates.env.globals["static_version"] = static_asset_revision
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/livez", include_in_schema=False)
+def health_liveness():
+    """HTTP liveness (not readiness): only proves that the ASGI service responds."""
+    return {"status": "alive"}
+
+
+@app.get("/readyz", include_in_schema=False)
+def health_readiness():
+    """Required internal dependencies, excluding deliberately external mail adapters."""
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+        roots = (signature_file_store.signatures_root, signature_file_store.assets_root)
+        if not all(directory.is_dir() and not directory.is_symlink() and os.access(
+                directory, os.R_OK | os.W_OK | os.X_OK) for directory in roots):
+            return JSONResponse({"status": "not_ready"}, status_code=503)
+    except (SQLAlchemyError, OSError):
+        return JSONResponse({"status": "not_ready"}, status_code=503)
+    return {"status": "ready"}
+
 
 
 @app.get("/signature-assets/{asset_name}")
@@ -570,70 +746,83 @@ def signature_asset(asset_name: str):
     )
 
 
-def _bundled_branding_response(*, favicon: bool = False):
-    """Only serve explicitly named bundled files; never accept paths from requests."""
-    path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
-    media_type = "image/x-icon" if path == BUILTIN_FAVICON_PATH else "image/png"
-    return FileResponse(
-        path,
-        media_type=media_type,
-        headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
+def _branding_cache_headers(payload: bytes) -> dict[str, str]:
+    return {
+        "Cache-Control": "no-cache, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+        "ETag": '"' + hashlib.sha256(payload).hexdigest() + '"',
+    }
+
+
+def _branding_not_modified(request: Request | None, etag: str) -> bool:
+    if request is None:
+        return False
+    return any(
+        tag.strip().removeprefix("W/") in {etag, "*"}
+        for tag in request.headers.get("if-none-match", "").split(",")
     )
 
 
+def _branding_bytes_response(payload: bytes, mime: str, request: Request | None = None):
+    headers = _branding_cache_headers(payload)
+    if _branding_not_modified(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return Response(content=payload, media_type=mime, headers=headers)
+
+
+def _bundled_branding_response(*, favicon: bool = False, request: Request | None = None):
+    """Serve only bundled files; conditional requests avoid repeated transfers."""
+    path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
+    media_type = "image/png" if path.suffix.lower() == ".png" else "image/x-icon"
+    headers = _branding_cache_headers(path.read_bytes())
+    if _branding_not_modified(request, headers["ETag"]):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type=media_type, headers=headers)
+
+
 @app.get("/branding/builtin/logo.png")
-def builtin_branding_logo():
-    return _bundled_branding_response()
+def builtin_branding_logo(request: Request):
+    return _bundled_branding_response(request=request)
 
 
 @app.get("/branding/builtin/favicon")
-def builtin_branding_favicon():
-    return _bundled_branding_response(favicon=True)
+def builtin_branding_favicon(request: Request):
+    return _bundled_branding_response(favicon=True, request=request)
 
 
 @app.get("/branding/logo.png")
-def branding_logo(db: Session = Depends(get_db)):
+def branding_logo(db: Session = Depends(get_db), request: Request = None):
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.logo_png:
-        return Response(
-            content=settings.logo_png,
-            media_type="image/png",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
-        )
-    return _bundled_branding_response()
+        return _branding_bytes_response(settings.logo_png, "image/png", request)
+    return _bundled_branding_response(request=request)
 
 
 @app.get("/branding/logo-dark.png")
-def branding_logo_dark(db: Session = Depends(get_db)):
-    """Serve an independent dark-mode logo, or the existing standard logo."""
+def branding_logo_dark(db: Session = Depends(get_db), request: Request = None):
+    """Serve an independent dark-mode logo, or the standard logo."""
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.dark_logo_png:
-        return Response(
-            content=settings.dark_logo_png,
-            media_type="image/png",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
-        )
-    return branding_logo(db)
+        return _branding_bytes_response(settings.dark_logo_png, "image/png", request)
+    return branding_logo(db, request)
 
 
 @app.get("/branding/favicon")
 @app.get("/branding/favicon.ico")
-def branding_favicon(db: Session = Depends(get_db)):
+def branding_favicon(db: Session = Depends(get_db), request: Request = None):
     settings = db.get(BrandingSettingsDB, 1)
     if settings is not None and settings.favicon_data:
-        return Response(
-            content=settings.favicon_data,
-            media_type=settings.favicon_mime or "image/x-icon",
-            headers={"Cache-Control": "no-cache, must-revalidate", "X-Content-Type-Options": "nosniff"},
+        return _branding_bytes_response(
+            settings.favicon_data, settings.favicon_mime or "image/x-icon", request
         )
-    return _bundled_branding_response(favicon=True)
+    return _bundled_branding_response(favicon=True, request=request)
 
 
 def session_user(request: Request) -> dict:
     user = request.session.get("user")
-    if not isinstance(user, dict):
+    if not session_identity_is_active(user):
         raise HTTPException(status_code=401, detail="Authentication required")
     email = user.get("email")
     if not isinstance(email, str) or len(email) > 254 or email.count("@") != 1 or any(ch.isspace() for ch in email):
@@ -646,16 +835,13 @@ def session_user(request: Request) -> dict:
 
 def is_admin_user(request: Request):
     user = request.session.get("user")
-    groups = user.get("groups", []) if isinstance(user, dict) else []
-    if isinstance(groups, (list, tuple, set)) and "signature-admins" in groups:
-        return True
-    return has_valid_management_key(request)
+    return (access_allowed(role_from_session(user), AccessCapability.ADMIN_READ)
+            or has_valid_management_key(request))
 
 
 def require_signature_user(request: Request) -> dict:
     user = session_user(request)
-    groups = user.get("groups", [])
-    if not isinstance(groups, (list, tuple, set)) or not ({"signature-admins", "signature-users"} & set(groups)):
+    if role_from_session(user) not in {AccessRole.ADMINISTRATOR, AccessRole.SIGNATURE_USER}:
         raise HTTPException(status_code=403, detail="Signature portal access required")
     return user
 
@@ -783,10 +969,96 @@ def _valid_oidc_identity(user: object, expected_email: str | None = None):
     return normalized_email, groups
 
 
+def _web_admin_setup_pending(db: Session) -> bool:
+    # Old deployments with working .env local admin credentials keep their
+    # existing login. A token never resets an established administrator.
+    return (not LOCAL_ADMIN_CONFIGURED
+            and bool(LOCAL_ADMIN_BOOTSTRAP_HASH)
+            and db.get(LocalAdminDB, 1) is None)
+
+
+def _setup_response(request: Request, db: Session, *, error: bool = False, status_code: int = 200):
+    csrf = request.session.setdefault("login_csrf", secrets.token_urlsafe(32))
+    return templates.TemplateResponse(request, "setup.html", {
+        "request": request, "csrf_token": csrf, "error": error,
+        **branding_context(db)
+    }, status_code=status_code)
+
+
+def _require_secure_browser_setup(request: Request) -> None:
+    # Browser bootstrap credentials must never traverse an HTTP connection.
+    # Uvicorn only accepts forwarded protocol headers from explicitly trusted
+    # proxy IPs (see Dockerfile / TRUSTED_PROXY_CIDRS).
+    if request.url.scheme != "https":
+        raise HTTPException(status_code=403, detail="Browser administrator setup requires HTTPS")
+
+
+@app.get("/setup")
+def browser_admin_setup(request: Request, db: Session = Depends(get_db)):
+    if not _web_admin_setup_pending(db):
+        return RedirectResponse("/login", status_code=303)
+    _require_secure_browser_setup(request)
+    return _setup_response(request, db)
+
+
+@app.post("/setup")
+async def submit_browser_admin_setup(request: Request, db: Session = Depends(get_db)):
+    if not _web_admin_setup_pending(db):
+        raise HTTPException(status_code=404, detail="Setup unavailable")
+    _require_secure_browser_setup(request)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(status_code=415, detail="Setup form must be URL encoded")
+    if len(request.headers.get("content-length", "")) > 12:
+        raise HTTPException(status_code=413, detail="Form too large")
+    body = await request.body()
+    if len(body) > 4096:
+        raise HTTPException(status_code=413, detail="Form too large")
+    try:
+        submitted = parse_qs(body.decode("utf-8"), max_num_fields=8, keep_blank_values=True)
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid form")
+    form = {key: values[0] for key, values in submitted.items() if values}
+    csrf = request.session.pop("login_csrf", None)
+    if (not isinstance(csrf, str) or not isinstance(form.get("csrf_token"), str)
+            or not hmac.compare_digest(csrf, form["csrf_token"])):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+    email = str(form.get("email", "")).strip().casefold()
+    pw = form.get("password", "")
+    confirm = form.get("confirm_password", "")
+    token = form.get("setup_token", "")
+    if (not is_valid_email(email) or not isinstance(pw, str) or
+            not 12 <= len(pw) <= 1024 or not isinstance(confirm, str) or
+            not hmac.compare_digest(pw, confirm) or not isinstance(token, str)
+            or not 32 <= len(token) <= 128 or
+            not hmac.compare_digest(hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                                    LOCAL_ADMIN_BOOTSTRAP_HASH)):
+        return _setup_response(request, db, error=True, status_code=400)
+    from auth_config import hash_local_admin_password
+    account = LocalAdminDB(id=1, email=email, password_hash=hash_local_admin_password(pw))
+    try:
+        db.add(account)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        # Concurrent first-run submission must never replace a created admin.
+        raise HTTPException(status_code=409, detail="Setup already completed") from None
+    request.session.clear()
+    request.session["user"] = {
+        "sub": f"local-admin:{email}", "email": email,
+        "name": email.split("@", 1)[0],
+        "groups": ["signature-admins", "signature-users"],
+        "attributes": {}, "auth_source": "local",
+    }
+    request.session["csrf_token"] = secrets.token_urlsafe(32)
+    return RedirectResponse(url="/admin/system", status_code=303)
+
+
 @app.get("/login")
 async def login(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse(url="/", status_code=303)
+    if _web_admin_setup_pending(db):
+        return RedirectResponse("/setup", status_code=303)
     return login_page(
         request,
         request.query_params.get("error") in {"invalid_credentials", "authentication_failed"},
@@ -836,19 +1108,24 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
         request.session.clear()
         return login_page(request, True, 401, db)
 
-    # The local administrator remains available as an independent emergency path.
-    if LOCAL_ADMIN_CONFIGURED and hmac.compare_digest(submitted_email, LOCAL_ADMIN_EMAIL):
-        if not verify_local_admin_password(submitted_password, LOCAL_ADMIN_PASSWORD_HASH):
+    # The web-provisioned account overrides only the former local .env login;
+    # previously configured .env credentials remain valid until migration.
+    web_admin = db.get(LocalAdminDB, 1) if hasattr(db, "get") else None
+    local_email = web_admin.email if web_admin is not None else LOCAL_ADMIN_EMAIL
+    local_hash = web_admin.password_hash if web_admin is not None else LOCAL_ADMIN_PASSWORD_HASH
+    if local_hash and hmac.compare_digest(submitted_email, local_email):
+        if not verify_local_admin_password(submitted_password, local_hash):
             request.session.clear()
             return login_page(request, True, 401, db)
         request.session.clear()
         request.session["user"] = {
-            "sub": f"local-admin:{LOCAL_ADMIN_EMAIL}",
-            "email": LOCAL_ADMIN_EMAIL,
-            "name": LOCAL_ADMIN_EMAIL.split("@", 1)[0],
+            "sub": f"local-admin:{local_email}",
+            "email": local_email,
+            "name": local_email.split("@", 1)[0],
             "groups": ["signature-admins", "signature-users"],
             "attributes": {},
             "auth_source": "local",
+            "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
         request.session["csrf_token"] = secrets.token_urlsafe(32)
         return RedirectResponse(url="/", status_code=303)
@@ -890,6 +1167,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 },
                 "auth_source": "ldap",
                 "auth_provider_id": provider_id,
+                "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
             request.session["csrf_token"] = secrets.token_urlsafe(32)
             return RedirectResponse(url="/", status_code=303)
@@ -930,6 +1208,17 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email.rsplit("@", 1)[1]).first()
         if domain is None or not domain.is_active or domain.authentication_provider_id != provider_id:
             raise ValueError("Email domain is no longer assigned to this OIDC provider")
+        # Expiration supplied by the already validated OIDC token is a ceiling
+        # on the session; it must not be used to extend the server's one-hour TTL.
+        issued_at = int(datetime.now(timezone.utc).timestamp())
+        expires_at = issued_at + SESSION_TTL_SECONDS
+        provider_expiry = token.get("expires_at")
+        if provider_expiry is not None:
+            if (isinstance(provider_expiry, bool) or
+                    not isinstance(provider_expiry, (int, float)) or
+                    not (issued_at < provider_expiry < float("inf"))):
+                raise ValueError("OIDC token expired or has invalid expiration")
+            expires_at = min(expires_at, int(provider_expiry))
         raw_attributes = user.get("attributes")
         if not isinstance(raw_attributes, dict):
             raw_attributes = {}
@@ -989,6 +1278,8 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
+            "issued_at": issued_at,
+            "auth_expires_at": expires_at,
         }
     except Exception as exc:
         logger.warning(
@@ -1039,17 +1330,78 @@ def portal_session_status(request: Request):
     return Response(status_code=204, headers={"Cache-Control": "no-store, private"})
 
 
+PORTAL_ADMIN_SECTIONS = frozenset({
+    "system", "identity-providers", "domains", "signatures",
+    "signature-groups", "rules", "branding", "backups", "import-export",
+})
+
+
+def canonical_admin_section(value: str | None) -> str | None:
+    aliases = {"imports": "import-export", "exports": "import-export", "scheduling": "rules"}
+    value = aliases.get(value, value)
+    return value if value in PORTAL_ADMIN_SECTIONS else None
+
+
 @app.get("/")
-async def read_root(request: Request, db: Session = Depends(get_db)):
+@app.get("/user")
+@app.get("/admin")
+@app.get("/admin/{section}")
+async def read_root(request: Request, db: Session = Depends(get_db), section: str | None = None):
+    """Keep synchronous portal database work and template rendering off ASGI.
+
+    A PostgreSQL session is owned by this request only; it is never shared
+    concurrently between workers. SQLite keeps its historical originating-
+    loop behavior for in-memory database/test compatibility.
+    """
+    if isinstance(db, Session) and db.get_bind().dialect.name == "sqlite":
+        return await _render_portal_page(request, db, section)
+
+    def process():
+        # This worker has its own loop for optional async IdP attribute lookups.
+        # Avoid blocking the ASGI loop on the synchronous ORM and Jinja calls.
+        return asyncio.run(_render_portal_page(request, db, section))
+
+    return await to_thread.run_sync(process)
+
+
+async def _render_portal_page(request: Request, db: Session, section: str | None):
     user = request.session.get('user')
-    if not user: return RedirectResponse(url='/login')
+    if not user:
+        return RedirectResponse(url='/login', status_code=303)
     csrf_token = request.session.setdefault("csrf_token", secrets.token_urlsafe(32))
 
-    user_groups = user.get('groups', [])
-    is_admin = 'signature-admins' in user_groups
-    is_user = 'signature-users' in user_groups
+    current_role = role_from_session(user)
+    is_admin = current_role == AccessRole.ADMINISTRATOR
+    is_user = current_role == AccessRole.SIGNATURE_USER
     if not is_admin and not is_user:
-        return templates.TemplateResponse(request, "error.html", {"request": request, "message": "You do not have permission to access the Signature Portal.", "csrf_token": csrf_token})
+        return templates.TemplateResponse(request, "error.html", {"request": request, "message": "You do not have permission to access the Signature Portal.", "csrf_token": csrf_token}, status_code=403)
+
+    path = request.url.path
+    # Keep old query bookmarks functional, but always use canonical path URLs.
+    if path == "/":
+        legacy_view = request.query_params.get("view")
+        legacy_section = canonical_admin_section(request.query_params.get("section"))
+        target = ("/admin/" + legacy_section if legacy_section else "/admin") if (
+            is_admin and (legacy_view == "admin" or (legacy_view is None and legacy_section))
+        ) else "/user"
+        return RedirectResponse(url=target, status_code=303)
+    if path == "/user":
+        if request.query_params.get("view") == "admin" and is_admin:
+            legacy_section = canonical_admin_section(request.query_params.get("section"))
+            return RedirectResponse(url="/admin/" + legacy_section if legacy_section else "/admin", status_code=303)
+    else:
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="Admins only")
+        if section is not None:
+            canonical = canonical_admin_section(section)
+            if canonical is None:
+                raise HTTPException(status_code=404, detail="Unknown administrator section")
+            if canonical != section:
+                return RedirectResponse(url="/admin/" + canonical, status_code=303)
+        if request.query_params.get("section"):
+            canonical = canonical_admin_section(request.query_params.get("section"))
+            if canonical:
+                return RedirectResponse(url="/admin/" + canonical, status_code=303)
 
     brand = branding_context(db)
     has_logo = brand["has_logo"]
@@ -1092,12 +1444,20 @@ async def read_root(request: Request, db: Session = Depends(get_db)):
             can_edit = True
             lock_reason = ""
     
+    setup_config = db.get(SystemSetupDB, 1)
+    # Only web-bootstrapped deployments should force first-run navigation.
+    # Established .env/OIDC administrators must retain their existing landing page.
+    first_run_wizard = (
+        is_admin and db.get(LocalAdminDB, 1) is not None
+        and (setup_config is None or not setup_config.setup_completed)
+    )
     return templates.TemplateResponse(request, "index.html", {
         "request": request, "has_logo": has_logo, "has_favicon": has_favicon, "app_name": app_name, "app_color": app_color,
         "user": user, "is_admin": is_admin,
         "phone": phone, "title": title, "first_name": first_name, "last_name": last_name,
         "can_edit": can_edit, "lock_reason": lock_reason, "csrf_token": csrf_token,
-        "idp_setup_required": is_admin and db.query(IdentityProviderDB).count() == 0
+        "idp_setup_required": is_admin and db.query(IdentityProviderDB).count() == 0,
+        "mail_setup_required": first_run_wizard
     })
 
 # --- API Endpoints ---
@@ -1115,6 +1475,7 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
             "inject_on_replies": item.inject_on_replies,
             "trim_whitespace": item.trim_whitespace,
             "strip_device_signatures": item.strip_device_signatures,
+            "signature_required": item.signature_required,
             "identity_provider_id": item.identity_provider_id,
             "authentication_provider_id": item.authentication_provider_id,
             "fallback_values": item.fallback_values or {},
@@ -1122,6 +1483,23 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         }
         for item in domains
     ]
+
+@app.get("/api/v1/mail/domain-policy")
+def download_domain_failure_policy(
+    request: Request,
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Authenticated, no-store snapshot for mailserver-local fail-open exemptions."""
+    authorized_adapter = bool(ENGINE_API_KEY) and hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY)
+    if not authorized_adapter and not is_admin_user(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    from core.domain_failure_policy import build_snapshot
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return build_snapshot(db.query(DomainDB).all())
+
 
 @app.post("/domains/")
 def create_domain(domain: DomainCreate, request: Request, db: Session = Depends(get_db)):
@@ -1131,7 +1509,7 @@ def create_domain(domain: DomainCreate, request: Request, db: Session = Depends(
     for provider_id in (domain.identity_provider_id, domain.authentication_provider_id):
         if provider_id and db.get(IdentityProviderDB, provider_id) is None:
             raise HTTPException(status_code=422, detail="Identity provider not found")
-    db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
+    db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, signature_required=domain.signature_required, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
     db.add(db_domain)
     db.commit()
     db.refresh(db_domain)
@@ -1148,6 +1526,8 @@ def update_domain(domain_id: int, domain_update: DomainUpdate, request: Request,
     db_domain.inject_on_replies = domain_update.inject_on_replies
     db_domain.trim_whitespace = domain_update.trim_whitespace
     db_domain.strip_device_signatures = domain_update.strip_device_signatures
+    if "signature_required" in domain_update.model_fields_set and domain_update.signature_required is not None:
+        db_domain.signature_required = domain_update.signature_required
     if "fallback_values" in domain_update.model_fields_set:
         db_domain.fallback_values = domain_update.fallback_values or {}
     # Legacy master-template data is retained for rollback, but no longer edited by the UI.
@@ -1209,6 +1589,81 @@ def get_my_signature(request: Request, db: Session = Depends(get_db)):
     email = normalized_user_email(user)
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     return {"html_content": (override.html_content_source if override.html_content_source is not None else sanitize_signature_html(override.html_content)) if override else ""}
+
+async def _portal_effective_signature(db: Session, email: str) -> dict:
+    # A preview never changes the sender's group-rotation history.
+    try:
+        result = await resolve_signature_engine(
+            db, normalize_engine_request(email),
+            commit_selection=False, preview_only=True,
+        )
+    except SignatureEngineError as exc:
+        raise _engine_http_exception(exc) from exc
+    override = db.query(UserOverrideDB).filter(
+        func.lower(UserOverrideDB.user_email) == email
+    ).first()
+    custom = override is not None and not override.is_disabled
+    editor_source = (
+        (override.html_content_source if override.html_content_source is not None
+         else override.html_content)
+        if custom else result.template_html
+    )
+    return {
+        "html_content": editor_source,
+        "preview_html": result.html,
+        "has_override": custom,
+        "source": "override" if custom else ("rule" if result.template_html else "none"),
+    }
+
+
+@app.get("/api/my-signature/effective")
+async def get_effective_my_signature(request: Request, db: Session = Depends(get_db)):
+    email = normalized_user_email(require_signature_user(request))
+    return await _portal_effective_signature(db, email)
+
+
+@app.get("/api/admin/users/{email}/effective-signature")
+async def get_effective_admin_signature(email: str, request: Request, db: Session = Depends(get_db)):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    try:
+        normalized = normalize_engine_request(email).sender_email
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _portal_effective_signature(db, normalized)
+
+
+@app.post("/api/my-signature/preview")
+async def preview_my_signature(req: OverrideUpdate, request: Request, db: Session = Depends(get_db)):
+    email = normalized_user_email(require_signature_user(request))
+    try:
+        result = await resolve_signature_engine(
+            db, normalize_engine_request(email),
+            commit_selection=False, preview_only=True,
+            preview_template_html=req.html_content,
+        )
+    except SignatureEngineError as exc:
+        raise _engine_http_exception(exc) from exc
+    return {"html": result.html, "rotation_state_changed": False}
+
+
+@app.post("/api/admin/signature-preview")
+async def preview_admin_user_signature(req: AdminOverrideSave, request: Request, db: Session = Depends(get_db)):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    try:
+        engine_request = normalize_engine_request(req.user_email)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        result = await resolve_signature_engine(
+            db, engine_request, commit_selection=False, preview_only=True,
+            preview_template_html=req.html_content,
+        )
+    except SignatureEngineError as exc:
+        raise _engine_http_exception(exc) from exc
+    return {"html": result.html, "rotation_state_changed": False}
+
 
 @app.post("/api/my-signature")
 def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depends(get_db)):
@@ -1378,6 +1833,61 @@ def delete_admin_override(override_id: int, request: Request, db: Session = Depe
     return {"status": "deleted"}
 
 
+class OverrideBulkDeleteRequest(BaseModel):
+    """Explicit, domain-scoped selection; never delete all records implicitly."""
+    domain_name: str = Field(min_length=1, max_length=253)
+    ids: list[int] = Field(min_length=1, max_length=5000)
+
+    @field_validator("ids", mode="before")
+    @classmethod
+    def validate_selected_ids(cls, value):
+        if (not isinstance(value, list) or not value
+                or len(value) > 5000
+                or any(type(item) is not int or item <= 0 for item in value)
+                or len(value) != len(set(value))):
+            raise ValueError("Select distinct, positive override IDs (maximum 5000).")
+        return value
+
+
+@app.post("/api/admin/overrides/bulk-delete")
+def bulk_delete_admin_overrides(
+    payload: OverrideBulkDeleteRequest, request: Request, db: Session = Depends(get_db),
+):
+    """Delete only the confirmed override IDs within the selected managed domain.
+
+    One transaction guarantees a database error cannot leave a half-applied batch.
+    Missing and out-of-domain records are reported individually, never deleted.
+    """
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    domain_name = normalize_domain(payload.domain_name)
+    if db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_name).first() is None:
+        raise HTTPException(status_code=404, detail="Managed domain not found")
+    found = {row.id: row for row in db.query(UserOverrideDB).filter(
+        UserOverrideDB.id.in_(payload.ids)
+    ).all()}
+    deleted, not_found, out_of_scope = [], [], []
+    for override_id in payload.ids:
+        item = found.get(override_id)
+        if item is None:
+            not_found.append(override_id)
+        elif not (item.user_email or "").strip().casefold().endswith("@" + domain_name):
+            out_of_scope.append(override_id)
+        else:
+            db.delete(item)
+            deleted.append(override_id)
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Override bulk removal transaction failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="No overrides removed; database transaction failed.") from exc
+    # Effective signature resolution queries overrides from the database for
+    # every request, so the next lookup immediately uses normal domain/rules.
+    return {"deleted_ids": deleted, "not_found_ids": not_found,
+            "out_of_scope_ids": out_of_scope}
+
+
 @app.get("/api/admin/identity-providers")
 def list_identity_providers(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
@@ -1451,11 +1961,137 @@ def delete_identity_provider(provider_id: str, request: Request, db: Session = D
 
 
 
+def _public_system_settings(row: SystemSetupDB | None) -> dict:
+    """Admin-only status; controller probes never establish adapter activity."""
+    if row is None:
+        return {
+            "mail_server": "unconfigured", "failure_policy": "enabled",
+            "monitoring_enabled": False,
+            "monitoring_interval": 300, "controller_url": "", "engine_url": "",
+            "setup_completed": False, "last_authenticated_at": None,
+            "smtp_verified": False, "verification_scope": "no-live-mailflow-evidence",
+            "connection_status": "Unverified",
+            "last_monitor_status": "not_checked", "last_monitor_detail": "",
+            "last_monitored_at": None,
+            "evidence": adapter_evidence({"mail_server": "unconfigured"}),
+        }
+    now = datetime.now(timezone.utc)
+    status = connection_label(row.last_authenticated_at, now=now)
+    checked = row.last_monitored_at
+    if checked is not None and checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    # Only a recent affirmative missing-symbol response is a confirmed error.
+    # An inaccessible controller and idle SMTP traffic are not errors.
+    if (row.monitoring_enabled and row.last_monitor_status == "missing"
+            and checked is not None
+            and 0 <= (now - checked).total_seconds() <= row.monitoring_interval * 2 + 15):
+        status = "Error"
+    return {
+        "mail_server": row.mail_server,
+        "failure_policy": row.failure_policy or "enabled",
+        "monitoring_enabled": row.monitoring_enabled,
+        "monitoring_interval": row.monitoring_interval,
+        "controller_url": row.controller_url,
+        "engine_url": row.engine_url or "",
+        "setup_completed": bool(row.setup_completed and row.last_authenticated_at),
+        # Adapter activity proves an authenticated Engine call, not Rspamd
+        # injection, Postfix acceptance, mailbox delivery or final DKIM.
+        "smtp_verified": False,
+        "verification_scope": "authenticated-engine-request-only",
+        "last_authenticated_at": (row.last_authenticated_at.isoformat()
+                                  if row.last_authenticated_at else None),
+        "connection_status": status,
+        "last_monitor_status": row.last_monitor_status,
+        "last_monitor_detail": row.last_monitor_detail,
+        "last_monitored_at": row.last_monitored_at.isoformat() if row.last_monitored_at else None,
+        "evidence": adapter_evidence({
+            "mail_server": row.mail_server,
+            "monitoring_enabled": row.monitoring_enabled,
+            "monitoring_interval": row.monitoring_interval,
+            "last_monitored_at": row.last_monitored_at,
+            "last_monitor_status": row.last_monitor_status,
+            "last_authenticated_at": row.last_authenticated_at,
+        }, now=now),
+    }
+
+@app.get("/api/admin/mail-adapter-setup")
+def get_mail_adapter_setup(request: Request, db: Session = Depends(get_db)):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    row = db.get(SystemSetupDB, 1)
+    result = _public_system_settings(row)
+    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
+                                                  result["failure_policy"])
+    return result
+
+
+@app.put("/api/admin/mail-adapter-setup")
+def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request,
+                            db: Session = Depends(get_db)):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    row = db.get(SystemSetupDB, 1)
+    if row is None:
+        row = SystemSetupDB(id=1)
+        db.add(row)
+    # Changing only advanced monitoring must not revoke a verified adapter.
+    changed_adapter = (row.mail_server != payload.mail_server or
+                       (row.engine_url or "") != payload.engine_url)
+    changed_probe = (row.controller_url != payload.controller_url or
+                     row.monitoring_enabled != payload.monitoring_enabled)
+    row.mail_server = payload.mail_server
+    if payload.failure_policy is not None:
+        row.failure_policy = payload.failure_policy
+    row.engine_url = payload.engine_url
+    row.monitoring_enabled = payload.monitoring_enabled
+    row.monitoring_interval = payload.monitoring_interval
+    row.controller_url = payload.controller_url
+    if changed_adapter or payload.mail_server == "unconfigured":
+        row.setup_completed = False
+        row.last_authenticated_at = None
+    if changed_probe or changed_adapter:
+        row.last_monitor_status = "not_checked"
+        row.last_monitor_detail = ""
+        row.last_monitored_at = None
+    db.commit()
+    if changed_adapter:
+        reset_activity_cache()
+    result = _public_system_settings(row)
+    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
+                                                  result["failure_policy"])
+    return result
+
+
+@app.post("/api/admin/mail-adapter-check")
+async def check_mail_adapter_manual(request: Request, db: Session = Depends(get_db)):
+    """Run a bounded read-only probe; a configured symbol is not a delivered signature."""
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    settings = db.get(SystemSetupDB, 1)
+    if settings is None or settings.mail_server == "unconfigured":
+        raise HTTPException(status_code=409, detail="Configure a mail adapter before checking it")
+    try:
+        probe_result = await asyncio.to_thread(check_mail_adapter_now, SessionLocal, force=True)
+    except (SQLAlchemyError, OSError):
+        logger.warning("Manual mail adapter probe could not persist its result")
+        raise HTTPException(status_code=503, detail="Could not complete the adapter check")
+    db.expire_all()
+    result = _public_system_settings(db.get(SystemSetupDB, 1))
+    # Only this authenticated, manual probe has a transient probe correlation
+    # ID; never pretend that it represents a mail transaction.
+    result["diagnostic_probe"] = probe_result
+    return result
+
+
 @app.get("/api/admin/system-status")
 def admin_system_status(request: Request, db: Session = Depends(get_db)):
     """Safe, read-only diagnostics for an authorized application administrator."""
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
+    return _admin_system_status_snapshot(db)
+
+
+def _admin_system_status_snapshot(db: Session) -> dict:
     database_status, counts = "ok", {}
     try:
         db.execute(text("SELECT 1"))
@@ -1486,6 +2122,20 @@ def admin_system_status(request: Request, db: Session = Depends(get_db)):
     assets = accessible(signature_file_store.assets_root)
     storage_status = "ok" if signatures and assets else "unavailable"
     support_alerts = read_support_alert_status(os.environ.get("OSW_ALERT_STATUS_FILE", ""))
+    policy = unknown_policy_evidence()
+    if database_status == "ok":
+        try:
+            policy = desired_policy_evidence(db.query(DomainDB).all())
+        except (SQLAlchemyError, ValueError):
+            db.rollback()
+            policy = unknown_policy_evidence()
+    try:
+        setup_row = db.get(SystemSetupDB, 1) if database_status == "ok" else None
+        has_local_admin = bool(db.get(LocalAdminDB, 1)) if database_status == "ok" else False
+    except SQLAlchemyError:
+        db.rollback()
+        database_status = "unavailable"
+        setup_row, has_local_admin = None, False
     return {
         "status": "healthy" if (database_status == "ok" and storage_status == "ok"
             and support_alerts["status"] in {"not_configured", "ok"}) else "degraded",
@@ -1493,15 +2143,160 @@ def admin_system_status(request: Request, db: Session = Depends(get_db)):
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "database": {"status": database_status},
         "storage": {"status": storage_status, "signature_files": signatures, "image_assets": assets},
+        "engine": {"status": "application_responding", "evidence": "local_authenticated_status_only",
+                   "smtp_injection_verified": False},
+        "identity_providers": {
+            "status": "not_configured" if counts.get("identity_providers") == 0 else
+                      "not_probed" if database_status == "ok" else "unknown",
+            "checked_externally": False,
+        },
+        "backup": {"status": "not_checked",
+                   "action": "Review backup history and verified restore evidence separately."},
+        "policy_sync": policy,
+        "support_delivery": {
+            "status": "pending" if support_alerts.get("pending_count", 0) > 0 else
+                      "not_configured" if support_alerts["status"] == "not_configured" else
+                      "unknown" if support_alerts["status"] in {"stale", "unavailable"} else "no_pending",
+            "smtp_dependency": False,
+        },
         "counts": counts,
         "support_alerts": support_alerts,
+        "mail_adapter": _public_system_settings(setup_row),
         "configuration": {
-            "local_admin_enabled": LOCAL_ADMIN_CONFIGURED,
+            "local_admin_enabled": LOCAL_ADMIN_CONFIGURED or has_local_admin,
             "management_api_enabled": bool(MANAGEMENT_API_KEY),
             "backup_management": "in-application",
             "mail_adapters": "external",
         },
     }
+
+
+
+def _portal_websocket_same_origin(websocket: WebSocket) -> bool:
+    # Browser WebSocket handshakes carry Origin. Reject cross-site cookie use
+    # and non-browser callers that cannot prove a same-origin handshake.
+    origin = urlsplit(websocket.headers.get("origin", ""))
+    host = websocket.headers.get("host", "")
+    return (
+        origin.scheme in {"http", "https"}
+        and bool(origin.hostname)
+        and origin.netloc.casefold() == host.casefold()
+        and not origin.username and not origin.password
+        and not origin.path and not origin.query and not origin.fragment
+    )
+
+
+def _portal_status_for_stream() -> dict:
+    with SessionLocal() as db:
+        return _admin_system_status_snapshot(db)
+
+
+def _portal_backup_revision() -> tuple:
+    with SessionLocal() as db:
+        rows = db.query(
+            BackupRunDB.id, BackupRunDB.status, BackupRunDB.started_at,
+            BackupRunDB.finished_at, BackupRunDB.is_retained,
+        ).order_by(BackupRunDB.requested_at.desc()).limit(50).all()
+        return tuple(tuple(str(value) for value in row) for row in rows)
+
+
+@app.websocket("/ws/portal")
+async def portal_realtime_socket(websocket: WebSocket):
+    if not _portal_websocket_same_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    try:
+        user = require_signature_user(websocket)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+    if user.get("auth_source") in {"ldap", "oidc"}:
+        try:
+            if not await to_thread.run_sync(_managed_session_is_current, user):
+                await websocket.close(code=1008)
+                return
+        except SQLAlchemyError:
+            await websocket.close(code=1011)
+            return
+    is_admin = "signature-admins" in user.get("groups", [])
+    queue = portal_realtime_hub.subscribe()
+    subscribed = False
+    backups_subscribed = False
+    await websocket.accept()
+    await websocket.send_json({"type": "ready", "status_available": is_admin})
+
+    async def push_events():
+        last_status = None
+        last_backup_revision = None
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=20)
+                except asyncio.TimeoutError:
+                    event = None
+                if user.get("auth_source") in {"ldap", "oidc"}:
+                    try:
+                        if not await to_thread.run_sync(_managed_session_is_current, user):
+                            await websocket.close(code=1008)
+                            return
+                    except SQLAlchemyError:
+                        await websocket.close(code=1011)
+                        return
+                if event and event.get("type") == "resource-changed" and is_admin:
+                    await websocket.send_json(event)
+                if backups_subscribed:
+                    try:
+                        revision = await asyncio.to_thread(_portal_backup_revision)
+                        if revision != last_backup_revision:
+                            last_backup_revision = revision
+                            await websocket.send_json({"type": "resource-changed", "path": "/api/admin/backups/history"})
+                    except Exception as exc:
+                        logger.warning("Realtime backup history snapshot failed (%s)", type(exc).__name__)
+                if subscribed:
+                    try:
+                        status = await asyncio.to_thread(_portal_status_for_stream)
+                        # checked_at tracks when a snapshot is generated, not a
+                        # state change. Do not send unchanged data on every probe.
+                        stable = dict(status)
+                        stable.pop("checked_at", None)
+                        fingerprint = json.dumps(stable, sort_keys=True, default=str)
+                        if fingerprint != last_status or (event and event.get("type") == "refresh-status"):
+                            await websocket.send_json({"type": "system-status", "data": status})
+                            last_status = fingerprint
+                    except Exception as exc:
+                        logger.warning("Realtime system status snapshot failed (%s)", type(exc).__name__)
+                        if last_status != "error":
+                            await websocket.send_json({"type": "system-status-error", "message": "System status unavailable"})
+                        last_status = "error"
+        except asyncio.CancelledError:
+            raise
+
+    sender = asyncio.create_task(push_events())
+    try:
+        while True:
+            message = await websocket.receive_json()
+            if not isinstance(message, dict):
+                continue
+            action = message.get("type")
+            if action == "subscribe-status" and is_admin:
+                subscribed = True
+                portal_realtime_hub.enqueue(queue, {"type": "refresh-status"})
+            elif action == "unsubscribe-status":
+                subscribed = False
+            elif action == "refresh-status" and is_admin:
+                subscribed = True
+                portal_realtime_hub.enqueue(queue, {"type": "refresh-status"})
+            elif action == "subscribe-backups" and is_admin:
+                backups_subscribed = True
+                portal_realtime_hub.enqueue(queue, {"type": "refresh-backups"})
+            elif action == "unsubscribe-backups":
+                backups_subscribed = False
+    except (WebSocketDisconnect, RuntimeError, ValueError):
+        pass
+    finally:
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+        portal_realtime_hub.unsubscribe(queue)
 
 
 def _retired_backup_api(request: Request):
@@ -1728,10 +2523,18 @@ def run_backup_rule_now(rule_id: str, request: Request, db: Session = Depends(ge
 @app.get("/api/admin/backups/history")
 def list_backup_history(request: Request, rule_id: Optional[str] = None,
                         status: Optional[str] = None, limit: int = 100,
-                        db: Session = Depends(get_db)):
+                        page: Optional[int] = None, page_size: int = 7,
+                        order: str = "newest", db: Session = Depends(get_db)):
+    """Paged history for the UI; retain the legacy list response for API clients."""
     _require_backup_location_admin(request)
     if limit < 1 or limit > 500:
         raise HTTPException(status_code=422, detail="History limit must be between 1 and 500")
+    if page is not None and (page < 1 or page > 10000000):
+        raise HTTPException(status_code=422, detail="History page must be positive")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=422, detail="History page size must be between 1 and 100")
+    if order not in {"newest", "oldest"}:
+        raise HTTPException(status_code=422, detail="Invalid history ordering")
     if status is not None and status not in {"pending", "running", "success", "failed"}:
         raise HTTPException(status_code=422, detail="Invalid history status")
     query = db.query(BackupRunDB)
@@ -1741,9 +2544,16 @@ def list_backup_history(request: Request, rule_id: Optional[str] = None,
         query = query.filter(BackupRunDB.rule_id == rule_id)
     if status:
         query = query.filter(BackupRunDB.status.in_(["running", "transferring"] if status == "running" else [status]))
-    return [public_run(row) for row in query.order_by(
+    sort_columns = (BackupRunDB.requested_at.asc(), BackupRunDB.id.asc()) if order == "oldest" else (
         BackupRunDB.requested_at.desc(), BackupRunDB.id.desc()
-    ).limit(limit).all()]
+    )
+    ordered = query.order_by(*sort_columns)
+    if page is None:
+        return [public_run(row) for row in ordered.limit(limit).all()]
+    total = query.count()
+    rows = ordered.offset((page - 1) * page_size).limit(page_size).all()
+    return {"items": [public_run(row) for row in rows], "total": total,
+            "page": page, "page_size": page_size}
 
 
 @app.get("/api/admin/backups/history/{run_id}")
@@ -1987,33 +2797,70 @@ def _signature_image_upload_limit(db: Session) -> int:
     return DEFAULT_SIGNATURE_IMAGE_BYTES
 
 
+def require_personal_signature_asset_editor(request: Request, db: Session) -> str:
+    """Personal image writes must obey the same restrictions as override saves."""
+    email = normalized_user_email(require_signature_user(request))
+    domain_name = email.rsplit("@", 1)[-1]
+    domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_name).first()
+    if not domain or not domain.is_active or not domain.allow_overrides:
+        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain")
+    override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
+    if override and override.is_disabled:
+        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator")
+    return email
+
+
+async def _write_signature_image(request: Request, db: Session) -> dict:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    try:
+        filename = signature_file_store.write_image(
+            await request.body(), content_type, max_bytes=_signature_image_upload_limit(db)
+        )
+    except (SignatureStorageError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"url": f"/signature-assets/{filename}"}
+
+
 @app.post("/api/admin/signature-assets", status_code=201)
 async def upload_signature_asset(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    image_limit = _signature_image_upload_limit(db)
-    try:
-        filename = signature_file_store.write_image(await request.body(), content_type, max_bytes=image_limit)
-    except (SignatureStorageError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return {"url": f"/signature-assets/{filename}"}
+    return await _write_signature_image(request, db)
+
+
+@app.post("/api/signature-assets", status_code=201)
+async def upload_personal_signature_asset(request: Request, db: Session = Depends(get_db)):
+    require_personal_signature_asset_editor(request, db)
+    return await _write_signature_image(request, db)
 
 
 class ImageUrlImportRequest(BaseModel):
     url: str = Field(min_length=12, max_length=2048)
 
 
+def _import_signature_image_url(payload: ImageUrlImportRequest, db: Session) -> dict:
+    try:
+        filename = import_image_from_url(
+            signature_file_store, payload.url, max_bytes=_signature_image_upload_limit(db)
+        )
+    except SignatureImageImportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"url": f"/signature-assets/{filename}"}
+
+
 @app.post("/api/admin/signature-assets/import-url", status_code=201)
 def import_signature_asset_url(request: Request, payload: ImageUrlImportRequest, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    try:
-        image_limit = _signature_image_upload_limit(db)
-        filename = import_image_from_url(signature_file_store, payload.url, max_bytes=image_limit)
-    except SignatureImageImportError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return {"url": f"/signature-assets/{filename}"}
+    return _import_signature_image_url(payload, db)
+
+
+@app.post("/api/signature-assets/import-url", status_code=201)
+def import_personal_signature_asset_url(
+    request: Request, payload: ImageUrlImportRequest, db: Session = Depends(get_db)
+):
+    require_personal_signature_asset_editor(request, db)
+    return _import_signature_image_url(payload, db)
 
 
 @app.get("/api/admin/signatures")
@@ -2021,18 +2868,35 @@ def list_signatures(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     signatures = db.query(SignatureDB).order_by(SignatureDB.name.asc()).all()
+    signature_ids = [item.id for item in signatures]
+    domains_by_signature = {}
+    versions_by_signature = {}
+    if signature_ids:
+        # Fetch associations and version counts in constant query count,
+        # without hydrating signature HTML or changing the response shape.
+        for signature_id, domain_id in (
+            db.query(SignatureDomainDB.signature_id, SignatureDomainDB.domain_id)
+            .filter(SignatureDomainDB.signature_id.in_(signature_ids))
+            .order_by(SignatureDomainDB.signature_id, SignatureDomainDB.domain_id)
+            .all()
+        ):
+            domains_by_signature.setdefault(signature_id, []).append(domain_id)
+        versions_by_signature = dict(
+            db.query(SignatureVersionDB.signature_id, func.count(SignatureVersionDB.id))
+            .filter(SignatureVersionDB.signature_id.in_(signature_ids))
+            .group_by(SignatureVersionDB.signature_id)
+            .all()
+        )
     return [
         {
             "id": item.id,
             "name": item.name,
             "marker_code": hashlib.sha256(item.name.casefold().encode("utf-8")).hexdigest()[:4],
             "domain_id": item.domain_id,
-            "domain_ids": [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == item.id).order_by(SignatureDomainDB.domain_id).all()],
+            "domain_ids": domains_by_signature.get(item.id, []),
             "scope": item.scope,
             "is_active": item.is_active,
-            "versions": db.query(SignatureVersionDB)
-                .filter(SignatureVersionDB.signature_id == item.id)
-                .count(),
+            "versions": versions_by_signature.get(item.id, 0),
         }
         for item in signatures
     ]
@@ -2088,6 +2952,35 @@ def update_signature_endpoint(
     domain_ids = [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == signature.id).order_by(SignatureDomainDB.domain_id).all()]
     return {"id": signature.id, "name": signature.name, "domain_id": signature.domain_id,
             "domain_ids": domain_ids, "scope": signature.scope, "is_active": signature.is_active}
+
+
+
+@app.get("/api/admin/signatures/{signature_id}/deletion-impact")
+def get_signature_deletion_impact(
+    signature_id: str, request: Request, db: Session = Depends(get_db),
+):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    try:
+        return inspect_signature_deletion(db, signature_id)
+    except SignatureNotFoundError:
+        raise HTTPException(status_code=404, detail="Signature not found")
+
+
+@app.delete("/api/admin/signatures/{signature_id}")
+def delete_signature_endpoint(
+    signature_id: str, request: Request, db: Session = Depends(get_db),
+):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    try:
+        return delete_signature_with_cleanup(db, signature_file_store, signature_id)
+    except SignatureNotFoundError:
+        raise HTTPException(status_code=404, detail="Signature not found")
+    except SignatureStorageError as exc:
+        # Never leak absolute storage paths or filesystem details.
+        logger.error("Could not safely delete signature: %s", type(exc).__name__)
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.get("/api/admin/signatures/{signature_id}/versions")
@@ -2211,6 +3104,76 @@ def restore_signature_version_endpoint(
     }
 
 
+def _render_catalog_preview(db: Session, raw_html: str, domain_id: int | None, values: dict) -> str:
+    """Preview stored signature HTML with safe sample values and stable group members."""
+    source, group_slots = prepare_group_placeholders(sanitize_signature_html(raw_html))
+    group_values = {}
+    for slug, token in group_slots.items():
+        group_values[token] = Markup("")
+        if domain_id is None:
+            continue
+        group = db.query(SignatureGroupDB).filter(
+            SignatureGroupDB.slug == slug, SignatureGroupDB.is_active.is_(True)
+        ).first()
+        if group is None:
+            continue
+        selected = get_group_preview_signature(db, group.id, domain_id)
+        if selected is None:
+            continue
+        version = db.query(SignatureVersionDB).filter(
+            SignatureVersionDB.signature_id == selected.id
+        ).order_by(SignatureVersionDB.version_number.desc()).first()
+        if version is None:
+            raise HTTPException(status_code=503, detail="Group signature version is unavailable")
+        try:
+            nested = signature_file_store.read(
+                selected.name, uuid.UUID(hex=version.id), version.sha256
+            )
+        except (SignatureStorageError, ValueError, TypeError):
+            raise HTTPException(status_code=503, detail="Group signature asset unavailable")
+        nested = strip_group_placeholders(sanitize_signature_html(nested))
+        # Nested HTML is allowlist-sanitized; profile values stay Jinja-autoescaped.
+        group_values[token] = Markup(render_signature_template(nested, values))  # nosec B704
+    return render_signature_template(source, {**values, **group_values})
+
+
+@app.get("/api/admin/signatures/{signature_id}/preview")
+def preview_catalog_signature(signature_id: str, request: Request, db: Session = Depends(get_db)):
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+    signature = db.get(SignatureDB, signature_id)
+    if signature is None:
+        raise HTTPException(status_code=404, detail="Signature not found")
+    version = db.query(SignatureVersionDB).filter(
+        SignatureVersionDB.signature_id == signature.id
+    ).order_by(SignatureVersionDB.version_number.desc()).first()
+    if version is None:
+        raise HTTPException(status_code=503, detail="Signature version metadata is missing")
+    try:
+        raw = signature_file_store.read(
+            signature.name, uuid.UUID(hex=version.id), version.sha256
+        )
+    except (SignatureStorageError, ValueError, TypeError):
+        raise HTTPException(status_code=503, detail="Signature asset unavailable")
+    assigned = db.query(SignatureDomainDB).filter(
+        SignatureDomainDB.signature_id == signature.id
+    ).order_by(SignatureDomainDB.domain_id).first()
+    domain = db.get(DomainDB, assigned.domain_id) if assigned else db.query(DomainDB).filter(
+        DomainDB.is_active.is_(True)
+    ).order_by(DomainDB.id).first()
+    domain_name = domain.domain_name if domain else "example.org"
+    values = {
+        "first_name": "Alex", "last_name": "Example",
+        "title": "Position (Preview)", "phone": "+49 123 456789",
+        "email": f"alex@{domain_name}", "domain_name": domain_name,
+    }
+    try:
+        html = _render_catalog_preview(db, raw, domain.id if domain else None, values)
+    except TemplateError:
+        raise HTTPException(status_code=422, detail="Invalid signature template")
+    return {"html": html, "signature_id": signature.id, "rotation_state_changed": False}
+
+
 @app.get("/api/admin/signature-groups/{group_id}/preview")
 def preview_signature_group(
     group_id: str,
@@ -2251,7 +3214,7 @@ def preview_signature_group(
         "domain_name": domain.domain_name,
     }
     try:
-        html = render_signature_template(sanitize_signature_html(raw_html), preview_values)
+        html = _render_catalog_preview(db, raw_html, domain_id, preview_values)
     except TemplateError:
         raise HTTPException(status_code=422, detail="Invalid signature template")
     return {
@@ -2269,12 +3232,40 @@ def list_signature_groups(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     groups = db.query(SignatureGroupDB).order_by(SignatureGroupDB.name.asc()).all()
-    result = []
-    for group in groups:
-        members = db.query(SignatureGroupMemberDB).filter(SignatureGroupMemberDB.group_id == group.id).order_by(SignatureGroupMemberDB.signature_id.asc()).all()
-        domain_ids = [row.domain_id for row in db.query(SignatureGroupDomainDB).filter(SignatureGroupDomainDB.group_id == group.id).order_by(SignatureGroupDomainDB.domain_id.asc()).all()]
-        result.append({"id": group.id, "name": group.name, "slug": group.slug, "selection_policy": group.selection_policy, "is_active": group.is_active, "domain_ids": domain_ids, "members": [{"signature_id": item.signature_id, "weight": item.weight, "is_enabled": item.is_enabled} for item in members]})
-    return result
+    group_ids = [item.id for item in groups]
+    members_by_group = {}
+    domains_by_group = {}
+    if group_ids:
+        for member in (
+            db.query(SignatureGroupMemberDB)
+            .filter(SignatureGroupMemberDB.group_id.in_(group_ids))
+            .order_by(SignatureGroupMemberDB.group_id, SignatureGroupMemberDB.signature_id)
+            .all()
+        ):
+            members_by_group.setdefault(member.group_id, []).append({
+                "signature_id": member.signature_id,
+                "weight": member.weight,
+                "is_enabled": member.is_enabled,
+            })
+        for group_id, domain_id in (
+            db.query(SignatureGroupDomainDB.group_id, SignatureGroupDomainDB.domain_id)
+            .filter(SignatureGroupDomainDB.group_id.in_(group_ids))
+            .order_by(SignatureGroupDomainDB.group_id, SignatureGroupDomainDB.domain_id)
+            .all()
+        ):
+            domains_by_group.setdefault(group_id, []).append(domain_id)
+    return [
+        {
+            "id": group.id,
+            "name": group.name,
+            "slug": group.slug,
+            "selection_policy": group.selection_policy,
+            "is_active": group.is_active,
+            "domain_ids": domains_by_group.get(group.id, []),
+            "members": members_by_group.get(group.id, []),
+        }
+        for group in groups
+    ]
 
 
 @app.post("/api/admin/signature-groups", status_code=201)
@@ -2578,6 +3569,18 @@ def list_signature_rules(request: Request, db: Session = Depends(get_db)):
         .order_by(SignatureRuleDB.priority.desc(), SignatureRuleDB.id.asc())
         .all()
     )
+    rule_ids = [rule.id for rule in rules]
+    conditions_by_rule = {}
+    if rule_ids:
+        for item in (
+            db.query(SignatureRuleConditionDB)
+            .filter(SignatureRuleConditionDB.rule_id.in_(rule_ids))
+            .order_by(SignatureRuleConditionDB.rule_id, SignatureRuleConditionDB.id)
+            .all()
+        ):
+            conditions_by_rule.setdefault(item.rule_id, []).append({
+                "kind": item.kind, "key": item.key, "value": item.value,
+            })
     return [
         {
             "id": rule.id,
@@ -2587,13 +3590,7 @@ def list_signature_rules(request: Request, db: Session = Depends(get_db)):
             "signature_id": rule.signature_id,
             "group_id": rule.group_id,
             "is_enabled": rule.is_enabled,
-            "conditions": [
-                {"kind": item.kind, "key": item.key, "value": item.value}
-                for item in db.query(SignatureRuleConditionDB)
-                .filter(SignatureRuleConditionDB.rule_id == rule.id)
-                .order_by(SignatureRuleConditionDB.id.asc())
-                .all()
-            ],
+            "conditions": conditions_by_rule.get(rule.id, []),
         }
         for rule in rules
     ]
@@ -2753,6 +3750,8 @@ async def resolve_signature_engine(
     engine_request: SignatureEngineRequest,
     *,
     commit_selection: bool = True,
+    preview_only: bool = False,
+    preview_template_html: str | None = None,
 ) -> SignatureEngineResult:
     """Run synchronous SQLAlchemy and rendering work outside the ASGI event loop.
 
@@ -2765,14 +3764,17 @@ async def resolve_signature_engine(
     # to a worker can corrupt request isolation or fail to find its tables.
     # Keep SQLite session work on its originating event loop; PostgreSQL is
     # the supported scalable production path with worker offloading.
+    preview_options = {"preview_only": True} if preview_only else {}
+    if preview_template_html is not None:
+        preview_options["preview_template_html"] = preview_template_html
     if isinstance(db, Session) and db.get_bind().dialect.name == "sqlite":
         return await _signature_engine_service().resolve(
-            db, engine_request, commit_selection=commit_selection
+            db, engine_request, commit_selection=commit_selection, **preview_options
         )
 
     def process():
         return asyncio.run(_signature_engine_service().resolve(
-            db, engine_request, commit_selection=commit_selection
+            db, engine_request, commit_selection=commit_selection, **preview_options
         ))
 
     try:
@@ -2833,8 +3835,14 @@ async def get_engine_signature(
         raise HTTPException(status_code=401, detail="Unauthorized Engine Request")
 
     try:
+        # FastAPI resolves Header defaults to str/None in HTTP requests. Direct
+        # Python callers (including legacy API regression tests) instead receive
+        # the Header descriptor for omitted optional arguments; treat only that
+        # framework sentinel as absent, never arbitrary malformed values.
+        selector_name = None if isinstance(x_signature_name, HeaderParameter) else x_signature_name
+        selector_code = None if isinstance(x_signature_code, HeaderParameter) else x_signature_code
         engine_request = normalize_engine_request(
-            email, x_signature_name, x_signature_code
+            email, selector_name, selector_code
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2859,6 +3867,9 @@ async def get_engine_signature(
     except SignatureEngineError as exc:
         db.rollback()
         raise _engine_http_exception(exc)
+    record_verified_adapter_activity(
+        SessionLocal, "engine",
+        on_change=lambda: portal_realtime_hub.publish("/api/admin/mail-adapter-setup"))
     return payload
 
 
@@ -2921,11 +3932,33 @@ async def stalwart_mta_hook(
     signature_code = code_values[0] if len(code_values) == 1 else None
 
     try:
-        engine_request = normalize_engine_request(
-            sender, signature_name, signature_code
-        )
+        # Internal-only provenance and capability validation. The header From
+        # is *never* allowed to override the authenticated envelope sender.
+        # Unauthenticated inbound requests returned above without processing.
+        from_values = header_values("From")
+        kind = (MessageKind.REPLY
+                if header_values("In-Reply-To") or header_values("References")
+                else MessageKind.NEW)
+        engine_request = prepare_adapter_context(
+            sender,
+            authenticated_principal=sasl["login"],
+            adapter_name="stalwart",
+            adapter_version="experimental-1",
+            message_kind=kind,
+            capabilities=AdapterCapabilities(frozenset({
+                Capability.PLAIN, Capability.HTML,
+                Capability.REPLY_PLACEMENT, Capability.FORWARD_PLACEMENT,
+            })),
+            header_from=from_values[0] if len(from_values) == 1 else None,
+            signature_name=signature_name,
+            signature_code=signature_code,
+        ).engine_request
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        # Context failures must not leave the caller-owned SQLAlchemy session
+        # in a potentially dirty state. This also covers malformed From input
+        # rejected earlier than the MIME rewriter after the new preflight.
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Invalid authenticated adapter context") from exc
     try:
         # The adapter may still decline to modify this MIME message (for example,
         # signed mail or a reply excluded by policy). Keep rotation updates pending
@@ -2955,12 +3988,18 @@ async def stalwart_mta_hook(
         logger.warning("Rejected malformed Stalwart MTA hook message")
         raise HTTPException(status_code=400, detail="Invalid Stalwart message structure")
 
+    # Only the adapter's actual body replacement may advance rotation. An
+    # Engine-selected template alone cannot be reported as successfully applied.
     modifications = hook_response.get("modifications", [])
     if any(
         isinstance(item, dict) and item.get("type") == "replaceContents"
         for item in modifications
     ):
+        AdapterOutcome.applied(engine_result, mutation_verified=True)
         db.commit()
     else:
         db.rollback()
+    record_verified_adapter_activity(
+        SessionLocal, "stalwart",
+        on_change=lambda: portal_realtime_hub.publish("/api/admin/mail-adapter-setup"))
     return hook_response

@@ -43,29 +43,33 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
       - name: Validate GitHub workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Compile Python sources
         run: python -m compileall -q .
+      - name: Validate Release 2 requirement coverage before expensive tests
+        run: python -m scripts.validate_release2_coverage
+
+      - name: Fail-fast self-test of Release-2 coverage evidence
+        run: python -m unittest tests.test_release2_quality_matrix -v
+
       - name: Check browser JavaScript syntax
         run: |
           node --check static/js/portal.js
           node --check static/js/rich-editor.js
+          node --check static/js/editor-assets.js
+          node tests/editor_assets_smoke.cjs
           node --check static/js/branding.js
           node --check static/js/logout.js
       - name: Test Alpine CSP evaluator in a DOM
         run: |
           npm install --no-save --package-lock=false @alpinejs/csp@3.17.5 jsdom@26.1.0
           node tests/frontend_csp_smoke.cjs
-      - name: Verify Alpine CSP CDN artifact and calculate SRI
-        run: |
-          curl -fsSLo /tmp/alpine-csp.min.js https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.17.5/dist/cdn.min.js
-          printf 'Alpine CSP SRI: sha384-'
-          openssl dgst -sha384 -binary /tmp/alpine-csp.min.js | base64 -w0
-          echo
+      - name: Test identity and override selection controllers
+        run: node tests/identity_management_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n install.sh generate_config.sh update.sh
@@ -84,8 +88,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y lua5.1
-          luac5.1 -p rspamd/opensigweave.lua rspamd/opensigweave_mime.lua rspamd/opensigweave_cid.lua rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
+          luac5.1 -p rspamd/opensigweave.lua rspamd/opensigweave_mime.lua rspamd/opensigweave_cid.lua rspamd/opensigweave_domain_policy.lua rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_guard_test.lua
+          lua5.1 tests/rspamd_domain_policy_test.lua
           lua5.1 tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_multipart_test.lua > /tmp/opensigweave-multipart-test.eml
           python tests/verify_rspamd_multipart.py /tmp/opensigweave-multipart-test.eml
@@ -96,6 +101,11 @@ jobs:
           mkdir -p /tmp/opensigweave-injection-fixtures
           lua5.1 tests/rspamd_injection_test.lua /tmp/opensigweave-injection-fixtures
           python tests/verify_rspamd_injection.py /tmp/opensigweave-injection-fixtures
+      - name: Fail-fast corruption and SMTP state-machine regressions
+        run: python -m unittest tests.test_mime_fixture_harness tests.test_probe_mailcow_submission -v
+
+      - name: Test Mailcow module health checks
+        run: python -m unittest discover -s tests -p test_mailcow_module_health.py -v
       - name: Test PostgreSQL schema migrations
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
@@ -105,6 +115,8 @@ jobs:
         env:
           DATABASE_URL: sqlite:///./ci_test.db
         run: alembic upgrade head
+      - name: Test Release-2 identity, role and authorization isolation
+        run: python -m unittest discover -s tests -p test_release2_authorization.py -v
       - name: Test backup rules independently of Docker and SMB
         run: python -m unittest discover -s tests -p test_backup_rules.py -v
       - name: Install Playwright test client
@@ -144,6 +156,8 @@ jobs:
           }
           trap cleanup EXIT
           docker compose config --quiet
+          docker compose config --format json > /tmp/osw-compose-effective.json
+          python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
@@ -209,6 +223,9 @@ jobs:
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
           docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
           docker compose exec -T opensigweave test -s /app/branding/logo.png
+          docker compose exec -T opensigweave test -s /app/branding/favicon.png
+          docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
+          docker compose exec -T opensigweave test -s /app/static/vendor/ckeditor5/49.1.0/ckeditor5.css
           curl --fail --silent --show-error -H 'Host: signature.example.test'             http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.png
           python - <<'PY'
           from pathlib import Path
@@ -313,6 +330,9 @@ jobs:
           db.commit()
           db.close()
           PY
+      - name: Smoke-test minimal Git-free release package against disposable Docker
+        timeout-minutes: 12
+        run: python3 tests/release_package_docker_smoke.py
       - name: Install age for backup integration
         run: |
           sudo apt-get update
@@ -323,7 +343,28 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password
+          # Configure test-only hosts before unittest imports main; other test
+          # modules may import main before the HTTP test fixtures set env vars.
+          # The production TrustedHostMiddleware remains strict.
+          APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
         run: python -m unittest discover -s tests -v
+      - name: Emit exact-SHA test-stage coverage evidence
+        if: success()
+        env:
+          GH_SHA: ${{ github.sha }}
+        run: |
+          python -m scripts.validate_release2_coverage \
+            --sha "$GH_SHA" \
+            --output "$RUNNER_TEMP/release2-quality-evidence.json"
+
+      - name: Upload Release-2 test-stage quality evidence
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release2-quality-${{ github.sha }}
+          path: ${{ runner.temp }}/release2-quality-evidence.json
+          if-no-files-found: error
+
       - name: Upload UI theme and modal screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -334,3 +375,70 @@ jobs:
             test-artifacts/themes/
           if-no-files-found: warn
           retention-days: 14
+
+  native_https:
+    name: Native HTTPS certificate, redirect and Docker smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_FILE: compose.yaml:compose.native-https.yaml:compose.build.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify native HTTPS on alternate host ports
+        run: |
+          set -Eeuo pipefail
+          secret="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          setup="$(python3 -c 'import hashlib; print(hashlib.sha256(b"ci-setup-token").hexdigest())')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave
+          POSTGRES_USER=opensigweave
+          POSTGRES_PASSWORD=ci-native-https-password
+          SECRET_KEY=$secret
+          ENGINE_API_KEY=$engine
+          APP_ALLOWED_HOSTS=portal.example.test,localhost
+          APP_BIND_ADDRESS=127.0.0.1
+          APP_DOCKER_BIND_ADDRESS=127.0.0.1
+          APP_PORT=18080
+          APP_HTTP_PORT=18080
+          APP_HTTPS_PORT=18443
+          APP_WEB_MODE=native
+          SESSION_COOKIE_SECURE=true
+          COMPOSE_FILE=compose.yaml:compose.native-https.yaml
+          LOCAL_ADMIN_BOOTSTRAP_HASH=$setup
+          EOF
+          chmod 600 .env
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if [ "$status" -ne 0 ]; then
+              docker compose ps || true
+              docker compose logs --no-color --tail=80 opensigweave || true
+            fi
+            docker compose down --volumes || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 180
+          docker compose exec -T opensigweave python scripts/web_runtime.py --certificate-status
+          docker compose exec -T opensigweave sh -c 'test "$(stat -c %a /app/tls/server.key)" = 600'
+          docker compose exec -T opensigweave cat /app/tls/server.crt > "$RUNNER_TEMP/osw-ci-cert.pem"
+          curl --fail --silent --show-error \
+            --cacert "$RUNNER_TEMP/osw-ci-cert.pem" \
+            --resolve portal.example.test:18443:127.0.0.1 \
+            https://portal.example.test:18443/livez
+          redirect="$(curl -sSI -H 'Host: portal.example.test:18080' http://127.0.0.1:18080/login)"
+          grep -q '308' <<< "$redirect"
+          grep -qi 'location: https://portal.example.test:18443/login' <<< "$redirect"
+          cert_before="$(docker compose exec -T opensigweave sha256sum /app/tls/server.crt | cut -d' ' -f1)"
+          docker compose restart opensigweave
+          docker compose up -d --wait --wait-timeout 180
+          cert_after="$(docker compose exec -T opensigweave sha256sum /app/tls/server.crt | cut -d' ' -f1)"
+          test "$cert_before" = "$cert_after"
+          curl --fail --silent --show-error \
+            --cacert "$RUNNER_TEMP/osw-ci-cert.pem" \
+            --resolve portal.example.test:18443:127.0.0.1 \
+            https://portal.example.test:18443/readyz

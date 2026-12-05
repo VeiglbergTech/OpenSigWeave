@@ -4,6 +4,8 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
 
+**Release-2 source and acceptance status:** [verified capabilities, CI and unresolved blockers](docs/RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered release-test matrix](docs/RELEASE_2_ACCEPTANCE_MATRIX.md). Source CI does not authorize actual Mailcow deployment or a stable release.
+
 **OpenSigWeave** is a free, open-source, self-hosted **email signature manager** for organizations that need to create, manage and automatically insert professional **HTML email signatures**. Its first integration targets **Mailcow** and **Rspamd**, enabling centrally controlled, server-side email signatures instead of maintaining a different signature on every device.
 
 Manage company-wide email signatures across multiple domains with a web-based signature editor, sender and domain rules, signature groups, rotation and scheduled campaigns. OpenSigWeave can resolve user information from **LDAP / Active Directory** and **Authentik / OIDC**, with configurable per-domain fallback attributes.
@@ -21,6 +23,14 @@ The application runs with **Docker Compose**, **PostgreSQL** and **Python / Fast
 - **Scheduled email signatures:** apply time-based rules, for example a seasonal signature campaign.
 - **Mailcow/Rspamd signature injection:** insert signatures during mail processing using the Rspamd adapter and an adapter-neutral rendering API. Postfix Milter and Stalwart MTA hook adapters are **experimental**.
 - **Administration and recovery:** local administrator sign-in, optional identity provider integration, authenticated management API, custom branding, selective import/export and encrypted backup/restore.
+
+On Mailcow/Rspamd, `failure_policy = "enabled"` temporarily rejects
+technical signature-processing failures, while `disabled` does not. The
+former `standard` and `tempfail` options remain supported as aliases.
+The admin-managed, optional monitoring in **Admin → System** queries an
+existing private Rspamd controller endpoint when configured; a separate
+[host-side diagnostic check](docs/MAILCOW_FAILURE_POLICIES.md) remains available.
+Neither method replaces an actual SMTP signing test.
 
 OpenSigWeave **does not replace an SMTP/IMAP server**, authorize mail senders or guarantee signatures when mail-server filters are bypassed. Review the [Mailcow/Rspamd integration guide](docs/MAILCOW_RSPAMD_INTEGRATION.md) before changing live mail flow.
 
@@ -52,33 +62,79 @@ Refer to [client compatibility](docs/CLIENT_COMPATIBILITY.md), [adapter architec
 
 ## Install OpenSigWeave on Linux with Docker Compose
 
-**Requirements:** Linux (x86_64/aarch64), Docker Engine 24+, Docker Compose 2.20+, Git, Python 3, Docker daemon access, at least 2 GiB RAM and 6 GiB available disk space. Your mail server and TLS reverse proxy must be configured separately.
+**Requirements:** Linux (x86_64/aarch64), Docker Engine 24+, Docker Compose
+2.20+, Git (source installs only), Python 3, Docker daemon access, at least 2 GiB RAM and 6 GiB free
+space. DNS, firewall and a mail server remain independent prerequisites.
+The *published alpha* additionally requires an externally configured TLS reverse proxy;
+unreleased Release-2 development alternatively offers native HTTPS.
 
-**The approved `2026.11-alpha` package is published.** For the verified release source on `main`, install with:
-
-```bash
-git clone --branch main https://github.com/VeiglbergTech/OpenSigWeave.git
-cd OpenSigWeave
-./install.sh
-./generate_config.sh --check
-```
-
-The interactive installer asks for the hostname, administrator account, bind address, allowed hosts and trusted proxies. It creates a protected `.env`, generates the required application and database secrets, provisions PostgreSQL and starts the service. The published `main` release **pulls the prebuilt application image from GitHub Container Registry** rather than building it on the deployment host. Development branches (`dev` and `beta`) use a separate source-build Compose overlay.
-
-**Published Docker image:** `ghcr.io/veiglbergtech/opensigweave:2026.11-alpha` (immutable release version) or `ghcr.io/veiglbergtech/opensigweave:alpha` (moving alpha alias). To verify that you can access the package, run:
+**Installation, terminal step 1 (copy once):**
 
 ```bash
-docker pull ghcr.io/veiglbergtech/opensigweave:2026.11-alpha
+git clone --branch main https://github.com/VeiglbergTech/OpenSigWeave.git && cd OpenSigWeave && ./install.sh
 ```
 
-The default Docker Compose tag is `alpha`. After generating the protected `.env`, you can pin the exact version with `OSW_IMAGE_TAG=2026.11-alpha`. The installer verifies that the image's embedded source revision matches the **exact Git commit checked out on `main`**. The first alpha image was built from commit `29f43e9c5df70fa09576422b86f55c2e4d5c9e3c`; newer `main` commits require their own approved, source-matched published image. If GHCR returns an authentication error, check the package visibility or authenticate with an authorized read-only GitHub token.
+The installer selects the newest **published main release**, checks out its
+matching Git tag, pins the exact GHCR image version and creates a protected
+`.env`. It never builds the main application image locally. A new web-setup
+deployment writes a one-time administrator setup code to `.admin-setup-token`
+(permissions `0600`).
+
+**Browser step:** Open `https://<your-app-host>/setup` through your protected
+reverse proxy. Enter that one-time code, administrator email and password.
+Then open **Admin → System**, choose the mail server (Mailcow/Rspamd, other
+Rspamd, Stalwart, or other) and copy the displayed server-side instructions.
+The onboarding and Mailcow integration must fit the documented total of
+at most **four terminal copy/paste blocks**. Extra external prerequisites
+such as DNS or Docker are stated separately.
+
+**Normal update (one terminal copy/paste step):**
+
+```bash
+./update.sh
+```
+
+This targets the latest published main GitHub Release (including prereleases
+when no stable release exists), using the matching Git commit and GHCR tag.
+
+**Beta test update (one terminal copy/paste step):**
+
+```bash
+./update.sh --beta
+```
+
+This targets the latest `beta` branch commit, safely switches the checkout
+where possible and builds the application image locally. Neither path removes
+the database or signature volumes. Updates are **refused rather than forced**
+when safe fast-forward ancestry, validated image provenance or recovery checks
+cannot be established.
+
+For optional adapter health checks, configure **enabled/disabled** and the
+check interval under **Admin → System**. The optional Rspamd check uses its
+already-existing private controller API and requires no new Rspamd Lua module.
+A successful symbol check does not prove live email signing.
+
+**Release warning:** These new installer/setup/update workflows are
+implemented in the `dev` branch, not in the published
+`2026.11-alpha` image. They must pass CI and be released before production
+installations receive the changes.
+
+### Release-2 development: native HTTPS option
+
+In unreleased `dev`, a **new interactive installation** can select native
+HTTPS without Caddy/Nginx. The installer proposes available HTTP/HTTPS ports,
+confirms them before deployment and uses a persistent, initially self-signed
+TLS certificate. Existing reverse-proxy installs remain unchanged. The
+**published 2026.11-alpha does not include this feature**. See
+[native HTTPS setup, certificate, migration and security limits](docs/NATIVE_HTTPS.md).
+This is not yet a production certification.
 
 ### Configure the listening address and reverse proxy
 
-**Default:** `APP_BIND_ADDRESS=0.0.0.0` listens on **all IPv4 network interfaces**. This does **not** enable HTTPS or configure your firewall. **Block public access to the application port** and allow only your intended reverse proxy. For a reverse proxy running on the same host, select `127.0.0.1`.
+**Default:** `APP_BIND_ADDRESS=127.0.0.1` listens only on the **local loopback interface**. This does **not** enable HTTPS or configure your firewall. **Block public access to the application port** and allow only your intended reverse proxy. A same-host HTTPS reverse proxy can use the loopback default. For a reverse proxy on another host, explicitly select a private interface address and restrict the host firewall to the proxy.
 
 Both entrypoints ask for the listening address **during the initial interactive
-configuration**, with `0.0.0.0` offered as the default:
+configuration**, with `127.0.0.1` offered as the default:
 
 ```bash
 ./install.sh
@@ -86,8 +142,9 @@ configuration**, with `0.0.0.0` offered as the default:
 ./generate_config.sh
 ```
 
-At the `Application bind IP` question, press Enter to accept `0.0.0.0`,
-or enter `127.0.0.1` for a reverse proxy on the same host. No
+At the `Application bind IP` question, press Enter to accept `127.0.0.1`
+for a reverse proxy on the same host. Select a different private-interface IP
+only for a remote trusted reverse proxy, and restrict access by firewall. No
 `--bind-address` option is required or supported.
 
 The installation wizard also configures `APP_ALLOWED_HOSTS` and optional `TRUSTED_PROXY_CIDRS`. Trust only the IP address or narrow CIDR range of an actual reverse proxy; trusting a proxy does not replace firewall rules. The bind-address question is asked for **new** configurations only. To change an existing deployment, edit `APP_BIND_ADDRESS` in the protected `.env` and recreate the affected application container; upgrades preserve existing values.
@@ -151,6 +208,13 @@ The original project's **Rspamd signature injection engine** drew heavily on the
 ## Development, security and license
 
 The project uses exactly three Git branches: **`dev`** for development, **`beta`** for CI-verified code and **`main`** for explicitly approved releases. Release versions follow `YYYY.MM-alpha`, `YYYY.MM-alpha1`, `YYYY.MM-beta` and `YYYY.MM`. Moving GHCR image aliases are `alpha`, `beta` and `latest` (stable only). The image publishing CI never automatically approves `main`.
+
+A separate, minimal main release installer format is under development. It
+removes the host Git requirement for **future releases with a verified release
+asset**, but retains Python 3 for safe configuration and update recovery.
+Do not assume the installer archive exists for older alpha tags. See
+[the minimal installer contract](docs/MINIMAL_RELEASE_INSTALL.md) and
+[Rspamd offline domain policy](docs/MAILCOW_DOMAIN_FAILURE_POLICIES.md).
 
 Before exposing any management service, configure HTTPS, an appropriate firewall and trusted proxy IPs. Never commit passwords, `.env` files or private keys. Report security concerns privately rather than posting credentials or customer data in public issues.
 

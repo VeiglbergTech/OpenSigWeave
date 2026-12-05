@@ -1,6 +1,11 @@
 # Cross-host disaster-recovery drill
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 **Status:** Operator runbook; the repository CI currently validates a fresh restore on one Docker host. This procedure describes the required two-host acceptance drill. Do not mark cross-host recovery as verified until the drill has been executed and its evidence recorded.
+
+**Release-2 native HTTPS recovery case:** in a *disposable* separately authorized restore, include the protected `opensigweave-tls` key/certificate volume as an independent asset, verify exact SHA-256 certificate fingerprint and HTTPS certificate chain, and confirm the explicit HTTP/HTTPS host bindings after restoration. Application archive decryption alone does not demonstrate TLS continuity. Never recover keys into CI logs or user-visible issue comments.
 
 ## 1. Test topology
 
@@ -80,6 +85,11 @@ Keep the encrypted archive and private identity until the drill evidence has bee
 ## 6. Operational limits
 
 - A successful same-host CI restore is not proof of cross-host recovery.
+- A successful **full** fresh-target restore writes
+  `.opensigweave-restore-proof.json` (0600) only after schema, volume and
+  service checks. Record its archive checksum and isolated project identity
+  separately from encrypted credentials. An application-profile staging
+  extraction is not full restore and produces no such receipt.
 - Matching architecture and compatible Docker Engine / Compose versions are assumed; cross-architecture restore is not covered.
 - The private age identity is a critical recovery dependency. Maintain an independently protected escrow copy and periodically prove it can decrypt a backup.
 - A remote NFS/SMB backup mount protects against loss of the application host only when the storage server and credentials are independently available.
@@ -119,6 +129,8 @@ Copy and complete this record for each actual exercise. Use host labels or inven
 | Source OpenSigWeave commit / image identity | |
 | Source Alembic revision | |
 | Backup archive filename / SHA-256 / byte size | |
+| Private restore receipt (file digest / encrypted backup match) | |
+| Last independently restored archive still retained? | |
 | Age recipient fingerprint or key label (not private key) | |
 | Destination verification result | |
 | Destination restore duration | |

@@ -5,40 +5,83 @@ on:
     tags:
       - "[0-9][0-9][0-9][0-9].[0-9][0-9]*"
 
-# Only approved, exact main HEAD release tags are eligible. Self-hosted runner
-# avoids metered hosted compute for private repositories. No build artifacts.
+# The release is verified using protected main before publishing.
+# Disposable standard GitHub-hosted runners are free in public repositories.
 permissions:
   contents: read
   actions: read
-  packages: write
 
 concurrency:
   group: opensigweave-publish-ghcr
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.repository == 'VeiglbergTech/OpenSigWeave'
-    runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 90
+  verify:
+    name: Verify release tag using protected main
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      alias: ${{ steps.gate.outputs.alias }}
+      revision: ${{ steps.gate.outputs.revision }}
     steps:
-      - name: Check out exact release tag
+      - name: Check out trusted main verifier and all tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: Require manually approved main and successful main push checks
+      - name: Verify exact tag, current main and completed main push CI
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_tags.py
+
+  publish:
+    name: Publish explicitly approved release image
+    needs: verify
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: ghcr-release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the exact verified main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reconfirm tagged commit and protected main after release approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse "refs/tags/$VERSION^{}")" = "$REVISION"
+          python3 - <<'PY'
+          import os
+          from scripts.release_tags import main_matches_sha
+          if not main_matches_sha(os.environ['GH_TOKEN'], os.environ['REVISION']):
+              raise SystemExit('Release blocked: main advanced during approval')
+          PY
       - name: Build and publish exact version plus matching channel alias
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_NAME: ghcr.io/veiglbergtech/opensigweave
-          VERSION: ${{ steps.gate.outputs.version }}
-          ALIAS: ${{ steps.gate.outputs.alias }}
-          REVISION: ${{ steps.gate.outputs.revision }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          ALIAS: ${{ needs.verify.outputs.alias }}
+          REVISION: ${{ needs.verify.outputs.revision }}
         run: |
           set -euo pipefail
           test -n "$VERSION" && test -n "$ALIAS" && test -n "$REVISION"
@@ -56,6 +99,8 @@ jobs:
             exit 1
           fi
           docker build --pull \
+            --build-arg "OSW_RELEASE_TAG=$VERSION" \
+            --build-arg "OSW_RELEASE_SHA=$REVISION" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$REVISION" \
             --label "org.opencontainers.image.version=$VERSION" \

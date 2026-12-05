@@ -45,6 +45,14 @@ class RateLimiterTests(unittest.TestCase):
             self.assertEqual(_policy_for_path("/auth/another-provider"), expected)
             self.assertIsNone(_policy_for_path("/authentic"))
 
+    def test_both_engine_api_routes_share_the_rate_limit_policy(self):
+        with patch.dict("os.environ", {"ENGINE_RATE_LIMIT": "42"}, clear=False):
+            expected = ("engine", 42, 60)
+            self.assertEqual(_policy_for_path("/api/v1/engine/signatures/user@example.com"), expected)
+            self.assertEqual(_policy_for_path("/api/signature/user@example.com"), expected)
+            self.assertIsNone(_policy_for_path("/api/v1/engine/other"))
+            self.assertIsNone(_policy_for_path("/api/signatures/"))
+
     def test_admin_component_exports_have_a_separate_rate_limit(self):
         with patch.dict("os.environ", {"ADMIN_EXPORT_RATE_LIMIT": "3"}, clear=False):
             self.assertEqual(_policy_for_path("/api/admin/exports"), ("admin-export", 3, 60))

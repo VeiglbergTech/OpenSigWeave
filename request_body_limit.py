@@ -1,5 +1,7 @@
 """Small ASGI request-body limiter with per-route size budgets."""
+import hmac
 import json
+import os
 
 
 class PathAwareRequestBodyLimitMiddleware:
@@ -15,6 +17,17 @@ class PathAwareRequestBodyLimitMiddleware:
 
         limit = self.path_limits.get(scope.get("path", ""), self.default_max_body_size)
         headers = dict(scope.get("headers", []))
+        # The authenticated MTA hook accepts large MIME bodies. Reject invalid
+        # bearer credentials *before* reading/buffering up to 20 MiB; otherwise
+        # unauthenticated clients can consume memory and upload bandwidth.
+        # The endpoint independently verifies the credential as defense in depth.
+        if scope.get("path") == "/api/v1/adapters/stalwart/mta-hook":
+            secret = os.environ.get("STALWART_HOOK_TOKEN", "").encode("utf-8")
+            scheme, separator, supplied = headers.get(b"authorization", b"").partition(b" ")
+            provided = supplied.strip() if separator and scheme.lower() == b"bearer" else b""
+            if not secret or not hmac.compare_digest(provided, secret):
+                await self._unauthorized_hook(send)
+                return
         content_length = headers.get(b"content-length")
         if content_length:
             try:
@@ -52,6 +65,20 @@ class PathAwareRequestBodyLimitMiddleware:
             return await receive()
 
         await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _unauthorized_hook(send):
+        body = b'{"detail":"Unauthorized Stalwart hook request"}'
+        await send({
+            "type": "http.response.start",
+            "status": 401,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
 
     @staticmethod
     async def _too_large(send):

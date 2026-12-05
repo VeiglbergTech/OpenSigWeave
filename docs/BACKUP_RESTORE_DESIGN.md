@@ -1,5 +1,8 @@
 # Backup and disaster recovery design
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 > **New in-container application-profile backup (dev):** The host-side full
 > image/Compose snapshot and restore described below are retained for legacy
 > archive compatibility. The new Backup Rules create encrypted
@@ -24,6 +27,43 @@ OpenSigWeave needs two backup entry points with different scopes:
 A complete backup must be restorable on a different Linux host with Docker Compose, without depending on the original Docker volumes or host paths. Restore must preserve signature content and history, domain configuration, identity-provider metadata and credentials, application configuration, and all database state required by the application.
 
 The implementation must never describe a backup as successful until the archive has been finalized, encrypted, and verified.
+
+## Supported profiles and restore evidence (Release 2)
+
+| Profile | Actual contents | Supported recovery |
+|---|---|---|
+| Full encrypted Compose backup (`backup_cli.py create`) | PostgreSQL, signature/version files, IDP credentials, encrypted `.env`, Compose files, application/PostgreSQL images and Alembic revision | Fresh isolated Compose project through `restore`; **never overwrite a running installation** |
+| Backup Rules / application-profile age archive | Consistent PostgreSQL dump plus signatures/versions and IDP configuration under an exclusive gate | Verified **staging extraction only**; original deployment source, images and private `.env` must be separately recovered |
+| Selective UI ZIP export | Selected signatures, domains, groups, rules and non-secret IDP metadata | **Not** a complete backup; no provider credentials or deployment secrets |
+
+A successful age decryption and SHA-256 manifest check is **archive verification**, not
+proof that PostgreSQL, identities, signature HTML versions and the service can
+be restored on a new host. The private age identity must be independently
+escrowed (mode 0600). Real cross-host recovery requires a later approved
+isolated two-host drill.
+
+Retention now distinguishes these evidence levels: after a complete isolated
+Compose restore passes schema, signature/IDP inventories and application
+health, the operator obtains a private
+`.opensigweave-restore-proof.json` in the new target. This receipt binds
+the archived ciphertext SHA-256 to a recovered project and schema revision.
+It is local operator evidence, **not** a signed attestation or cross-host
+test result. Explicit `prune --apply` requires `--restore-proof` if any
+file would be deleted, preserving both the newest requested backups and the
+last receipt-matched proven archive. Incorrect, missing or symlinked receipts
+block deletions.
+
+Backup Rules currently have no independent full-deployment restore receipt:
+these application-profile archives lack the images and `.env` of the full
+profile. **Automatic Rule retention is therefore deferred** rather than
+risk deleting the last recoverable copy. The API exposes
+`retention_state=deferred-until-independent-restore-proof` and
+`full_restore_tested=false`. This intentionally increases required storage
+until a validated application-profile restore attestation exists; monitor
+capacity, retain off-host backups and do not call a transfer-only success a
+tested disaster recovery.
+
+**Native HTTPS addition:** `opensigweave-tls` is an additional persistent Docker named volume containing `/app/tls/server.crt` and `server.key`. A PostgreSQL/signature/IDP application-profile snapshot does **not automatically contain** this key pair. Inventory, separately encrypt, protect and verify its recovery; a different key changes the fingerprint and breaks clients with pinned trust. Test this in the disposable cross-host recovery drill before treating native-HTTPS restore as complete.
 
 ## 2. Data inventory
 
@@ -174,16 +214,23 @@ The backup implementation is automated, but it must not be treated as the only r
 The console supports a retention preview and an explicit deletion mode:
 
     python backup_cli.py prune --directory /backup/opensigweave --identity /media/offline/age-identity.txt --keep 7
-    python backup_cli.py prune --directory /backup/opensigweave --identity /media/offline/age-identity.txt --keep 7 --apply
+    python backup_cli.py prune --directory /backup/opensigweave --identity /media/offline/age-identity.txt --keep 7 --restore-proof /isolated/restore/.opensigweave-restore-proof.json --apply
 
-The command considers only direct regular .age files in the selected directory. It sorts them newest first, decrypts and verifies every candidate using the supplied age identity, and retains the newest requested number. Any invalid archive aborts the operation before deletion. The default is a dry run; deletion requires --apply. Symlinks and files changed during inspection are refused.
+The command considers only direct regular .age files. It verifies all
+candidates using the age identity, retains the newest requested number and
+also the archive matched by a private successful fresh-restore receipt.
+A missing/mismatched receipt, corrupted backup or unsafe path aborts deletion.
+Dry runs remain read-only. The receipt is produced only by full fresh restore,
+not by archive-only verification.
 
 Retention is not, by itself, off-host protection. The repository now includes a systemd service/timer that writes to a dedicated mounted remote filesystem and applies verified retention. The mount must be configured by the operator; the script refuses to write when the target is not mounted or its filesystem type is not allowlisted. Replication to object storage is not implemented.
 
 
 ## 11. Scheduled off-host backup
 
-A systemd service and daily timer are provided for deployments that mount remote storage (for example NFS or SMB) at /mnt/opensigweave-backups. The script refuses to run unless that exact directory is a mount point on an approved remote filesystem type (NFS, SMB/CIFS or supported FUSE remote mounts), preventing a disconnected share or a local disk from silently being treated as off-host protection. It creates a full encrypted backup, then applies verified retention.
+A systemd service and daily timer are provided for deployments that mount remote storage (for example NFS or SMB) at /mnt/opensigweave-backups. The script refuses to run unless that exact directory is a mount point on an approved remote filesystem type (NFS, SMB/CIFS or supported FUSE remote mounts), preventing a disconnected share or a local disk from silently being treated as off-host protection. It creates a full encrypted backup. Without `BACKUP_RESTORE_PROOF`, the timer
+previews retention and clearly warns that deletion is deferred. After an
+isolated successful restore, configure the 0600 receipt to enable deletion.
 
 Deployment outline:
 

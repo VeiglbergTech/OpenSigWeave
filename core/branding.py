@@ -18,7 +18,7 @@ DEFAULT_APP_COLOR = "#ff7043"
 # or to a path provided by a browser.
 BRANDING_DIRECTORY = Path(__file__).resolve().parent.parent / "branding"
 BUILTIN_LOGO_PATH = BRANDING_DIRECTORY / "logo.png"
-BUILTIN_FAVICON_PATH = BRANDING_DIRECTORY / "favicon.ico"
+BUILTIN_FAVICON_PATH = BRANDING_DIRECTORY / "favicon.png"
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_MIME = "image/png"

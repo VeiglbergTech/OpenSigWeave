@@ -1,0 +1,56 @@
+/*
+ * Shared screen-only typography for the editable surface and isolated preview.
+ * Never save, export or send this CSS as part of an email signature.
+ *
+ * The canvas fills its panel; only the signature content compensates for
+ * browser page zoom. The surrounding toolbar/dialog continues zooming
+ * normally for accessibility. --osw-email-content-zoom is supplied by the
+ * calibrated display helper (defaults to 1 without JavaScript).
+ */
+.osw-email-canvas {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    padding: 16px 20px;
+    background: #fff;
+    color: #111827;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: normal;
+    letter-spacing: normal;
+    text-align: left;
+    text-size-adjust: 100%;
+    -webkit-text-size-adjust: 100%;
+    zoom: var(--osw-email-content-zoom, 1);
+}
+/* CKEditor's own CSS can otherwise override the email base typography.
+   The editing root keeps the class only in the editor view (not in getData).
+   A full-width content surface leaves no artificial empty right-hand area. */
+.ck.ck-editor__main > .ck-editor__editable.osw-email-canvas {
+    box-sizing: border-box;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    padding: 16px 20px !important;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: normal;
+    letter-spacing: normal;
+    text-align: left;
+    text-size-adjust: 100%;
+    -webkit-text-size-adjust: 100%;
+    --ck-content-font-size: 16px;
+    --ck-content-line-height: normal;
+}
+/* Oversized user HTML tables/images may scroll inside the editor without
+   enlarging the page or changing the font size. */
+.osw-rich-editor .ck-editor__main {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+}

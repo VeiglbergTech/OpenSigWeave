@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.15'
       - name: Audit pinned Python dependencies
         run: |
           python -m pip install --disable-pip-version-check pip-audit
@@ -34,6 +34,32 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check bandit
           bandit -r . -x ./tests,./.git,./.venv -ll
+
+  javascript-audit:
+    name: Audit production CKEditor JavaScript dependency tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit exactly the pinned frontend build packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+\.[0-9]+\.[0-9]+) esbuild@.*/\1/p' Dockerfile)"
+          esbuild_version="$(sed -nE 's/.*esbuild@([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' Dockerfile)"
+          test -n "$ckeditor_version" && test -n "$esbuild_version"
+          audit_dir="$(mktemp -d "$RUNNER_TEMP/ckeditor-audit.XXXXXX")"
+          cd "$audit_dir"
+          npm init -y >/dev/null
+          npm install --save-exact --ignore-scripts --no-fund --no-audit \
+            "ckeditor5@$ckeditor_version" "esbuild@$esbuild_version"
+          npm audit --omit=dev --audit-level=high
+          {
+            echo '### CKEditor dependency audit'
+            echo "Audited CKEditor $ckeditor_version and esbuild $esbuild_version, including transitive dependencies."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   secret-history:
     name: Gitleaks full history secret scan
@@ -101,12 +127,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           queries: security-extended
       - name: Analyze source
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
 
@@ -204,9 +230,27 @@ jobs:
           set -euo pipefail
           docker build --pull --tag opensigweave:security-scan .
           docker image inspect opensigweave:security-scan --format '{{.Id}}'
-      # Report *all* OS/library issues, even when the distro has no patch yet.
-      # Reporting must not be mistaken for an all-clear on unfixed vulnerabilities.
-      - name: Full HIGH/CRITICAL vulnerability report (including unfixed)
+          image_user="$(docker image inspect opensigweave:security-scan --format '{{.Config.User}}')"
+          test "$image_user" = '10001:10001' || { echo "::error::Application image must run as non-root UID:GID 10001:10001 (got: $image_user)"; exit 1; }
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python opensigweave:security-scan -c 'import os; assert os.geteuid() == 10001 and os.getegid() == 10001'
+      - name: Capture the exact locally-built image identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p security-evidence
+          docker image inspect opensigweave:security-scan --format '{{.Id}}' > security-evidence/image-id.txt
+          # Trivy reports binary packages, not their source packages. Read
+          # Debian's authoritative binary-to-source mapping from this image.
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint dpkg-query opensigweave:security-scan -W \
+            -f='${binary:Package}\t${source:Package}\n' > security-evidence/debian-source-packages.tsv
+          test -s security-evidence/debian-source-packages.tsv
+          printf '%s\n' "${GITHUB_SHA}" > security-evidence/source-commit.txt
+          echo "Scanning image ID $(cat security-evidence/image-id.txt) built from commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+      # Record all unfixed findings. They must not be silently excluded from the
+      # machine-readable report or mistaken for a clean security bill of health.
+      - name: Export full HIGH/CRITICAL Trivy JSON (including unfixed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -215,7 +259,36 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: '0'
-          format: table
+          format: json
+          output: security-evidence/trivy.json
+      - name: Generate CycloneDX SBOM for exact build
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: opensigweave:security-scan
+          scanners: vuln
+          format: cyclonedx
+          output: security-evidence/sbom.cdx.json
+          exit-code: '0'
+      - name: Summarize grouped vulnerabilities and verify image identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat security-evidence/image-id.txt)" = "$(docker image inspect opensigweave:security-scan --format '{{.Id}}')"
+          python3 scripts/summarize_trivy_image.py \
+            --report security-evidence/trivy.json \
+            --image-id-file security-evidence/image-id.txt \
+            --debian-sources security-evidence/debian-source-packages.tsv \
+            --source-sha "${GITHUB_SHA}" \
+            --output security-evidence/triage.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+      # The reviewed list is a change-detection gate, never a Trivy ignore list.
+      # Any new unfixed HIGH/CRITICAL CVE must be triaged before dev promotion.
+      - name: Gate new unreviewed HIGH/CRITICAL CVEs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_image_cve_baseline.py security-evidence/triage.json
       # Block deployment for a HIGH/CRITICAL vulnerability with an available fix.
       # Debian-unfixed findings remain visible in the full report above.
       - name: Block fixable HIGH/CRITICAL vulnerabilities
@@ -228,12 +301,22 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           format: table
+      - name: Upload image vulnerability evidence and SBOM
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security-evidence-${{ github.sha }}
+          path: security-evidence/
+          if-no-files-found: warn
+          retention-days: 90
       - name: Document image scan gate
+        if: always()
         shell: bash
         run: |
           {
             echo '### Docker image security scan'
-            echo 'Full HIGH/CRITICAL findings (including unfixed) are reported in the first Trivy step.'
+            echo 'The artifact contains the full HIGH/CRITICAL JSON report (including unfixed), grouped findings, image identity, source commit, and CycloneDX SBOM.'
             echo 'The blocking step fails for HIGH/CRITICAL vulnerabilities with available upstream fixes.'
-            echo 'Unfixed HIGH/CRITICAL findings remain a security risk and are **not** a clean bill of health.'
+            echo 'Unfixed HIGH/CRITICAL findings still require documented maintainer triage and risk acceptance before Release 2.'
+            echo 'A green scan does not mean zero image vulnerabilities.'
           } >> "$GITHUB_STEP_SUMMARY"

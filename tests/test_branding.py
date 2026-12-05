@@ -272,8 +272,32 @@ class BrandingTests(unittest.TestCase):
                 self.assertEqual(bundled.headers["content-type"], "image/png")
                 self.assertIn("no-cache", bundled.headers["cache-control"])
                 self.assertEqual(bundled.headers["x-content-type-options"], "nosniff")
+                # Only a matching content revision may enable immutable caching.
+                from core.static_assets import static_asset_revision
+                version = static_asset_revision()
+                optimized = client.get(
+                    "/static/js/portal.js?v=" + version,
+                    headers={"Accept-Encoding": "gzip"}
+                )
+                self.assertEqual(optimized.status_code, 200)
+                self.assertIn("public", optimized.headers["cache-control"])
+                self.assertIn("immutable", optimized.headers["cache-control"])
+                self.assertEqual(optimized.headers.get("content-encoding"), "gzip")
+                self.assertIn("accept-encoding", optimized.headers.get("vary", "").lower())
+                for url in (
+                    "/static/js/portal.js",
+                    "/static/js/portal.js?v=stale",
+                    "/static/js/portal.js?v=" + version + "&unexpected=1",
+                ):
+                    self.assertIn("no-cache", client.get(url).headers["cache-control"], url)
+                self.assertIn("no-store", client.get("/login").headers["cache-control"])
                 self.assertEqual(client.get("/branding/logo.png").content, bundled.content)
-                self.assertEqual(client.get("/branding/favicon").content, bundled.content)
+                default_icon = client.get("/branding/favicon")
+                bundled_icon = client.get("/branding/builtin/favicon")
+                self.assertEqual(default_icon.content, bundled_icon.content)
+                self.assertEqual(default_icon.headers["content-type"], bundled_icon.headers["content-type"])
+                self.assertEqual(client.get("/branding/logo.png", headers={"If-None-Match": bundled.headers["etag"]}).status_code, 304)
+                self.assertEqual(client.get("/branding/favicon", headers={"If-None-Match": default_icon.headers["etag"]}).status_code, 304)
                 logo, ico = valid_png(), valid_ico()
                 self.update(logo_data_url=data_url(logo), favicon_data_url=data_url(ico, "image/x-icon"))
                 custom_logo = client.get("/branding/logo.png")
@@ -283,11 +307,12 @@ class BrandingTests(unittest.TestCase):
                 self.assertEqual(custom_icon.content, ico)
                 self.assertEqual(custom_icon.headers["content-type"], "image/x-icon")
                 self.assertIn("no-cache", custom_icon.headers["cache-control"])
+                self.assertEqual(client.get("/branding/favicon", headers={"If-None-Match": custom_icon.headers["etag"]}).status_code, 304)
                 self.assertEqual(client.get("/branding/builtin/logo.png").content, bundled.content)
                 self.assertEqual(client.get("/branding/builtin/favicon").content, bundled.content)
                 self.update(reset_logo=True, reset_favicon=True)
                 self.assertEqual(client.get("/branding/logo.png").content, bundled.content)
-                self.assertEqual(client.get("/branding/favicon").content, bundled.content)
+                self.assertEqual(client.get("/branding/favicon").content, bundled_icon.content)
                 self.assertEqual(client.get("/api/admin/branding").status_code, 403)
                 self.assertEqual(client.get("/branding/../../etc/passwd").status_code, 404)
         finally:

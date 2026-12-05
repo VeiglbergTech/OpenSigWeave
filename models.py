@@ -80,6 +80,7 @@ class DomainDB(Base):
     inject_on_replies = Column(Boolean, default=False)
     trim_whitespace = Column(Boolean, default=True)
     strip_device_signatures = Column(Boolean, default=False)
+    signature_required = Column(Boolean, nullable=False, default=False, server_default="false")
     template_html = Column(Text, default="<p>Best Regards,</p><p><br></p><p><strong>{{ first_name }} {{ last_name }}</strong></p><p>{{ title }} | {{ domain_name }}</p>")
     template_html_source = Column(Text, nullable=True)
     identity_provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="SET NULL"), nullable=True, index=True)
@@ -226,6 +227,36 @@ class SignatureScheduleDB(Base):
             name="ck_signature_schedule_target",
         ),
     )
+
+
+
+class SystemSetupDB(Base):
+    """Administrator-managed mail adapter and monitoring settings."""
+    __tablename__ = "system_setup"
+    id = Column(Integer, primary_key=True)
+    mail_server = Column(String(32), nullable=False, default="unconfigured")
+    # Desired setting; mailserver-side configuration is applied separately.
+    failure_policy = Column(String(16), nullable=False, default="enabled", server_default="enabled")
+    monitoring_enabled = Column(Boolean, nullable=False, default=False)
+    monitoring_interval = Column(Integer, nullable=False, default=300)
+    controller_url = Column(String(255), nullable=False, default="")
+    setup_completed = Column(Boolean, nullable=False, default=False)
+    last_authenticated_at = Column(DateTime(timezone=True), nullable=True)
+    engine_url = Column(String(512), nullable=False, default="")
+    last_monitor_status = Column(String(32), nullable=False, default="not_checked")
+    last_monitor_detail = Column(String(255), nullable=False, default="")
+    last_monitored_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False,
+                        server_default=func.now(), onupdate=func.now())
+
+
+class LocalAdminDB(Base):
+    """Web-provisioned recovery administrator; one active account."""
+    __tablename__ = "local_admin"
+    id = Column(Integer, primary_key=True)
+    email = Column(String(254), nullable=False, unique=True)
+    password_hash = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class BrandingSettingsDB(Base):

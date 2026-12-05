@@ -47,7 +47,9 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("branches: [main]", content)
-        self.assertIn("ref: dev # trusted verifier", content)
+        # The release verifier must come from the target branch, never from mutable dev.
+        self.assertRegex(content, r"(?m)^\s+ref: main\b")
+        self.assertNotRegex(content, r"(?m)^\s+ref: dev\b")
         self.assertIn("TARGET_BRANCH", content)
         self.assertIn("SOURCE_BRANCH", content)
         self.assertIn("SOURCE_REPOSITORY", content)
@@ -88,7 +90,36 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
                     _target_branches(WORKFLOWS / "postfix-milter-compat.yml", event),
                     EXPECTED_BRANCHES,
                 )
-        self.assertEqual(content.count("    paths:"), 2)
+        # Dev pushes always create a cumulative-scope job, while untrusted
+        # pull requests retain the narrow source-file filter.
+        push = content.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+        self.assertNotIn("    paths:", push)
+        self.assertEqual(content.count("    paths:"), 1)
+        self.assertIn("scripts.ci_scope postfix", content)
+        self.assertIn("needs.scope.outputs.required == 'true'", content)
+
+    def test_untrusted_pr_workflows_cannot_receive_promotion_secrets_or_host_runners(self):
+        for name in ("tests.yml", "security.yml", "postfix-milter-compat.yml",
+                     "promotion-policy.yml"):
+            with self.subTest(name=name):
+                source = (WORKFLOWS / name).read_text(encoding="utf-8")
+                self.assertIn("  pull_request:", source)
+                self.assertNotIn("pull_request_target:", source)
+                self.assertNotIn("secrets.CI_PROMOTION_APP_PRIVATE_KEY", source)
+                self.assertNotIn("secrets.CI_PROMOTION_APP_ID", source)
+                self.assertNotIn("self-hosted", source)
+        promotion = (WORKFLOWS / "auto-promote-beta.yml").read_text(
+            encoding="utf-8")
+        self.assertNotIn("  pull_request:", promotion)
+        self.assertNotIn("pull_request_target:", promotion)
+        self.assertIn("branches: [dev]", promotion)
+
+    def test_dev_publishing_workflow_is_not_pr_triggered_and_uses_approval_environment(self):
+        source = (WORKFLOWS / "publish-ghcr.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request", source)
+        self.assertNotIn("self-hosted", source)
+        self.assertIn("environment: ghcr-release", source)
+        self.assertIn("ref: main", source)
 
 
 if __name__ == "__main__":

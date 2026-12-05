@@ -14,17 +14,9 @@ _PLAIN = (
     re.compile(r"(?im)^[ \t]*_{5,}\s*\n\s*(?:From|Von):\s*.+"),
     re.compile(r"(?m)^[ \t]*>"),
 )
-_HTML = (
-    re.compile(r'''(?is)<div\b[^>]*class\s*=\s*['"][^'"]*gmail_quote'''),
-    re.compile(r'''(?is)<div\b[^>]*class\s*=\s*['"][^'"]*yahoo_quoted'''),
-    re.compile(r'''(?is)<div\b[^>]*id\s*=\s*['"]divRplyFwdMsg['"]'''),
-    re.compile(r'''(?is)<div\b[^>]*class\s*=\s*['"][^'"]*moz-cite-prefix'''),
-    re.compile(r'''(?is)<div\b[^>]*data-marker\s*=\s*['"]__QUOTED_TEXT__'''),
-    re.compile(r'''(?is)<span\b[^>]*id\s*=\s*['"]OLK_SRC_BODY_SECTION['"]'''),
-    re.compile(r"(?is)<blockquote\b"),
-    re.compile(r"(?is)<hr\b"),
-    re.compile(r'''(?is)<div\b[^>]*class\s*=\s*['"][^'"]*(?:quote|quoted|reply-forward)'''),
-)
+# HTML boundaries are parsed as real elements; regex searches over raw HTML
+# wrongly treat comments, attributes and decorative <hr> as quoted history.
+
 
 
 class _QuoteParser(HTMLParser):
@@ -38,7 +30,8 @@ class _QuoteParser(HTMLParser):
         values = {key.casefold(): (value or "").casefold() for key, value in attrs}
         classes = set(values.get("class", "").split())
         if (tag.casefold() == "blockquote" or
-            classes.intersection({"gmail_quote", "yahoo_quoted", "quote", "moz-cite-prefix"}) or
+            classes.intersection({"gmail_quote", "yahoo_quoted", "quote", "quoted",
+                                  "reply-forward", "moz-cite-prefix"}) or
             values.get("id") in {"divrplyfwdmsg", "olk_src_body_section"} or
             values.get("data-marker") == "__quoted_text__"):
             line, column = self.getpos()
@@ -52,15 +45,21 @@ def find_plain_quote_boundary(body: str) -> int | None:
 
 
 def find_html_quote_boundary(body: str) -> int | None:
-    positions = [m.start() for pattern in _HTML if (m := pattern.search(body))]
+    """Return only real known quote elements, never textual lookalikes.
+
+    An arbitrary <hr> is normal body formatting and is not sufficient proof
+    of quoted history. HTML comments and script/attribute strings also do not
+    establish a quote boundary.
+    """
+    parser = _QuoteParser(body)
     try:
-        parser = _QuoteParser(body)
         parser.feed(body)
         parser.close()
-        positions.extend(parser.boundaries)
     except (ValueError, AssertionError):
+        # Use already validated parsed boundaries, if any; otherwise append
+        # conservatively rather than split on a regex in unknown markup.
         pass
-    return min(positions) if positions else None
+    return min(parser.boundaries) if parser.boundaries else None
 
 
 def insert_signature(
@@ -70,7 +69,8 @@ def insert_signature(
     boundary = find_html_quote_boundary(body) if html else find_plain_quote_boundary(body)
     if boundary is None:
         if html:
-            match = re.search(r"</body\s*>", body, re.I)
+            match = (re.search(r"</body\s*>", body, re.I)
+                     or re.search(r"</html\s*>", body, re.I))
             fragment = "<br><br>" + signature
             if match:
                 before = body[:match.start()]

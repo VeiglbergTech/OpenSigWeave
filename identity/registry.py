@@ -25,7 +25,7 @@ _FIELDS = {
     "authentik": {"AUTHENTIK_URL", "AUTHENTIK_API_TOKEN", "AUTHENTIK_TIMEOUT", "OIDC_DISCOVERY_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_SCOPES", "OIDC_REDIRECT_URI", "OIDC_POST_LOGOUT_REDIRECT_URI"},
     "oidc": {"OIDC_DISCOVERY_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_SCOPES", "OIDC_REDIRECT_URI", "OIDC_POST_LOGOUT_REDIRECT_URI"},
     "ldap": {"LDAP_URL", "LDAP_BIND_DN", "LDAP_BIND_PASSWORD", "LDAP_BASE_DN",
-             "LDAP_USER_FILTER", "LDAP_TIMEOUT", "LDAP_CA_CERT_FILE"},
+             "LDAP_USER_FILTER", "LDAP_TIMEOUT", "LDAP_CA_CERT_FILE", "LDAP_VERIFY_CERTIFICATE"},
 }
 
 
@@ -175,8 +175,18 @@ class IdentityProviderRegistry:
         return {
             "id": slug, "display_name": values.get("IDP_DISPLAY_NAME", slug),
             "provider_type": kind, "is_enabled": values.get("IDP_ENABLED", "true").casefold() == "true",
-            "settings": {key: value for key, value in values.items() if key in _FIELDS[kind] and key not in secret_keys},
+            "settings": {
+                **{key: value for key, value in values.items()
+                   if key in _FIELDS[kind] and key not in secret_keys
+                   and key not in {"LDAP_CA_CERT_FILE", "LDAP_VERIFY_CERTIFICATE"}},
+                **({"LDAP_VERIFY_CERTIFICATE": values.get("LDAP_VERIFY_CERTIFICATE", "true").casefold() == "true"}
+                   if kind == "ldap" else {}),
+            },
             "secret_configured": any(bool(values.get(key)) for key in secret_keys & _FIELDS[kind]),
+            # Keep the existing generic credential flag, but distinguish an
+            # Authentik API token from an OIDC client secret for login readiness.
+            "oidc_secret_configured": kind in {"authentik", "oidc"} and bool(values.get("OIDC_CLIENT_SECRET")),
+            "authentik_api_secret_configured": kind == "authentik" and bool(values.get("AUTHENTIK_API_TOKEN")),
         }
 
     def load(self, slug: str):
@@ -199,6 +209,12 @@ class IdentityProviderRegistry:
                 api_token=values.get("AUTHENTIK_API_TOKEN", ""),
                 timeout=float(values.get("AUTHENTIK_TIMEOUT", "5")),
             )
+        verify_certificate = values.get("LDAP_VERIFY_CERTIFICATE", "true").casefold()
+        if verify_certificate != "true":
+            # Never silently open a previously stored insecure LDAP connection.
+            # The administrator can update this setting after provisioning CA
+            # trust; no stored secrets are rewritten until the explicit save.
+            raise ProviderConfigError("LDAPS certificate verification is required.")
         return LDAPAttributeProvider(
             url=values.get("LDAP_URL", ""),
             bind_dn=values.get("LDAP_BIND_DN", ""),
@@ -207,6 +223,7 @@ class IdentityProviderRegistry:
             user_filter=values.get("LDAP_USER_FILTER", "(&(objectCategory=person)(objectClass=user)(mail={email}))"),
             timeout=float(values.get("LDAP_TIMEOUT", "5")),
             ca_cert_file=values.get("LDAP_CA_CERT_FILE", ""),
+            verify_certificate=verify_certificate == "true",
         )
 
     def save(self, slug: str, display_name: str, kind: str, settings: dict[str, Any], enabled: bool = True):
@@ -225,6 +242,26 @@ class IdentityProviderRegistry:
         # An empty secret in the admin form means keep the existing credential.
         # Restore it BEFORE OIDC's required-fields validation, not afterwards.
         previous = self._read_values(slug, missing_ok=True)
+        if kind == "ldap":
+            # Missing in old files: verification on. The API accepts JSON booleans.
+            raw_verify = settings.get(
+                "LDAP_VERIFY_CERTIFICATE",
+                previous.get("LDAP_VERIFY_CERTIFICATE", "true")
+                if previous.get("IDP_TYPE", "").casefold() == "ldap" else True,
+            )
+            if isinstance(raw_verify, bool):
+                verify_enabled = raw_verify
+            elif isinstance(raw_verify, str) and raw_verify.casefold() in {"true", "false"}:
+                verify_enabled = raw_verify.casefold() == "true"
+            else:
+                raise ProviderConfigError("Verify Certificate must be true.")
+            if not verify_enabled:
+                raise ProviderConfigError("LDAPS certificate verification is required.")
+            values["LDAP_VERIFY_CERTIFICATE"] = "true"
+            # Retain previously configured private CA paths for older deployments.
+            if (previous.get("IDP_TYPE", "").casefold() == "ldap"
+                    and "LDAP_CA_CERT_FILE" not in values and previous.get("LDAP_CA_CERT_FILE")):
+                values["LDAP_CA_CERT_FILE"] = previous["LDAP_CA_CERT_FILE"]
         secret_keys = {"AUTHENTIK_API_TOKEN", "OIDC_CLIENT_SECRET", "LDAP_BIND_PASSWORD"}
         for key in secret_keys & allowed:
             if not values.get(key) and previous.get("IDP_TYPE") == kind and previous.get(key):

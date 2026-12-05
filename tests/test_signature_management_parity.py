@@ -20,26 +20,32 @@ class SignatureManagementParityTests(unittest.TestCase):
             with self.subTest(view="signatures" if markup == SIGNATURES else "domains"):
                 self.assertIn('class="osw-section-header mb-6"', markup)
                 self.assertIn('class="bg-gray-800 rounded-lg shadow osw-table-scroll border border-gray-700"', markup)
-                self.assertIn('class="w-full text-left border-collapse"', markup)
+                self.assertRegex(markup, r'<table class="[^"]*osw-data-table[^"]*"',
+                                 "The shared table component must be used")
                 self.assertIn('class="divide-y divide-gray-700"', markup)
                 self.assertIn('class="hover:bg-gray-750 transition duration-150"', markup)
         self.assertIn("osw-admin-status", SIGNATURES)
         self.assertIn("var(--osw-panel-raised)", CSS)
+        self.assertIn("table.osw-data-table > thead th", CSS)
+        self.assertIn("table.osw-data-table > tbody td", CSS)
 
-    def test_search_status_scope_and_empty_states(self):
-        for binding in ('x-model="searchQuery"', 'x-model="statusFilter"', 'x-model="domainFilter"',
+    def test_search_status_and_empty_states_without_scope_controls(self):
+        for binding in ('x-model="searchQuery"', 'x-model="statusFilter"',
                         'signature in filteredSignatures', 'x-text="signatureResultLabel"',
                         'No signatures match the selected filters'):
             with self.subTest(binding=binding):
                 self.assertIn(binding, SIGNATURES)
         self.assertIn('get filteredSignatures()', JS)
-        self.assertIn("this.domainFilter === 'global'", JS)
+        self.assertNotIn('x-model="domainFilter"', SIGNATURES)
+        self.assertNotIn('data-label="Scope"', SIGNATURES)
+        self.assertNotIn("Assigned domains", SIGNATURES)
+        self.assertIn("this.domainFilter === 'global'", JS,
+                      "retain dormant scope logic for future use")
 
     def test_versions_markers_and_editor_are_preserved(self):
         for binding in ('formatSignatureMarker(signature)', 'x-text="signature.versions"',
                         'x-model="selectedVersionId"', 'restoreSelectedVersion()',
                         'id="signature-template-editor"', 'id="signature-html-source"',
-                        'toggleDomain(domain.id',
                         'saveSignature()', 'x-model="form.is_active"'):
             with self.subTest(binding=binding):
                 self.assertIn(binding, SIGNATURES)
@@ -47,16 +53,21 @@ class SignatureManagementParityTests(unittest.TestCase):
         self.assertIn('async toggleSignatureStatus(signature)', JS)
         self.assertIn('signature-catalog-updated', JS)
 
-    def test_legacy_group_picker_removed_and_advanced_preview_scoped(self):
+    def test_legacy_group_picker_removed_and_unified_preview_scoped(self):
         self.assertNotIn("Advanced: Insert signature group tag", SIGNATURES)
         self.assertNotIn("insertGroupTag(", JS)
         self.assertNotIn("selectedGroupSlug", JS)
-        self.assertNotIn('id="group-preview-domain"', HTML)
         groups = HTML.split('x-show="adminTab === \'signature-groups\'"')[1].split(
             'x-show="adminTab === \'rules\'"')[0]
-        for required in ('openAdvancedPreview(group)', 'id="group-advanced-preview-domain"',
-                         'x-show="advancedPreviewOpen"', 'previewGroup(group)'):
-            self.assertIn(required, groups)
+        for required in ('openGroupPreview(group)', 'id="group-preview-domain"',
+                         'x-show="previewPickerOpen"', 'previewSelectedGroup()'):
+            with self.subTest(required=required):
+                self.assertIn(required, groups)
+        self.assertNotIn('id="group-advanced-preview-domain"', groups)
+        self.assertNotIn('Domain scope', groups)
+        self.assertNotIn('data-label="Domain Scope"', groups)
+        self.assertIn('x-text="signatureName(member.signature_id)"', groups)
+        self.assertIn('osw-group-title', groups)
         self.assertIn("previewDomainsForGroup(group)", JS)
         self.assertIn("result.rotation_state_changed !== false", JS)
 

@@ -4,6 +4,11 @@ from email.parser import BytesParser
 from pathlib import Path
 import sys
 
+# CI fixture evidence must not turn green when PYTHONOPTIMIZE=1 removes all
+# plain "assert" checks. Fail BEFORE reading the fixture in that mode.
+if not __debug__:
+    raise SystemExit("Fixture validation requires Python assertions enabled")
+
 raw = Path(sys.argv[1]).read_bytes()
 message = BytesParser(policy=policy.default).parsebytes(raw)
 parts = list(message.walk())
@@ -22,6 +27,7 @@ assert types == [
     "text/plain",
     "text/html",
     "application/octet-stream",
+    "text/calendar",
 ], types
 assert len(message["Subject"]) > 1500, "folded long header lost"
 assert message["X-Trace"] == "value"
@@ -39,4 +45,12 @@ assert parts[8].get_content().index("OSW_INSERT") < parts[8].get_content().index
 assert parts[9].get_payload(decode=True) == b"\x01\x02\x03\x04"
 assert parts[9]["X-File-Trace"] == "intact"
 assert parts[9].get_filename() == "document.bin"
+expected_ics = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n"
+    b"BEGIN:VEVENT\r\nUID:opensigweave@example.test\r\n"
+    b"SUMMARY:Calendar invite\r\nEND:VEVENT\r\nEND:VCALENDAR"
+)
+assert parts[10].get_payload(decode=True) == expected_ics, (
+    "SOGo iCalendar MIME part must stay unchanged, not be signed"
+)
 print("Rspamd MIME matrix passed: nested siblings, inline CID, attachments, UTF-8, long headers, QP/base64 input, replies")

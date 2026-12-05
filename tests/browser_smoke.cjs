@@ -34,6 +34,23 @@ async function main() {
       + (failure ? " (" + failure.errorText + ")" : "") + "\n");
   });
   const checkpoint = name => process.stdout.write("[browser-smoke] " + name + "\n");
+  async function assertAttribution(label) {
+    const footer = page.locator("footer.osw-site-footer");
+    assert.equal(await footer.count(), 1, label + " must have one attribution footer");
+    const link = footer.getByRole("link", { name: "Powered by OpenSigWeave" });
+    assert.equal(await link.getAttribute("href"), "https://github.com/VeiglbergTech/OpenSigWeave");
+    const metrics = await footer.evaluate(element => ({
+      position: getComputedStyle(element).position,
+      height: element.getBoundingClientRect().height,
+      width: element.getBoundingClientRect().width,
+      viewport: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth
+    }));
+    assert.notEqual(metrics.position, "fixed", label + " footer cannot overlap content");
+    assert.notEqual(metrics.position, "sticky", label + " footer cannot obscure content");
+    assert.ok(metrics.height > 0 && metrics.width > 0, label + " footer must occupy flow space");
+    assert.ok(metrics.documentWidth <= metrics.viewport + 2, label + " cannot force horizontal page scrolling");
+  }
   // Assert computed surface hierarchy rather than duplicating CSS tokens in a test.
   // Screenshots are uploaded for review; these assertions protect contrast and theme structure.
   async function assertThemePalette(label) {
@@ -134,6 +151,7 @@ async function main() {
 
 
   async function assertAdminSectionLayout(section, label) {
+    await assertAttribution(label);
     await section.waitFor({ state: "visible" });
     const badButtons = await section.evaluate(root => {
       const rect = root.getBoundingClientRect();
@@ -148,24 +166,74 @@ async function main() {
         }).map(button => button.textContent.trim().slice(0, 80));
     });
     assert.deepEqual(badButtons, [], label + " action labels must fit their buttons");
+    // All list tables must render exactly like the Domain Management reference,
+    // regardless of the old text-xs/text-sm and px-* utility classes in markup.
+    const parity = await section.evaluate(root => {
+      const domain = document.querySelector('[x-data="domainManager"] .osw-table-scroll > table');
+      const style = table => {
+        const thead = table.querySelector("thead th");
+        const td = table.querySelector("tbody td");
+        const prop = node => {
+          const s = getComputedStyle(node);
+          return [s.fontFamily, s.fontSize, s.fontWeight, s.lineHeight,
+            s.textTransform, s.letterSpacing, s.paddingTop, s.paddingLeft];
+        };
+        return { table: prop(table), head: prop(thead), cell: prop(td) };
+      };
+      return {
+        reference: style(domain),
+        tables: [...root.querySelectorAll(".osw-table-scroll > table")].map(table => ({
+          className: table.className, data: style(table)
+        })),
+      };
+    });
+    for (const candidate of parity.tables) {
+      assert.ok(candidate.className.includes("osw-data-table"), label + " table requires shared style class");
+      // In compact cards padding is intentionally smaller to fit the phone:
+      // table typography still matches Domains, while table-cell paddings only
+      // need to be identical when both render as conventional tables.
+      const fontMetrics = data => ({
+        table: data.table.slice(0, 6),
+        head: data.head.slice(0, 6),
+        cell: data.cell.slice(0, 6),
+      });
+      assert.deepEqual(fontMetrics(candidate.data), fontMetrics(parity.reference),
+        label + " typography must match Domain Management: " + JSON.stringify(candidate));
+    }
     const tables = section.locator(".osw-table-scroll");
     for (let i = 0; i < await tables.count(); i++) {
       const layout = await tables.nth(i).evaluate(container => {
-        container.scrollLeft = container.scrollWidth;
         const table = container.querySelector("table");
-        const last = table && table.querySelector("thead th:last-child");
-        const outer = container.getBoundingClientRect();
-        const edge = last && last.getBoundingClientRect();
+        const outside = container.getBoundingClientRect();
+        const cells = [...container.querySelectorAll("tbody td")]
+          .filter(cell => cell.getClientRects().length && getComputedStyle(cell).visibility !== "hidden");
+        const offscreen = cells.filter(cell => {
+          const rect = cell.getBoundingClientRect();
+          return rect.left < outside.left - 2 || rect.right > outside.right + 2;
+        }).map(cell => (cell.dataset.label || cell.textContent).trim().slice(0, 55));
+        const clippedControls = cells.flatMap(cell => [...cell.querySelectorAll("button, a[href], input, select")])
+          .filter(control => control.getClientRects().length > 0)
+          .filter(control => {
+            const rect = control.getBoundingClientRect();
+            return rect.left < outside.left - 2 || rect.right > outside.right + 2;
+          }).map(control => (control.getAttribute("aria-label") || control.textContent || control.tagName).trim().slice(0, 55));
         return {
-          overflowX: getComputedStyle(container).overflowX,
           containerWidth: container.clientWidth,
+          scrollWidth: container.scrollWidth,
           tableWidth: table?.getBoundingClientRect().width,
-          lastActionVisible: !edge || (edge.left >= outer.left - 2 && edge.right <= outer.right + 2),
+          overflowX: getComputedStyle(container).overflowX,
+          offscreen,
+          clippedControls,
         };
       });
-      assert.equal(layout.overflowX, "auto", label + " table must support horizontal scrolling");
-      assert.ok(layout.tableWidth >= layout.containerWidth - 2, label + " table width: " + JSON.stringify(layout));
-      assert.ok(layout.lastActionVisible, label + " Actions column must be reachable: " + JSON.stringify(layout));
+      assert.ok(layout.scrollWidth <= layout.containerWidth + 2,
+        label + " table must never require horizontal scrolling: " + JSON.stringify(layout));
+      assert.ok(layout.tableWidth <= layout.containerWidth + 2,
+        label + " table must fit the viewport: " + JSON.stringify(layout));
+      assert.deepEqual(layout.offscreen, [],
+        label + " all table cells must remain visible: " + JSON.stringify(layout));
+      assert.deepEqual(layout.clippedControls, [],
+        label + " table actions and form controls must remain reachable without horizontal scrolling: " + JSON.stringify(layout));
     }
   }
 
@@ -303,11 +371,23 @@ async function main() {
   });
   const pageErrors = [];
   page.on("pageerror", error => pageErrors.push({ message: error.message, stack: error.stack }));
+  const liveFrames = [];
+  let statusHttpReads = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && request.url().includes("/api/admin/system-status")) statusHttpReads++;
+  });
+  page.on("websocket", socket => {
+    if (!socket.url().endsWith("/ws/portal")) return;
+    socket.on("framereceived", frame => {
+      try { liveFrames.push(JSON.parse(frame.payload)); } catch (_error) {}
+    });
+  });
 
   try {
     checkpoint("login: open");
     const loginResponse = await page.goto(baseURL + "/login");
     assert.equal(loginResponse.status(), 200, "login page must load");
+    await assertAttribution("login");
     await page.locator("#theme-toggle").click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     await assertThemePalette("login light");
@@ -318,14 +398,47 @@ async function main() {
     await page.getByLabel("Email address").fill(email);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await page.waitForURL(url => url.origin === new URL(baseURL).origin && url.pathname === "/");
+    await page.waitForURL(url => url.origin === new URL(baseURL).origin && url.pathname === "/user");
     await page.locator("#logout-button").waitFor();
+    await assertAttribution("personal");
     await page.getByRole("button", { name: "Admin", exact: true }).waitFor();
 
     checkpoint("login: complete");
+    // Separate authenticated contexts exercise slow/expired sessions without
+    // invalidating the administrator session used by the remaining UI tests.
+    await require("./navigation_session_smoke.cjs")({
+      browser, baseURL, adminCookies: await page.context().cookies(baseURL),
+      normalSession: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
+      restrictedSession: process.env.BROWSER_TEST_RESTRICTED_USER_SESSION
+    });
+    await require("./lazy_tab_loading_smoke.cjs")({
+      browser, baseURL, adminCookies: await page.context().cookies(baseURL)
+    });
     // Exercise the self-hosted CKEditor 5 surface and verify synchronization to the source textarea.
     const personalEditor = page.locator("#user-rich-editor .ck-editor__editable");
     await personalEditor.waitFor({ state: "visible" });
+    // Normal tables are supported by CKEditor; only Outlook-specific markup
+    // should trigger the conservative source-only protection.
+    const visualLocks = await page.evaluate(() => {
+      const raw = document.getElementById("raw-html-editor");
+      const lock = document.getElementById("user-rich-editor-lock");
+      const original = raw.value;
+      const load = html => {
+        raw.value = html;
+        raw.dispatchEvent(new Event("input", { bubbles: true }));
+        return !lock.classList.contains("hidden");
+      };
+      try {
+        return {
+          tableLocked: load('<table><tbody><tr><td>Supported table</td></tr></tbody></table>'),
+          outlookLocked: load('<!-- [if mso]><v:shape></v:shape><![endif]-->')
+        };
+      } finally {
+        load(original);
+      }
+    });
+    assert.deepEqual(visualLocks, { tableLocked: false, outlookLocked: true },
+      "standard tables must remain editable without weakening Outlook source protection");
     // Appearance is stored in this browser, not with any signature.
     checkpoint("appearance: light/dark and CKEditor dropdown contrast");
     const themeToggle = page.locator("#theme-toggle");
@@ -345,6 +458,8 @@ async function main() {
     });
     assert.ok(lightContrast >= 4.5, "light theme body text must meet WCAG AA contrast");
     const personalFontFamily = page.locator("#user-rich-editor .osw-signature-family-input input");
+    assert.equal(await personalFontFamily.getAttribute("placeholder"), "Font",
+      "shared CKEditor font control must use the concise visible Font label");
     const personalFontSize = page.locator("#user-rich-editor .osw-signature-size-input input");
     try {
       await personalFontFamily.waitFor({ state: "visible" });
@@ -360,7 +475,7 @@ async function main() {
       throw error;
     }
     await personalFontSize.waitFor({ state: "visible" });
-    const personalFontList = page.locator("#user-rich-editor .osw-font-listbox");
+    const personalFontList = page.locator("#" + await personalFontFamily.getAttribute("aria-controls"));
     assert.equal(await page.locator("#user-rich-editor .osw-ckeditor-font-input .ck-label").count(), 0,
       "font fields must not add a floating label over the placeholder");
     assert.equal(await personalFontFamily.getAttribute("aria-label"), "Font family");
@@ -399,7 +514,7 @@ async function main() {
       "Escape must restore the current formatting rather than committing a search");
     assert.equal(await page.locator("#user-rich-editor .osw-editor-font-toolbar").count(), 0,
       "font controls must not render above CKEditor");
-    assert.equal(await page.locator('#user-rich-editor .osw-signature-family-input [role="option"]').filter({ hasText: "Georgia" }).count(), 1,
+    assert.equal(await personalFontList.locator('[role="option"]').filter({ hasText: "Georgia" }).count(), 1,
       "Font family input must expose its predefined listbox choices");
     const menuContrast = await personalFontFamily.evaluate(button => {
       const channels = value => (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
@@ -506,15 +621,15 @@ async function main() {
     assert.equal(await page.locator('div[x-show="tab === \'admin\'"] > div').first().locator('button').first().textContent(), "System",
       "System must be the first administrator navigation item");
     await page.getByRole("heading", { name: "Identity Providers" }).waitFor({ state: "visible" });
-    assert.match(page.url(), /[?&]section=identity-providers(?:&|$)/,
-      "first administrator opening must use Identity Providers and persist it in the URL");
+    assert.equal(new URL(page.url()).pathname, "/admin/identity-providers",
+      "administrator navigation must use a deep-linkable path");
     await page.reload();
     await page.getByRole("heading", { name: "Identity Providers" }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Domains", exact: true }).click();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     await page.reload();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
-    assert.match(page.url(), /[?&]section=domains(?:&|$)/, "admin tab must survive reload via URL");
+    assert.equal(new URL(page.url()).pathname, "/admin/domains", "admin path must survive reload");
     await page.getByRole("button", { name: "My Signature", exact: true }).click();
     await page.getByRole("button", { name: "Admin", exact: true }).click();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
@@ -522,13 +637,23 @@ async function main() {
     await page.getByRole("heading", { name: "Personal Signature Override" }).waitFor({ state: "visible" });
     await page.goForward();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
-    await page.goto(baseURL + "/?view=admin&section=system");
+    await page.goto(baseURL + "/admin/system");
     await page.getByRole("heading", { name: "System Status" }).waitFor({ state: "visible" });
+    await page.locator('[x-data="systemStatusManager"]').getByText("Healthy", { exact: true }).waitFor();
+    assert.ok(liveFrames.some(frame => frame.type === "system-status"),
+      "the system status must be delivered over an authenticated WebSocket");
+    assert.equal(statusHttpReads, 0,
+      "the browser must not poll the system-status REST endpoint");
+    assert.equal(new URL(page.url()).pathname, "/admin/system");
+    const directAdmin = await page.request.get(baseURL + "/admin");
+    assert.equal(directAdmin.status(), 200, "bare /admin must load the administrator portal");
+    assert.equal((await page.request.get(baseURL + "/admin/does-not-exist")).status(), 404,
+      "unknown administrator sections must not resolve to the portal");
     await page.getByRole("button", { name: "Domains", exact: true }).click();
-    const systemTabReload = page.waitForResponse(response =>
-      response.url().includes("/api/admin/system-status") && response.request().method() === "GET");
     await page.getByRole("button", { name: "System", exact: true }).click();
-    assert.equal((await systemTabReload).status(), 200, "revisiting System must request fresh status");
+    await page.waitForURL(url => url.pathname === "/admin/system");
+    assert.equal(new URL(page.url()).pathname, "/admin/system",
+      "returning to System must use its canonical path");
     await page.getByRole("button", { name: "Domains", exact: true }).click();
 
     checkpoint("admin: open");
@@ -570,8 +695,8 @@ async function main() {
     for (const legacySection of ["imports", "exports"]) {
       await page.goto(baseURL + "/?view=admin&section=" + legacySection);
       await page.getByRole("heading", { name: "Import / Export", exact: true }).waitFor();
-      assert.match(page.url(), /[?&]section=import-export(?:&|$)/,
-        "old " + legacySection + " link must be canonicalized");
+      assert.equal(new URL(page.url()).pathname, "/admin/import-export",
+        "old " + legacySection + " link must redirect to the canonical path");
       await page.getByRole("heading", { name: "Import", exact: true }).waitFor();
       await page.getByRole("heading", { name: "Export", exact: true }).waitFor();
     }
@@ -594,7 +719,8 @@ async function main() {
       response.url().endsWith("/api/admin/backups/locations") && response.request().method() === "POST");
     await backupLocationDialog.getByRole("button", { name: "Save Location" }).click();
     assert.equal((await locationCreated).status(), 201, "local backup location must save");
-    const backupLocationRow = backupPanel.locator("tbody tr").filter({ hasText: "Browser Smoke Backup Location" });
+    const backupLocationRow = backupPanel.locator("table.osw-backup-locations-table tbody tr")
+      .filter({ hasText: "Browser Smoke Backup Location" });
     await backupLocationRow.waitFor({ state: "visible" });
 
     await backupPanel.getByRole("button", { name: "+ Add Backup Rule" }).click();
@@ -616,8 +742,79 @@ async function main() {
       response.url().endsWith("/api/admin/backups/rules") && response.request().method() === "POST");
     await backupRuleDialog.getByRole("button", { name: "Save Rule" }).click();
     assert.equal((await backupRuleCreated).status(), 201, "Backup Rule must persist");
-    const backupRuleRow = backupPanel.locator("tbody tr").filter({ hasText: "Browser Smoke Backup Rule" });
+    const backupRuleRow = backupPanel.locator("table.osw-backup-rules-table tbody tr")
+      .filter({ hasText: "Browser Smoke Backup Rule" });
     await backupRuleRow.waitFor({ state: "visible" });
+    const initialBackupViewport = page.viewportSize();
+    const initialBackupTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    try {
+      for (const width of [1440, 1280, 768, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const mode of ["dark", "light"]) {
+          await page.evaluate(theme => {
+            document.documentElement.dataset.theme = theme;
+            document.documentElement.classList.toggle("dark", theme === "dark");
+          }, mode);
+          const layout = await backupRuleRow.evaluate(row => {
+            const cell = row.querySelector('td[data-label="Actions"]');
+            const actions = [...cell.querySelectorAll(".osw-backup-rule-actions > button")];
+            const boxes = actions.map(button => {
+              const r = button.getBoundingClientRect();
+              return { name: button.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+            });
+            const container = row.closest(".osw-table-scroll");
+            return {
+              mode: document.documentElement.dataset.theme,
+              viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+              tableOverflow: container.scrollWidth - container.clientWidth,
+              wrap: getComputedStyle(cell.querySelector(".osw-backup-rule-actions")).flexWrap,
+              actions: boxes,
+            };
+          });
+          const locationLayout = await backupLocationRow.evaluate(row => {
+            const cell = row.querySelector('td[data-label="Actions"]');
+            const actions = [...cell.querySelectorAll(".osw-backup-location-actions > button")];
+            const boxes = actions.map(button => {
+              const r = button.getBoundingClientRect();
+              return { name: button.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+            });
+            const container = row.closest(".osw-table-scroll");
+            return {
+              viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+              tableOverflow: container.scrollWidth - container.clientWidth,
+              wrap: getComputedStyle(cell.querySelector(".osw-backup-location-actions")).flexWrap,
+              actions: boxes,
+            };
+          });
+          assert.equal(locationLayout.wrap, "nowrap",
+            "backup location actions must not wrap: " + JSON.stringify(locationLayout));
+          assert.deepEqual(locationLayout.actions.map(action => action.name),
+            ["Edit", "Test Connection", "Delete"]);
+          assert.ok(locationLayout.documentWidth <= locationLayout.viewport + 2 && locationLayout.tableOverflow <= 2,
+            "backup locations must not cause horizontal scrolling: " + JSON.stringify(locationLayout));
+          for (let i = 1; i < locationLayout.actions.length; i++) {
+            assert.ok(Math.abs(locationLayout.actions[i].top - locationLayout.actions[0].top) <= 2
+              && locationLayout.actions[i].left >= locationLayout.actions[i - 1].right + 1,
+              "backup location actions must remain on one horizontal row: " + JSON.stringify(locationLayout));
+          }
+          assert.equal(layout.wrap, "nowrap", "backup action flex row must not wrap: " + JSON.stringify(layout));
+          assert.deepEqual(layout.actions.map(action => action.name), ["Run Backup", "Edit", "Delete"]);
+          assert.ok(layout.documentWidth <= layout.viewport + 2 && layout.tableOverflow <= 2,
+            "backup rules may not cause horizontal scrolling: " + JSON.stringify(layout));
+          for (let i = 1; i < layout.actions.length; i++) {
+            assert.ok(Math.abs(layout.actions[i].top - layout.actions[0].top) <= 2
+              && layout.actions[i].left >= layout.actions[i - 1].right + 1,
+              "backup actions must remain spaced on one horizontal row: " + JSON.stringify(layout));
+          }
+        }
+      }
+    } finally {
+      await page.setViewportSize(initialBackupViewport);
+      await page.evaluate(theme => {
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }, initialBackupTheme);
+    }
     await backupRuleRow.getByRole("button", { name: "Delete", exact: true }).click();
     await page.locator('[x-data="confirmModal"]').getByRole("button", { name: "Confirm", exact: true }).click();
     await backupRuleRow.waitFor({ state: "detached" });
@@ -654,22 +851,34 @@ async function main() {
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
     const cardGap = await systemPanel.evaluate(section => {
       const summary = section.querySelector(':scope > .grid');
-      const next = section.querySelector(':scope > .bg-gray-800');
+      // The onboarding card is another .bg-gray-800 sibling *before* the
+      // summary. Measure the next actual status card, not the first card.
+      const next = summary.nextElementSibling;
+      if (!next || !next.classList.contains("bg-gray-800")) {
+        throw new Error("System summary must be followed by a context card");
+      }
       return next.getBoundingClientRect().top - summary.getBoundingClientRect().bottom;
     });
     assert.ok(cardGap >= 20, "separate system context cards need visible spacing: " + cardGap);
     await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
-    await page.route("**/api/admin/system-status", route => route.fulfill({
-      status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Synthetic dependency outage" }),
-    }));
-    await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
-    await systemPanel.getByRole("alert").waitFor({ state: "visible" });
-    assert.match(await systemPanel.getByRole("alert").textContent(), /Synthetic dependency outage/);
-    await systemPanel.getByText("Unavailable", { exact: true }).first().waitFor();
-    await page.unroute("**/api/admin/system-status");
+    // The status UI is WebSocket-driven, so inject a socket error event rather
+    // than expecting a periodic HTTP request that no longer exists.
+    const errorState = await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("osw-realtime-status-error", {
+        detail: "Synthetic dependency outage"
+      }));
+      const manager = window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]'));
+      return { error: manager.error, state: manager.state };
+    });
+    assert.match(errorState.error, /Synthetic dependency outage/,
+      "a failing WebSocket status snapshot must expose its error without waiting for a later live frame");
+    assert.equal(errorState.state, "Unavailable");
     await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
+    assert.equal(await systemPanel.getByText("Connected", { exact: true }).count(), 1,
+      "system status must use a connected WebSocket");
+    assert.equal(statusHttpReads, 0, "manual status refresh must also use the WebSocket");
 
     await page.getByRole("button", { name: "Import / Export", exact: true }).click();
     await page.getByRole("button", { name: "Choose ZIP File", exact: true }).waitFor({ state: "visible" });
@@ -683,8 +892,8 @@ async function main() {
     // expanding the current page. Also verify the provider dialog can be cancelled.
     await page.getByRole("button", { name: "Identity Providers", exact: true }).click();
     const providerPanel = page.locator('[x-data="identityProviderManager"]');
-    await providerPanel.getByRole("button", { name: "+ Add Identity Provider" }).click();
-    const providerDialog = providerPanel.locator('[x-show="editing"][role="dialog"]');
+    await providerPanel.getByRole("button", { name: "+ Add Login Provider" }).click();
+    const providerDialog = providerPanel.locator('[aria-label="Web Interface provider editor"]');
     await assertFloatingDialog(providerDialog, "identity provider editor");
     await page.evaluate(() => document.getElementById("theme-toggle").click());
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
@@ -702,7 +911,7 @@ async function main() {
       root: !!dialog.closest(".osw-modal-root"),
       placement: !!dialog.closest(".osw-modal-placement"),
     })));
-    assert.equal(unifiedDialogs.length, 5, "five administrator create/edit dialogs should share one layout after merging schedules into rules");
+    assert.equal(unifiedDialogs.length, 6, "six administrator create/edit dialogs should share one layout after merging schedules into rules");
     for (const item of unifiedDialogs) assert.deepEqual(item, {
       header: true, body: true, footer: true, shell: true, root: true, placement: true,
     }, "each administrator dialog must have the shared Domains-style shell");
@@ -717,9 +926,9 @@ async function main() {
     // Exercise the actual administrator export UI and verify a ZIP download is produced.
     const exportPanel = page.locator('[x-data="adminExportManager"]');
     const exportButton = exportPanel.getByRole("button", { name: "Download selected components" });
-    // Visual switch styling must not turn multi-select export fields into binary ARIA switches.
-    const exportGroupSelection = exportPanel.getByRole("checkbox", { name: "Signature groups and memberships" });
-    assert.equal(await exportGroupSelection.getAttribute("role"), null);
+    // Import/export selections use the same accessible switches as all settings.
+    const exportGroupSelection = exportPanel.getByRole("switch", { name: "Signature groups and memberships" });
+    assert.equal(await exportGroupSelection.getAttribute("role"), "switch");
     assert.equal(await exportGroupSelection.isChecked(), true);
     await exportGroupSelection.uncheck();
     assert.equal(await exportGroupSelection.isChecked(), false);
@@ -802,6 +1011,9 @@ async function main() {
     await importPanel.getByText("No file selected", { exact: true }).waitFor({ state: "visible" });
     checkpoint("import preview: complete");
     const formattingSample = await page.evaluate(async () => {
+      // The portal may have navigated to a fresh admin document since the
+      // earlier editor checks; the adapter is now intentionally lazy-loaded.
+      await window.OpenSigWeaveEditorAssets.load();
       const host = document.createElement("div");
       document.body.appendChild(host);
       let instance;
@@ -827,6 +1039,153 @@ async function main() {
     await signaturePanel.getByRole("button", { name: "+ Add Signature" }).click();
     const signatureDialog = signaturePanel.locator('[x-show="editing"][role="dialog"]');
     await assertFloatingDialog(signatureDialog, "signature editor");
+    // Editor and preview share real email typography, but the canvas itself
+    // uses every available dialog pixel rather than a fixed 720px column.
+    await page.waitForFunction(() =>
+      Boolean(document.getElementById("signature-template-editor")?.__openSigWeaveEditor));
+    const emailProbe = '<p><span style="font-family:Arial;font-size:18px;line-height:24px">'
+      + 'OpenSigWeave reference size</span></p>';
+    const previousSignatureHtml = await page.evaluate(() =>
+      document.getElementById("signature-template-editor").__openSigWeaveEditor.getData());
+    await page.evaluate(html => {
+      document.getElementById("signature-template-editor").__openSigWeaveEditor.setData(html);
+      window.dispatchEvent(new CustomEvent("open-preview", {
+        detail: { html, rendered: true }
+      }));
+    }, emailProbe);
+    const emailPreview = page.frameLocator("#signature-preview-frame");
+    await emailPreview.locator("body.osw-email-canvas p span").waitFor();
+    const previewDialog = page.getByRole("dialog", { name: "Live signature preview" });
+    const readEmailMetrics = async () => {
+      const editable = signatureDialog.locator("#signature-template-editor .osw-email-canvas");
+      const editorSample = editable.locator("p span").last();
+      const previewSample = emailPreview.locator("body.osw-email-canvas p span").last();
+      const measure = el => {
+        const style = getComputedStyle(el);
+        return {fontSize:style.fontSize, family:style.fontFamily,
+          lineHeight:style.lineHeight, letterSpacing:style.letterSpacing};
+      };
+      return {
+        editorWidth: await editable.evaluate(el => el.getBoundingClientRect().width),
+        previewWidth: await emailPreview.locator("body.osw-email-canvas")
+          .evaluate(el => el.getBoundingClientRect().width),
+        frameWidth: await page.locator("#signature-preview-frame")
+          .evaluate(el => el.getBoundingClientRect().width),
+        editor: await editorSample.evaluate(measure),
+        preview: await previewSample.evaluate(measure)
+      };
+    };
+    const fullSizeMetrics = await readEmailMetrics();
+    assert.ok(fullSizeMetrics.editorWidth > 720,
+      "editor canvas must expand to use available desktop width");
+    assert.ok(Math.abs(fullSizeMetrics.editorWidth - fullSizeMetrics.previewWidth) < 8,
+      "editor and preview must use nearly identical content widths");
+    assert.ok(Math.abs(fullSizeMetrics.frameWidth - fullSizeMetrics.previewWidth) < 2,
+      "iframe and its white canvas should fill the preview");
+    assert.equal(fullSizeMetrics.editor.fontSize, "18px");
+    assert.deepEqual(fullSizeMetrics.editor, fullSizeMetrics.preview,
+      "editor and preview must use exactly the same computed font metrics");
+
+    // A one-time 100%-reference makes page zoom compensation unambiguous in
+    // browsers that mix OS DPI scaling and browser zoom in devicePixelRatio.
+    await previewDialog.getByRole("button", { name: "Set 100% size reference" }).click();
+    const zoomReference = await page.evaluate(() => ({
+      dpr: window.devicePixelRatio,
+      stored: Number(localStorage.getItem("opensigweave.email-canvas-reference-dpr.v1")),
+      factor: window.OpenSigWeaveEmailZoom.factor(),
+    }));
+    assert.equal(zoomReference.stored, zoomReference.dpr);
+    assert.ok(Math.abs(zoomReference.factor - 1) < 0.001);
+    const zoomProbe = await page.evaluate(() => {
+      const original = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+      const spans = document.querySelectorAll("#signature-template-editor .osw-email-canvas p span");
+      const span = spans[spans.length - 1];
+      const start = span.getBoundingClientRect().width;
+      try {
+        Object.defineProperty(window, "devicePixelRatio", {
+          configurable: true, value: window.devicePixelRatio * 2
+        });
+        window.dispatchEvent(new Event("resize"));
+        return {
+          factor: window.OpenSigWeaveEmailZoom.factor(),
+          cssZoom: getComputedStyle(document.querySelector("#signature-template-editor .osw-email-canvas")).zoom,
+          twiceZoomedPhysicalWidth: span.getBoundingClientRect().width * 2,
+          originalPhysicalWidth: start
+        };
+      } finally {
+        if (original) Object.defineProperty(window, "devicePixelRatio", original);
+        else delete window.devicePixelRatio;
+        window.dispatchEvent(new Event("resize"));
+      }
+    });
+    assert.ok(Math.abs(zoomProbe.factor - 0.5) < 0.001,
+      "the signature must compensate for an increased browser DPR");
+    assert.ok(Math.abs(Number(zoomProbe.cssZoom) - 0.5) < 0.001);
+    assert.ok(Math.abs(zoomProbe.twiceZoomedPhysicalWidth - zoomProbe.originalPhysicalWidth) < 2,
+      "a zoom compensation should preserve the screen-size of email text");
+
+    const emailViewportBeforeResize = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 620, height: 820 });
+      const narrowMetrics = await readEmailMetrics();
+      assert.ok(narrowMetrics.editorWidth < fullSizeMetrics.editorWidth,
+        "fluid email canvas must expand and contract with the dialog");
+      assert.ok(Math.abs(narrowMetrics.editorWidth - narrowMetrics.previewWidth) < 8,
+        "editor and preview must stay width-aligned on a smaller browser");
+      assert.deepEqual(narrowMetrics.editor, fullSizeMetrics.editor,
+        "resizing the browser must not alter signature text formatting");
+      assert.deepEqual(narrowMetrics.preview, fullSizeMetrics.preview,
+        "resizing the browser must not alter preview text formatting");
+      await assertFloatingDialog(signatureDialog, "signature editor resized");
+      await assertFloatingDialog(previewDialog, "signature preview resized");
+
+      // Browser zoom below 50% can expose 3,840+ CSS-pixel viewports.
+      // No fixed rem cap may strand the dialog in a small center island.
+      await page.setViewportSize({ width: 3840, height: 2160 });
+      const expandedSignature = await signatureDialog.boundingBox();
+      const expandedPreview = await previewDialog.boundingBox();
+      const expandedEditorCanvas = await signatureDialog.locator(
+        "#signature-template-editor .osw-email-canvas").boundingBox();
+      const expandedFooter = await signatureDialog.locator(".osw-modal-footer").boundingBox();
+      assert.ok(expandedSignature && expandedPreview && expandedEditorCanvas && expandedFooter,
+        "expanded dialogs, editor canvas and footer must have visible bounds");
+      assert.ok(expandedSignature.width >= 3840 * 0.94,
+        "signature dialog must use the wide viewport instead of a fixed rem width cap");
+      assert.ok(expandedSignature.height >= 2160 * 0.91,
+        "signature dialog must use the tall viewport instead of a fixed rem height cap");
+      assert.ok(expandedPreview.width >= 3840 * 0.94,
+        "signature preview must match the wide editor dialog instead of a rem cap");
+      assert.ok(expandedEditorCanvas.width >= expandedSignature.width * 0.85,
+        "editable white canvas must expand with its outer dialog");
+      assert.ok(expandedFooter.y + expandedFooter.height <= 2160 + 1,
+        "save and cancel controls must remain visible in an expanded viewport");
+      await assertFloatingDialog(signatureDialog, "signature editor at 50% zoom-equivalent viewport");
+      await assertFloatingDialog(previewDialog, "signature preview at 50% zoom-equivalent viewport");
+    } finally {
+      await page.setViewportSize(emailViewportBeforeResize);
+      await previewDialog.getByRole("button", { name: "Close", exact: true }).click();
+      await previewDialog.waitFor({ state: "hidden" });
+      await page.evaluate(html =>
+        document.getElementById("signature-template-editor").__openSigWeaveEditor.setData(html),
+        previousSignatureHtml);
+    }
+
+    // Signature editing should fill most of the available screen on desktop
+    // without clipping the dialog or sending Save below the viewport.
+    const signatureViewport = page.viewportSize();
+    const signatureBounds = await signatureDialog.boundingBox();
+    const signatureFooter = await signatureDialog.locator(".osw-modal-footer").boundingBox();
+    assert.ok(signatureBounds && signatureFooter, "signature dialog and footer must be visible");
+    if (signatureViewport.height >= 720) {
+      assert.ok(signatureBounds.height >= signatureViewport.height * 0.88,
+        "signature dialog should use most of desktop viewport height");
+    }
+    assert.ok(signatureBounds.y >= -1
+      && signatureBounds.y + signatureBounds.height <= signatureViewport.height + 1,
+      "signature dialog must fit vertically in the viewport");
+    assert.ok(signatureFooter.y >= signatureBounds.y
+      && signatureFooter.y + signatureFooter.height <= signatureViewport.height + 1,
+      "signature editor Save actions must remain inside the screen");
     assert.equal(await signatureDialog.getByLabel("Mode").count(), 0,
       "signature editor must not expose the retired mode selector");
     assert.equal(await signatureDialog.getByRole("option", {
@@ -839,6 +1198,7 @@ async function main() {
     const fontSizeControl = fontToolbar.locator(".osw-signature-size-input input");
     await fontFamilyControl.waitFor({ state: "visible" });
     await fontSizeControl.waitFor({ state: "visible" });
+    const fontMenu = page.locator("#" + await fontFamilyControl.getAttribute("aria-controls"));
     assert.equal(await fontToolbar.getByRole("button", { name: /Paragraph|Heading/ }).count(), 0,
       "heading presets must not appear in the signature toolbar");
     assert.equal(await signatureDialog.locator(".osw-editor-font-toolbar").count(), 0,
@@ -846,18 +1206,18 @@ async function main() {
     await page.evaluate(() => document.getElementById("theme-toggle").click());
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     await fontFamilyControl.click();
-    const lightFontMenuBg = await fontToolbar.locator(".osw-font-listbox").evaluate(element => getComputedStyle(element).backgroundColor);
+    const lightFontMenuBg = await fontMenu.evaluate(element => getComputedStyle(element).backgroundColor);
     await fontFamilyControl.press("Escape");
     assert.equal(await signatureDialog.isVisible(), true, "Escape in the font popup must not close the editor dialog");
     await captureTheme("signature-editor-light");
     await page.evaluate(() => document.getElementById("theme-toggle").click());
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     await fontFamilyControl.click();
-    const darkFontMenuBg = await fontToolbar.locator(".osw-font-listbox").evaluate(element => getComputedStyle(element).backgroundColor);
+    const darkFontMenuBg = await fontMenu.evaluate(element => getComputedStyle(element).backgroundColor);
     await fontFamilyControl.press("Escape");
     assert.equal(await signatureDialog.isVisible(), true, "Escape must dismiss only the font list, not the dialog");
     await fontFamilyControl.click();
-    assert.equal(await fontToolbar.locator(".osw-font-listbox").isVisible(), true,
+    assert.equal(await fontMenu.isVisible(), true,
       "clicking a focused font input must reopen the menu after Escape");
     await fontFamilyControl.press("Escape");
     assert.notEqual(lightFontMenuBg, darkFontMenuBg,
@@ -877,7 +1237,7 @@ async function main() {
       "Palatino Linotype", "Segoe UI", "Tahoma", "Times New Roman",
       "Trebuchet MS", "Verdana"
     ]) {
-      assert.ok((await fontToolbar.locator(".osw-signature-family-input [role='option']").allTextContents()).includes(name),
+      assert.ok((await fontMenu.locator("[role='option']").allTextContents()).includes(name),
         "CKEditor must offer email-safe font " + name);
     }
     for (const theme of ["dark", "light"]) {
@@ -907,10 +1267,10 @@ async function main() {
     await signatureCreateEditor.fill("Browser smoke version 1");
     await signatureCreateEditor.press("Control+A");
     await fontFamilyControl.fill("Camb");
-    assert.deepEqual(await fontToolbar.locator(".osw-font-listbox [role='option']").allTextContents(), ["Cambria"]);
-    await fontToolbar.getByRole("option", { name: "Cambria" }).click();
+    assert.deepEqual(await fontMenu.locator("[role='option']").allTextContents(), ["Cambria"]);
+    await fontMenu.getByRole("option", { name: "Cambria" }).click();
     await fontFamilyControl.click();
-    assert.equal(await fontToolbar.locator(".osw-font-listbox [role='option']").count(), 15,
+    assert.equal(await fontMenu.locator("[role='option']").count(), 15,
       "opening a field with an existing family must show all choices");
     await fontFamilyControl.press("Escape");
     // Focusing via .press() alone can race with CKEditor's selection sync.
@@ -970,7 +1330,8 @@ async function main() {
     // Filter by search, state and scope without changing the persisted catalog.
     const signatureSearch = signaturePanel.getByRole("searchbox", { name: "Search signatures" });
     const signatureStatusFilter = signaturePanel.getByRole("combobox", { name: "Signature status" });
-    const signatureDomainFilter = signaturePanel.getByRole("combobox", { name: "Domain scope" });
+    assert.equal(await signaturePanel.getByRole("combobox", { name: "Domain scope" }).count(), 0,
+      "the signature scope filter must stay hidden");
     await signatureSearch.fill("not-present-in-catalog");
     await signaturePanel.getByText("No signatures match the selected filters.").waitFor({ state: "visible" });
     await signatureSearch.fill("Browser Smoke Signature");
@@ -980,9 +1341,6 @@ async function main() {
     await signatureStatusFilter.selectOption("active");
     await signatureRow.waitFor({ state: "visible" });
     await signatureStatusFilter.selectOption("all");
-    await signatureDomainFilter.selectOption("global");
-    await signatureRow.waitFor({ state: "visible" });
-    await signatureDomainFilter.selectOption("all");
     await signatureSearch.fill("");
     // Preview must retrieve the saved current version without changing it.
     await signatureRow.getByRole("button", { name: "Preview", exact: true }).click();
@@ -1055,7 +1413,7 @@ async function main() {
     const signaturePreviewModal = page.locator('[x-data="previewModal"]');
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("open-preview", {
-        detail: { html: "<p>Browser smoke preview overlay</p>" + document.querySelector("#signature-html-source").value }
+        detail: { html: "<p>Browser smoke preview overlay</p>" + document.querySelector("#signature-html-source").value, rendered: true }
       }));
     });
     await signaturePreviewModal.waitFor({ state: "visible" });
@@ -1286,9 +1644,14 @@ async function main() {
         await route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "Unsupported remote image type" }) });
       }
     });
-    await signatureEditEditor.click();
-    await page.keyboard.press("Control+End");
+    // The 720px canvas can end in an image widget. Ctrl+End may keep the
+    // image selected rather than placing an insertion caret after it.
+    // Use CKEditor's model range, not a pointer click, for this test setup.
+    await page.evaluate(() => document.getElementById("signature-template-editor")
+      .__openSigWeaveEditor.moveCaretToEnd());
     await page.keyboard.type("BEFOREAFTER");
+    assert.equal(await signatureEditEditor.locator('img[src*="/signature-assets/"]').count(), 3,
+      "placing the URL-import caret must preserve the three existing images");
     for (let index = 0; index < 5; index++) await page.keyboard.press("ArrowLeft");
     await urlImportToolbarButton.click();
     const imageImportDialog = signaturePanel.getByRole("dialog", { name: "Import Image from URL" });
@@ -1322,7 +1685,7 @@ async function main() {
       "URL-imported image must be persisted as a managed absolute URL");
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("open-preview", {
-        detail: { html: document.querySelector("#signature-html-source").value }
+        detail: { html: document.querySelector("#signature-html-source").value, rendered: true }
       }));
     });
     const importedPreview = page.locator('[x-data="previewModal"]');
@@ -1337,7 +1700,7 @@ async function main() {
     await page.waitForFunction(() => {
       const row = [...document.querySelectorAll('[x-data="signatureManager"] tbody tr')]
         .find(item => item.textContent.includes("Browser Smoke Signature"));
-      return row && row.children[2].textContent.trim() === "2";
+      return row && row.querySelector('td[data-label="Versions"]')?.textContent.trim() === "2";
     });
     await signatureRow.getByRole("button", { name: "Edit", exact: true }).click();
     const persistedImageEditor = signaturePanel.locator("#signature-template-editor .ck-editor__editable");
@@ -1391,7 +1754,7 @@ async function main() {
     await page.waitForFunction(() => {
       const row = [...document.querySelectorAll('[x-data="signatureManager"] tbody tr')]
         .find(item => item.textContent.includes("Browser Smoke Signature"));
-      return row && row.children[2].textContent.trim() === "3";
+      return row && row.querySelector('td[data-label="Versions"]')?.textContent.trim() === "3";
     });
 
     const stillPublic = await page.request.get(persistedImageSrcs[0]);
@@ -1757,8 +2120,43 @@ async function main() {
     await page.locator('#theme-toggle').click();
     await awaitNavigationLogo('/branding/logo-dark.png');
     checkpoint("branding: navigation assets decoded in both themes");
-    const appliedColor = await page.locator(".app-brand").first().evaluate(el => getComputedStyle(el).color);
-    assert.equal(appliedColor, "rgb(249, 115, 22)", "saved accent color must affect the actual UI");
+    // Branding changes only primary button fills, not headings or hyperlinks.
+    // The accessible button shade may be darker than the stored color to
+    // preserve white-text contrast in both appearance modes.
+    const appliedColors = await page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const button = document.querySelector("button.bg-blue-600");
+      const heading = document.querySelector(".app-brand");
+      const link = document.createElement("a");
+      link.href = "/branding-color-regression";
+      link.textContent = "Link visibility test";
+      document.body.appendChild(link);
+      const colors = {
+        stored: root.getPropertyValue("--osw-brand-chosen").trim(),
+        buttonFill: getComputedStyle(button).backgroundColor,
+        expectedButtonFill: root.getPropertyValue("--osw-action-accent").trim(),
+        linkColor: getComputedStyle(link).color,
+        expectedLinkColor: root.getPropertyValue("--osw-link").trim(),
+        headingColor: getComputedStyle(heading).color,
+      };
+      link.remove();
+      return colors;
+    });
+    const rgbFromHex = color => {
+      const hex = color.slice(1);
+      return "rgb(" + [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16)).join(", ") + ")";
+    };
+    assert.equal(appliedColors.stored, "#f97316", "branding must retain the user's chosen swatch");
+    assert.equal(appliedColors.buttonFill, rgbFromHex(appliedColors.expectedButtonFill),
+      "branding must visibly control primary button fill");
+    assert.notEqual(appliedColors.buttonFill, rgbFromHex("#a63b1b"),
+      "custom button branding must differ from the default action color");
+    assert.equal(appliedColors.linkColor, rgbFromHex(appliedColors.expectedLinkColor),
+      "links must use their own theme color, never branding color");
+    assert.notEqual(appliedColors.linkColor, appliedColors.buttonFill,
+      "links must remain visually distinguishable from buttons");
+    assert.notEqual(appliedColors.headingColor, appliedColors.buttonFill,
+      "the application heading must not inherit the branding button fill");
     const loginBranding = await page.request.get(baseURL + "/login");
     assert.match(await loginBranding.text(), /OpenSigWeave Browser Smoke/);
     assert.match(await loginBranding.text(), /data-osw-brand-logo/, "login page must support mode-aware logos");
@@ -1853,7 +2251,12 @@ async function main() {
     assert.deepEqual(await (await page.request.get(baseURL + "/branding/logo-dark.png")).body(), await bundledLogo.body(), "dark mode must fall back to standard logo");
     assert.notDeepEqual(await bundledLogo.body(), brandingLogoBytes, "built-in image must replace the custom logo");
     const restoredFavicon = await page.request.get(baseURL + "/branding/favicon");
-    assert.deepEqual(await restoredFavicon.body(), await bundledLogo.body(), "bundled logo must also be the favicon fallback");
+    const bundledFavicon = await page.request.get(baseURL + "/branding/builtin/favicon");
+    assert.equal(bundledFavicon.status(), 200, "dedicated bundled favicon must remain available");
+    assert.deepEqual(await restoredFavicon.body(), await bundledFavicon.body(),
+      "reset favicon must restore the bundled favicon, not the original logo image");
+    assert.notDeepEqual(await restoredFavicon.body(), await bundledLogo.body(),
+      "optimized Docker image must serve the dedicated small favicon");
 
 
     checkpoint("branding lifecycle: complete");
@@ -1874,7 +2277,199 @@ async function main() {
     await memberDialog.locator('select[x-model="memberForm.group_id"]').selectOption({ label: "Browser Smoke Group" });
     await memberDialog.locator('select[x-model="memberForm.signature_id"]').selectOption({ label: "Browser Smoke Signature" });
     await memberDialog.getByRole("button", { name: "Add Signature", exact: true }).click();
-    await groupCard.locator('span[x-text="signatureName(member.signature_id)"]').filter({ hasText: "Browser Smoke Signature" }).waitFor();
+    const memberNameLabel = groupCard.locator(".osw-group-member-name").first();
+    await memberNameLabel.waitFor();
+    assert.equal(await memberNameLabel.textContent(), "Browser Smoke Signature",
+      "signature names must be fully rendered and truncated only by CSS when space is scarce");
+    assert.equal(await memberNameLabel.getAttribute("title"), "Browser Smoke Signature",
+      "hovering over an overflowing name must show its full value");
+    const memberCard = groupCard.locator(".osw-group-member").first();
+    assert.ok(await memberCard.getByRole("spinbutton", { name: /Rotation weight for Browser Smoke Signature/ }).isVisible(),
+      "group rotation weight input must be clearly labelled");
+    assert.ok(await memberCard.getByText("Weight", { exact: true }).isVisible(),
+      "the full Weight label must remain visible");
+    assert.ok(await memberCard.getByRole("switch", { name: "Enabled" }).isVisible(),
+      "group membership switch must remain accessible");
+    assert.ok(await memberCard.getByRole("button", { name: "Remove" }).isVisible(),
+      "member removal must remain inside the member card");
+    assert.equal(await groupPanel.getByText("Domain scope", { exact: true }).count(), 0,
+      "domain scope assignment must not appear in the group overview or editor");
+    // Signature Groups: each group occupies a table row, not one card per field.
+    const groupRowLayout = await groupCard.evaluate(row => {
+      const table = row.closest("table");
+      const head = table.querySelector("thead");
+      const cells = [...row.querySelectorAll(":scope > td")];
+      return {
+        tableDisplay: getComputedStyle(table).display,
+        rowDisplay: getComputedStyle(row).display,
+        headerDisplay: getComputedStyle(head).display,
+        cellDisplays: cells.map(cell => getComputedStyle(cell).display),
+        groupCount: [...table.querySelectorAll("tbody > tr.osw-group-row")].length,
+        horizontalOverflow: table.closest(".osw-table-scroll").scrollWidth
+          - table.closest(".osw-table-scroll").clientWidth,
+      };
+    });
+    assert.equal(groupRowLayout.tableDisplay, "table",
+      "desktop signature groups must use a real table rather than standalone cards");
+    assert.equal(groupRowLayout.rowDisplay, "table-row",
+      "each signature group must be one full-width table row");
+    assert.equal(groupRowLayout.headerDisplay, "table-header-group",
+      "group table must show the same header as Domains");
+    assert.ok(groupRowLayout.cellDisplays.every(display => display === "table-cell"),
+      "all group columns must share the same row: " + JSON.stringify(groupRowLayout));
+    assert.ok(groupRowLayout.horizontalOverflow <= 2,
+      "group table must fit the available width: " + JSON.stringify(groupRowLayout));
+    const nameHeader = await groupPanel.locator(".osw-groups-table thead th").first().evaluate(th => {
+      const label = document.createRange();
+      label.selectNodeContents(th);
+      return {
+        label: th.textContent.trim(),
+        whiteSpace: getComputedStyle(th).whiteSpace,
+        labelWidth: label.getBoundingClientRect().width,
+        cellWidth: th.getBoundingClientRect().width,
+        padding: parseFloat(getComputedStyle(th).paddingLeft) + parseFloat(getComputedStyle(th).paddingRight),
+      };
+    });
+    assert.equal(nameHeader.label, "Name", "Name column title must not be abbreviated");
+    assert.equal(nameHeader.whiteSpace, "nowrap", "Name heading must remain in one line");
+    assert.ok(nameHeader.cellWidth >= nameHeader.labelWidth + nameHeader.padding - 2,
+      "Name column must never clip the heading: " + JSON.stringify(nameHeader));
+    const groupActions = await groupCard.locator(".osw-group-actions > button").evaluateAll(buttons =>
+      buttons.map(button => {
+        const rect = button.getBoundingClientRect();
+        return { label: button.textContent.trim(), left: rect.left, top: rect.top, right: rect.right };
+      }));
+    assert.deepEqual(groupActions.map(action => action.label), ["Preview", "Edit", "Delete"],
+      "redundant Advanced Preview button must be removed");
+    for (let i = 1; i < groupActions.length; i++) {
+      assert.ok(Math.abs(groupActions[i].top - groupActions[0].top) <= 2
+        && groupActions[i].left >= groupActions[i - 1].right,
+        "group actions must appear side by side without wrapping: " + JSON.stringify(groupActions));
+    }
+    // Signature, weight, switch and action must occupy one horizontal row.
+    const memberLayout = await memberCard.evaluate(card => {
+      const row = card.getBoundingClientRect();
+      const parts = [
+        card.querySelector(".osw-group-member-name"),
+        card.querySelector(".osw-group-member-weight"),
+        card.querySelector(".osw-group-member-enabled"),
+        card.querySelector(".osw-group-member-remove"),
+      ].map(el => {
+        const rect = el.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right };
+      });
+      return { display: getComputedStyle(card).display,
+        columns: getComputedStyle(card).gridTemplateColumns, row, parts };
+    });
+    assert.equal(memberLayout.display, "flex", "group member fields must fit their content without unused name space");
+    assert.ok(memberLayout.parts[1].left - memberLayout.parts[0].right < 24,
+      "the Weight field must follow a short signature name without a large empty gap");
+    const extendedGroupLayout = await groupCard.evaluate(row => {
+      const title = row.querySelector(".osw-group-title");
+      const member = row.querySelector(".osw-group-member");
+      const name = member.querySelector(".osw-group-member-name");
+      const originalTitle = title.textContent, originalName = name.textContent;
+      const longTitle = "Browser Smoke Very Long Signature Group Name That Must Remain Readable";
+      const longName = "Browser Smoke Signature With A Very Long Name That Must Truncate Responsively";
+      const extra = member.cloneNode(true);
+      try {
+        title.textContent = longTitle;
+        title.title = longTitle;
+        name.textContent = longName;
+        name.title = longName;
+        extra.querySelector(".osw-group-member-name").textContent = "Additional Signature in Same Group";
+        member.after(extra);
+        const members = [member, extra].map(element => {
+          const box = element.getBoundingClientRect();
+          const nameBox = element.querySelector(".osw-group-member-name").getBoundingClientRect();
+          const weight = element.querySelector(".osw-group-member-weight").getBoundingClientRect();
+          const enabled = element.querySelector(".osw-group-member-enabled").getBoundingClientRect();
+          const remove = element.querySelector(".osw-group-member-remove").getBoundingClientRect();
+          return { row: { left: box.left, right: box.right },
+            name: { left: nameBox.left, right: nameBox.right, top: nameBox.top },
+            weight: { left: weight.left, right: weight.right, top: weight.top },
+            enabled: { left: enabled.left, right: enabled.right, top: enabled.top },
+            remove: { left: remove.left, right: remove.right, top: remove.top },
+            nameOverflow: getComputedStyle(element.querySelector(".osw-group-member-name")).textOverflow,
+          };
+        });
+        const container = row.closest(".osw-table-scroll");
+        return { members, containerOverflow: container.scrollWidth - container.clientWidth,
+          groupFullName: title.title, signatureFullName: name.title,
+          groupTextOverflow: getComputedStyle(title).textOverflow };
+      } finally {
+        extra.remove();
+        title.textContent = originalTitle;
+        title.title = originalTitle;
+        name.textContent = originalName;
+        name.title = originalName;
+      }
+    });
+    assert.equal(extendedGroupLayout.members.length, 2, "multiple signatures must remain distinct rows");
+    assert.equal(extendedGroupLayout.groupTextOverflow, "ellipsis");
+    assert.ok(extendedGroupLayout.members.every(item => item.nameOverflow === "ellipsis"),
+      "long signature names must preserve readable truncation");
+    assert.ok(extendedGroupLayout.containerOverflow <= 2,
+      "long group and signature names must not overflow the table: " + JSON.stringify(extendedGroupLayout));
+    for (const item of extendedGroupLayout.members) {
+      assert.ok(item.name.right <= item.weight.left + 1 &&
+        item.weight.right <= item.enabled.left + 1 &&
+        item.enabled.right <= item.remove.left + 1,
+        "Remove must be after all other fields: " + JSON.stringify(item));
+      assert.ok(Math.abs(item.remove.right - item.row.right) <= 12,
+        "Remove must remain at the far-right edge: " + JSON.stringify(item));
+    }
+    // Narrow mobile: the full group row must fit without any horizontal pan.
+    const originalViewport = page.viewportSize();
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobile = await memberCard.evaluate(card => {
+        const container = card.closest(".osw-table-scroll");
+        const rect = card.getBoundingClientRect();
+        const bounds = container.getBoundingClientRect();
+        const controls = [...card.children].map(element => {
+          const r = element.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        });
+        const tr = card.closest("tr.osw-group-row");
+        const groupCells = [...tr.querySelectorAll(":scope > td")];
+        return { documentWidth: document.documentElement.scrollWidth,
+          viewportWidth: innerWidth, scrollWidth: container.scrollWidth, clientWidth: container.clientWidth,
+          cardLeft: rect.left, cardRight: rect.right, left: bounds.left, right: bounds.right, controls,
+          groupRowDisplay: getComputedStyle(tr).display,
+          groupCellCount: groupCells.length,
+          groupRowMarginBottom: getComputedStyle(tr).marginBottom,
+          groupRowRadius: getComputedStyle(tr).borderRadius,
+          groupRowRight: tr.getBoundingClientRect().right };
+      });
+      assert.ok(mobile.documentWidth <= mobile.viewportWidth + 2
+        && mobile.scrollWidth <= mobile.clientWidth + 2,
+        "group list must not require side scrolling on mobile: " + JSON.stringify(mobile));
+      assert.ok(mobile.cardLeft >= mobile.left - 2 && mobile.cardRight <= mobile.right + 2,
+        "member row must fit its group on mobile: " + JSON.stringify(mobile));
+      assert.equal(mobile.groupRowDisplay, "grid",
+        "mobile group data must remain in a single responsive row: " + JSON.stringify(mobile));
+      assert.equal(mobile.groupCellCount, 4, "all visible group fields must stay in the same row");
+      assert.equal(mobile.groupRowMarginBottom, "0px", "group rows must not be separated as cards");
+      assert.equal(mobile.groupRowRadius, "0px", "group rows must not have card styling");
+      assert.ok(mobile.groupRowRight <= mobile.right + 2,
+        "a signature group must not extend outside its table: " + JSON.stringify(mobile));
+      for (let i = 1; i < mobile.controls.length; i++) {
+        const middle = item => (item.top + item.bottom) / 2;
+        assert.ok(mobile.controls[i].left >= mobile.controls[i - 1].right - 1
+          && Math.abs(middle(mobile.controls[i]) - middle(mobile.controls[0])) <= 5,
+          "mobile signature, weight, switch and remove must stay on one row: " + JSON.stringify(mobile));
+      }
+    } finally {
+      await page.setViewportSize(originalViewport);
+    }
+    for (let i = 1; i < memberLayout.parts.length; i++) {
+      assert.ok(memberLayout.parts[i].left >= memberLayout.parts[i - 1].right - 1,
+        "group controls must follow the signature name without overlap: " + JSON.stringify(memberLayout));
+      assert.ok(Math.abs((memberLayout.parts[i].top + memberLayout.parts[i].bottom) / 2
+        - (memberLayout.parts[0].top + memberLayout.parts[0].bottom) / 2) <= 3,
+        "group controls must stay vertically centered in the same row: " + JSON.stringify(memberLayout));
+    }
 
     checkpoint("group create/membership: complete");
 
@@ -1886,7 +2481,10 @@ async function main() {
     await dismissAndDiscard(previewCleanupEditor);
 
     await page.getByRole("button", { name: "Signature Groups", exact: true }).click();
-    assert.equal(await groupPanel.locator("#group-preview-domain").count(), 0);
+    assert.equal(await groupPanel.locator("#group-preview-domain").count(), 1,
+      "the preview domain selector must exist inside the on-demand dialog");
+    assert.equal(await groupPanel.locator("#group-preview-domain").isVisible(), false,
+      "the preview domain selector must remain hidden while the dialog is closed");
     let activePreviewDomains = (await (await page.request.get(baseURL + "/domains/")).json())
       .filter(domain => domain.is_active);
     if (!activePreviewDomains.length) {
@@ -1898,29 +2496,42 @@ async function main() {
       activePreviewDomains = (await (await page.request.get(baseURL + "/domains/")).json())
         .filter(domain => domain.is_active);
     }
-    const [basicPreviewResponse] = await Promise.all([
-      page.waitForResponse(response => response.url().includes("/api/admin/signature-groups/")
-        && response.url().includes("/preview?domain_id=")),
-      groupCard.getByRole("button", { name: "Preview", exact: true }).click()
-    ]);
-    assert.equal(basicPreviewResponse.status(), 200, "simple group preview needs no domain picker");
+    const eligiblePreviewDomainIds = await groupPanel.evaluate(element => {
+      const component = window.Alpine.$data(element);
+      const group = component.groups.find(item => item.name === "Browser Smoke Group");
+      return component.previewDomainsForGroup(group).map(domain => domain.id);
+    });
+    assert.ok(eligiblePreviewDomainIds.length > 0, "group preview needs an eligible domain");
     const groupLivePreview = page.locator('[x-data="previewModal"]');
-    await groupLivePreview.waitFor({ state: "visible" });
-    await groupLivePreview.getByRole("button", { name: "Close", exact: true }).click();
-    await groupLivePreview.waitFor({ state: "hidden" });
-
-    await groupCard.getByRole("button", { name: "Advanced Preview", exact: true }).click();
-    const advancedGroupDialog = groupPanel.getByRole("dialog", { name: "Advanced Group Preview" });
-    await advancedGroupDialog.waitFor({ state: "visible" });
-    await advancedGroupDialog.getByLabel("Preview domain")
-      .selectOption(String(activePreviewDomains[0].id));
-    const [advancedPreviewResponse] = await Promise.all([
-      page.waitForResponse(response => response.url().includes("/api/admin/signature-groups/")
-        && response.url().includes("/preview?domain_id=")),
-      advancedGroupDialog.getByRole("button", { name: "Preview", exact: true }).click()
-    ]);
-    assert.equal(advancedPreviewResponse.status(), 200, "domain-scoped group preview must work");
-    await advancedGroupDialog.waitFor({ state: "hidden" });
+    const groupPreviewPicker = groupPanel.getByRole("dialog", { name: "Group Preview" });
+    let groupPreviewResponse;
+    if (eligiblePreviewDomainIds.length === 1) {
+      [groupPreviewResponse] = await Promise.all([
+        page.waitForResponse(response => response.url().includes("/api/admin/signature-groups/")
+          && response.url().includes("/preview?domain_id=")),
+        groupCard.getByRole("button", { name: "Preview", exact: true }).click()
+      ]);
+      assert.equal(await groupPreviewPicker.isVisible(), false,
+        "one eligible domain must preview directly");
+    } else {
+      await groupCard.getByRole("button", { name: "Preview", exact: true }).click();
+      await groupPreviewPicker.waitFor({ state: "visible" });
+      await groupPreviewPicker.getByRole("button", { name: "Cancel", exact: true }).click();
+      await groupPreviewPicker.waitFor({ state: "hidden" });
+      await groupCard.getByRole("button", { name: "Preview", exact: true }).click();
+      await groupPreviewPicker.waitFor({ state: "visible" });
+      await groupPreviewPicker.getByLabel("Preview domain")
+        .selectOption(String(eligiblePreviewDomainIds.at(-1)));
+      [groupPreviewResponse] = await Promise.all([
+        page.waitForResponse(response => response.url().includes("/api/admin/signature-groups/")
+          && response.url().includes("/preview?domain_id=")),
+        groupPreviewPicker.getByRole("button", { name: "Preview", exact: true }).click()
+      ]);
+      assert.ok(groupPreviewResponse.url().includes("domain_id=" + eligiblePreviewDomainIds.at(-1)),
+        "domain picker must preview the selected domain");
+      await groupPreviewPicker.waitFor({ state: "hidden" });
+    }
+    assert.equal(groupPreviewResponse.status(), 200, "group preview must be domain-aware");
     await groupLivePreview.waitFor({ state: "visible" });
     await groupLivePreview.getByRole("button", { name: "Close", exact: true }).click();
     await groupLivePreview.waitFor({ state: "hidden" });
@@ -1998,8 +2609,12 @@ async function main() {
     const updatedGroupCard = groupPanel.locator(".osw-table-scroll tbody tr")
       .filter({ has: page.getByRole("heading", { name: "Browser Smoke Group Updated", exact: true }) });
     await updatedGroupCard.getByText("Browser Smoke Group Updated", { exact: true }).waitFor();
-    const updatedMemberLabel = updatedGroupCard.locator('span[x-text="signatureName(member.signature_id)"]').filter({ hasText: "Browser Smoke Signature" });
+    const updatedMemberLabel = updatedGroupCard.locator(".osw-group-member-name").first();
     await updatedMemberLabel.waitFor();
+    assert.equal(await updatedMemberLabel.textContent(), "Browser Smoke Signature",
+      "signature name must remain intact after editing a group");
+    assert.equal(await updatedMemberLabel.getAttribute("title"), "Browser Smoke Signature",
+      "full signature name must remain available on hover after editing a group");
 
     // Update a group member's weight and verify the UI remains operational.
     const memberWeight = updatedGroupCard.locator('input[type="number"]').first();
@@ -2044,24 +2659,40 @@ async function main() {
     // non-secret SSO settings survive a reload. Secrets intentionally remain hidden.
     await page.getByRole("button", { name: "Identity Providers", exact: true }).click();
     const ssoProviderPanel = page.locator('[x-data="identityProviderManager"]');
-    await ssoProviderPanel.getByRole("button", { name: "+ Add Identity Provider" }).click();
-    const ssoProviderDialog = ssoProviderPanel.locator('[x-show="editing"][role="dialog"]');
+    await ssoProviderPanel.getByRole("button", { name: "+ Add Login Provider" }).click();
+    const ssoProviderDialog = ssoProviderPanel.locator('[aria-label="Web Interface provider editor"]');
     await ssoProviderDialog.getByLabel("Provider ID").fill("browser-smoke-login-provider");
     await ssoProviderDialog.getByLabel("Display Name").fill("Browser Smoke Login Provider");
     await ssoProviderDialog.getByLabel("Provider Type").selectOption("oidc");
-    const oidcFields = ssoProviderDialog.locator('div[x-show="form.provider_type === \'oidc\'"]');
-    await oidcFields.getByLabel("OIDC Discovery URL").fill("https://idp.example.org/.well-known/openid-configuration");
-    await oidcFields.getByLabel("OIDC Client ID").fill("browser-smoke-client");
-    await oidcFields.getByLabel("OIDC Client Secret").fill("browser-smoke-secret");
-    await oidcFields.getByLabel("OIDC Scopes").fill("openid email profile groups");
+    const oidcFields = ssoProviderDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
+    await oidcFields.getByLabel("Discovery URL", { exact: true }).fill("https://idp.example.org/.well-known/openid-configuration");
+    await oidcFields.getByLabel("Client ID", { exact: true }).fill("browser-smoke-client");
+    await oidcFields.getByLabel("Client Secret", { exact: true }).fill("browser-smoke-secret");
+    await oidcFields.getByLabel("Scope", { exact: true }).fill("openid email profile groups");
     await oidcFields.getByLabel("OIDC Callback / Redirect URI").fill("https://signatures.example.org/auth/browser-smoke-login-provider");
+    // Assert Alpine persisted non-secret x-model values before submitting.
+    // Do not log the client secret or raw request/response bodies.
+    const oidcFormState = await ssoProviderDialog.evaluate(el => {
+      const form = window.Alpine.$data(el).form;
+      return {
+        id: form.id, provider_type: form.provider_type,
+        discovery: !!form.settings.OIDC_DISCOVERY_URL,
+        client_id: !!form.settings.OIDC_CLIENT_ID,
+        client_secret_present: !!form.settings.OIDC_CLIENT_SECRET,
+        redirect: !!form.settings.OIDC_REDIRECT_URI,
+      };
+    });
+    assert.ok(oidcFormState.discovery && oidcFormState.client_id
+      && oidcFormState.client_secret_present && oidcFormState.redirect,
+      "OIDC x-model fields must be bound before POST: "
+      + JSON.stringify(oidcFormState));
     const createSsoProvider = page.waitForResponse(response =>
       response.request().method() === "POST"
       && response.url().endsWith("/api/admin/identity-providers")
     );
     // Do not hide a 4xx/5xx response behind the generic response timeout.
     // Avoid logging credentials or the raw POST body when diagnosing a failure.
-    await ssoProviderDialog.getByRole("button", { name: "Save", exact: true }).click();
+    await ssoProviderDialog.getByRole("button", { name: "Save Provider", exact: true }).click();
     let createSsoResponse;
     try {
       createSsoResponse = await createSsoProvider;
@@ -2070,7 +2701,7 @@ async function main() {
         const state = window.Alpine?.$data(el);
         return { id: state?.form?.id, display_name: state?.form?.display_name,
           provider_type: state?.form?.provider_type,
-          oidc_field_count: el.querySelectorAll('div[x-show="form.provider_type === \'oidc\'"] input').length };
+          oidc_field_count: el.querySelectorAll('input[x-model^="form.settings.OIDC_"]').length };
       });
       throw new Error("No identity-provider POST after Save. Non-secret form state: "
         + JSON.stringify(diagnostic), { cause: error });
@@ -2099,22 +2730,22 @@ async function main() {
     const reloadedSsoProviderRow = page.locator('[x-data="identityProviderManager"] tbody tr')
       .filter({ hasText: "Browser Smoke Login Provider" });
     await reloadedSsoProviderRow.getByRole("button", { name: "Edit", exact: true }).click();
-    const reloadedSsoDialog = page.locator('[x-data="identityProviderManager"] [x-show="editing"][role="dialog"]');
+    const reloadedSsoDialog = page.locator('[x-data="identityProviderManager"] [aria-label="Web Interface provider editor"]');
     await reloadedSsoDialog.waitFor({ state: "visible" });
-    const reloadedOidcFields = reloadedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\'"]');
+    const reloadedOidcFields = reloadedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
     await reloadedOidcFields.waitFor({ state: "visible" });
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Discovery URL").inputValue(),
+    assert.equal(await reloadedOidcFields.getByLabel("Discovery URL", { exact: true }).inputValue(),
       "https://idp.example.org/.well-known/openid-configuration");
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Client ID").inputValue(), "browser-smoke-client");
+    assert.equal(await reloadedOidcFields.getByLabel("Client ID", { exact: true }).inputValue(), "browser-smoke-client");
     assert.equal(await reloadedOidcFields.getByLabel("OIDC Callback / Redirect URI").inputValue(),
       "https://signatures.example.org/auth/browser-smoke-login-provider");
-    assert.equal(await reloadedOidcFields.getByLabel("OIDC Client Secret").inputValue(), "",
+    assert.equal(await reloadedOidcFields.getByLabel("Client Secret", { exact: true }).inputValue(), "",
       "saved OIDC secrets must remain write-only in the browser");
 
     // Updating an existing OIDC provider intentionally leaves the write-only
     // client-secret input blank. The existing credential must be retained before
     // validation while changed non-secret settings persist across another reload.
-    await reloadedOidcFields.getByLabel("OIDC Scopes").fill("openid email profile groups offline_access");
+    await reloadedOidcFields.getByLabel("Scope", { exact: true }).fill("openid email profile groups offline_access");
     // Attach the response waiter and click together. If the click fails,
     // no orphaned waitForRequest/Response promise can hide the real error.
     const [scopeResponse] = await Promise.all([
@@ -2122,7 +2753,7 @@ async function main() {
         response.request().method() === "PUT"
         && response.url().endsWith("/api/admin/identity-providers/browser-smoke-login-provider")
       ),
-      reloadedSsoDialog.getByRole("button", { name: "Save", exact: true }).click(),
+      reloadedSsoDialog.getByRole("button", { name: "Save Provider", exact: true }).click(),
     ]);
     const scopePayload = JSON.parse(scopeResponse.request().postData() || "{}");
     assert.equal(scopePayload.settings?.OIDC_SCOPES, "openid email profile groups offline_access",
@@ -2142,13 +2773,13 @@ async function main() {
     const updatedSsoProviderRow = page.locator('[x-data="identityProviderManager"] tbody tr')
       .filter({ hasText: "Browser Smoke Login Provider" });
     await updatedSsoProviderRow.getByRole("button", { name: "Edit", exact: true }).click();
-    const updatedSsoDialog = page.locator('[x-data="identityProviderManager"] [x-show="editing"][role="dialog"]');
+    const updatedSsoDialog = page.locator('[x-data="identityProviderManager"] [aria-label="Web Interface provider editor"]');
     await updatedSsoDialog.waitFor({ state: "visible" });
-    const updatedOidcFields = updatedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\'"]');
+    const updatedOidcFields = updatedSsoDialog.locator('div[x-show="form.provider_type === \'oidc\' || form.provider_type === \'authentik\'"]');
     await updatedOidcFields.waitFor({ state: "visible" });
-    assert.equal(await updatedOidcFields.getByLabel("OIDC Scopes").inputValue(),
+    assert.equal(await updatedOidcFields.getByLabel("Scope", { exact: true }).inputValue(),
       "openid email profile groups offline_access");
-    assert.equal(await updatedOidcFields.getByLabel("OIDC Client Secret").inputValue(), "",
+    assert.equal(await updatedOidcFields.getByLabel("Client Secret", { exact: true }).inputValue(), "",
       "OIDC client secret must remain write-only after update and reload");
     await updatedSsoDialog.press("Escape");
     await updatedSsoDialog.waitFor({ state: "hidden" });
@@ -2264,7 +2895,8 @@ async function main() {
 
     checkpoint("provider assignment and persistence: complete");
     // Disable and re-enable the domain through the confirmation dialog.
-    const domainStatus = domainRow.locator("td").nth(1).locator("span");
+    const domainStatus = domainRow.locator("td").nth(1).getByRole("button",
+      { name: "Disable domain browser-smoke-domain.test", exact: true });
     await domainStatus.waitFor({ state: "visible" });
     await domainStatus.click();
     const confirmDialog = page.locator('[x-data="confirmModal"]');
@@ -2280,7 +2912,8 @@ async function main() {
     await page.getByRole("button", { name: "Domains", exact: true }).click();
     await domainPanel.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     domainRow = domainPanel.locator("tbody tr").filter({ hasText: "browser-smoke-domain.test" });
-    await domainRow.locator("td").nth(1).locator("span").click();
+    await domainRow.locator("td").nth(1).getByRole("button",
+      { name: "Enable domain browser-smoke-domain.test", exact: true }).click();
     const enableDomainResponse = page.waitForResponse(response =>
       response.request().method() === "PUT"
       && response.url().endsWith("/domains/" + createdDomain.id)
@@ -2333,7 +2966,7 @@ async function main() {
     // when CKEditor mounts. Check the real user interaction in this third
     // editor instance rather than expecting a hidden pre-rendered list.
     await adminFontFamily.click();
-    const adminFontList = domainSettings.locator("#admin-rich-editor .osw-font-listbox");
+    const adminFontList = page.locator("#" + await adminFontFamily.getAttribute("aria-controls"));
     await adminFontList.waitFor({ state: "visible" });
     assert.equal(await adminFontList.getByRole("option", { name: "Georgia", exact: true }).count(), 1,
       "admin CKEditor must share the searchable family list");
@@ -2368,10 +3001,16 @@ async function main() {
       "administrator override API must return the formatted HTML");
     await domainSettings.getByRole("button", { name: "Close", exact: true }).click();
     await domainRow.getByRole("button", { name: "Manage Domain", exact: true }).click();
-    const allowOverridesLabel = domainSettings.locator("label").filter({ hasText: "Allow Personal Signature Overrides" });
-    await allowOverridesLabel.click();
-    const replyInjectionLabel = domainSettings.locator("label").filter({ hasText: "Apply Signatures to Replies (Experimental)" });
-    await replyInjectionLabel.click();
+    // State-setting operations are deterministic: repeated test runs may start
+    // with an enabled policy and clicking its label would invert it incorrectly.
+    const allowOverridesControl = domainSettings.getByRole("switch", { name: "Allow Personal Signature Overrides" });
+    const replyInjectionControl = domainSettings.getByRole("switch", { name: "Apply Signatures to Replies" });
+    await allowOverridesControl.uncheck();
+    await replyInjectionControl.check();
+    assert.equal(await allowOverridesControl.isChecked(), false,
+      "personal overrides switch must show its disabled state");
+    assert.equal(await replyInjectionControl.isChecked(), true,
+      "reply injection switch must show its enabled state");
     const saveDomainSettingsResponse = page.waitForResponse(response =>
       response.request().method() === "PUT"
       && response.url().endsWith("/domains/" + createdDomain.id)
@@ -2419,6 +3058,36 @@ async function main() {
     await reloadedSettings.getByRole("button", { name: "Close", exact: true }).click();
     const discardDomainSettings = page.locator('[x-data="confirmModal"]');
     await discardDomainSettings.waitFor({ state: "visible" });
+    // The second layer must blur and disable the underlying dialog,
+    // while leaving the active confirmation crisp and interactive.
+    await page.waitForFunction(() =>
+      document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell')
+        ?.classList.contains("osw-modal-underlay"));
+    const stackedModalState = await page.evaluate(() => {
+      const covered = document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell');
+      const current = document.querySelector('[x-data="confirmModal"] .osw-modal-shell');
+      return {
+        coveredBlur: getComputedStyle(covered).filter,
+        coveredInert: covered.inert,
+        currentBlur: getComputedStyle(current).filter,
+        currentInert: current.inert,
+        backdropCount: document.querySelectorAll(".osw-dialog-backdrop").length,
+      };
+    });
+    assert.match(stackedModalState.coveredBlur, /blur\(3px\)/);
+    assert.equal(stackedModalState.coveredInert, true);
+    assert.equal(stackedModalState.currentBlur, "none");
+    assert.equal(stackedModalState.currentInert, false);
+    assert.equal(stackedModalState.backdropCount, 1);
+    // Cancel should restore the first dialog without closing its form.
+    await discardDomainSettings.getByRole("button", { name: "Cancel", exact: true }).click();
+    await discardDomainSettings.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('[x-data="domainSettingsModal"] .osw-modal-shell');
+      return dialog && !dialog.inert && !dialog.classList.contains("osw-modal-underlay");
+    });
+    await reloadedSettings.getByRole("button", { name: "Close", exact: true }).click();
+    await discardDomainSettings.waitFor({ state: "visible" });
     await discardDomainSettings.getByRole("button", { name: "Confirm", exact: true }).click();
     await reloadedSettings.waitFor({ state: "hidden" });
     await discardDomainSettings.waitFor({ state: "hidden" });
@@ -2436,7 +3105,7 @@ async function main() {
       const visualPage = await visualContext.newPage();
       visualPage.setDefaultTimeout(15000);
       try {
-        await visualPage.goto(baseURL + "/?view=admin&section=domains");
+        await visualPage.goto(baseURL + "/admin/domains");
         await visualPage.evaluate(theme => {
           localStorage.setItem("opensigweave.theme.v1", theme);
           document.documentElement.dataset.theme = theme;
@@ -2459,6 +3128,13 @@ async function main() {
           await nav(tab);
           const section = shell(selector);
           await assertAdminSectionLayout(section, prefix + tab);
+          const viewportFit = await visualPage.evaluate(() => ({
+            viewport: innerWidth,
+            doc: document.documentElement.scrollWidth,
+            body: document.body.scrollWidth,
+          }));
+          assert.ok(viewportFit.doc <= viewportFit.viewport + 2 && viewportFit.body <= viewportFit.viewport + 2,
+            prefix + tab + " must not cause horizontal page scrolling: " + JSON.stringify(viewportFit));
           if (tab === "Branding") await assertCompactBrandingPreviews(section, prefix + tab);
         }
         const close = async sel => {
@@ -2466,8 +3142,8 @@ async function main() {
           await shell(sel).waitFor({ state: "hidden" });
         };
         await nav("Identity Providers");
-        await visualPage.getByRole("button", { name: "+ Add Identity Provider" }).click();
-        const providerSelector = '[x-data="identityProviderManager"] [role="dialog"]';
+        await visualPage.getByRole("button", { name: "+ Add Login Provider" }).click();
+        const providerSelector = '[x-data="identityProviderManager"] [aria-label="Web Interface provider editor"]';
         await inspect(providerSelector, "identity-provider");
         if (width === 1440 && mode === "dark") {
           await shell(providerSelector).getByLabel("Display Name").fill("Unsaved");
@@ -2479,7 +3155,7 @@ async function main() {
           await shell(providerSelector).getByRole("button", { name: "Cancel", exact: true }).click();
           await confirmation.getByRole("button", { name: "Confirm", exact: true }).click();
           await shell(providerSelector).waitFor({ state: "hidden" });
-          await visualPage.getByRole("button", { name: "+ Add Identity Provider" }).click();
+          await visualPage.getByRole("button", { name: "+ Add Login Provider" }).click();
           assert.equal(await shell(providerSelector).getByLabel("Display Name").inputValue(), "", "reopening must reset draft");
         }
         await close(providerSelector);
@@ -2549,6 +3225,41 @@ async function main() {
         await discardTimedRule.getByRole("button", { name: "Confirm", exact: true }).click();
         await shell(ruleSelector).waitFor({ state: "hidden" });
         await nav("Domains");
+        // Alpine's tab change is asynchronous. Measuring a hidden tab yields
+        // zero-sized client rects even while getComputedStyle reports 14px.
+        // Wait for the active section before testing rendered spacing.
+        const domainSpacingSection = shell('[x-data="domainManager"]');
+        await domainSpacingSection.waitFor({ state: "visible" });
+        // Exercise real portal layout rather than relying on Tailwind utilities:
+        // adjacent inline links need a visible gap, and bordered cards need
+        // text insets without modifying tables or CKEditor email HTML.
+        const spacing = await domainSpacingSection.evaluate(section => {
+          const fixture = document.createElement("div");
+          fixture.className = "bg-gray-800 rounded-lg border border-gray-700";
+          fixture.innerHTML = '<span>Inset sample</span><div><a href="#first">First</a><a href="#second">Second</a></div>';
+          section.appendChild(fixture);
+          const css = getComputedStyle(fixture);
+          const [first, second] = fixture.querySelectorAll("a");
+          const result = {
+            paddingLeft: parseFloat(css.paddingLeft),
+            paddingRight: parseFloat(css.paddingRight),
+            inlineLinkGap: second.getBoundingClientRect().left - first.getBoundingClientRect().right,
+            computedLinkMargin: getComputedStyle(second).marginInlineStart,
+            sectionVisible: section.getBoundingClientRect().width > 0,
+            fixtureWidth: fixture.getBoundingClientRect().width,
+            firstLinkWidth: first.getBoundingClientRect().width,
+            secondLinkWidth: second.getBoundingClientRect().width,
+          };
+          fixture.remove();
+          return result;
+        });
+        assert.ok(spacing.paddingLeft >= 16 && spacing.paddingRight >= 16,
+          prefix + " bordered card needs an inset for text: " + JSON.stringify(spacing));
+        assert.ok(spacing.sectionVisible && spacing.fixtureWidth > 0
+          && spacing.firstLinkWidth > 0 && spacing.secondLinkWidth > 0,
+          prefix + " link-spacing fixture must be rendered: " + JSON.stringify(spacing));
+        assert.ok(spacing.inlineLinkGap >= 12,
+          prefix + " adjacent links must remain separated: " + JSON.stringify(spacing));
         await visualPage.getByRole("button", { name: "+ Add Domain" }).click();
         const addDomainSelector = '[x-data="addDomainModal"] [role="dialog"]';
         await inspect(addDomainSelector, "add-domain");
@@ -2558,6 +3269,66 @@ async function main() {
         await row.getByRole("button", { name: "Manage Domain" }).click();
         const domainSelector = '[x-data="domainSettingsModal"] [role="dialog"]';
         await inspect(domainSelector, "domain-settings");
+        // Inspect both switch states in the actual dialog at every viewport
+        // and appearance. A throwaway unbound input prevents Alpine form dirtiness.
+        const switchGeometry = await shell(domainSelector).locator("input.osw-switch").first().evaluate(async source => {
+          const probe = document.createElement("input");
+          probe.type = "checkbox";
+          probe.className = "osw-switch";
+          source.parentElement.appendChild(probe);
+          const sample = () => {
+            const track = getComputedStyle(probe);
+            const thumb = getComputedStyle(probe, "::before");
+            const width = parseFloat(track.width), height = parseFloat(track.height);
+            const border = parseFloat(track.borderLeftWidth);
+            const left = parseFloat(thumb.left), top = parseFloat(thumb.top);
+            const thumbWidth = parseFloat(thumb.width), thumbHeight = parseFloat(thumb.height);
+            const translation = thumb.transform === "none" ? 0 : new DOMMatrixReadOnly(thumb.transform).m41;
+            return {
+              borderColor: track.borderTopColor,
+              fillColor: track.backgroundColor,
+              thumbColor: thumb.backgroundColor,
+              leftGap: border + left + translation,
+              rightGap: width - border - left - thumbWidth - translation,
+              topGap: border + top,
+              bottomGap: height - border - top - thumbHeight,
+            };
+          };
+          try {
+            probe.checked = false;
+            await new Promise(resolve => setTimeout(resolve, 220));
+            const off = sample();
+            probe.checked = true;
+            await new Promise(resolve => setTimeout(resolve, 220));
+            return { off, on: sample() };
+          } finally {
+            probe.remove();
+          }
+        });
+        // A two-state switch is centered *vertically* in each state. Its
+        // horizontal symmetry is mirrored between OFF and ON, not within a
+        // single state: the thumb must be at the opposite end of the track.
+        for (const [state, geometry] of Object.entries(switchGeometry)) {
+          assert.ok(Math.abs(geometry.topGap - geometry.bottomGap) <= 1,
+            prefix + " switch thumb must be vertically centered in " + state + ": " + JSON.stringify(geometry));
+          assert.ok(geometry.leftGap >= 3 && geometry.rightGap >= 3,
+            prefix + " switch knob needs clearance from both track edges in " + state);
+        }
+        assert.ok(Math.abs(switchGeometry.off.leftGap - switchGeometry.on.rightGap) <= 1,
+          prefix + " OFF left inset must equal ON right inset: " + JSON.stringify(switchGeometry));
+        assert.ok(Math.abs(switchGeometry.off.rightGap - switchGeometry.on.leftGap) <= 1,
+          prefix + " switch travel must be mirrored between states: " + JSON.stringify(switchGeometry));
+        assert.ok(Math.abs(switchGeometry.off.leftGap - switchGeometry.off.topGap) <= 1,
+          prefix + " switch thumb must have equal inset from left and top when OFF");
+        assert.ok(Math.abs(switchGeometry.on.rightGap - switchGeometry.on.bottomGap) <= 1,
+          prefix + " switch thumb must have equal inset from right and bottom when ON");
+        const neutral = (switchGeometry.off.borderColor.match(/\d+/g) || []).slice(0, 3).map(Number);
+        assert.ok(neutral.length === 3 && neutral[0] >= neutral[1] && neutral[1] >= neutral[2],
+          prefix + " unchecked outline must use neutral warm gray, not blue");
+        assert.notEqual(switchGeometry.off.borderColor, "rgb(255, 255, 255)",
+          prefix + " unchecked outline must not have a white halo");
+        assert.equal(switchGeometry.on.borderColor, switchGeometry.on.fillColor,
+          prefix + " checked outline must use the same warm accent as its track");
         await shell(domainSelector).getByRole("button", { name: "Users & Overrides" }).click();
         // The Users view fetches asynchronously. Wait for its content to settle
         // before measuring footer position across a body scroll.
@@ -2571,7 +3342,7 @@ async function main() {
         const importSelector = '[x-data="sanitizerModal"] [role="dialog"]';
         await inspect(importSelector, "html-import");
         await close(importSelector);
-        await visualPage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", { detail: { html: "<p>Preview</p>" } })));
+        await visualPage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", { detail: { html: "<p>Preview</p>", rendered: true } })));
         const previewSelector = '[x-data="previewModal"] [role="dialog"]';
         await inspect(previewSelector, "preview");
         await close(previewSelector);
@@ -2587,11 +3358,12 @@ async function main() {
     }
     checkpoint("dialog visual matrix: complete");
 
-    // Run the same administrative path with a narrow mobile viewport.
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    // Narrow phones and tablet layouts share one functional viewport check.
+    for (const [width, height] of [[390, 844], [320, 568], [768, 1024]]) {
+    const mobileContext = await browser.newContext({ viewport: { width, height } });
     await mobileContext.addCookies(await page.context().cookies());
     const mobilePage = await mobileContext.newPage();
-    await mobilePage.goto(baseURL + "/?view=admin&section=domains");
+    await mobilePage.goto(baseURL + "/admin/domains");
     await mobilePage.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     const mobileLayout = await mobilePage.evaluate(() => ({
       documentWidth: document.documentElement.scrollWidth,
@@ -2599,6 +3371,37 @@ async function main() {
     }));
     assert.ok(mobileLayout.documentWidth <= mobileLayout.viewportWidth + 2,
       "mobile administrative view must not scroll horizontally: " + JSON.stringify(mobileLayout));
+    // User and Admin overrides share the same CKEditor toolbar. Exercise it
+    // at phone/tablet widths rather than only testing the admin tables.
+    await mobilePage.goto(baseURL + "/user");
+    const mobileEditor = mobilePage.locator("#user-rich-editor .ck-editor__editable");
+    await mobileEditor.waitFor({ state: "visible" });
+    const responsiveEditor = await mobilePage.evaluate(() => {
+      const host = document.querySelector("#user-rich-editor");
+      const items = host.querySelector(".ck-toolbar__items");
+      const fields = [...host.querySelectorAll(".osw-ckeditor-font-input input")];
+      return {
+        viewport: innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        toolbarWrap: getComputedStyle(items).flexWrap,
+        hostWidth: host.getBoundingClientRect().width,
+        fieldBounds: fields.map(field => {
+          const rect = field.getBoundingClientRect();
+          return { left: rect.left, right: rect.right };
+        })
+      };
+    });
+    assert.ok(responsiveEditor.documentWidth <= responsiveEditor.viewport + 2,
+      "personal editor must not cause horizontal page scrolling: " + JSON.stringify(responsiveEditor));
+    assert.equal(responsiveEditor.toolbarWrap, "wrap",
+      "personal CKEditor toolbar must wrap instead of clipping controls");
+    assert.equal(responsiveEditor.fieldBounds.length, 2,
+      "both shared font controls must be present in narrow user editor");
+    assert.ok(responsiveEditor.fieldBounds.every(rect => rect.left >= -2
+      && rect.right <= responsiveEditor.viewport + 2),
+      "font controls must remain reachable without horizontal page scrolling");
+    await mobilePage.goto(baseURL + "/admin/domains");
+    await mobilePage.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     const mobileRow = mobilePage.locator('[x-data="domainManager"] tbody tr').filter({ hasText: "browser-smoke-domain.test" });
     await mobileRow.getByRole("button", { name: "Manage Domain", exact: true }).click();
     await mobilePage.locator('[x-data="domainSettingsModal"]').getByRole("button", { name: "Users & Overrides", exact: true }).click();
@@ -2614,6 +3417,7 @@ async function main() {
     await mobilePage.locator('[x-data="domainSettingsModal"]').getByRole("button", { name: "Close", exact: true }).click();
     await mobilePage.waitForFunction(() => !document.body.classList.contains("osw-overlay-open"));
     await mobileContext.close();
+    }
 
     // Delete the test domain and verify it is removed from persistence and the UI.
     await domainRow.getByRole("button", { name: "Delete", exact: true }).click();
@@ -2663,8 +3467,111 @@ async function main() {
     const normalSignature = await normalPage.request.get(baseURL + "/api/my-signature");
     assert.equal(normalSignature.status(), 200, "regular user can read only their personal signature");
     assert.equal((await normalSignature.json()).html_content, "");
+    // Authorized personal editors must support the same real CKEditor image
+    // chooser as administrator templates, not only an HTML-source workaround.
+    const normalEditor = normalPage.locator("#user-rich-editor .ck-editor__editable");
+    await normalEditor.waitFor({ state: "visible" });
+    const normalToolbar = normalPage.locator("#user-rich-editor .ck-toolbar");
+    const personalUploadButton = normalToolbar.getByRole("button", { name: /image/i }).first();
+    await personalUploadButton.waitFor({ state: "visible" });
+    const normalChooserPromise = normalPage.waitForEvent("filechooser");
+    const normalUploadPromise = normalPage.waitForResponse(response =>
+      response.request().method() === "POST"
+      && response.url().endsWith("/api/signature-assets")
+      && response.status() === 201
+    );
+    await normalEditor.fill("Personal image round trip");
+    await personalUploadButton.click();
+    const normalChooser = await normalChooserPromise;
+    await normalChooser.setFiles({
+      name: imageFixtures.png.name,
+      mimeType: imageFixtures.png.type,
+      buffer: Buffer.from(imageFixtures.png.base64, "base64")
+    });
+    const normalAsset = (await (await normalUploadPromise).json()).url;
+    await normalPage.waitForFunction(path =>
+      document.querySelector("#raw-html-editor").value.includes(path), normalAsset);
+    const normalSavePromise = normalPage.waitForResponse(response =>
+      response.request().method() === "POST" && response.url().endsWith("/api/my-signature")
+    );
+    await normalPage.locator("#save-user-signature").click();
+    assert.equal((await normalSavePromise).status(), 200,
+      "personal editor must save signatures containing managed images");
+    await normalPage.reload();
+    await normalEditor.waitFor({ state: "visible" });
+    assert.ok((await normalPage.locator("#raw-html-editor").inputValue()).includes(normalAsset),
+      "personal image URL must survive saving and reopening");
+    assert.ok(await normalEditor.locator('img[src*="/signature-assets/"]').count() >= 1,
+      "saved personal image must render in CKEditor on reopen");
+    const rows = await normalPage.locator(".osw-profile-row").evaluateAll(elements => elements.map(row => {
+      const dt = row.querySelector("dt");
+      const dd = row.querySelector("dd");
+      const labelRect = dt.getBoundingClientRect();
+      const valueRect = dd.getBoundingClientRect();
+      return {
+        label: dt.textContent.trim(),
+        sameLine: Math.abs(labelRect.top - valueRect.top) <= 3,
+        hasTooltip: dd.title === dd.textContent,
+        nowrap: getComputedStyle(dd).whiteSpace === "nowrap"
+      };
+    }));
+    assert.equal(rows.length, 4, "Your Profile must render one row per attribute");
+    assert.ok(rows.every(row => row.sameLine && row.hasTooltip && row.nowrap),
+      "profile values must align with labels and remain accessible: " + JSON.stringify(rows));
+    // Exercise effective viewport layouts at the requested 50–150% scaling.
+    // CSS zoom is a layout regression surrogate; manual browser UI zoom still
+    // needs confirmation outside the headless test runner.
+    for (const zoom of [0.5, 0.75, 1, 1.25, 1.5]) {
+      const bounds = await normalPage.evaluate(async factor => {
+        document.documentElement.style.zoom = String(factor);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const host = document.querySelector("#user-rich-editor").getBoundingClientRect();
+        const fieldRects = [...document.querySelectorAll("#user-rich-editor .osw-ckeditor-font-input input")]
+          .map(field => field.getBoundingClientRect());
+        return {
+          documentWidth: document.documentElement.scrollWidth,
+          viewport: document.documentElement.clientWidth,
+          editorLeft: host.left,
+          editorRight: host.right,
+          fieldsVisible: fieldRects.every(rect => rect.left >= -2 && rect.right <= innerWidth + 2)
+        };
+      }, zoom);
+      assert.ok(bounds.documentWidth <= bounds.viewport + 3 && bounds.fieldsVisible,
+        "personal editor must not overflow at zoom " + zoom + ": " + JSON.stringify(bounds));
+    }
+    await normalPage.evaluate(() => { document.documentElement.style.zoom = ""; });
+    await normalPage.locator("#user-rich-editor .osw-editor-import-url-button").click();
+    const overrideImport = normalPage.locator('[x-data="overrideImageImporter"] .osw-modal-shell');
+    await overrideImport.waitFor({ state: "visible" });
+    await overrideImport.getByRole("button", { name: "Cancel" }).click();
+    await overrideImport.waitFor({ state: "hidden" });
+    checkpoint("normal-user CKEditor image lifecycle and zoom: complete");
     const deniedAdminApi = await normalPage.request.get(baseURL + "/api/admin/signatures");
     assert.equal(deniedAdminApi.status(), 403, "regular user must be denied administrator APIs");
+    assert.equal((await normalPage.request.get(baseURL + "/admin/signatures")).status(), 403,
+      "a regular user must not open administrator deep links");
+    const regularSocket = await normalPage.evaluate(() => new Promise(resolve => {
+      const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(scheme + "//" + location.host + "/ws/portal");
+      const observed = [];
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        socket.close();
+        resolve(observed);
+      };
+      socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "subscribe-status" })));
+      socket.addEventListener("message", event => {
+        try { observed.push(JSON.parse(event.data)); } catch (_error) {}
+        if (observed.length) setTimeout(finish, 250);
+      });
+      setTimeout(finish, 2000);
+    }));
+    assert.ok(regularSocket.some(message => message.type === "ready" && message.status_available === false),
+      "regular users may connect but must not be granted system status access");
+    assert.ok(!regularSocket.some(message => message.type === "system-status"),
+      "regular users must not receive private system diagnostic frames");
     const deniedDirectory = await normalPage.request.get(baseURL + "/api/admin/domains/1/users");
     assert.equal(deniedDirectory.status(), 403, "regular user must not enumerate domain users");
     const savedPersonalSignature = await normalPage.request.post(baseURL + "/api/my-signature", {
@@ -2701,6 +3608,14 @@ async function main() {
     });
     assert.equal(deniedOverrideSave.status(), 403,
       "domain override policy must also be enforced by the API");
+    const deniedImageUpload = await restrictedPage.request.post(baseURL + "/api/signature-assets", {
+      headers: { "X-CSRF-Token": "ci-restricted-user-csrf-token", "Content-Type": "image/png" },
+      data: Buffer.from(imageFixtures.png.base64, "base64"),
+    });
+    assert.equal(deniedImageUpload.status(), 403,
+      "restricted domain may not upload signature images");
+    assert.equal(await restrictedPage.locator("#user-rich-editor .ck-toolbar").getByRole("button", { name: /image/i }).count(), 0,
+      "restricted editor must not expose image upload controls");
     await restrictedContext.close();
 
     assert.deepEqual(pageErrors, [], "browser runtime must not raise uncaught JavaScript errors");
@@ -2715,12 +3630,21 @@ async function main() {
     await expiredContext.addCookies(await page.context().cookies());
     try {
       const expiredPage = await expiredContext.newPage();
-      await expiredPage.goto(baseURL + "/?view=admin&section=domains");
+      await expiredPage.goto(baseURL + "/admin/domains");
       await expiredPage.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
       assert.equal((await expiredPage.request.get(baseURL + "/api/session/status")).status(), 204);
       // Simulates expiration/logout in another tab while this page stays open.
       await expiredContext.clearCookies();
-      await expiredPage.getByRole("button", { name: "Signatures", exact: true }).click();
+      // The session guard may redirect proactively before the user manages
+      // to click another tab. A Playwright click racing that redirect must not
+      // be mistaken for an application failure.
+      if (new URL(expiredPage.url()).pathname !== "/login") {
+        try {
+          await expiredPage.getByRole("button", { name: "Signatures", exact: true }).click({ timeout: 5000 });
+        } catch (error) {
+          if (new URL(expiredPage.url()).pathname !== "/login") throw error;
+        }
+      }
       await expiredPage.waitForURL("**/login");
       await expiredPage.getByLabel("Email address").waitFor();
     } finally {

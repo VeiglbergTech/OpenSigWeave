@@ -61,6 +61,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
             ))
         self.assertEqual(response, {"action": "accept"})
 
+    def test_stalwart_hook_rejects_malformed_authenticated_principal_before_engine(self):
+        payload = {
+            "context": {"stage": "data", "sasl": {"login": "user\r\nInjected: yes"}},
+            "envelope": {"from": {"address": "sender@example.org"}},
+            "message": {
+                "headers": [["From", " forged@example.net\r\n"]],
+                "contents": "Hello",
+            },
+        }
+        request = SimpleNamespace(json=AsyncMock(return_value=payload))
+        with (
+            patch.dict(os.environ, {"STALWART_HOOK_TOKEN": "expected-token"}),
+            patch.object(main, "resolve_signature_engine", new=AsyncMock()) as engine,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(main.stalwart_mta_hook(
+                    request, "Bearer expected-token", self.db
+                ))
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertNotIn("Injected", str(raised.exception.detail))
+        engine.assert_not_awaited()
+
     def test_stalwart_hook_uses_authenticated_envelope_sender_and_shared_engine(self):
         payload = {
             "context": {"stage": "data", "sasl": {"login": "user@example.org"}},
@@ -257,7 +279,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
     def test_engine_route_normalizes_request_and_returns_shared_result_payload(self):
         response = Response()
         result = SignatureEngineResult(
-            "<p>Rendered</p>", True, False, True
+            "<p>Rendered</p>", True, False, True,
+            selected_signature_id="a" * 32,
+            selection_source="rule_signature",
         )
         with (
             patch.object(main, "ENGINE_API_KEY", "engine-secret"),
@@ -933,7 +957,7 @@ class SignatureCatalogApiTests(unittest.TestCase):
     def test_canonical_host_is_accepted(self):
         client = TestClient(main.app, base_url="https://app.example.org", follow_redirects=False)
         response = client.get("/")
-        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["strict-transport-security"], "max-age=31536000")
         self.assertEqual(response.headers["x-permitted-cross-domain-policies"], "none")
 
@@ -1031,6 +1055,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.assertNotIn("<!--[if mso]", domain.template_html)
         self.assertNotIn("onmouseover", domain.template_html)
         self.assertNotIn("<script", domain.template_html)
+
+    def test_admin_delete_signature_endpoint_enforces_permissions_and_updates_storage(self):
+        signature = main.create_signature_endpoint(
+            main.SignatureCreateRequest(
+                name="To remove", html_content="<p>Delete me</p>",
+            ),
+            self.admin_request, self.db,
+        )
+        signature_id = signature["id"]
+        with self.assertRaises(HTTPException) as denied_preview:
+            main.get_signature_deletion_impact(signature_id, self.user_request, self.db)
+        self.assertEqual(denied_preview.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as denied_delete:
+            main.delete_signature_endpoint(signature_id, self.user_request, self.db)
+        self.assertEqual(denied_delete.exception.status_code, 403)
+        self.assertIsNotNone(self.db.get(main.SignatureDB, signature_id))
+        impact = main.get_signature_deletion_impact(signature_id, self.admin_request, self.db)
+        self.assertEqual(impact["name"], "To remove")
+        deleted = main.delete_signature_endpoint(signature_id, self.admin_request, self.db)
+        self.assertEqual(deleted["status"], "deleted")
+        self.assertIsNone(self.db.get(main.SignatureDB, signature_id))
+        self.assertFalse((Path(self.tempdir.name) / "signatur" / "To remove").exists())
 
     def test_non_admin_cannot_mutate_signature_catalog(self):
         payload = main.SignatureCreateRequest(

@@ -17,6 +17,7 @@ import time
 from typing import IO
 
 from backup_archive import BackupArchiveError, extract_archive
+from backup_restore_proof import RestoreProofError, write_restore_proof
 from backup_encryption import (
     BackupEncryptionError,
     decrypt_and_verify_archive,
@@ -460,6 +461,12 @@ def restore_fresh_deployment(
             _compose(docker_binary, project_name, target, "up", "-d", "--no-build", "opensigweave", timeout=600)
             _wait_healthy(docker_binary, project_name, target, "opensigweave", health_timeout)
 
+            # A proof exists ONLY after verified PostgreSQL revision, both
+            # immutable filesystem inventories and a healthy fresh app.
+            # Retention must not mistake archive-only validation for this.
+            write_restore_proof(source, target, project=project_name,
+                                revision=expected_revision)
             return target
-    except (BackupEncryptionError, BackupArchiveError, OSError, subprocess.SubprocessError) as exc:
+    except (BackupEncryptionError, BackupArchiveError, RestoreProofError, OSError,
+            subprocess.SubprocessError) as exc:
         raise BackupRestoreError(f"Restore failed; any newly created target data was retained: {exc}") from exc

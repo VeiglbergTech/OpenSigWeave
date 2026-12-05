@@ -3,9 +3,31 @@
 -- help if its own configuration, Rspamd or the Postfix Milter link is bypassed.
 local rspamd_logger = require "rspamd_logger"
 local rspamd_util = require "rspamd_util"
-
+package.path = package.path .. ";/etc/rspamd/lua/?.lua"
 local options = rspamd_config:get_all_opt("opensigweave_guard") or {}
-if options.enabled == true then
+local adapter_options = rspamd_config:get_all_opt("opensigweave") or {}
+local domain_policy = nil
+local domain_policy_unavailable = false
+if adapter_options.domain_policy_file ~= nil then
+    local loaded, candidate = pcall(require, "opensigweave_domain_policy")
+    if loaded and type(candidate) == "table" and type(candidate.must_tempfail) == "function" then
+        domain_policy = candidate
+    else
+        domain_policy_unavailable = true
+        rspamd_logger.errx(rspamd_config,
+            "OpenSigWeave guard: configured offline domain policy module is unavailable; defaulting to temporary rejection")
+    end
+end
+-- The guard honours the same exclusions as the injector if the shared MIME
+-- helper exists; otherwise keep the existing conservative failure semantics.
+local mime_ok, mime_policy = pcall(require, "opensigweave_mime")
+local failure_policy = adapter_options.failure_policy or "disabled"
+if failure_policy == "fail_open" or failure_policy == "none" then failure_policy = "disabled" end
+if failure_policy == "tempfail" or failure_policy == "standard"
+    or failure_policy == "strict" or failure_policy == "light" then failure_policy = "enabled" end
+-- A disabled failure policy must not turn a missing optional plugin into SMTP
+-- rejection. A missing guard cannot independently enforce the policy.
+if options.enabled == true and failure_policy == "enabled" then
     local function require_injector(task)
         -- Never reject unauthenticated inbound SMTP for missing outbound plugin.
         local user_ok, user = pcall(task.get_user, task)
@@ -13,6 +35,11 @@ if options.enabled == true then
             return false
         end
 
+        if mime_ok and type(mime_policy.system_mail_skip_reason) == "function" then
+            local classified, reason = pcall(
+                mime_policy.system_mail_skip_reason, task, adapter_options)
+            if classified and reason then return false end
+        end
         -- The late postfilter stage is reached after normal prefilter registration.
         -- A configured, reachable Rspamd Milter can otherwise silently accept
         -- unsigned mail when opensigweave.lua is absent or fails to load.
@@ -23,6 +50,12 @@ if options.enabled == true then
             return false
         end
 
+        local defer = true
+        if domain_policy then
+            local ok, required = pcall(domain_policy.must_tempfail, task, failure_policy, adapter_options)
+            defer = not ok or required ~= false
+        end
+        if not defer then return false end
         local failure_id = rspamd_util.random_hex(8)
         rspamd_logger.errx(
             task, "OpenSigWeave guard failure_id=%s reason=SIGNATURE_PLUGIN_NOT_LOADED",
@@ -30,7 +63,7 @@ if options.enabled == true then
         )
         task:set_pre_result(
             "soft reject",
-            "OpenSigWeave: Signaturmodul nicht geladen; bitte spaeter erneut versuchen. Fehler-ID: " .. failure_id,
+            "OpenSigWeave: Your email could not be sent because the signature service is unavailable. Please try again later. Error ID: " .. failure_id,
             "opensigweave_guard",
             nil,
             3
