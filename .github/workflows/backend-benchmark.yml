@@ -110,6 +110,8 @@ jobs:
                 --catalog-signatures "$signatures" --catalog-domains "$domains" \
                 --output "benchmark-results/backend-$profile-workers-$workers.json"; then
               echo "::error::Profile $profile worker $workers reported errors"
+              # Capture bounded diagnostics while the disposable application is alive.
+              docker compose logs --no-color --tail=80 opensigweave || true
               benchmark_failed=1
             fi
             kill "$sampler_pid" 2>/dev/null || true

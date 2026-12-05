@@ -20,6 +20,14 @@ from urllib.parse import urlsplit
 
 import httpx2 as httpx
 
+# Benchmark-only transport settings: expire idle sockets before Uvicorn's
+# default 5-second keep-alive timeout. A transport error still fails the run.
+BENCHMARK_HTTP_LIMITS = {
+    "max_connections": 48,
+    "max_keepalive_connections": 16,
+    "keepalive_expiry": 1.0,
+}
+
 ENDPOINTS = (
     "/admin/system",
     "/domains/",
@@ -66,7 +74,8 @@ def validate_profile_shape(pool_size: int, max_overflow: int, signatures: int, d
 
 async def run(origin, email, password, samples, stages, label):
     async with httpx.AsyncClient(base_url=origin, follow_redirects=False,
-                                 timeout=httpx.Timeout(20.0), trust_env=False) as client:
+                                 timeout=httpx.Timeout(20.0), trust_env=False,
+                                 limits=httpx.Limits(**BENCHMARK_HTTP_LIMITS)) as client:
         response = await client.get("/login")
         if response.status_code != 200:
             raise RuntimeError("Disposable local administrator login page failed")
@@ -81,6 +90,7 @@ async def run(origin, email, password, samples, stages, label):
         report = {"recorded_at": datetime.now(timezone.utc).isoformat(),
                   "workers": label, "runner": platform.platform(),
                   "cpu_count": os.cpu_count(), "samples_per_endpoint": samples,
+                  "http_client_limits": BENCHMARK_HTTP_LIMITS.copy(),
                   "results": {}}
         for path in ENDPOINTS:
             warm = await client.get(path)
@@ -89,22 +99,27 @@ async def run(origin, email, password, samples, stages, label):
             endpoint_results = {}
             for concurrency in stages:
                 semaphore = asyncio.Semaphore(concurrency)
-                async def request_one():
+                async def request_one(index):
                     async with semaphore:
                         start = time.perf_counter()
                         try:
                             result = await client.get(path)
                             elapsed = (time.perf_counter() - start) * 1000
-                            return elapsed, result.status_code, None
+                            return elapsed, result.status_code, None, None, index
                         except httpx.HTTPError as error:
-                            return (time.perf_counter() - start) * 1000, 0, type(error).__name__
+                            return ((time.perf_counter() - start) * 1000, 0,
+                                    type(error).__name__, str(error)[:160], index)
                 start = time.perf_counter()
-                results = await asyncio.gather(*(request_one() for _ in range(samples)))
+                results = await asyncio.gather(*(request_one(i) for i in range(samples)))
                 total_seconds = max(time.perf_counter() - start, 0.000001)
                 latencies = [entry[0] for entry in results]
                 codes = Counter(str(entry[1]) for entry in results)
                 errors = Counter(entry[2] for entry in results if entry[2])
                 failed = sum(1 for entry in results if entry[1] != 200)
+                error_samples = [
+                    {"request_index": entry[4], "type": entry[2], "detail": entry[3]}
+                    for entry in results if entry[2]
+                ][:3]
                 endpoint_results[str(concurrency)] = {
                     "n": len(results),
                     "p50_ms": percentile(latencies, .50),
@@ -115,7 +130,11 @@ async def run(origin, email, password, samples, stages, label):
                     "failures": failed,
                     "status_codes": dict(codes),
                     "network_errors": dict(errors),
+                    "transport_error_examples": error_samples,
                 }
+                if error_samples:
+                    print(f"workers={label} path={path} concurrency={concurrency} "
+                          f"transport_diagnostics={error_samples!r}", flush=True)
                 print(f"workers={label} path={path} concurrency={concurrency} "
                       f"p50={endpoint_results[str(concurrency)]['p50_ms']} "
                       f"p95={endpoint_results[str(concurrency)]['p95_ms']} "

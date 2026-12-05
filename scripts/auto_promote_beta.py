@@ -17,6 +17,16 @@ from typing import Any
 TESTS_WORKFLOW = ".github/workflows/tests.yml"
 SECURITY_WORKFLOW = ".github/workflows/security.yml"
 POSTFIX_WORKFLOW = ".github/workflows/postfix-milter-compat.yml"
+BACKEND_WORKFLOW = ".github/workflows/backend-benchmark.yml"
+BACKEND_PATHS = frozenset({
+    "main.py", "database.py", "models.py",
+    "scripts/benchmark_admin_backend.py",
+    "scripts/seed_admin_backend_benchmark.py",
+    "scripts/benchmark_sampler.py",
+    "tests/test_backend_benchmark_profiles.py",
+    "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW,
+})
+BACKEND_DIR_PREFIXES = ("identity/", "core/")
 POSTFIX_PATHS = frozenset(
     {
         "docs/POSTFIX_MILTER_DESIGN.md",
@@ -48,6 +58,12 @@ def workflow_state(runs: list[dict[str, Any]], path: str) -> str:
 
 def requires_postfix(changed_paths: list[str]) -> bool:
     return bool(POSTFIX_PATHS.intersection(changed_paths))
+
+
+def requires_backend_benchmark(changed_paths: list[str]) -> bool:
+    """Match the backend benchmark's dev push path filters."""
+    return any(path in BACKEND_PATHS or path.startswith(BACKEND_DIR_PREFIXES)
+               for path in changed_paths)
 
 
 def api(method: str, endpoint: str, fields: dict[str, str | bool] | None = None) -> Any:
@@ -83,15 +99,16 @@ def changed_files(repo: str, before: str, sha: str) -> list[str]:
     if before == "0" * 40:
         # A newly created branch cannot be compared with the null SHA.
         # Conservative default: require the optional integration workflow.
-        return sorted(POSTFIX_PATHS)
+        return sorted(POSTFIX_PATHS | BACKEND_PATHS)
     expected_sha(before)
     comparison = api("GET", f"repos/{repo}/compare/{before}...{sha}")
     if len(comparison["files"]) >= 300:
-        return sorted(POSTFIX_PATHS)  # Treat truncated comparisons conservatively.
+        return sorted(POSTFIX_PATHS | BACKEND_PATHS)  # Fail closed on truncated comparisons.
     return [entry["filename"] for entry in comparison["files"]]
 
 
-def wait_for_ci(repo: str, sha: str, postfix_expected: bool) -> bool:
+def wait_for_ci(repo: str, sha: str, postfix_expected: bool,
+                backend_expected: bool = False) -> bool:
     endpoint = (
         f"repos/{repo}/actions/runs?branch=dev&head_sha={sha}"
         "&event=push&per_page=100"
@@ -107,6 +124,8 @@ def wait_for_ci(repo: str, sha: str, postfix_expected: bool) -> bool:
             run.get("path") == POSTFIX_WORKFLOW for run in runs
         ):
             paths.append(POSTFIX_WORKFLOW)
+        if backend_expected or any(run.get("path") == BACKEND_WORKFLOW for run in runs):
+            paths.append(BACKEND_WORKFLOW)
         states = {path: workflow_state(runs, path) for path in paths}
         if "failed" in states.values():
             raise RuntimeError(f"CI failed or was cancelled at {sha}: {states}")
@@ -187,7 +206,8 @@ def main() -> None:
         print("Newer dev commit already present; nothing to promote.")
         return
     paths = changed_files(repo, before, sha)
-    if wait_for_ci(repo, sha, requires_postfix(paths)):
+    if wait_for_ci(repo, sha, requires_postfix(paths),
+                   requires_backend_benchmark(paths)):
         promote(repo, sha)
 
 

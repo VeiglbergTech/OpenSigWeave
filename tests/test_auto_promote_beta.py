@@ -5,12 +5,15 @@ from unittest.mock import patch
 
 from scripts.auto_promote_beta import (
     POSTFIX_WORKFLOW,
+    BACKEND_WORKFLOW,
     api,
     SECURITY_WORKFLOW,
     TESTS_WORKFLOW,
     expected_sha,
     promote,
     requires_postfix,
+    requires_backend_benchmark,
+    wait_for_ci,
     workflow_state,
 )
 
@@ -47,6 +50,39 @@ class AutoPromotionPolicyTests(unittest.TestCase):
         self.assertTrue(requires_postfix(["adapters/postfix_milter.py"]))
         self.assertTrue(requires_postfix([".github/workflows/postfix-milter-compat.yml"]))
         self.assertFalse(requires_postfix(["templates/index.html", "README.md"]))
+
+    def test_backend_benchmark_gate_matches_workflow_paths(self):
+        for path in ("main.py", "database.py", "models.py",
+                     "core/group_selection_repository.py", "identity/cache.py",
+                     "scripts/benchmark_admin_backend.py",
+                     "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW):
+            with self.subTest(path=path):
+                self.assertTrue(requires_backend_benchmark([path]))
+        self.assertFalse(requires_backend_benchmark(["README.md", "templates/index.html"]))
+
+    def test_backend_benchmark_failure_blocks_beta_promotion(self):
+        sha = "a" * 40
+        runs = [
+            {"path": TESTS_WORKFLOW, "status": "completed", "conclusion": "success"},
+            {"path": SECURITY_WORKFLOW, "status": "completed", "conclusion": "success"},
+            {"path": BACKEND_WORKFLOW, "status": "completed", "conclusion": "failure"},
+        ]
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \\
+             patch("scripts.auto_promote_beta.api", return_value={"workflow_runs": runs}):
+            with self.assertRaisesRegex(RuntimeError, "CI failed"):
+                wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
+                            postfix_expected=False, backend_expected=True)
+
+    def test_backend_benchmark_success_enables_verified_promotion(self):
+        sha = "a" * 40
+        runs = [
+            {"path": path, "status": "completed", "conclusion": "success"}
+            for path in (TESTS_WORKFLOW, SECURITY_WORKFLOW, BACKEND_WORKFLOW)
+        ]
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \\
+             patch("scripts.auto_promote_beta.api", return_value={"workflow_runs": runs}):
+            self.assertTrue(wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
+                                        postfix_expected=False, backend_expected=True))
 
     def test_github_api_errors_are_actionable(self):
         denied = subprocess.CompletedProcess(

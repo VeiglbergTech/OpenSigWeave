@@ -158,3 +158,32 @@ command, without opening a database or sending HTTP requests. This fix does
 not change engine queries, production pool defaults or SMTP processing.
 The previous benchmark result is **invalid** for a capacity conclusion;
 new SHA-matched benchmark artifacts are required.
+
+### Second benchmark failure and strict transport diagnostics (5 December 2026)
+
+CI for `944d4297ff5d0fe086553064b49da8dd8bc914c2` completed all
+four fixtures and HTTP stages. Across 7,680 measured read-only requests,
+7,679 returned 200; one request to `/api/admin/system-status` in the
+240-signature / 12-domain / 2-worker, 24-concurrent profile raised
+`RemoteProtocolError`. The stage's result (79/80) **fails the benchmark**.
+The original CI log does not include a per-request exception explanation or
+running container diagnostics, so there is no evidence for a specific server
+exception or a performance capacity limit.
+
+The benchmark-only HTTPX client now expires idle reused connections after
+1 second (below Uvicorn's default 5-second keep-alive timeout), mitigating a
+possible client/server keep-alive expiry race. This is a plausible transport
+cause, **not an established root cause**. We do not retry failed requests,
+ignore exceptions, or relax the zero-failure acceptance rule. The harness
+records a bounded example of each transport failure and the workflow prints
+up to 80 lines of *disposable-container* application logs on failure. Only
+a new successful exact-SHA run can validate the adjusted harness; compare
+latency with previous runs cautiously because its connection reuse profile
+has changed.
+
+The beta CI gate previously depended on Tests, Security and relevant Postfix
+checks, permitting a failed backend benchmark SHA to reach beta. It now
+requires a successful exact-commit backend benchmark for every dev push
+matching that workflow's paths. Missing, running, failed or cancelled required
+benchmark checks block beta promotion. Existing automated, fast-forward-only
+promotion remains the only writer of beta, with main and WAL-TEST-01 untouched.

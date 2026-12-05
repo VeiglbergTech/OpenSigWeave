@@ -6,11 +6,20 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from scripts.benchmark_admin_backend import percentile, validate_origin, validate_profile_shape
+from scripts.benchmark_admin_backend import (
+    BENCHMARK_HTTP_LIMITS, percentile, validate_origin, validate_profile_shape,
+)
 from scripts.seed_admin_backend_benchmark import seed, validate_fixture_shape
 
 
 class BackendBenchmarkProfilesTests(unittest.TestCase):
+    def test_transport_keepalive_is_below_uvicorn_idle_timeout(self):
+        import httpx2 as httpx
+        self.assertGreaterEqual(BENCHMARK_HTTP_LIMITS["max_connections"], 24)
+        self.assertLess(BENCHMARK_HTTP_LIMITS["keepalive_expiry"], 5.0)
+        self.assertGreater(BENCHMARK_HTTP_LIMITS["max_keepalive_connections"], 0)
+        self.assertIsNotNone(httpx.Limits(**BENCHMARK_HTTP_LIMITS))
+
     def test_catalog_bounds(self):
         for signatures, domains in ((1, 1), (60, 1), (240, 12), (500, 60)):
             validate_fixture_shape(signatures, domains)
