@@ -150,10 +150,10 @@ class ConfigurationTests(unittest.TestCase):
                  patch.object(common, "current_channel", return_value="dev"), \
                  patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
                  patch.object(common, "docker", return_value="") as docker:
-                path.write_text('APP_WEB_MODE=native\\n')
+                path.write_text('APP_WEB_MODE=native' + chr(10))
                 common.compose("config", "--quiet")
                 self.assertIn("compose.native-https.yaml", docker.call_args.args)
-                path.write_text('APP_PORT=8085\\n')
+                path.write_text('APP_PORT=8085' + chr(10))
                 common.compose("config", "--quiet")
                 self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
 
