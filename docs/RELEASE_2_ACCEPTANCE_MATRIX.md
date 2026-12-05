@@ -15,7 +15,7 @@ Native Mailcow flow: authenticated Submission → Postfix → Rspamd → OpenSig
 
 Global Failure Policy **Enabled** requests temporary SMTP 4xx on technical processing failures for domains with **Signature required On**; a trusted local **Off** policy can allow unsigned mail. **Disabled** permits unsigned delivery for OpenSigWeave-specific failures, subject to independent Postfix/Rspamd policy. Deliberate skips are not technical failures. **Known residual risk:** if both OpenSigWeave Rspamd enforcement modules are absent or bypassed while Rspamd continues to operate, unsigned mail can be accepted even with Enabled/required; a read-only health check cannot enforce SMTP rejection. This is documented risk, not a passing security test.
 
-## Numbered acceptance cases
+## Numbered acceptance cases\n\nRelease-2 native HTTPS adds case R2-26; it is not covered by historical alpha evidence.
 
 All cases are **PENDING NEW RELEASE-2 LIVE EVIDENCE** unless a separate immutable candidate-specific evidence record proves otherwise. CI evidence is supplemental, never substituted for actual SMTP behavior. Use disposable identities and domains, not production users.
 
@@ -49,7 +49,7 @@ All cases are **PENDING NEW RELEASE-2 LIVE EVIDENCE** unless a separate immutabl
 
 Independent IMAP Sent Items synchronization (#33) is **not assumed** to be a Release-2 gate without explicit approved scope.
 
-## Safe operator sequence (later, only after separate authorization)
+| R2-26 | Native HTTPS, port selection, self-signed or provided certificate, legacy proxy isolation | New install uses verified 80/443 or confirmed fallback; no unencrypted login handling; persistent TLS key/fingerprint; strict redirect and trusted TLS; existing proxy unaffected | P1 | same-SHA unit tests, real Docker TLS and restart logs, redacted port/IP matrix, fingerprint, browser trust and negative tests | Pending final candidate |\n\n## Safe operator sequence (later, only after separate authorization)
 
 1. Record candidate source SHA, CI run IDs, promoted beta SHA and immutable image digest; verify provenance. Stop on mismatch.
 2. Run read-only Mailcow preflight: OS, Compose/Rspamd versions, effective Postfix listener/Milter configuration, existing Lua files, domain-policy snapshot, keys **by presence/permissions only**, managed state, disk/RAM and unrelated customizations. Never print secrets.
