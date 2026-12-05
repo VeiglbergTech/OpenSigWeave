@@ -67,7 +67,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
             {"path": SECURITY_WORKFLOW, "status": "completed", "conclusion": "success"},
             {"path": BACKEND_WORKFLOW, "status": "completed", "conclusion": "failure"},
         ]
-        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \\
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
              patch("scripts.auto_promote_beta.api", return_value={"workflow_runs": runs}):
             with self.assertRaisesRegex(RuntimeError, "CI failed"):
                 wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
@@ -79,7 +79,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
             {"path": path, "status": "completed", "conclusion": "success"}
             for path in (TESTS_WORKFLOW, SECURITY_WORKFLOW, BACKEND_WORKFLOW)
         ]
-        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \\
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
              patch("scripts.auto_promote_beta.api", return_value={"workflow_runs": runs}):
             self.assertTrue(wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
                                         postfix_expected=False, backend_expected=True))
