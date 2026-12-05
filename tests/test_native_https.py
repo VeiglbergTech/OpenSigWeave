@@ -151,6 +151,7 @@ class ConfigurationTests(unittest.TestCase):
                  patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
                  patch.object(common, "docker", return_value="") as docker:
                 path.write_text('APP_WEB_MODE=native' + chr(10))
+                path.chmod(0o600)  # Deliberately test the validated protected .env path.
                 common.compose("config", "--quiet")
                 self.assertIn("compose.native-https.yaml", docker.call_args.args)
                 path.write_text('APP_PORT=8085' + chr(10))
@@ -201,13 +202,14 @@ class RedirectTests(unittest.TestCase):
         cls = web.redirect_handler(["portal.example.test"], 8443)
         handler = cls.__new__(cls)
         handler.request_version = "HTTP/1.1"
+        handler.requestline = f"GET {path} HTTP/1.1"
         handler.command = "GET"
         handler.headers = {"Host": host}
         handler.path = path
         handler.wfile = BytesIO()
         return handler
 
-    def test_redirect_keeps_configured_host_port_and_path(self):
+    def test_redirect_uses_configured_host_port_and_fixed_path(self):
         handler = self._handler("portal.example.test:8080", "/login?next=%2Fportal")
         handler._redirect()
         output = handler.wfile.getvalue()
