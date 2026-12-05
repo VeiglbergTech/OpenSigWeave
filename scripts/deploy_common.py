@@ -387,6 +387,8 @@ def validate_config(env: dict[str, str]) -> None:
             raise DeploymentError("Native HTTPS requires numeric APP_HTTP_PORT and APP_HTTPS_PORT", 4) from exc
         if not (1 <= http <= 65535 and 1 <= https <= 65535) or http == https or http != port:
             raise DeploymentError("Native HTTPS ports must be different and APP_PORT must match HTTP", 4)
+        if env.get("APP_DOCKER_BIND_ADDRESS") != (f"[{bind}]" if ":" in bind else bind):
+            raise DeploymentError("Native HTTPS Docker bind address does not match APP_BIND_ADDRESS", 4)
         if env.get("COMPOSE_FILE") != "compose.yaml:compose.native-https.yaml":
             raise DeploymentError("Native HTTPS must include the verified Compose overlay", 4)
         if env.get("SESSION_COOKIE_SECURE", "true").lower() in ("false", "0", "no"):
