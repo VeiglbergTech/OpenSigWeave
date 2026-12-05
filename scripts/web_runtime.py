@@ -13,6 +13,12 @@ import stat
 import threading
 import sys
 
+# The script is executed as python scripts/web_runtime.py from /app; make the
+# application root importable exactly as the previous uvicorn CLI did.
+APP_ROOT = Path(__file__).resolve().parents[1]
+if str(APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(APP_ROOT))
+
 TLS_DIR = Path(os.environ.get("OSW_TLS_DIR", "/app/tls"))
 CERT = TLS_DIR / "server.crt"
 KEY = TLS_DIR / "server.key"
