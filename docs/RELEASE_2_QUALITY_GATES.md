@@ -1,5 +1,8 @@
 # Release 2 — test pyramid, regression and exact-SHA quality gates (Prompt 20)
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Source:** `OpenSigWeave_Release2_Prompts_Gesamt.md`, Prompt 20.
 **Release status: NOT APPROVED.** This document describes what is
 automated, not authorization to touch Mailcow/WAL-TEST-01, send real mail,
@@ -12,6 +15,7 @@ is [release2_test_coverage.json](release2_test_coverage.json) (schema 1).
 | --- | --- | --- |
 | Fast source and contract | `python -m compileall`, actionlint, configuration/coverage schema, Engine/internal adapter, rules, group rotation, identity and access tests | `tests.yml` |
 | Migration/data integrity | PostgreSQL service, Alembic upgrade, SQLite compatibility, isolated selection concurrency, migration snapshots | `tests.yml` |
+| Native portal HTTPS | `tests/test_native_https.py`: ports, Docker/proxy isolation, cert SAN/key persistence, redirects; real disposable Docker TLS smoke | `tests.yml` |
 | Native Rspamd behavior | Lua 5.1 syntax, domain policy, guard, marker, injection, CID, multipart and MIME fixtures | `tests.yml` |
 | Independent fixture interpretation | Python BytesParser on Lua-produced raw MIME, exact attachment/CID, placement and idempotence; corruption/mutation rejection and explicit block of optimized Python validators | `tests.yml` |
 | Mailcow host installer/config | Synthetic `postconf` listener policies, protected offline policies and managed installer/rollback states | `tests.yml` (NO real Mailcow daemon) |
@@ -23,8 +27,7 @@ is [release2_test_coverage.json](release2_test_coverage.json) (schema 1).
 
 The CI runs fast schema/syntax and contract checks before expensive
 Docker/browser and restore tests. The full Python regression suite runs last,
-with currently 1,081 tests on the last verified Prompt-19 source baseline;
-future exact counts must come from the **current** run log, not this number.
+with **1,106 passing Python regression tests** from the verified pre-documentation SHA `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`. The *current* documentation SHA requires its own CI result; no prior SHA can be reused.
 
 ## Machine-readable requirement contract
 
@@ -145,3 +148,5 @@ runner process) for its JSON output and the artifact upload points to
 `runner.temp`. This avoids making a valid test suite appear failed by a
 false filesystem-permission dependency; the job still fails closed if
 it cannot produce a complete evidence file.
+
+**Prompt-21 documentation regression:** `tests/test_release2_documentation.py` requires exactly one R2-01…R2-26 entry, P1 native HTTPS in the schema-1 coverage manifest and clear separation of CI evidence from live/mailserver production claims. This test is automatically discovered by the existing full regression stage and does not mark unexecuted live checks as passed.

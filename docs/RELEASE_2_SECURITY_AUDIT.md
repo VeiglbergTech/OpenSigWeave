@@ -1,9 +1,14 @@
 # OpenSigWeave Release 2 — security review and hard blockers (Prompt 18)
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Reviewed source baseline:** `4d0755ee747f77f6714465a794fe4338ee663c63`
 (5 December 2026). **Implementation branch:** `dev`. This file describes
 source and automated CI evidence, **not** release security approval and
 **not** a production or live Mailcow penetration test.
+
+**Prompt-21 evidence update:** on 2026-12-05, `dev`, `beta` and `main` reported `protected: true`, with six active GitHub rulesets; dev source checks and nonforced beta promotion passed at `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`. This is not the required independent ruleset bypass/review and historical exposed-key rotation evidence for #34. The final **GHCR registry manifest digest** still needs its own complete scan/SBOM/provenance and CVE triage (#36). Self-signed native-HTTPS portal TLS is independent of adapter mTLS and does not authorize bypassing TLS checks.
 
 ## Scope and reproducible evidence
 

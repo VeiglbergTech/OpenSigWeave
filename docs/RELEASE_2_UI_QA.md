@@ -1,5 +1,8 @@
 # Release 2 — UI acceptance checklist (manual browser verification)
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 The Backup tab is the reference for card geometry, headings, tables, controls and status chips.
 This checklist is a **manual test plan**, not evidence that the checks have been executed.
 
@@ -52,3 +55,7 @@ For every viewport/theme combination:
 
 Do **not** mark the Release 2 UI acceptance complete until the browser matrix has actually
 been executed and any defects have been fixed.
+
+## Native HTTPS browser onboarding addition
+
+In a later isolated first-install host test, compare `https://<allowed-host>[:port]/setup`, certificate SAN/fingerprint and browser trust, Secure session cookies, CSRF, trusted-host rejection, safe fixed HTTP redirects and the continued behavior of an existing external Caddy/Nginx proxy. No unencrypted credential POST may be processed by the HTTP redirect listener. Source CI's native HTTPS Docker smoke **has passed only on the earlier verified source SHA**; manual real-host and client acceptance remain pending (R2-26).

@@ -1,5 +1,8 @@
 # OpenSigWeave mail adapter architecture
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 ## Product goal
 
 OpenSigWeave is a mail-server-independent signature management platform. The
@@ -192,3 +195,7 @@ Experimental Submission Gate/Milter code may remain in the repository as
 research for a future generic Postfix adapter. It must not be wired into the
 normal Mailcow installer, presented as required Mailcow hardening, or used as a
 Release-2 promotion gate without a separate product decision.
+
+## Native HTTPS and adapter transport separation
+
+Release-2 standalone portal TLS can be served inside the existing non-root OpenSigWeave container using the persistent `opensigweave-tls` volume, or by an existing reverse proxy. **This is not a second Mailcow Milter, Submission Gate or universal adapter transport guarantee.** The server's self-signed portal certificate is not the distinct future adapter mTLS certificate, and a mailserver adapter must explicitly trust and validate its configured server identity without disabling TLS verification. The Rspamd-enforcement double-module-absence risk remains unmitigated by portal HTTPS. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md).

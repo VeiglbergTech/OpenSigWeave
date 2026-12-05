@@ -1,5 +1,8 @@
 # Identity and user-override management
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 ## Provider capabilities and backward compatibility
 
 The **Identity Providers** page separates **Web Interface** authentication from
@@ -134,3 +137,7 @@ and memory use; the bulk-delete endpoint itself is bounded to 5,000 IDs.
 The connection-test endpoint remains a provider-wide health check, so a
 combined Authentik provider may fail that test if one configured capability
 is unhealthy even when the other works.
+
+## Release-2 identity evidence boundary
+
+Source tests validate domain-scoped provider configuration, local emergency administration, role separation and strict LDAPS/OIDC certificate verification. A legacy setting disabling LDAP server certificate checks must fail closed; never set verification off as an HTTPS workaround. Native portal HTTPS uses a separate **server** certificate and is not the LDAP/OIDC CA chain or a guaranteed adapter mTLS certificate. For R2-21, actual isolated login/logout, revocation, provider outage, allowed-host callback and role tests remain mandatory; never claim an external directory was contacted solely from mock tests.

@@ -1,5 +1,8 @@
 # OpenSigWeave — installation, updates and onboarding contract
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Project-wide product requirements.** Changes to the installer, updater,
 mail adapters, admin portal and docs MUST preserve this contract. Do not
 silently weaken it or count optional diagnosis as a required installation step.
@@ -156,3 +159,7 @@ feature branches without explicit instruction.
 - Monitoring tests for enabled/disabled, interval changes, adapter unreachable,
   module missing, and unknown status.
 - Operator verification of actual SMTP injection (not just health checks).
+
+## Release-2 native HTTPS first-install choice
+
+A new interactive `./install.sh` selects native or existing reverse-proxy mode. `./install.sh --native-https` explicitly requests native first-install and offers free host HTTP/HTTPS ports with exact confirmation. A non-interactive default retains proxy mode to avoid unexpected exposure. Existing managed settings, host port mappings and TLS termination are not automatically switched or renewed by reinstalling/upgrading. The native HTTPS mode reuses the same app container (internal HTTP 8085/TLS 8443), the existing PostgreSQL container and one additional persisted TLS named volume; it is not an additional mandatory terminal block or service. The published alpha does not include this unreleased native functionality; see [NATIVE_HTTPS.md](NATIVE_HTTPS.md).

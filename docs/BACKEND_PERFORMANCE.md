@@ -1,5 +1,8 @@
 # Backend and PostgreSQL performance – dev
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 ## Scope and safeguards
 
 Benchmark target: a **new disposable local PostgreSQL instance only**, with a
@@ -187,3 +190,7 @@ requires a successful exact-commit backend benchmark for every dev push
 matching that workflow's paths. Missing, running, failed or cancelled required
 benchmark checks block beta promotion. Existing automated, fast-forward-only
 promotion remains the only writer of beta, with main and WAL-TEST-01 untouched.
+
+## Release-2 support-boundary clarification (Prompt 21)
+
+The passing disposable [backend CI run](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/47520097081) corresponds to the *previous* verified SHA `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`; results from historical failed or cancelled runs must not be merged into a successful benchmark. A single-instance, reproducible load test is not a multi-node capacity claim, production hardware SLA or a real LDAP/Mailcow network benchmark. R2-23 requires explicit quantitative limits, load profile and error metrics for the final candidate.

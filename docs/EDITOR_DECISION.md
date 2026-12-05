@@ -1,5 +1,8 @@
 # Rich-text editor decision
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Decision:** Use the self-hosted CKEditor 5 GPL build for the portal's rich-text editing surfaces.
 
 ## Unified integration (dev)
@@ -60,3 +63,7 @@ Compatibility safeguards:
 The distribution is licensed under GPL 2+ and is compatible with OpenSigWeave's GPLv3 distribution. Keep the exact CKEditor license file in the image and repository notices.
 
 Future editor changes must preserve offline operation, email-compatible HTML, source round trips, sanitizer behavior, Outlook warnings and all supported editor surfaces. Any CKEditor upgrade must be version-pinned and pass the full CI and real-browser acceptance suite before beta deployment.
+
+## Release-2 editor acceptance boundary
+
+The existing self-hosted CKEditor and Alpine.js integration is the Release-2 implementation, not a mandated rewrite. Unit/Playwright tests cover formatting/source, safe HTML behavior and persistence. R2-22 requires separate manual browser verification; Outlook-specific conditional comments, VML and actual delivered client colors need R2-08/09 recipient evidence. A successful editor preview is not proof of correct signed mail MIME or DKIM.

@@ -1,5 +1,8 @@
 # Release 2 — private engine / mail-adapter contract
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Status:** Internal Release-2 boundary, not a public API, stability guarantee or
 universal mail-server support promise. See `core/adapter_contract.py`,
 `core/engine_contract.py`, `core/engine_service.py`, and the audited
@@ -133,3 +136,7 @@ the adapter's MIME/placement evaluation, not by the Engine alone.
 - Real Mailcow SMTP, SOGo/Thunderbird/Outlook, systemmail, DKIM, failure
   policy, legacy upgrades and restore acceptance remain open. No new public
   adapter contract is promised until a future explicit product decision.
+
+## Prompt-21 capability claims
+
+This versioned adapter/engine contract remains **internal only** in Release 2. A declared `SIGNATURE_SELECTED` outcome is not evidence that MIME was successfully rewritten or SMTP accepted; only an independently verified transport mutation can support `SIGNATURE_APPLIED`. Postfix Milter/Submission Gate and Stalwart are experiments with separate capability envelopes and may not be advertised as universal production features. The portal's native HTTPS certificate is not an adapter mTLS credential; each adapter must independently validate transport TLS, sender authenticity and supported MIME behavior. Real Mailcow sign/skip/tempfail cases are still R2-06–R2-20.

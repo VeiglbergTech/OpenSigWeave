@@ -1,5 +1,8 @@
 # OpenSigWeave release channels, GHCR and installation
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Status (28 November 2026):** the published `2026.11-alpha` prerelease has no
 minimal installer asset. No stable Release 2 installer or stable tag has been
 published or approved by this work.
@@ -137,3 +140,7 @@ label ensures release/deployed source alignment but does not certify
 third-party mail clients or prove independent fail-closed signing when
 both the Rspamd injector and its separate guard are missing. See
 [mail acceptance matrix](MAIL_USAGE_ACCEPTANCE_MATRIX.md).
+
+## Release-2 documentation verification (Prompt 21)
+
+On 2026-12-05 all three branch metadata endpoints reported `protected: true` and six repository rulesets were active. The exact-SHA prior-source CI and automated nonforced beta promotion succeeded, but #34 requires independent enforcement/bypass and historical exposed-key rotation acceptance. Native portal HTTPS is development-only until approved. Real Mailcow acceptance (#14), actual final immutable GHCR **registry manifest digest** Trivy HIGH/CRITICAL scan, unfixed CVEs, CycloneDX SBOM and provenance (#36), verified restore and explicit release approval remain mandatory. No stable tag or `main` change is authorized by documentation work.
