@@ -115,6 +115,11 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         if ENV.exists():
             env = parse_env(ENV)
             validate_config(env)
+            if native_https is not None and native_https != (env.get("APP_WEB_MODE") == "native"):
+                raise DeploymentError(
+                    "Existing HTTP/TLS mode cannot be switched by install.sh; "
+                    "review a backed-up, separately authorized migration instead", 4
+                )
             if selected == "beta":
                 _check_existing_rehearsal_environment(env)
             if bundle_mode() and env.get("OSW_IMAGE_TAG") not in (None, "", release_tag):
