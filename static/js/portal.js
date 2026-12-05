@@ -903,9 +903,8 @@ function identityProviderManager() { return {
             // Older configurations may have disabled certificate validation.
             // Never reopen such a credentialed connection; require an explicit
             // administrator save with verified CA trust before re-enabling.
-            if (settings.LDAP_VERIFY_CERTIFICATE === false) {
-                notify('This legacy LDAP provider has certificate validation disabled. Configure trusted CA certificates, then save to re-enable secure LDAP.', 'error');
-            }
+            // The editor always displays the mandatory CA-trust warning;
+            // it must not rely on an ambient notification function here.
             settings.LDAP_VERIFY_CERTIFICATE = true;
             delete settings.LDAP_CA_CERT_FILE;
         }
