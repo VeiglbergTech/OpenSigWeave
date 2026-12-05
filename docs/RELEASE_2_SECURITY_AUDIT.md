@@ -106,3 +106,35 @@ No such release artifact is asserted to exist here.
 No change to the live SMTP path, production hosts, `main`, experimental
 service requirements or actual GHCR release publishing is authorized by
 this security audit.
+
+## CI path-filter promotion gap — P1 release hold
+
+**Discovered on 5 December 2026 (Prompt 18).** The automated beta gate's
+`changed_files(repo, github.event.before, github.sha)` analyzes only the
+last push's immediate parent, while the actual promotion may carry several
+previous unpromoted dev commits. For example, beta at
+`4d0755ee747f77f6714465a794fe4338ee663c63` and dev later changed
+`identity/providers/ldap.py` / `identity/registry.py`, followed by
+documentation and frontend-only commits. The backend benchmark's path
+filter therefore need not trigger on the final candidate SHA, even though
+the cumulative beta→dev diff includes benchmark-relevant identity changes.
+An earlier green benchmark from a **different SHA** does not establish
+performance acceptance for the eventual target.
+
+This is a **conditional CI quality-gate bypass**, not an assertion that
+an exploit has been performed. The exact-SHA Tests and Security scan
+remain mandatory and the main application isn't published, but the
+relevant optional workflow has not been guaranteed for the accumulated
+change set. The same issue can affect the path-filtered experimental
+Postfix compatibility workflow if those files changed in an earlier
+unpromoted commit.
+
+**Fail-closed interim policy:** This Prompt-18 candidate explicitly opts out
+of beta promotion via the existing recognized commit-message marker
+`[no-beta-promotion]`. No manual beta ref update is permitted. Prompt 19
+must implement a cumulative beta→target change assessment and ensure
+every required conditional workflow actually runs on that **exact SHA**
+(or provide an equivalent unskippable check), with regression tests for
+a multi-commit pending backlog, canceled/pending workflows and policy
+bypass. Only then resume automated fast-forward promotion. Security
+scan success by itself does not waive this hold.
