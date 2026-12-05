@@ -3012,6 +3012,11 @@ function systemStatusManager() {
         assets: "Unknown", localAdmin: "Unknown", managementApi: "Unknown",
         alertStatus: "Not configured", alertPending: 0, alertActive: 0,
         alertLastUpdate: "—", alertIncidents: [],
+        engineEvidence: "Unknown", identityEvidence: "Unknown",
+        backupEvidence: "Not checked", policyDesiredVersion: "Unavailable",
+        policyHostState: "Unknown", policyHostAction: "",
+        policyHostLastSync: "Unknown", moduleEvidence: "Unknown",
+        moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
         loadingAdapterSettings: false, savingAdapterSettings: false,
         adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
@@ -3063,6 +3068,20 @@ function systemStatusManager() {
             this.statusClock = Date.now();
             this.lastMonitorStatus = adapter.last_monitor_status || "not_checked";
             this.lastMonitorAt = adapter.last_monitored_at || null;
+            const module = adapter.evidence?.module || {};
+            this.moduleEvidence = ({
+                module_registered: "Registered symbol only (no SMTP proof)",
+                module_missing: "Required injector missing",
+                stale: "Outdated module check (not outage proof)",
+                disabled: "Optional monitoring disabled",
+                not_configured: "Not configured", not_supported: "Not supported",
+                unknown: "Unknown"
+            })[module.state] || "Unknown";
+            this.moduleAction = module.action || "";
+            if (adapter.diagnostic_probe) {
+                this.manualProbeId = adapter.diagnostic_probe.probe_id || "";
+                this.manualProbeCode = adapter.diagnostic_probe.code || "";
+            }
             if (firstVerified) this.adapterReconfigureOpen = false;
             const statuses = {
                 configured: "Registered (not a mail test)", missing: "Modules missing",
@@ -3232,6 +3251,21 @@ function systemStatusManager() {
             this.assets = data.storage?.image_assets === true ? "Accessible" : "Unavailable";
             this.localAdmin = data.configuration?.local_admin_enabled ? "Configured" : "Unavailable";
             this.managementApi = data.configuration?.management_api_enabled ? "Enabled" : "Disabled";
+            this.engineEvidence = data.engine?.status === "application_responding"
+                ? "Application responding locally (SMTP not verified)" : "Unknown";
+            this.identityEvidence = ({
+                not_configured: "Not configured", not_probed: "Configured but not probed",
+                unknown: "Unknown"
+            })[data.identity_providers?.status] || "Unknown";
+            this.backupEvidence = data.backup?.status === "not_checked"
+                ? "Not checked (review backup history and restore tests)" : "Unknown";
+            const policy = data.policy_sync || {};
+            this.policyDesiredVersion = /^[a-f0-9]{64}$/.test(policy.desired_version || "")
+                ? policy.desired_version : "Unavailable";
+            this.policyHostState = policy.status === "host_unverified"
+                ? "Host-installed version not verified" : "Unknown";
+            this.policyHostAction = policy.action || "";
+            this.policyHostLastSync = policy.last_successful_sync_at || "Unknown (not reported by host)";
             const alerts = data.support_alerts || {};
             this.alertStatus = ({
                 ok: "Healthy", active: "Active failures", stale: "Status outdated",

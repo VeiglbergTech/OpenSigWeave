@@ -476,3 +476,15 @@ before the first `Am … schrieb` attribution, leaving older quoted signatures
 in their original context. The fixture uses a nested German SOGo conversation.
 Check a live SOGo submission as well: CI's MIME parser cannot validate Mailcow's
 Milter application or the recipient's actual rendering.
+
+
+### Release-2 operational evidence (Prompt 17)
+
+Administrator status makes clear that the locally desired policy fingerprint
+is **not** a Mailcow installation acknowledgment. On the Mailcow host run the
+protected offline synchronizer with `--status --json --expect-version` to
+compare actual installed policy content with the expected version. The reported
+`snapshot_age_seconds` is the policy creation age, **not** a last-successful
+sync timestamp. Use the existing systemd policy-sync service/timer status to
+review recent execution. No public controller port or SMTP dependency is added.
+See [Operational diagnostics](OPERATIONS_DIAGNOSTICS.md).

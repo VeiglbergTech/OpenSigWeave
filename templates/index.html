@@ -1132,6 +1132,22 @@
                     <p>Image storage: <span x-text="assets">Not checked</span></p>
                 </div>
             </div>
+            <section class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-3 text-sm" aria-labelledby="operational-evidence-title">
+                <h3 id="operational-evidence-title" class="font-semibold">Evidence and diagnostics</h3>
+                <p>Engine: <span x-text="engineEvidence">Unknown</span>.</p>
+                <p>Identity providers: <span x-text="identityEvidence">Unknown</span>.</p>
+                <p>Backup verification: <span x-text="backupEvidence">Not checked</span>.</p>
+                <p>Rspamd modules: <span x-text="moduleEvidence">Unknown</span>.
+                   <span class="text-gray-400" x-text="moduleAction"></span></p>
+                <p x-show="manualProbeId">Latest manual controller probe:
+                   <code x-text="manualProbeCode"></code> · probe ID <code x-text="manualProbeId"></code>.
+                   This ID does not identify a mail transaction.</p>
+                <p>Desired domain policy fingerprint: <code class="break-all" x-text="policyDesiredVersion">Unavailable</code>.</p>
+                <p>Mailcow policy: <strong x-text="policyHostState">Unknown</strong>.
+                   Last successful host policy sync: <span x-text="policyHostLastSync">Unknown</span>.</p>
+                <p class="text-gray-400" x-text="policyHostAction"></p>
+                <p class="text-amber-300">A module probe, authenticated Engine activity or matching offline policy is not proof of SMTP acceptance, signature insertion, delivery or DKIM.</p>
+            </section>
             <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-3 text-sm">
                 <h3 class="font-semibold">Support Alerts</h3>
                 <p>Independent notifier: <span x-text="alertStatus">Not checked</span></p>
