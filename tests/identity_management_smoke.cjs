@@ -71,8 +71,10 @@ async function main() {
     assert.equal(provider.form.settings.LDAP_BIND_PASSWORD,'');
     provider.providers[2].settings.LDAP_VERIFY_CERTIFICATE = false;
     provider.editProvider(provider.providers[2], 'provisioning');
-    assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,false,
-        'Existing explicit TLS exception must not be silently re-enabled in the editor');
+    assert.equal(provider.form.settings.LDAP_VERIFY_CERTIFICATE,true,
+        'The editor must require trusted certificates before an administrator can save this provider');
+    assert.equal(provider.providers[2].settings.LDAP_VERIFY_CERTIFICATE,false,
+        'Opening the editor must not silently rewrite an existing private configuration');
     provider.editProvider(provider.providers[1], 'web');
     assert.equal(provider.form.settings.AUTHENTIK_URL,'https://auth.example');
     assert.equal(provider.form.settings.AUTHENTIK_API_TOKEN,'');
