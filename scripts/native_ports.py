@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import socket
 import subprocess
 from pathlib import Path
 
@@ -76,26 +75,15 @@ def _proc_listeners(port: int) -> bool:
 
 
 def port_free(bind: str, port: int, published: list[tuple[str, int]]) -> bool:
+    # Pure read-only preflight. Never bind to wildcard interfaces, including
+    # non-listening probes. /proc/net covers host IPv4 and IPv6 LISTEN sockets,
+    # and Docker inspect covers NAT-published ports not visible as listeners.
+    # Conservatively treat any host listener on the port as a conflict, even
+    # when only another interface is bound. Compose enforces the final mapping.
+    ipaddress.ip_address(bind)
     if any(p == port and _overlaps(bind, address) for address, p in published):
         return False
-    ip = ipaddress.ip_address(bind)
-    addresses = [(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, bind)]
-    if ip.version == 4 and ip.is_unspecified:
-        addresses.append((socket.AF_INET6, "::"))
-    if ip.version == 6 and ip.is_unspecified:
-        addresses.append((socket.AF_INET, "0.0.0.0"))
-    for family, address in addresses:
-        try:
-            with socket.socket(family, socket.SOCK_STREAM) as probe:
-                if family == socket.AF_INET6:
-                    probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                probe.bind((address, port))  # never listens or accepts connections
-        except PermissionError:
-            if _proc_listeners(port):
-                return False
-        except OSError:
-            return False
-    return True
+    return not _proc_listeners(port)
 
 
 def suggest(bind: str, candidates: tuple[int, ...], published: list[tuple[str, int]],
