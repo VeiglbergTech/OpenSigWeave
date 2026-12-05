@@ -75,6 +75,55 @@ class SubmissionProbeTests(unittest.TestCase):
         self.assertNotIn("starttls", client.calls)
         self.assertIn("login", client.calls)
 
+    def test_tempfail_before_data_at_mail_from_is_not_a_pass(self):
+        client = FakeSMTP(host="smtp.test.invalid", port=587, timeout=15)
+        def reject_mail(_):
+            client.calls.append("mail")
+            return (451, b"private details NEVER-PRINT-ME")
+        client.mail = reject_mail
+        with mock.patch.object(probe.smtplib, "SMTP", return_value=client):
+            with self.assertRaises(probe.SMTPDataStageNotReached):
+                probe.smtp_probe(
+                    host="smtp.test.invalid", port=587, tls="starttls",
+                    username="test@example.invalid", password="test-only-secret",
+                    sender="test@example.invalid", recipient="other@example.invalid",
+                    probe_id="0011223344556677")
+        self.assertNotIn("rcpt", client.calls)
+        self.assertNotIn("data", client.calls)
+
+    def test_tempfail_before_data_at_rcpt_to_is_not_a_pass(self):
+        client = FakeSMTP(host="smtp.test.invalid", port=587, timeout=15)
+        def reject_rcpt(_):
+            client.calls.append("rcpt")
+            return (451, b"private details NEVER-PRINT-ME")
+        client.rcpt = reject_rcpt
+        with mock.patch.object(probe.smtplib, "SMTP", return_value=client):
+            with self.assertRaises(probe.SMTPDataStageNotReached):
+                probe.smtp_probe(
+                    host="smtp.test.invalid", port=587, tls="starttls",
+                    username="test@example.invalid", password="test-only-secret",
+                    sender="test@example.invalid", recipient="other@example.invalid",
+                    probe_id="0011223344556677")
+        self.assertIn("mail", client.calls)
+        self.assertNotIn("data", client.calls)
+
+    def test_early_failure_is_inconclusive_and_does_not_log_server_reply(self):
+        output = io.StringIO()
+        with mock.patch.object(probe.getpass, "getpass", return_value="secret"), \
+             mock.patch.object(probe.secrets, "token_hex", return_value="00112233"), \
+             mock.patch.object(probe, "smtp_probe", side_effect=probe.SMTPDataStageNotReached(
+                 "NEVER-PRINT-ME")), redirect_stdout(output):
+            rc = probe.main([
+                "--host", "smtp.test.invalid", "--port", "587", "--tls", "starttls",
+                "--sender", "sender@test.invalid", "--recipient", "receiver@test.invalid",
+                "--username", "sender@test.invalid", "--expect", "temporary-reject",
+                "--confirm-isolated-test",
+            ])
+        self.assertEqual(rc, 2)
+        self.assertIn("INCONCLUSIVE", output.getvalue())
+        self.assertNotIn("NEVER-PRINT-ME", output.getvalue())
+        self.assertNotIn("PASS", output.getvalue())
+
     def test_temporary_failure_is_visible_as_code(self):
         result, client, _ = self.make_probe(code=451)
         self.assertEqual(result, 451)

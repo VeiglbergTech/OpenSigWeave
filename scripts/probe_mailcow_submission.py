@@ -17,6 +17,10 @@ import ssl
 import sys
 
 
+class SMTPDataStageNotReached(ValueError):
+    """No DATA/EOM result: MAIL FROM or RCPT TO failed earlier."""
+
+
 def smtp_probe(*, host: str, port: int, tls: str, username: str,
                password: str, sender: str, recipient: str,
                probe_id: str, timeout: float = 15.0) -> int:
@@ -47,10 +51,12 @@ def smtp_probe(*, host: str, port: int, tls: str, username: str,
         client.login(username, password)
         code, _ = client.mail(sender)
         if code != 250:
-            return code
+            # A pre-DATA 4xx is not evidence that Rspamd/Engine enforced
+            # failure_policy at DATA/EOM. Do not convert it to PASS.
+            raise SMTPDataStageNotReached("SMTP MAIL FROM failed before DATA")
         code, _ = client.rcpt(recipient)
         if code not in (250, 251):
-            return code
+            raise SMTPDataStageNotReached("SMTP RCPT TO failed before DATA")
         # A Milter may reject at DATA with 451 before the 354 reply,
         # or at EOM after the terminating dot. Both must count as 4xx.
         # Do not log the server reply: relays may echo internal addresses.
@@ -84,14 +90,15 @@ def main(argv: list[str] | None = None) -> int:
                           sender=args.sender, recipient=args.recipient,
                           probe_id=probe_id)
     except (OSError, ssl.SSLError, smtplib.SMTPException, ValueError):
-        print(f"INCONCLUSIVE: connection/authentication/protocol failed; test_id={probe_id}")
+        print(f"INCONCLUSIVE: no verified DATA/EOM decision (transport, authentication, "
+              f"MAIL FROM or RCPT TO); test_id={probe_id}")
         return 2
     finally:
         password = ""  # Best-effort; do not copy credentials into logs.
     print(f"SMTP response code={code}; test_id={probe_id}")
     if args.expect == "temporary-reject":
         if 400 <= code <= 499:
-            print("PASS: SMTP temporary failure reported; confirm NOQUEUE/no 250 in Postfix logs")
+            print("PASS: SMTP DATA/EOM temporary failure reported; confirm NOQUEUE/no 250 in Postfix logs")
             return 0
         print("FAIL: required 4xx not observed; inspect Postfix queue before continuing")
         return 1
