@@ -71,15 +71,19 @@ def docker(*args: str, timeout: int = 600) -> str:
 
 
 def compose(*args: str, timeout: int = 600) -> str:
-    # A source CI may explicitly set COMPOSE_FILE to include the build overlay.
+    # CI can supply an explicit complete Compose configuration.
     if os.environ.get("COMPOSE_FILE"):
         return docker("compose", *args, timeout=timeout)
-    # On dev and beta the unreleased source can still be built for staging.
-    # Main releases use ONLY the published image and never build locally.
+    files = ["-f", "compose.yaml"]
+    env_path = ROOT / ".env"
+    if env_path.is_file() and not env_path.is_symlink():
+        settings = parse_env(env_path)
+        if settings.get("APP_WEB_MODE") == "native":
+            files.extend(["-f", "compose.native-https.yaml"])
+    # On dev/beta unreleased source is built only by an explicit overlay.
     if current_channel() in ("dev", "beta"):
-        return docker("compose", "-f", "compose.yaml", "-f",
-                      "compose.build.yaml", *args, timeout=timeout)
-    return docker("compose", *args, timeout=timeout)
+        files.extend(["-f", "compose.build.yaml"])
+    return docker("compose", *files, *args, timeout=timeout)
 
 
 GHCR_REPO = "ghcr.io/veiglbergtech/opensigweave"
@@ -372,7 +376,22 @@ def validate_config(env: dict[str, str]) -> None:
         port = int(env.get("APP_PORT", "8085"))
     except ValueError as exc:
         raise DeploymentError("Invalid bind IP or application port", 4) from exc
-    if not 1024 <= port <= 65535:
+    mode = env.get("APP_WEB_MODE", "proxy")
+    if mode not in ("proxy", "native"):
+        raise DeploymentError("APP_WEB_MODE must be proxy or native", 4)
+    if mode == "native":
+        try:
+            http = int(env["APP_HTTP_PORT"])
+            https = int(env["APP_HTTPS_PORT"])
+        except (ValueError, KeyError) as exc:
+            raise DeploymentError("Native HTTPS requires numeric APP_HTTP_PORT and APP_HTTPS_PORT", 4) from exc
+        if not (1 <= http <= 65535 and 1 <= https <= 65535) or http == https or http != port:
+            raise DeploymentError("Native HTTPS ports must be different and APP_PORT must match HTTP", 4)
+        if env.get("COMPOSE_FILE") != "compose.yaml:compose.native-https.yaml":
+            raise DeploymentError("Native HTTPS must include the verified Compose overlay", 4)
+        if env.get("SESSION_COOKIE_SECURE", "true").lower() in ("false", "0", "no"):
+            raise DeploymentError("Native HTTPS cannot disable secure session cookies", 4)
+    elif not 1024 <= port <= 65535:
         raise DeploymentError("Application port must be between 1024 and 65535", 4)
 
 
@@ -429,7 +448,23 @@ def healthcheck(env: dict[str, str]) -> None:
     parsed = ipaddress.ip_address(bind)
     address = ("::1" if parsed.version == 6 else "127.0.0.1") if parsed.is_unspecified else bind
     port = int(env.get("APP_PORT", "8085"))
-    # HTTPConnection only supports HTTP; no URL scheme or redirect may be injected.
+    if env.get("APP_WEB_MODE") == "native":
+        # Verify the HTTPS readiness endpoint from inside its container against
+        # the persisted self-signed certificate. Never disable TLS verification.
+        probe = (
+            "import os,ssl,urllib.request;"
+            "context=ssl.create_default_context(cafile='/app/tls/server.crt');"
+            "host=os.environ['APP_ALLOWED_HOSTS'].split(',')[0].strip();"
+            "req=urllib.request.Request('https://127.0.0.1:8443/readyz',headers={'Host':host});"
+            "response=urllib.request.urlopen(req,timeout=10,context=context);"
+            "assert response.status==200;response.close()"
+        )
+        compose("exec", "-T", "opensigweave", "python", "-c", probe)
+        compose("exec", "-T", "opensigweave", "test", "-d", "/data/signatures")
+        compose("exec", "-T", "opensigweave", "test", "-d", "/app/.idp")
+        ok("Native HTTPS, PostgreSQL, Alembic and storage checks passed")
+        return
+    # Legacy external reverse-proxy mode retains its original HTTP readiness probe.
     connection = HTTPConnection(address, port, timeout=10)
     try:
         # /login redirects to /setup before the first administrator exists;
