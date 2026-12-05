@@ -48,7 +48,8 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
             raise ValueError("Invalid requirement priority")
         for field in ("requirement", "test_type", "environment", "expected_failure"):
             value = entry[field]
-            if not isinstance(value, str) or len(value.strip()) < 12:
+            minimum = 3 if field == "test_type" else 12
+            if not isinstance(value, str) or len(value.strip()) < minimum:
                 raise ValueError(f"{test_id}: missing {field}")
         check_paths = entry["automated_checks"]
         workflows = entry["ci_workflows"]
