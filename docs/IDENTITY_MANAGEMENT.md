@@ -56,11 +56,23 @@ automatically configured OIDC login.
 
 The OIDC editor places Client ID / Client Secret above Discovery URL / Scope.
 LDAP uses LDAPS URL / Base DN, then Bind DN / Bind Password, followed by
-**Verify Certificate**. New LDAP providers default to verification enabled
-using the container's trusted certificate authorities. Disabling it explicitly
-relaxes peer-certificate checking for LDAP search, user sign-in, and user
-enumeration; LDAPS encryption remains required. This is unsafe on untrusted
-networks. OIDC discovery and Authentik HTTP connections continue verifying TLS.
+**Verify Certificate**. Release-2 security hardening requires certificate
+verification for **all** LDAP directory searches, user sign-ins, and
+enumeration; the UI setting is fixed on and API requests setting it to false
+are rejected. This is a deliberate security hardening of the earlier
+administrator-configurable switch: merely encrypting LDAPS while accepting
+an untrusted certificate lets an attacker intercept directory credentials
+or user passwords. OIDC discovery and Authentik HTTP connections continue
+verifying TLS.
+
+**Upgrade warning:** Previously saved LDAP providers whose private
+`LDAP_VERIFY_CERTIFICATE` value is `false` remain on disk but **fail closed**
+for directory lookups and password logins. They are not silently migrated or
+reconnected insecurely. Install a trusted certificate or CA bundle on the
+application host, edit the provider and explicitly save with verification
+enabled; existing bind secrets are preserved. Test trust/hostname validation
+before the provider becomes operational. An intentionally insecure LDAP
+deployment is not a supported Release-2 configuration.
 
 Older `LDAP_CA_CERT_FILE` values remain in private provider configuration
 and are honored if verification is enabled, but are omitted from API responses

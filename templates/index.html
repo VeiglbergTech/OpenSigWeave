@@ -215,8 +215,8 @@
     <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
     <div class="osw-idp-span-all osw-idp-verify">
-      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch"><span>Verify Certificate</span></label>
-      <p x-show="form.settings.LDAP_VERIFY_CERTIFICATE === false" x-cloak role="alert" class="osw-idp-warning">Certificate verification is disabled. This connection is vulnerable to interception.</p>
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch" disabled><span>Verify Certificate</span></label>
+      <p class="osw-idp-warning">Required for LDAPS. Configure a trusted server certificate or private CA; insecure connections are rejected.</p>
     </div>
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
@@ -254,8 +254,8 @@
     <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
     <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
     <div class="osw-idp-span-all osw-idp-verify">
-      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch"><span>Verify Certificate</span></label>
-      <p x-show="form.settings.LDAP_VERIFY_CERTIFICATE === false" x-cloak role="alert" class="osw-idp-warning">Certificate verification is disabled. This connection is vulnerable to interception.</p>
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch" disabled><span>Verify Certificate</span></label>
+      <p class="osw-idp-warning">Required for LDAPS. Configure a trusted server certificate or private CA; insecure connections are rejected.</p>
     </div>
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>

@@ -37,9 +37,8 @@ def _group_name(distinguished_name: str) -> str:
 class LDAPAttributeProvider:
     """Read profile attributes from LDAP using a dedicated read-only bind account.
 
-    LDAPS is mandatory; certificate validation defaults to enabled and can
-    be disabled explicitly per connection. The default filter targets
-    Active Directory user objects by their mail attribute; deployments can
+    LDAPS and verified server certificates are mandatory. The default filter
+    targets Active Directory user objects by their mail attribute; deployments can
     override it while retaining the required {email} substitution.
     """
 
@@ -60,9 +59,11 @@ class LDAPAttributeProvider:
         self.base_dn = base_dn
         self.user_filter = user_filter
         self.timeout = timeout
-        if not isinstance(verify_certificate, bool):
-            raise ValueError("verify_certificate must be a boolean")
-        self.verify_certificate = verify_certificate
+        if verify_certificate is not True:
+            # An optional insecure override previously allowed a password
+            # bind without authenticating the LDAP endpoint (MITM risk).
+            raise ValueError("LDAPS server certificate verification is required")
+        self.verify_certificate = True
         self.ca_cert_file = ca_cert_file or None
         parsed = urlsplit(self.url)
         if self.url and (
@@ -96,8 +97,8 @@ class LDAPAttributeProvider:
         parsed = urlsplit(self.url)
         server = ldap3.Server(
             parsed.hostname, port=parsed.port or 636, use_ssl=True,
-            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED if self.verify_certificate else ssl.CERT_NONE,
-                          ca_certs_file=self.ca_cert_file if self.verify_certificate else None),
+            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED,
+                          ca_certs_file=self.ca_cert_file),
             get_info=ldap3.NONE, connect_timeout=self.timeout,
         )
         connection = None
@@ -183,8 +184,8 @@ class LDAPAttributeProvider:
             parsed.hostname,
             port=parsed.port or 636,
             use_ssl=True,
-            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED if self.verify_certificate else ssl.CERT_NONE,
-                          ca_certs_file=self.ca_cert_file if self.verify_certificate else None),
+            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED,
+                          ca_certs_file=self.ca_cert_file),
             get_info=ldap3.NONE,
             connect_timeout=self.timeout,
         )
@@ -287,8 +288,8 @@ class LDAPAttributeProvider:
             parsed.hostname,
             port=parsed.port or 636,
             use_ssl=True,
-            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED if self.verify_certificate else ssl.CERT_NONE,
-                          ca_certs_file=self.ca_cert_file if self.verify_certificate else None),
+            tls=ldap3.Tls(validate=ssl.CERT_REQUIRED,
+                          ca_certs_file=self.ca_cert_file),
             get_info=ldap3.NONE,
             connect_timeout=self.timeout,
         )

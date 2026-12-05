@@ -900,8 +900,13 @@ function identityProviderManager() { return {
         if(provider.provider_type==='oidc') settings.OIDC_CLIENT_SECRET='';
         if(provider.provider_type==='ldap') {
             settings.LDAP_BIND_PASSWORD='';
-            // Old configs predate the switch. New and legacy configs verify by default.
-            settings.LDAP_VERIFY_CERTIFICATE = settings.LDAP_VERIFY_CERTIFICATE !== false;
+            // Older configurations may have disabled certificate validation.
+            // Never reopen such a credentialed connection; require an explicit
+            // administrator save with verified CA trust before re-enabling.
+            if (settings.LDAP_VERIFY_CERTIFICATE === false) {
+                notify('This legacy LDAP provider has certificate validation disabled. Configure trusted CA certificates, then save to re-enable secure LDAP.', 'error');
+            }
+            settings.LDAP_VERIFY_CERTIFICATE = true;
             delete settings.LDAP_CA_CERT_FILE;
         }
         this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,

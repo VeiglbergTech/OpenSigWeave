@@ -260,12 +260,15 @@ class IdentityProviderRegistryTests(unittest.TestCase):
             registry.save("ad", "Directory", "ldap", settings)
             self.assertTrue(registry.describe("ad")["settings"]["LDAP_VERIFY_CERTIFICATE"])
             self.assertTrue(registry.get("ad").verify_certificate)
-            registry.save("ad", "Directory", "ldap", {
-                **registry.describe("ad")["settings"], "LDAP_VERIFY_CERTIFICATE": False,
-                "LDAP_BIND_PASSWORD": "",
-            })
-            self.assertFalse(registry.describe("ad")["settings"]["LDAP_VERIFY_CERTIFICATE"])
-            self.assertFalse(registry.get("ad").verify_certificate)
+            with self.assertRaisesRegex(ProviderConfigError, "certificate verification is required"):
+                registry.save("ad", "Directory", "ldap", {
+                    **registry.describe("ad")["settings"], "LDAP_VERIFY_CERTIFICATE": False,
+                    "LDAP_BIND_PASSWORD": "",
+                })
+            # A rejected insecure update never modifies private credentials
+            # or disables verification in the existing provider.
+            self.assertTrue(registry.describe("ad")["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            self.assertTrue(registry.get("ad").verify_certificate)
             self.assertEqual(registry.get_config("ad")["LDAP_BIND_PASSWORD"], "private-password")
             registry.save("ad", "Directory", "ldap", {
                 **registry.describe("ad")["settings"],
@@ -309,23 +312,56 @@ class IdentityProviderRegistryTests(unittest.TestCase):
         methods = [("_lookup", ("alice@example.org",)),
                    ("_authenticate", ("alice@example.org", "password")),
                    ("_list_users", ("example.org", 10))]
-        for verify in (True, False):
-            for method, args in methods:
-                with self.subTest(verify=verify, operation=method):
-                    provider = LDAPAttributeProvider(
-                        *settings, ca_cert_file="/etc/ssl/certs/existing.pem",
-                        verify_certificate=verify,
+        for bad in (False, None, "false", 0):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "certificate verification is required"):
+                LDAPAttributeProvider(*settings, verify_certificate=bad)
+        for method, args in methods:
+            with self.subTest(operation=method):
+                provider = LDAPAttributeProvider(
+                    *settings, ca_cert_file="/etc/ssl/certs/existing.pem",
+                    verify_certificate=True,
+                )
+                with patch("identity.providers.ldap.ldap3.Tls") as tls, patch(
+                    "identity.providers.ldap.ldap3.Server",
+                    side_effect=RuntimeError("stop before connecting"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "stop before connecting"):
+                        getattr(provider, method)(*args)
+                    tls.assert_called_once_with(
+                        validate=ssl.CERT_REQUIRED,
+                        ca_certs_file="/etc/ssl/certs/existing.pem",
                     )
-                    with patch("identity.providers.ldap.ldap3.Tls") as tls, patch(
-                        "identity.providers.ldap.ldap3.Server",
-                        side_effect=RuntimeError("stop before connecting"),
-                    ):
-                        with self.assertRaisesRegex(RuntimeError, "stop before connecting"):
-                            getattr(provider, method)(*args)
-                        tls.assert_called_once_with(
-                            validate=ssl.CERT_REQUIRED if verify else ssl.CERT_NONE,
-                            ca_certs_file="/etc/ssl/certs/existing.pem" if verify else None,
-                        )
+
+    def test_legacy_insecure_ldap_provider_fails_closed_until_reconfigured(self):
+        import tempfile
+        from pathlib import Path
+        from identity.registry import IdentityProviderRegistry, ProviderConfigError
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = IdentityProviderRegistry(tmp)
+            settings = {
+                "LDAP_URL": "ldaps://dc.example.org:636",
+                "LDAP_BASE_DN": "DC=example,DC=org",
+                "LDAP_BIND_DN": "CN=reader,DC=example,DC=org",
+                "LDAP_BIND_PASSWORD": "private-password",
+            }
+            registry.save("legacy", "Old LDAP", "ldap", settings)
+            config = Path(tmp) / "legacy" / ".env"
+            existing = config.read_text(encoding="utf-8")
+            self.assertIn('LDAP_VERIFY_CERTIFICATE="true"', existing)
+            config.write_text(existing.replace('LDAP_VERIFY_CERTIFICATE="true"',
+                                               'LDAP_VERIFY_CERTIFICATE="false"'), encoding="utf-8")
+            registry._providers.clear()
+            registry._configs.clear()
+            self.assertFalse(registry.describe("legacy")["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            with self.assertRaisesRegex(ProviderConfigError, "certificate verification is required"):
+                registry.get("legacy")
+            self.assertIn("private-password", registry.get_config("legacy")["LDAP_BIND_PASSWORD"])
+            registry.save("legacy", "Old LDAP", "ldap", {
+                **registry.describe("legacy")["settings"],
+                "LDAP_VERIFY_CERTIFICATE": True, "LDAP_BIND_PASSWORD": "",
+            })
+            self.assertTrue(registry.get("legacy").verify_certificate)
+            self.assertEqual(registry.get_config("legacy")["LDAP_BIND_PASSWORD"], "private-password")
 
     def test_blank_secret_on_update_preserves_existing_secret(self):
         import tempfile

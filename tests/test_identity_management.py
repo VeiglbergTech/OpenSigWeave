@@ -159,6 +159,8 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertIn('x-model="form.settings.LDAP_BIND_PASSWORD"', page)
         self.assertIn('x-model="form.settings.AUTHENTIK_API_TOKEN"', page)
         self.assertIn('x-model="form.settings.LDAP_VERIFY_CERTIFICATE"', page)
+        self.assertIn('disabled><span>Verify Certificate</span>', page)
+        self.assertIn("insecure connections are rejected", page)
         self.assertEqual(page.count('>Verify Certificate</span>'), 2)
         self.assertNotIn('CA Certificate File', page)
         self.assertEqual(page.count('<option value="oidc">Generic OIDC</option>'), 1)

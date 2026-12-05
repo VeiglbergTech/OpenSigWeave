@@ -210,8 +210,11 @@ class IdentityProviderRegistry:
                 timeout=float(values.get("AUTHENTIK_TIMEOUT", "5")),
             )
         verify_certificate = values.get("LDAP_VERIFY_CERTIFICATE", "true").casefold()
-        if verify_certificate not in {"true", "false"}:
-            raise ProviderConfigError("Verify Certificate must be true or false.")
+        if verify_certificate != "true":
+            # Never silently open a previously stored insecure LDAP connection.
+            # The administrator can update this setting after provisioning CA
+            # trust; no stored secrets are rewritten until the explicit save.
+            raise ProviderConfigError("LDAPS certificate verification is required.")
         return LDAPAttributeProvider(
             url=values.get("LDAP_URL", ""),
             bind_dn=values.get("LDAP_BIND_DN", ""),
@@ -251,8 +254,10 @@ class IdentityProviderRegistry:
             elif isinstance(raw_verify, str) and raw_verify.casefold() in {"true", "false"}:
                 verify_enabled = raw_verify.casefold() == "true"
             else:
-                raise ProviderConfigError("Verify Certificate must be true or false.")
-            values["LDAP_VERIFY_CERTIFICATE"] = "true" if verify_enabled else "false"
+                raise ProviderConfigError("Verify Certificate must be true.")
+            if not verify_enabled:
+                raise ProviderConfigError("LDAPS certificate verification is required.")
+            values["LDAP_VERIFY_CERTIFICATE"] = "true"
             # Retain previously configured private CA paths for older deployments.
             if (previous.get("IDP_TYPE", "").casefold() == "ldap"
                     and "LDAP_CA_CERT_FILE" not in values and previous.get("LDAP_CA_CERT_FILE")):
