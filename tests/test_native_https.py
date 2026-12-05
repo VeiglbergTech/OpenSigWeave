@@ -212,7 +212,8 @@ class RedirectTests(unittest.TestCase):
         handler._redirect()
         output = handler.wfile.getvalue()
         self.assertIn(b"308", output)
-        self.assertIn(b"Location: https://portal.example.test:8443/login?next=%2Fportal", output)
+        self.assertIn(b"Location: https://portal.example.test:8443/login", output)
+        self.assertNotIn(b"next=%2Fportal", output)
 
     def test_host_spoofing_and_double_slash_path_rejected(self):
         for host, path in (("evil.example.test", "/login"), ("portal.example.test", "//evil.test")):
