@@ -155,7 +155,8 @@ class CertificateTests(unittest.TestCase):
                 before = ((base / "server.key").read_bytes(), (base / "server.crt").read_bytes())
                 second = web.ensure_certificate(hosts)
                 self.assertEqual(before, ((base / "server.key").read_bytes(), (base / "server.crt").read_bytes()))
-                self.assertEqual(first.fingerprint, second.fingerprint)
+                from cryptography.hazmat.primitives import hashes
+                self.assertEqual(first.fingerprint(hashes.SHA256()), second.fingerprint(hashes.SHA256()))
                 self.assertEqual(stat.S_IMODE((base / "server.key").stat().st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE(base.stat().st_mode), 0o700)
                 self.assertIn("SHA-256", web.certificate_status(second))
