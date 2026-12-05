@@ -386,18 +386,26 @@ class ReleaseImageTests(unittest.TestCase):
                 common.verify_running_release_container(env)
 
     def test_main_uses_no_build_overlay(self):
-        with patch.dict(os.environ, {"COMPOSE_FILE": ""}), patch.object(
-            common, "current_channel", return_value="main"
-        ), patch.object(common, "docker", return_value="") as docker:
+        # A host .env (or one left by Docker CI) must not leak into this
+        # source-overlay unit test. The mode-specific .env is tested separately.
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
+             patch.object(common, "ROOT", Path(temp)), \
+             patch.object(common, "current_channel", return_value="main"), \
+             patch.object(common, "docker", return_value="") as docker:
             common.compose("config", "--quiet")
             self.assertNotIn("compose.build.yaml", docker.call_args.args)
+            self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
 
     def test_dev_uses_build_overlay(self):
-        with patch.dict(os.environ, {"COMPOSE_FILE": ""}), patch.object(
-            common, "current_channel", return_value="dev"
-        ), patch.object(common, "docker", return_value="") as docker:
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
+             patch.object(common, "ROOT", Path(temp)), \
+             patch.object(common, "current_channel", return_value="dev"), \
+             patch.object(common, "docker", return_value="") as docker:
             common.compose("config", "--quiet")
             self.assertIn("compose.build.yaml", docker.call_args.args)
+            self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
 
 
 class InstallTests(unittest.TestCase):
