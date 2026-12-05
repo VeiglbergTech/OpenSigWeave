@@ -109,7 +109,7 @@ this security audit.
 
 ## CI path-filter promotion gap — P1 release hold
 
-**Discovered on 5 December 2026 (Prompt 18).** The automated beta gate's
+**Discovered on 5 December 2026 (Prompt 18); implementation reviewed under Prompt 19.** The previous beta gate's
 `changed_files(repo, github.event.before, github.sha)` analyzes only the
 last push's immediate parent, while the actual promotion may carry several
 previous unpromoted dev commits. For example, beta at
@@ -138,3 +138,21 @@ every required conditional workflow actually runs on that **exact SHA**
 a multi-commit pending backlog, canceled/pending workflows and policy
 bypass. Only then resume automated fast-forward promotion. Security
 scan success by itself does not waive this hold.
+
+
+### Prompt-19 remediation (source-level; still requires live evidence)
+
+`scripts/auto_promote_beta.py` now computes the cumulative `beta...dev`
+diff instead of `github.event.before...dev` and independently refuses
+missing, non-successful or skipped required heavyweight jobs on the exact
+candidate dev-push SHA. `scripts/ci_scope.py` runs as a lightweight job
+on every dev push in the backend and Postfix compatibility workflows and
+only dispatches their heavy jobs if the entire pending change set requires
+them. The changes do **not** affect the native Mailcow SMTP path.
+
+The development fixes do **not** configure GitHub Rulesets, review
+requirements, App secrets, publishing environments, self-hosted runner
+trust or rotate historically published Engine keys. Do not remove the
+beta-automation hold until the new candidate's exact-SHA Tests, Security,
+scope/conditional CI and real automatic nonforced promotion have been
+observed. See `docs/RELEASE_2_BRANCH_PROTECTION_AUDIT.md`.

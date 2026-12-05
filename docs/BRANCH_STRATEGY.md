@@ -1,6 +1,6 @@
 # OpenSigWeave branch and release policy
 
-**Verified: 4 December 2026.** The active development/release branches are
+**Verified: 5 December 2026.** The active development/release branches are
 `dev`, `beta`, `main`. An old archive ref is not a release channel.
 GitHub Rulesets, not this file alone, enforce write restrictions.
 
@@ -32,29 +32,42 @@ GitHub shows every technical required check as green.
   `dev` -> `beta` fast-forward using a short-lived repository-scoped GitHub App token.
 - `.github/workflows/promotion-policy.yml`: validates only
   `beta` -> `main` pull requests and their source SHA/CI.
-- `.github/workflows/postfix-milter-compat.yml`: path-filtered, experimental
-  **standalone Postfix** adapter compatibility. It is not a second Mailcow
-  enforcement requirement or a globally mandatory skipped workflow.
+- `.github/workflows/postfix-milter-compat.yml`: always has a dev-push
+  scope run; real **standalone Postfix** compatibility jobs execute only for
+  cumulative relevant beta-to-dev changes. Pull requests retain path filtering.
+  It is not a second Mailcow enforcement requirement or a globally mandatory
+  heavyweight workflow.
+- `.github/workflows/backend-benchmark.yml`: always has a lightweight
+  dev-push scope run; disposable backend load jobs execute only when the
+  cumulative beta-to-dev changes affect the benchmarked backend. For those
+  commits, the gate requires the actual benchmark job to have succeeded.
 - `.github/dependabot.yml`: updates target `dev` only.
 
-## Actual GitHub protections (4 December 2026)
+## Actual GitHub protections (5 December 2026)
 
 All three branches currently report `protected: true`, with six active
 repository Rulesets:
 
 - `OSW-Branch-Integrity`: no deletion or non-fast-forward for
   `dev`, `beta`, `main`.
-- `OSW-Dev-Access`: named bypass actors only for development writes.
+- `OSW-Dev-Access`: the development integration **and organization
+  administrators** have bypass rights. The latter is a privileged operating
+  exception and requires a separate administrative review.
 - `OSW-Beta-Automation`: only the authorized integration can update `beta`
   (no routine PR merge path for `dev` -> `beta`).
 - `OSW-Main-Release`: PR and required status checks for `main`; no
   broad bypass. Its configured required-approving-review count is currently
   **zero**. Explicit maintainer approval is therefore an additional process
   requirement, not a falsely claimed GitHub-enforced approving review.
+  A reviewer-count change requires GitHub administrator rights and must not
+  be silently inferred from `protected: true`.
 - `OSW-Tag-Creation` and `OSW-Tag-Integrity`: controlled release tags.
 
 Check Rulesets live before release; older files that described unprotected
 branches are obsolete. Do not weaken rules to pass CI.
+The 5 December API inspection returned HTTP 403 for classic branch protection
+details and denied access to Actions settings/secret/runner inventory.
+See [full live audit](RELEASE_2_BRANCH_PROTECTION_AUDIT.md).
 
 ## Main release approval
 
