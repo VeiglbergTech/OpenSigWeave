@@ -53,6 +53,9 @@ jobs:
       - name: Validate Release 2 requirement coverage before expensive tests
         run: python -m scripts.validate_release2_coverage
 
+      - name: Fail-fast self-test of Release-2 coverage evidence
+        run: python -m unittest tests.test_release2_quality_matrix -v
+
       - name: Check browser JavaScript syntax
         run: |
           node --check static/js/portal.js
@@ -98,6 +101,9 @@ jobs:
           mkdir -p /tmp/opensigweave-injection-fixtures
           lua5.1 tests/rspamd_injection_test.lua /tmp/opensigweave-injection-fixtures
           python tests/verify_rspamd_injection.py /tmp/opensigweave-injection-fixtures
+      - name: Fail-fast corruption and SMTP state-machine regressions
+        run: python -m unittest tests.test_mime_fixture_harness tests.test_probe_mailcow_submission -v
+
       - name: Test Mailcow module health checks
         run: python -m unittest discover -s tests -p test_mailcow_module_health.py -v
       - name: Test PostgreSQL schema migrations
