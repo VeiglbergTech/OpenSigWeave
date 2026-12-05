@@ -82,6 +82,8 @@ def port_free(bind: str, port: int, published: list[tuple[str, int]]) -> bool:
     addresses = [(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, bind)]
     if ip.version == 4 and ip.is_unspecified:
         addresses.append((socket.AF_INET6, "::"))
+    if ip.version == 6 and ip.is_unspecified:
+        addresses.append((socket.AF_INET, "0.0.0.0"))
     for family, address in addresses:
         try:
             with socket.socket(family, socket.SOCK_STREAM) as probe:
