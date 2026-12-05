@@ -60,8 +60,10 @@ def _verify_files(hosts: list[str]):
         raise RuntimeError("Private TLS key must not be readable by group or others")
     certificate = x509.load_pem_x509_certificate(CERT.read_bytes())
     private_key = serialization.load_pem_private_key(KEY.read_bytes(), password=None)
-    if not isinstance(private_key, ec.EllipticCurvePrivateKey) or (
-        certificate.public_key().public_numbers() != private_key.public_key().public_numbers()
+    public_encoding = serialization.Encoding.DER
+    public_format = serialization.PublicFormat.SubjectPublicKeyInfo
+    if certificate.public_key().public_bytes(public_encoding, public_format) != (
+        private_key.public_key().public_bytes(public_encoding, public_format)
     ):
         raise RuntimeError("TLS certificate does not match the private key")
     actual = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
