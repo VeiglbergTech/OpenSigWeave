@@ -11,10 +11,12 @@ import json
 import os
 import hashlib
 import re
+import secrets
+import socket
 import shlex
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 from urllib.error import URLError, HTTPError
 
 
@@ -85,15 +87,26 @@ def _find_symbols(obj, output: set[str], depth: int = 0) -> None:
 
 
 def probe(server: str, url: str, *, fetch=None, password: str | None = None) -> dict[str, object]:
-    """Module registration probe; never mistake registration for mail delivery."""
+    """Bounded module probe; probe correlation ID is NOT a mail correlation ID."""
+    probe_id = secrets.token_hex(8)
+
+    def result(status, detail, code, evidence="none"):
+        return {"status": status, "detail": detail, "code": code,
+                "probe_id": probe_id, "adapter": server, "adapter_version": None,
+                "evidence": evidence, "smtp_verified": False}
+
     if server not in {"mailcow_rspamd", "rspamd"}:
-        return {"status": "unsupported", "detail": "No module registration probe for this adapter"}
+        return result("unsupported", "No module registration probe for this adapter",
+                      "PROBE_UNSUPPORTED")
     try:
         origin = validate_controller_url(url)
         if not origin:
-            return {"status": "unconfigured", "detail": "Private Rspamd controller address missing"}
+            return result("unconfigured", "Private Rspamd controller address missing",
+                          "CONTROLLER_NOT_CONFIGURED")
         if fetch is None:
-            opener = build_opener(_NoRedirect(), HTTPSHandler())
+            # No environment HTTP(S) proxy: the request must terminate at
+            # the validated private literal IP, not a proxy or redirect.
+            opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler())
             # Use only the controller's read-only password, never enable_password.
             controller_password = password if password is not None else os.environ.get(
                 "OSW_RSPAMD_CONTROLLER_PASSWORD", ""
@@ -114,21 +127,28 @@ def probe(server: str, url: str, *, fetch=None, password: str | None = None) -> 
         found: set[str] = set()
         _find_symbols(payload, found)
         if not found:
-            return {"status": "unknown", "detail": "Controller response does not verify OpenSigWeave symbols"}
-        # The independent guard is experimental and not required for a working
-        # default adapter. Missing the injector is a real configuration failure.
+            return result("unknown", "Controller response does not verify OpenSigWeave symbols",
+                          "SYMBOLS_UNVERIFIED")
         if "OPENSIGWEAVE_INJECT" not in found:
-            return {"status": "missing", "detail": "Required OpenSigWeave injector symbol is missing"}
+            return result("missing", "Required OpenSigWeave injector symbol is missing",
+                          "INJECTOR_MISSING", "controller_symbols")
         if "OPENSIGWEAVE_GUARD" not in found:
-            return {"status": "configured", "detail": "Injector registered; optional guard not installed (not a mail delivery test)"}
-        return {"status": "configured", "detail": "Injector and optional guard registered (not a mail delivery test)"}
+            return result("configured", "Injector registered; optional guard not installed (not a mail delivery test)",
+                          "INJECTOR_REGISTERED", "controller_symbols")
+        return result("configured", "Injector and optional guard registered (not a mail delivery test)",
+                      "INJECTOR_REGISTERED", "controller_symbols")
     except HTTPError as exc:
         if exc.code in (401, 403):
-            return {"status": "auth_required", "detail": "Rspamd read-only controller authentication required or refused"}
-        return {"status": "unknown", "detail": "Controller returned HTTP " + str(exc.code)}
-    except (ValueError, KeyError, TypeError, OSError, URLError) as exc:
-        # Never return URLs, passwords or error response bodies in diagnostics.
-        return {"status": "unknown", "detail": "Controller probe unavailable or returned invalid data"}
+            return result("auth_required", "Rspamd read-only controller authentication required or refused",
+                          "CONTROLLER_AUTH_DENIED")
+        return result("unknown", "Controller returned a non-success status",
+                      "CONTROLLER_HTTP_ERROR")
+    except (TimeoutError, socket.timeout):
+        return result("unknown", "Controller timed out", "CONTROLLER_TIMEOUT")
+    except (ValueError, KeyError, TypeError, OSError, URLError):
+        # Never return URL, response body, password or foreign exception text.
+        return result("unknown", "Controller probe unavailable or returned invalid data",
+                      "CONTROLLER_UNVERIFIED")
 
 
 MAILCOW_ARTIFACTS = (

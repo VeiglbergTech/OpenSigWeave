@@ -48,6 +48,7 @@ from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
 from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
+from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
 from core.group_selection_repository import get_group_preview_signature
 from core.slug import slugify
@@ -1972,6 +1973,7 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
             "connection_status": "Unverified",
             "last_monitor_status": "not_checked", "last_monitor_detail": "",
             "last_monitored_at": None,
+            "evidence": adapter_evidence({"mail_server": "unconfigured"}),
         }
     now = datetime.now(timezone.utc)
     status = connection_label(row.last_authenticated_at, now=now)
@@ -2002,6 +2004,14 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         "last_monitor_status": row.last_monitor_status,
         "last_monitor_detail": row.last_monitor_detail,
         "last_monitored_at": row.last_monitored_at.isoformat() if row.last_monitored_at else None,
+        "evidence": adapter_evidence({
+            "mail_server": row.mail_server,
+            "monitoring_enabled": row.monitoring_enabled,
+            "monitoring_interval": row.monitoring_interval,
+            "last_monitored_at": row.last_monitored_at,
+            "last_monitor_status": row.last_monitor_status,
+            "last_authenticated_at": row.last_authenticated_at,
+        }, now=now),
     }
 
 @app.get("/api/admin/mail-adapter-setup")
@@ -2061,12 +2071,16 @@ async def check_mail_adapter_manual(request: Request, db: Session = Depends(get_
     if settings is None or settings.mail_server == "unconfigured":
         raise HTTPException(status_code=409, detail="Configure a mail adapter before checking it")
     try:
-        await asyncio.to_thread(check_mail_adapter_now, SessionLocal, force=True)
+        probe_result = await asyncio.to_thread(check_mail_adapter_now, SessionLocal, force=True)
     except (SQLAlchemyError, OSError):
         logger.warning("Manual mail adapter probe could not persist its result")
         raise HTTPException(status_code=503, detail="Could not complete the adapter check")
     db.expire_all()
-    return _public_system_settings(db.get(SystemSetupDB, 1))
+    result = _public_system_settings(db.get(SystemSetupDB, 1))
+    # Only this authenticated, manual probe has a transient probe correlation
+    # ID; never pretend that it represents a mail transaction.
+    result["diagnostic_probe"] = probe_result
+    return result
 
 
 @app.get("/api/admin/system-status")
@@ -2108,6 +2122,13 @@ def _admin_system_status_snapshot(db: Session) -> dict:
     assets = accessible(signature_file_store.assets_root)
     storage_status = "ok" if signatures and assets else "unavailable"
     support_alerts = read_support_alert_status(os.environ.get("OSW_ALERT_STATUS_FILE", ""))
+    policy = unknown_policy_evidence()
+    if database_status == "ok":
+        try:
+            policy = desired_policy_evidence(db.query(DomainDB).all())
+        except (SQLAlchemyError, ValueError):
+            db.rollback()
+            policy = unknown_policy_evidence()
     try:
         setup_row = db.get(SystemSetupDB, 1) if database_status == "ok" else None
         has_local_admin = bool(db.get(LocalAdminDB, 1)) if database_status == "ok" else False
@@ -2122,6 +2143,22 @@ def _admin_system_status_snapshot(db: Session) -> dict:
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "database": {"status": database_status},
         "storage": {"status": storage_status, "signature_files": signatures, "image_assets": assets},
+        "engine": {"status": "application_responding", "evidence": "local_authenticated_status_only",
+                   "smtp_injection_verified": False},
+        "identity_providers": {
+            "status": "not_configured" if counts.get("identity_providers") == 0 else
+                      "not_probed" if database_status == "ok" else "unknown",
+            "checked_externally": False,
+        },
+        "backup": {"status": "not_checked",
+                   "action": "Review backup history and verified restore evidence separately."},
+        "policy_sync": policy,
+        "support_delivery": {
+            "status": "pending" if support_alerts.get("pending_count", 0) > 0 else
+                      "not_configured" if support_alerts["status"] == "not_configured" else
+                      "unknown" if support_alerts["status"] in {"stale", "unavailable"} else "no_pending",
+            "smtp_dependency": False,
+        },
         "counts": counts,
         "support_alerts": support_alerts,
         "mail_adapter": _public_system_settings(setup_row),
