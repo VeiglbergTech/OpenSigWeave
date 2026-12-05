@@ -1,0 +1,528 @@
+{
+  "schema_version": 1,
+  "release": "OpenSigWeave Release 2",
+  "tracked_source": "OpenSigWeave_Release2_Prompts_Gesamt.md: Prompt 20",
+  "policies": {
+    "automatic_result": "not asserted by static matrix; independent exact-SHA CI evidence required",
+    "live_result": "pending until separately approved and evidenced; green CI cannot certify mailflow or DKIM",
+    "native_mailcow_path": "authenticated Submission -> Postfix -> Rspamd -> OpenSigWeave Lua -> Engine API",
+    "experimental_adapters": "separately scoped only",
+    "known_missing_both_enforcement_modules": "not proven fail-closed"
+  },
+  "requirements": [
+    {
+      "test_id": "AUTH-ROLE",
+      "priority": "P1",
+      "requirement": "Identity login, authorization and cross-domain isolation",
+      "test_type": "unit-integration",
+      "environment": "disposable SQLite; signed test session",
+      "automated_checks": [
+        "tests/test_release2_authorization.py",
+        "tests/test_management_api_auth.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Unprivileged requests and forged managed-user permissions must be rejected",
+      "live_remainder": [
+        "Verify real Authentik and LDAP authorization, IDP outages and revocation without real user credentials"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "IDENTITY-TLS",
+      "priority": "P1",
+      "requirement": "LDAP/OIDC certificate verification and insecure legacy config refusal",
+      "test_type": "security-regression",
+      "environment": "offline mocked LDAPS client",
+      "automated_checks": [
+        "tests/test_identity_provider.py",
+        "tests/test_identity_registry_security.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Unverified server certificate and legacy insecure LDAP configs must fail closed",
+      "live_remainder": [
+        "Test trusted and untrusted real LDAPS certificate chains on isolated test directory"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "ENGINE-CONTRACT",
+      "priority": "P1",
+      "requirement": "Internal-only adapter, sender and signature Engine contract",
+      "test_type": "unit-contract",
+      "environment": "in-process mock envelope",
+      "automated_checks": [
+        "tests/test_internal_adapter_contract.py",
+        "tests/test_engine_contract.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Forged From header cannot authorize another sender; invalid contract is rejected",
+      "live_remainder": [
+        "Validate authenticated native Mailcow Engine requests and envelope sender on isolated host"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "DOMAIN-ROTATE",
+      "priority": "P1",
+      "requirement": "Domain/sender priority, group rotation, concurrency and no immediate repeat",
+      "test_type": "db-integration",
+      "environment": "disposable PostgreSQL and unittest fixtures",
+      "automated_checks": [
+        "tests/test_postgres_selection_concurrency.py",
+        "tests/test_rule_engine.py",
+        "tests/test_group_selection_repository.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Concurrent group selections must not duplicate an immediately repeated eligible signature",
+      "live_remainder": [
+        "Observe selected signatures across real authenticated multi-domain submissions"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "MIME-INJECT",
+      "priority": "P1",
+      "requirement": "Rspamd Lua MIME parsing, insertion, quote placement and idempotence",
+      "test_type": "lua-mime-fixture",
+      "environment": "Lua 5.1 generated fixtures + independent Python BytesParser",
+      "automated_checks": [
+        "tests/verify_rspamd_injection.py",
+        "tests/verify_rspamd_mime_matrix.py",
+        "tests/test_mime_fixture_harness.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Missing or misplaced signature and invalid MIME Content-Type must fail verifier",
+      "live_remainder": [
+        "Verify recipient raw MIME in SOGo, Thunderbird, Outlook, replies and forwards"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "MIME-CID",
+      "priority": "P1",
+      "requirement": "CID references, inline images and immutable binary attachments",
+      "test_type": "lua-mime-fixture",
+      "environment": "disposable Lua 5.1/RFC MIME fixtures",
+      "automated_checks": [
+        "tests/verify_rspamd_cid.py",
+        "tests/verify_rspamd_multipart.py",
+        "tests/test_inline_cid_adapters.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Tampered attachment bytes, duplicate CIDs or broken MIME wrapping must fail",
+      "live_remainder": [
+        "Compare exact raw recipient attachment SHA-256, CID/image and DKIM verification"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "SMTP-DATA",
+      "priority": "P1",
+      "requirement": "Authenticated submission fail-closed at DATA or EOM, never pre-DATA false pass",
+      "test_type": "security-regression",
+      "environment": "isolated fake SMTP state machine; NO real send",
+      "automated_checks": [
+        "tests/test_probe_mailcow_submission.py",
+        "tests/test_mailcow_fail_closed_gate.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "MAIL FROM/RCPT 451 is inconclusive; 250 for required failure must fail",
+      "live_remainder": [
+        "Capture actual SMTP DATA/EOM 451 and NOQUEUE for all enabled submission listeners"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "FAILURE-POLICY",
+      "priority": "P1",
+      "requirement": "Correct configured native Rspamd Failure Policy and required-sender handling",
+      "test_type": "configuration-fixture",
+      "environment": "offline Postfix postconf and domain policy fixtures",
+      "automated_checks": [
+        "tests/test_release2_failure_policy.py",
+        "tests/test_domain_failure_policy.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Unprotected listener, missing Rspamd Milter or stale required policy must be detected",
+      "live_remainder": [
+        "Check Rspamd/Engine/DB outage, required-vs-optional domain and inbound port 25 on isolated Mailcow"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "MISSING-MODULES",
+      "priority": "P1",
+      "requirement": "Known limitation: both Rspamd enforcement Lua modules missing",
+      "test_type": "configuration-fixture",
+      "environment": "read-only synthetic Mailcow module tree",
+      "automated_checks": [
+        "tests/test_mailcow_module_health.py",
+        "tests/test_rspamd_contract.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Module-health audit must flag absent injector and guard; no assertion of SMTP guarantee",
+      "live_remainder": [
+        "Live verify absent-both-modules bypass risk; close architectural gap before qualifying full fail-closed claim"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "SYSTEM-CLASSES",
+      "priority": "P1",
+      "requirement": "System-generated mail classifications and supported native mailflow only",
+      "test_type": "lua-contract",
+      "environment": "Rspamd synthetic envelope and MIME fixtures",
+      "automated_checks": [
+        "tests/test_rspamd_contract.py",
+        "tests/verify_rspamd_injection.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Untrusted unauthenticated messages must not gain ordinary signature processing",
+      "live_remainder": [
+        "Assess supported Mailcow/SOGo system-mail types, exclusions and Milter bypasses"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "POLICY-SYNC",
+      "priority": "P1",
+      "requirement": "Protected domain-policy cache integrity, update and drift reporting",
+      "test_type": "security-integration",
+      "environment": "disposable filesystem; protected offline snapshot",
+      "automated_checks": [
+        "tests/test_domain_policy_sync.py",
+        "tests/test_domain_failure_policy.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Invalid/changed policy must not overwrite trusted last-known-good state",
+      "live_remainder": [
+        "Check actual Mailcow host installed policy against desired version and timer history"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "MAILCOW-INSTALL",
+      "priority": "P1",
+      "requirement": "Managed Mailcow Lua integration with reproducible installer/rollback",
+      "test_type": "installer-fixture",
+      "environment": "disposable Mailcow configuration directories",
+      "automated_checks": [
+        "tests/test_mailcow_setup.py",
+        "tests/test_mailcow_module_health.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Unmanaged manual modifications or missing module files must block unsafe activation",
+      "live_remainder": [
+        "Actual isolated Mailcow install, in-place update and full one-command rollback"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "MIGRATIONS",
+      "priority": "P1",
+      "requirement": "PostgreSQL schema migration, data integrity and legacy compatibility",
+      "test_type": "db-migration",
+      "environment": "PostgreSQL service and disposable SQLite compatibility path",
+      "automated_checks": [
+        "tests/test_release2_migration_integrity.py",
+        "tests/test_migration_compatibility.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Corrupted integrity snapshot or incompatible schema must reject upgrade",
+      "live_remainder": [
+        "Upgrade a real saved previous-version installation in isolated staging"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "UPGRADE",
+      "priority": "P1",
+      "requirement": "Transaction-safe installation updates, rollback and dry-run",
+      "test_type": "upgrade-regression",
+      "environment": "isolated Compose project and mocked protected host paths",
+      "automated_checks": [
+        "tests/test_release2_upgrade.py",
+        "tests/test_deployment_manager.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Insufficient disk space, foreign volumes and stale state must abort before mutation",
+      "live_remainder": [
+        "Repeat genuine upgrade/rollback with old data, PostgreSQL, configs and persisted keys"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "BACKUP-RESTORE",
+      "priority": "P1",
+      "requirement": "Encrypted backup, signature integrity and verified restore",
+      "test_type": "docker-integration",
+      "environment": "disposable Docker Compose PostgreSQL, age-generated CI-only keys",
+      "automated_checks": [
+        "tests/docker_backup_restore_e2e.sh",
+        "tests/test_release2_backup_recovery.py",
+        "tests/test_backup_encryption.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Wrong age identity, corrupted manifest or incomplete restore must be rejected",
+      "live_remainder": [
+        "Exercise offline cold restore of production-like test snapshot on isolated Mailcow/OSW host"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "AUTH-KEYS",
+      "priority": "P1",
+      "requirement": "API tokens, request limits, CSRF, session and SSRF isolation",
+      "test_type": "security-regression",
+      "environment": "isolated FastAPI TestClient; no outside traffic",
+      "automated_checks": [
+        "tests/test_security_regressions.py",
+        "tests/test_request_body_limit.py",
+        "tests/test_adapter_monitor.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Invalid token, unsafe URL or oversized request must fail without disclosing secrets",
+      "live_remainder": [
+        "Review actual reverse-proxy forwarded headers and TLS in isolated installation"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "CONTAINER",
+      "priority": "P1",
+      "requirement": "Non-root Docker image, minimal capabilities and file/secret permissions",
+      "test_type": "docker-integration",
+      "environment": "disposable Docker Compose, local build and PostgreSQL CI",
+      "automated_checks": [
+        "tests/test_runtime_hardening.py",
+        "tests/release_package_docker_smoke.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Root user, added capability, host namespace or device access must be denied",
+      "live_remainder": [
+        "Verify actual target host volume ACLs and running security settings"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "UI-EDITOR",
+      "priority": "P1",
+      "requirement": "Browser navigation, CKEditor, domain controls and Light/Dark themes",
+      "test_type": "browser-e2e",
+      "environment": "Playwright container against isolated Docker application",
+      "automated_checks": [
+        "tests/browser_smoke.cjs",
+        "tests/editor_assets_smoke.cjs",
+        "tests/frontend_csp_smoke.cjs"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Broken editor, unauthorized UI action or theme regression must fail browser steps",
+      "live_remainder": [
+        "Operator checks actual browser/client and preview rendering before live Mailcow approval"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "POLICY-PR",
+      "priority": "P1",
+      "requirement": "Protected dev/beta/main and exact-SHA automated fast-forward",
+      "test_type": "ci-security",
+      "environment": "offline GitHub API mocks and actual protected GitHub dev push",
+      "automated_checks": [
+        "tests/test_auto_promote_beta.py",
+        "tests/test_ci_scope.py",
+        "tests/test_branch_strategy_config.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Skipped/missing/wrong-SHA CI or diverged beta must block promotion",
+      "live_remainder": [
+        "GitHub administrator must confirm review rules, bypass restrictions, secret access and rotated Engine keys"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "SECURITY-IMAGE",
+      "priority": "P1",
+      "requirement": "Dependency/security scans and CVE drift review without suppression",
+      "test_type": "security-scan",
+      "environment": "CI source and disposable locally built OCI image",
+      "automated_checks": [
+        "tests/test_image_cve_baseline.py",
+        "tests/test_runtime_hardening.py"
+      ],
+      "ci_workflows": [
+        "security"
+      ],
+      "expected_failure": "New HIGH/CRITICAL, severity escalation or newly available fix must fail gate",
+      "live_remainder": [
+        "Scan immutable published GHCR manifest digest and attach release-specific SBOM/provenance (#36)"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "BACKEND-LOAD",
+      "priority": "P1",
+      "requirement": "Bounded single-instance backend capacity and contention evidence",
+      "test_type": "load-disposable",
+      "environment": "isolated PostgreSQL + one/two Uvicorn workers",
+      "automated_checks": [
+        "tests/test_backend_benchmark_profiles.py",
+        "scripts/benchmark_admin_backend.py"
+      ],
+      "ci_workflows": [
+        "backend"
+      ],
+      "expected_failure": "Transport error or unbounded latency threshold is a failed stage, never discarded",
+      "live_remainder": [
+        "Verify environment-specific resource limits and acceptable user experience after deployment"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "RELEASE-PIPE",
+      "priority": "P1",
+      "requirement": "Release artifact integrity, branch provenance and immutable source",
+      "test_type": "ci-security",
+      "environment": "offline release/PR mock and disposable release-bundle fixture",
+      "automated_checks": [
+        "tests/test_release_bundle.py",
+        "tests/test_verify_promotion.py",
+        "tests/test_release_tags.py"
+      ],
+      "ci_workflows": [
+        "tests",
+        "security"
+      ],
+      "expected_failure": "Foreign PR, mismatched SHA or tampered archive must fail source-promotion gate",
+      "live_remainder": [
+        "Explicit independent review of release tags, publishing runners and real GHCR digest"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "OPERATIONS",
+      "priority": "P1",
+      "requirement": "Observability only, no SMTP safety claims from idle traffic",
+      "test_type": "security-regression",
+      "environment": "read-only synthetic controller and policy snapshots",
+      "automated_checks": [
+        "tests/test_operations_diagnostics.py",
+        "tests/test_adapter_monitor.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Unknown/stale module state must not be reported as confirmed SMTP failure or success",
+      "live_remainder": [
+        "Check real host logs, registered Lua symbols and policy sync timestamps without public Rspamd port"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "pending"
+    },
+    {
+      "test_id": "EXPERIMENT-POSTFIX",
+      "priority": "P2",
+      "requirement": "Optional standalone Postfix Milter is experimental and not Mailcow requirement",
+      "test_type": "experimental-compatibility",
+      "environment": "ephemeral Postfix/PyMilter CI only",
+      "automated_checks": [
+        "tests/test_postfix_milter_adapter.py",
+        "tests/postfix_milter_e2e_server.py"
+      ],
+      "ci_workflows": [
+        "postfix"
+      ],
+      "expected_failure": "Protocol error or invalid signature mutation fails isolated compatibility tests",
+      "live_remainder": [
+        "Optional future production qualification; NOT a Release-2 Mailcow gate"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "out_of_scope"
+    },
+    {
+      "test_id": "EXPERIMENT-STALWART",
+      "priority": "P2",
+      "requirement": "Stalwart adapter is experimental; API remains internal",
+      "test_type": "unit-contract",
+      "environment": "disposable in-process envelope fixture",
+      "automated_checks": [
+        "tests/test_stalwart_adapter.py",
+        "tests/test_stalwart_mime_safety.py"
+      ],
+      "ci_workflows": [
+        "tests"
+      ],
+      "expected_failure": "Malformed hook/MIME or unsafe sender data must be rejected",
+      "live_remainder": [
+        "Optional later adapter-specific integration; NOT a Release-2 Mailcow gate"
+      ],
+      "automated_outcome": "required_not_certified_by_manifest",
+      "live_state": "out_of_scope"
+    }
+  ]
+}

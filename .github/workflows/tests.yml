@@ -50,6 +50,9 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Compile Python sources
         run: python -m compileall -q .
+      - name: Validate Release 2 requirement coverage before expensive tests
+        run: python -m scripts.validate_release2_coverage
+
       - name: Check browser JavaScript syntax
         run: |
           node --check static/js/portal.js
@@ -339,6 +342,23 @@ jobs:
           # The production TrustedHostMiddleware remains strict.
           APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
         run: python -m unittest discover -s tests -v
+      - name: Emit exact-SHA test-stage coverage evidence
+        if: success()
+        env:
+          GH_SHA: ${{ github.sha }}
+        run: |
+          python -m scripts.validate_release2_coverage \
+            --sha "$GH_SHA" \
+            --output test-artifacts/release2-quality-evidence.json
+
+      - name: Upload Release-2 test-stage quality evidence
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release2-quality-${{ github.sha }}
+          path: test-artifacts/release2-quality-evidence.json
+          if-no-files-found: error
+
       - name: Upload UI theme and modal screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
