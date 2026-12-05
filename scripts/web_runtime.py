@@ -194,7 +194,7 @@ def main():
         raise RuntimeError("Invalid UVICORN_WORKERS")
     import uvicorn
     if mode == "proxy":
-        uvicorn.run("main:app", host="0.0.0.0", port=8085, workers=int(workers),
+        uvicorn.run("main:app", host="0.0.0.0", port=8085, workers=int(workers),  # nosec B104 - internal container listener, host publish bound by Compose
                     ws="wsproto", proxy_headers=True, forwarded_allow_ips=forwarded)
         return
     if mode != "native":
@@ -206,11 +206,11 @@ def main():
         raise RuntimeError("Invalid external HTTPS port")
     cert = ensure_certificate(hosts)
     print(certificate_status(cert), flush=True)
-    server = ThreadingHTTPServer(("0.0.0.0", 8085), redirect_handler(hosts, https_port))
+    server = ThreadingHTTPServer(("0.0.0.0", 8085), redirect_handler(hosts, https_port))  # nosec B104 - container-internal redirect listener; host binding managed by Compose
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        uvicorn.run("main:app", host="0.0.0.0", port=8443, workers=int(workers),
+        uvicorn.run("main:app", host="0.0.0.0", port=8443, workers=int(workers),  # nosec B104 - container-internal TLS listener, published host binding is explicit
                     ws="wsproto", proxy_headers=True, forwarded_allow_ips=forwarded,
                     ssl_certfile=str(CERT), ssl_keyfile=str(KEY))
     finally:
