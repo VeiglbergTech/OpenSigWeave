@@ -47,6 +47,8 @@ All cases are **PENDING NEW RELEASE-2 LIVE EVIDENCE** unless a separate immutabl
 | R2-24 | Branch protection, same-SHA CI, beta promotion | All required jobs pass for exact SHA; no manual beta or main changes | P1 | GitHub job links, SHA, ruleset evidence | Pending final candidate |
 | R2-25 | Published immutable GHCR image | Trivy HIGH/CRITICAL, CycloneDX SBOM and provenance verified against **registry manifest digest**; triage unfixed CVEs | P1 | digest, SBOM, Trivy JSON, reviewed exceptions | Pending #36 |
 
+| R2-26 | Native HTTPS, port selection, self-signed or provided certificate, legacy proxy isolation | New install uses verified 80/443 or confirmed fallback; no unencrypted login handling; persistent TLS key/fingerprint; strict redirect and trusted TLS; existing proxy unaffected | P1 | same-SHA unit tests, real Docker TLS and restart logs, redacted port/IP matrix, fingerprint, browser trust and negative tests | Pending final candidate |
+
 Independent IMAP Sent Items synchronization (#33) is **not assumed** to be a Release-2 gate without explicit approved scope.
 
 | R2-26 | Native HTTPS, port selection, self-signed or provided certificate, legacy proxy isolation | New install uses verified 80/443 or confirmed fallback; no unencrypted login handling; persistent TLS key/fingerprint; strict redirect and trusted TLS; existing proxy unaffected | P1 | same-SHA unit tests, real Docker TLS and restart logs, redacted port/IP matrix, fingerprint, browser trust and negative tests | Pending final candidate |\n\n## Safe operator sequence (later, only after separate authorization)
