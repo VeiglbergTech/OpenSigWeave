@@ -154,15 +154,22 @@ def redirect_handler(hosts: list[str], https_port: int):
             if host not in accepted:
                 self.send_error(400, "Invalid Host")
                 return
-            target_host = host
             if not self.path.startswith("/") or self.path.startswith("//") or any(
                 ord(char) < 32 or ord(char) == 127 for char in self.path
             ):
                 self.send_error(400, "Invalid request path")
                 return
+            # The redirect destination is entirely configuration-derived.
+            # Do not reflect untrusted Host or URL/query input into Location.
+            # Only preserve two explicitly recognized static onboarding paths.
+            path_without_query = self.path.split("?", 1)[0]
+            destination = (
+                "/login" if path_without_query == "/login" else
+                "/setup" if path_without_query == "/setup" else "/"
+            )
             port_suffix = "" if https_port == 443 else f":{https_port}"
             self.send_response(308)
-            self.send_header("Location", f"https://{target_host}{port_suffix}{self.path}")
+            self.send_header("Location", f"https://{hosts[0]}{port_suffix}{destination}")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
