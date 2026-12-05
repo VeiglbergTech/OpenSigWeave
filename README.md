@@ -116,6 +116,16 @@ implemented in the `dev` branch, not in the published
 `2026.11-alpha` image. They must pass CI and be released before production
 installations receive the changes.
 
+### Release-2 development: native HTTPS option
+
+In unreleased `dev`, a **new interactive installation** can select native
+HTTPS without Caddy/Nginx. The installer proposes available HTTP/HTTPS ports,
+confirms them before deployment and uses a persistent, initially self-signed
+TLS certificate. Existing reverse-proxy installs remain unchanged. The
+**published 2026.11-alpha does not include this feature**. See
+[native HTTPS setup, certificate, migration and security limits](docs/NATIVE_HTTPS.md).
+This is not yet a production certification.
+
 ### Configure the listening address and reverse proxy
 
 **Default:** `APP_BIND_ADDRESS=127.0.0.1` listens only on the **local loopback interface**. This does **not** enable HTTPS or configure your firewall. **Block public access to the application port** and allow only your intended reverse proxy. A same-host HTTPS reverse proxy can use the loopback default. For a reverse proxy on another host, explicitly select a private interface address and restrict the host firewall to the proxy.
