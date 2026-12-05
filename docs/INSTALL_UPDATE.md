@@ -1,4 +1,8 @@
-# Installation, configuration and safe channel-bound updates
+> **Release-2 development only:** A new interactive installer can use native HTTPS with a
+> persistent certificate and validated HTTP/HTTPS port choices. The released
+> alpha remains on its documented external-proxy path. Existing installations
+> are never silently migrated. See [native HTTPS](NATIVE_HTTPS.md) for all port,
+> trust, backup, rollback and migration requirements.\n\n# Installation, configuration and safe channel-bound updates
 
 > Published alpha installations use a manually approved `main` version tag and pull a prebuilt GitHub Container Registry image. `dev`/`beta` remain source-testing channels; this does not certify production use.
 
