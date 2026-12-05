@@ -51,3 +51,23 @@ layer into a Release-2 prerequisite.
 `main` still carries an older publishing workflow; draft PR #37 has not
 reached `main` and is not release approval. Keep #14, #34 and #36 open until
 their independent acceptance conditions have actually passed.
+
+
+## Release-2 quality gate and evidence (Prompt 20)
+
+The Release-2 test pyramid, P1 negative cases and still-pending live
+acceptances are cataloged in [RELEASE_2_QUALITY_GATES.md](RELEASE_2_QUALITY_GATES.md).
+The **machine-readable** requirement/test/expected-failure matrix is
+[release2_test_coverage.json](release2_test_coverage.json).
+
+`tests.yml` validates that matrix **before** expensive Docker jobs, runs
+the coverage self-tests and SMTP/MIME corruption checks early, and after
+the full Docker/backup/browser/regression suite emits a
+`release2-quality-<exact-SHA>` artifact. It includes a SHA-256 of the
+matrix, per-test-ID job ownership and explicit pending live states.
+This artifact confirms the Tests workflow stage reached its successful
+reporting step, **not** that `security.yml`, conditional experimental
+Postfix or backend benchmarks, real SMTP delivery or DKIM passed.
+The existing automatic beta gate must separately verify exact-SHA CI
+run and actual job conclusions for every cumulatively relevant workflow.
+Missing, canceled or skipped **required** checks are never successes.

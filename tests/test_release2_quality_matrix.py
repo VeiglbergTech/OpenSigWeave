@@ -68,6 +68,15 @@ class QualityMatrixContractTests(unittest.TestCase):
                              "NOT_TESTED")
             self.assertEqual(evidence["other_workflows"],
                              "must_verify_separately_on_exact_candidate_sha")
+            rows = evidence["requirement_evidence"]
+            self.assertEqual(len(rows), len(self.base["requirements"]))
+            self.assertTrue(all(row["other_workflows_result"] ==
+                                "independent_exact_sha_verification_required"
+                                for row in rows))
+            self.assertTrue(all(row["live_result"] != "passed" for row in rows))
+            self.assertTrue(any(row["tests_stage_result"] ==
+                                "not_owned_by_this_tests_artifact"
+                                for row in rows))
 
     def test_incorrect_sha_or_repository_never_emits_evidence(self):
         with tempfile.TemporaryDirectory() as work:

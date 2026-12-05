@@ -133,6 +133,19 @@ def emit_evidence(matrix_file: Path, output: Path, sha: str,
         "live_mailcow_smtp_mime_dkim_production": "NOT_TESTED",
         "release_approved": False,
         "requirement_summary": summary,
+        "requirement_evidence": [
+            {
+                "test_id": row["test_id"],
+                "ci_workflows_required": row["ci_workflows"],
+                "tests_stage_result": (
+                    "completed_prior_to_emission" if "tests" in row["ci_workflows"]
+                    else "not_owned_by_this_tests_artifact"
+                ),
+                "other_workflows_result": "independent_exact_sha_verification_required",
+                "live_result": row["live_state"],
+            }
+            for row in json.loads(raw)["requirements"]
+        ],
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n",
