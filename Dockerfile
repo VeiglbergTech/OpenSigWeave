@@ -55,16 +55,16 @@ COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 
 RUN groupadd --gid 10001 opensigweave \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin opensigweave \
-    && mkdir -p /data/signatures /app/.idp /app/backups \
+    && mkdir -p /data/signatures /app/.idp /app/backups /app/tls \
     && chown -R 10001:10001 /app /data \
-    && chmod 0700 /app/backups
+    && chmod 0700 /app/backups /app/tls
 
 USER 10001:10001
 
-EXPOSE 8085
+EXPOSE 8085 8443
 
 # Only initialize a genuinely new database here. Existing schema upgrades must
 # pass the managed updater's journal, backup and integrity checks first.
 # Keep the default to one process; operators may scale after verifying DB capacity
 # and provider configuration. PostgreSQL serializes rotation across workers.
-CMD ["sh", "-c", "python scripts/startup_migration.py && alembic upgrade head && exec uvicorn main:app --host 0.0.0.0 --port 8085 --workers \"${UVICORN_WORKERS:-1}\" --ws wsproto --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_CIDRS:-127.0.0.1}\""]
+CMD ["sh", "-c", "python scripts/startup_migration.py && alembic upgrade head && exec python scripts/web_runtime.py"]
