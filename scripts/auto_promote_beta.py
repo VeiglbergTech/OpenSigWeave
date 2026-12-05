@@ -40,9 +40,15 @@ POSTFIX_PATHS = frozenset(
 )
 
 
-def workflow_state(runs: list[dict[str, Any]], path: str) -> str:
-    """Return pending, success, or failed; all matching push runs must pass."""
-    matches = [run for run in runs if run.get("path") == path]
+def workflow_state(runs: list[dict[str, Any]], path: str,
+                   sha: str | None = None) -> str:
+    """Return pending, success, or failed for exact-SHA dev push runs."""
+    matches = [run for run in runs if run.get("path") == path and (
+        sha is None or (
+            run.get("head_sha") == sha and run.get("head_branch") == "dev"
+            and run.get("event") == "push"
+        )
+    )]
     if not matches:
         return "pending"
     if any(
@@ -97,20 +103,74 @@ def expected_sha(value: str) -> str:
     return value
 
 
-def changed_files(repo: str, before: str, sha: str) -> list[str]:
-    if before == "0" * 40:
-        # A newly created branch cannot be compared with the null SHA.
-        # Conservative default: require the optional integration workflow.
-        return sorted(POSTFIX_PATHS | BACKEND_PATHS)
-    expected_sha(before)
-    comparison = api("GET", f"repos/{repo}/compare/{before}...{sha}")
-    if len(comparison["files"]) >= 300:
-        return sorted(POSTFIX_PATHS | BACKEND_PATHS)  # Fail closed on truncated comparisons.
-    return [entry["filename"] for entry in comparison["files"]]
+def changed_files(repo: str, beta_sha: str, sha: str) -> list[str]:
+    """The entire unpromoted beta -> candidate change set, never push.before.
+
+    GitHub compare caps file evidence at 300 entries. Ambiguous, truncated
+    or diverged history is a hard stop, not an optional-check exemption.
+    """
+    base = expected_sha(beta_sha)
+    target = expected_sha(sha)
+    if base == target:
+        return []
+    comparison = api("GET", f"repos/{repo}/compare/{base}...{target}")
+    merge_base = comparison.get("merge_base_commit") or {}
+    if (comparison.get("behind_by") != 0 or merge_base.get("sha") != base
+            or comparison.get("status") != "ahead"
+            or not isinstance(comparison.get("ahead_by"), int)
+            or comparison["ahead_by"] < 1):
+        raise RuntimeError("beta must be an ancestor of the proposed dev commit")
+    files = comparison.get("files")
+    if not isinstance(files, list) or len(files) >= 300:
+        raise RuntimeError("Incomplete beta-to-dev file comparison; refuse beta promotion")
+    result = set()
+    for entry in files:
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+            raise RuntimeError("Malformed beta-to-dev changed file")
+        result.add(entry["filename"])
+        if entry.get("status") == "renamed":
+            old = entry.get("previous_filename")
+            if not isinstance(old, str) or not old:
+                raise RuntimeError("Missing renamed file source in beta-to-dev comparison")
+            result.add(old)
+    return sorted(result)
+
+
+POSTFIX_REQUIRED_JOBS = frozenset({
+    "Verify PyMilter 1.0.6 on Python 3.12",
+    "Verify real Postfix Milter protocol exchange",
+    "End-to-end OpenSigWeave adapter delivery through Postfix",
+})
+BACKEND_REQUIRED_JOBS = frozenset({"benchmark"})
+
+
+def verify_required_jobs(repo: str, runs: list[dict[str, Any]], sha: str,
+                         workflow: str, expected_jobs: frozenset[str]) -> None:
+    """A green workflow whose required test jobs were skipped is NOT evidence."""
+    matched = [r for r in runs if r.get("path") == workflow
+               and r.get("head_sha") == sha and r.get("head_branch") == "dev"
+               and r.get("event") == "push"]
+    if not matched:
+        raise RuntimeError(f"No exact dev push run for {workflow}")
+    for run in matched:
+        run_id = run.get("id")
+        if type(run_id) is not int or run_id < 1:
+            raise RuntimeError(f"Missing CI run identifier for {workflow}")
+        payload = api("GET", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+        jobs = payload.get("jobs")
+        if (not isinstance(jobs, list) or len(jobs) >= 100
+                or payload.get("total_count", len(jobs)) > len(jobs)):
+            raise RuntimeError(f"Unverified or truncated CI jobs for {workflow}")
+        passing = {job.get("name") for job in jobs if
+                   job.get("status") == "completed" and job.get("conclusion") == "success"}
+        if not expected_jobs.issubset(passing):
+            missing = sorted(expected_jobs - passing)
+            raise RuntimeError(f"Required real CI jobs missing, skipped or failed in {workflow}: {missing}")
 
 
 def wait_for_ci(repo: str, sha: str, postfix_expected: bool,
-                backend_expected: bool = False) -> bool:
+                backend_expected: bool = False,
+                expected_beta: str | None = None) -> bool:
     endpoint = (
         f"repos/{repo}/actions/runs?branch=dev&head_sha={sha}"
         "&event=push&per_page=100"
@@ -119,8 +179,12 @@ def wait_for_ci(repo: str, sha: str, postfix_expected: bool,
         if branch_sha(repo, "dev") != sha:
             print("dev advanced to a newer commit; skip superseded promotion.")
             return False
+        if expected_beta is not None and branch_sha(repo, "beta") != expected_beta:
+            raise RuntimeError("beta advanced during CI; re-evaluate cumulative changes before promotion")
 
         runs = api("GET", endpoint)["workflow_runs"]
+        if not isinstance(runs, list) or len(runs) >= 100:
+            raise RuntimeError("Incomplete exact-SHA CI run listing; refuse promotion")
         paths = [TESTS_WORKFLOW, SECURITY_WORKFLOW]
         if postfix_expected or any(
             run.get("path") == POSTFIX_WORKFLOW for run in runs
@@ -128,11 +192,18 @@ def wait_for_ci(repo: str, sha: str, postfix_expected: bool,
             paths.append(POSTFIX_WORKFLOW)
         if backend_expected or any(run.get("path") == BACKEND_WORKFLOW for run in runs):
             paths.append(BACKEND_WORKFLOW)
-        states = {path: workflow_state(runs, path) for path in paths}
+        states = {path: workflow_state(runs, path, sha) for path in paths}
         if "failed" in states.values():
             raise RuntimeError(f"CI failed or was cancelled at {sha}: {states}")
         if all(state == "success" for state in states.values()):
-            print(f"All required dev push CI successful at {sha}: {states}")
+            if postfix_expected:
+                verify_required_jobs(repo, runs, sha, POSTFIX_WORKFLOW, POSTFIX_REQUIRED_JOBS)
+            if backend_expected:
+                verify_required_jobs(repo, runs, sha, BACKEND_WORKFLOW, BACKEND_REQUIRED_JOBS)
+            # If beta changed during the job query, never reuse stale scope.
+            if expected_beta is not None and branch_sha(repo, "beta") != expected_beta:
+                raise RuntimeError("beta changed while checking CI jobs")
+            print(f"All required exact-SHA dev push CI jobs successful at {sha}: {states}")
             return True
         if attempt % 6 == 0:
             print(f"Waiting for required dev CI at {sha}: {states}", flush=True)
@@ -201,15 +272,20 @@ def promote(repo: str, sha: str) -> None:
 def main() -> None:
     repo = os.environ["GH_REPO"]
     sha = expected_sha(os.environ["SOURCE_SHA"])
-    before = os.environ["PREVIOUS_SHA"]
     if repo != "VeiglbergTech/OpenSigWeave":
         raise ValueError("Unexpected repository; automation not authorized.")
     if branch_sha(repo, "dev") != sha:
         print("Newer dev commit already present; nothing to promote.")
         return
-    paths = changed_files(repo, before, sha)
+    beta_base = expected_sha(branch_sha(repo, "beta"))
+    if beta_base == sha:
+        print("beta is already at the exact candidate SHA.")
+        return
+    paths = changed_files(repo, beta_base, sha)
+    print("Cumulative beta -> dev policy: postfix=%s backend=%s" %
+          (requires_postfix(paths), requires_backend_benchmark(paths)))
     if wait_for_ci(repo, sha, requires_postfix(paths),
-                   requires_backend_benchmark(paths)):
+                   requires_backend_benchmark(paths), expected_beta=beta_base):
         promote(repo, sha)
 
 

@@ -1,22 +1,10 @@
 name: Backend administration performance (disposable)
 
 on:
+  # Always create an exact-SHA run. A quick scope job uses beta..dev, not
+  # merely the last push delta, before scheduling heavyweight benchmarks.
   push:
     branches: [dev]
-    paths:
-      - 'main.py'
-      - 'database.py'
-      - 'models.py'
-      - 'identity/**'
-      - 'core/**'
-      - 'scripts/benchmark_admin_backend.py'
-      - 'scripts/seed_admin_backend_benchmark.py'
-      - 'scripts/benchmark_sampler.py'
-      - 'tests/test_backend_benchmark_profiles.py'
-      - 'tests/test_auto_promote_beta.py'
-      - 'scripts/auto_promote_beta.py'
-      - 'docs/BACKEND_PERFORMANCE.md'
-      - '.github/workflows/backend-benchmark.yml'
   workflow_dispatch:
 
 permissions:
@@ -30,7 +18,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Decide cumulative backend benchmark scope
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Determine beta-to-dev backend changes
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: python3 -m scripts.ci_scope backend
+
   benchmark:
+    needs: scope
+    if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.scope.result == 'success' && needs.scope.outputs.required == 'true') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

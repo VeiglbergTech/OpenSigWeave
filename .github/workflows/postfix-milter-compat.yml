@@ -1,14 +1,10 @@
 name: Postfix Milter Compatibility
 
 on:
+  # Dev push always creates an exact-SHA scope run, including after several
+  # previously unpromoted commits. PRs retain path filtering below.
   push:
     branches: ["dev", "beta", "main"]
-    paths:
-      - "docs/POSTFIX_MILTER_DESIGN.md"
-      - "adapters/postfix_milter.py"
-      - "tests/test_postfix_milter_adapter.py"
-      - "tests/postfix_milter_e2e_server.py"
-      - ".github/workflows/postfix-milter-compat.yml"
   pull_request:
     branches: ["dev", "beta", "main"]
     paths:
@@ -23,7 +19,28 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    name: Decide cumulative Postfix compatibility scope
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Determine beta-to-dev Postfix changes
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: python3 -m scripts.ci_scope postfix
+
   pymilter-runtime:
+    needs: scope
+    if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.scope.result == 'success' && needs.scope.outputs.required == 'true') || (github.event_name != 'push' || github.ref != 'refs/heads/dev'))
     name: Verify PyMilter 1.0.6 on Python 3.12
     runs-on: ubuntu-latest
     container: almalinux:10
@@ -125,6 +142,8 @@ jobs:
           fi
 
   postfix-protocol:
+    needs: scope
+    if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.scope.result == 'success' && needs.scope.outputs.required == 'true') || (github.event_name != 'push' || github.ref != 'refs/heads/dev'))
     name: Verify real Postfix Milter protocol exchange
     runs-on: ubuntu-latest
     container: almalinux:10
@@ -329,6 +348,8 @@ jobs:
 
 
   postfix-opensigweave-adapter:
+    needs: scope
+    if: always() && ((github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.scope.result == 'success' && needs.scope.outputs.required == 'true') || (github.event_name != 'push' || github.ref != 'refs/heads/dev'))
     name: End-to-end OpenSigWeave adapter delivery through Postfix
     runs-on: ubuntu-latest
     container: almalinux:10
