@@ -145,7 +145,13 @@ def probe(server: str, url: str, *, fetch=None, password: str | None = None) -> 
                       "CONTROLLER_HTTP_ERROR")
     except (TimeoutError, socket.timeout):
         return result("unknown", "Controller timed out", "CONTROLLER_TIMEOUT")
-    except (ValueError, KeyError, TypeError, OSError, URLError):
+    except URLError as exc:
+        # urllib may wrap a socket timeout in URLError(reason=...).
+        # Never echo .reason: network exceptions can contain target URLs.
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return result("unknown", "Controller timed out", "CONTROLLER_TIMEOUT")
+        return result("unknown", "Controller request was unavailable", "CONTROLLER_UNVERIFIED")
+    except (ValueError, KeyError, TypeError, OSError):
         # Never return URL, response body, password or foreign exception text.
         return result("unknown", "Controller probe unavailable or returned invalid data",
                       "CONTROLLER_UNVERIFIED")
