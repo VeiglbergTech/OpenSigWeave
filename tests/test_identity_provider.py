@@ -355,7 +355,7 @@ class IdentityProviderRegistryTests(unittest.TestCase):
             self.assertFalse(registry.describe("legacy")["settings"]["LDAP_VERIFY_CERTIFICATE"])
             with self.assertRaisesRegex(ProviderConfigError, "certificate verification is required"):
                 registry.get("legacy")
-            self.assertIn("private-password", registry.get_config("legacy")["LDAP_BIND_PASSWORD"])
+            self.assertEqual(registry._read_values("legacy")["LDAP_BIND_PASSWORD"], "private-password")
             registry.save("legacy", "Old LDAP", "ldap", {
                 **registry.describe("legacy")["settings"],
                 "LDAP_VERIFY_CERTIFICATE": True, "LDAP_BIND_PASSWORD": "",
