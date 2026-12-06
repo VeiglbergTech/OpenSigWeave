@@ -122,12 +122,14 @@ local function emergency_requires(domain, options)
 end
 
 function M.must_tempfail(task, global_failure_policy, options)
-    -- Global Disabled allows unsigned delivery regardless of per-domain state,
-    -- unknown domains, or snapshot corruption. This switch is authoritative.
-    if global_failure_policy == "disabled" then return false end
+    -- Effective Enabled is global Enabled OR the sender's domain requiring a
+    -- signature. A verified Off entry exempts only global Disabled messages.
+    if global_failure_policy == "enabled" then return true end
+    if global_failure_policy ~= "disabled" then return true end
     local file = options and options.domain_policy_file
     if file == nil then
-        -- With no local snapshot, Enabled retains legacy global rejection.
+        -- Without verified Off evidence, a required domain might be unknown.
+        -- Do not silently fail open on a technical error during migration.
         return true
     end
     local domain = sender_domain(task)

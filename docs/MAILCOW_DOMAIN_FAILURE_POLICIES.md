@@ -12,15 +12,15 @@
 | Failure Policy | Domain: Signature required | Engine healthy | Engine unavailable / invalid API response |
 | --- | --- | --- | --- |
 | **Enabled** | **On** | Normal signatures | SMTP 4xx temporary rejection |
-| **Enabled** | **Off** | Normal signatures | Accept unsigned with a trusted local Off snapshot entry |
-| **Disabled** | **On** | Normal signatures | Accept unsigned |
-| **Disabled** | **Off** | Normal signatures | Accept unsigned |
+| **Enabled** | **Off** | Normal signatures | SMTP 4xx temporary rejection |
+| **Disabled** | **On** | Normal signatures | SMTP 4xx temporary rejection |
+| **Disabled** | **Off** | Normal signatures | Accept unchanged only with trusted Off snapshot |
 
-**Enabled fallback for unknown domains and missing/corrupt/expired snapshots:**
-request SMTP temporary rejection. Do not silently interpret an unknown
-mandatory domain as optional. **Disabled** bypasses this offline enforcement,
-including local emergency On overrides. This is intentional and should be
-selected only if unsigned delivery is acceptable for every domain.
+**Final OR rule:** a technical failure requests temporary SMTP rejection if
+Global Failure Policy is Enabled **or** the sender domain requires a signature.
+Only Global Disabled plus a verified local Off entry may accept unchanged mail.
+Unknown domains and missing/corrupt/expired snapshots cannot prove Off; they
+fail closed. Local emergency On overrides also apply with Global Disabled.
 
 The setting is domain-wide. The lookup uses only the authenticated SMTP envelope-sender domain; a spoofable message From header is not consulted. Domain matching is exact and case-insensitive; a parent domain does not exempt subdomains. Mailcow sender authorization, aliases and delegated send-as remain independently enforced. Unauthenticated inbound traffic is unaffected.
 
@@ -43,7 +43,7 @@ The version is SHA-256 of the canonical ASCII JSON domain map (sorted keys, comp
 
 The host helper downloads only via authenticated HTTPS with valid TLS and the existing Engine API key. It refuses redirects, malformed responses, duplicate keys, old/replayed network results and digest mismatches. It atomically installs an fsync-protected mode-0644 snapshot in a root-owned, non-group-writable Mailcow directory, using a root-only key file. The Rspamd worker can read but cannot write the file. Restrict access to all administrative paths and scripts; this trust model does not detect a malicious administrator/root compromise.
 
-A securely installed **v2 policy has no rolling 24-hour expiry**. A previously verified Off exemption remains effective after days of API downtime and Rspamd restarts. On failure Rspamd evaluates the protected local snapshot without asking OpenSigWeave again. In Enabled mode invalid structure, unknown domains and missing/untrusted data are never treated as exemptions. In Disabled mode the snapshot is not used to reject mail.
+A securely installed **v2 policy has no rolling 24-hour expiry**. A previously verified Off entry remains usable after days of API downtime and Rspamd restarts, but **only with Global Disabled**. On failure Rspamd evaluates the protected local snapshot without asking OpenSigWeave again. Global Enabled always rejects technical faults. With Global Disabled, a verified On entry, emergency required override, invalid structure, unknown domain, or missing/untrusted data requests temporary rejection.
 
 Old v1 snapshots remain readable only during their original bounded lifetime and can expire after 24 hours. Before relying on long outages, upgrade the API, sync helper and Rspamd Lua module and install/confirm a v2 snapshot. A failed upgrade/sync must not replace the last known good.
 
@@ -80,9 +80,10 @@ will not falsely report automatic synchronization enabled.
 
 The managed Rspamd section enables domain-specific decisions and uses the
 explicitly selected `failure_policy = "enabled"` or `"disabled"`. The prior
-managed default was Enabled. Only with Enabled does a domain without a valid
-explicit Off exemption temporarily reject on an OpenSigWeave failure. This does **not** cover
-Rspamd/Milter outages or bypasses.
+managed default was Enabled. Effective Enabled applies whenever the global
+switch **or** the sender-domain Signature required flag is On. Without a
+verified Off entry, global Disabled cannot establish an exemption. This does
+**not** cover complete Rspamd/Milter outages or bypasses.
 
 ## Changes, version acknowledgment and emergency strictness
 

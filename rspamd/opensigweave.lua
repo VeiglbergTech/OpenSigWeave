@@ -66,10 +66,10 @@ if SUBMISSION_RECEIPT_URL ~= nil or SUBMISSION_RECEIPT_KEY ~= nil then
 end
 
 local function should_tempfail(task)
-    -- Disabled wins even when the optional domain snapshot is missing or corrupt.
-    if FAILURE_POLICY == "disabled" then return false end
-    if domain_policy_unavailable then return true end
-    if not domain_policy then return FAILURE_POLICY ~= "disabled" end
+    -- OR policy: global Enabled always rejects technical failures; global
+    -- Disabled may pass only with a verified sender-domain Off snapshot.
+    if FAILURE_POLICY == "enabled" then return true end
+    if domain_policy_unavailable or not domain_policy then return true end
     -- An invalid/unexpected policy implementation must never create an exemption.
     local ok, required = pcall(domain_policy.must_tempfail, task, FAILURE_POLICY, module_options)
     return not ok or required ~= false

@@ -21,17 +21,18 @@ The Mail Server **Failure Policy** has exactly two user-facing choices:
 | Failure Policy | Domain: Signature required | OpenSigWeave unavailable |
 | --- | --- | --- |
 | Enabled | On | Request SMTP 4xx temporary rejection |
-| Enabled | Off | Accept unsigned if a verified local Off entry exists |
-| Disabled | On | Accept unsigned |
-| Disabled | Off | Accept unsigned |
+| Enabled | Off | Request SMTP 4xx temporary rejection |
+| Disabled | On | Request SMTP 4xx temporary rejection |
+| Disabled | Off | Accept unsigned **only** with verified local Off evidence |
 
 Healthy OpenSigWeave continues normal signature processing in both modes.
 `Signature required` is configured **for each domain**, independently of
-the global Failure Policy. With Enabled, an unknown sender domain, unavailable
-local snapshot, invalid digest or expired v1 snapshot **temporarily rejects**:
-without trusted data, a mandatory domain cannot safely be classified optional.
-Disabled always permits unsigned delivery for OpenSigWeave-specific outages,
-even if a local snapshot exists and marks a domain On.
+the global Failure Policy. Effective Enabled is Global Enabled **OR** domain
+Signature required On. A technical fault may pass unchanged only when Global
+Disabled and a trusted local snapshot confirms Signature required Off.
+An unknown sender domain, missing snapshot, invalid digest, or expired v1
+snapshot cannot prove Off and therefore **temporarily rejects**.
+This stricter rule also applies during migration of legacy fail-open setups.
 
 The administrator-facing Mail Server UI stores the **desired** Failure Policy.
 It does not remotely change Mailcow. The release-pinned Mailcow preparation
@@ -51,13 +52,12 @@ The secure v2 domain-policy snapshot is a protected local copy installed
 through authenticated HTTPS sync; see
 [domain-specific offline behavior](MAILCOW_DOMAIN_FAILURE_POLICIES.md).
 The digest is a consistency check, **not** a digital signature. Local required
-overrides apply only in Enabled mode. An Off → On change is **pending** until
+overrides apply regardless of the global switch. An Off → On change is **pending** until
 every relevant Mailcow host synchronizes and acknowledges the new policy
 version. Earlier Off entries remain valid during a complete API outage.
 
-The optional missing-injector guard obeys the same global switch: it does not
-register a rejecting symbol in Disabled mode, even with a configured domain
-policy file. Neither guard nor injector can guarantee policy enforcement if
+The optional missing-injector guard obeys the same OR decision per sender:
+global Disabled does not bypass domain Signature required On. Neither guard nor injector can guarantee policy enforcement if
 Rspamd itself is down, its modules are both absent, or the Milter is bypassed.
 An error after **partial MIME/message mutation** is a separate integrity case
 which may still require temporary rejection to avoid delivering corrupted mail.

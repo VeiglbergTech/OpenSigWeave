@@ -736,7 +736,9 @@ failure_policy = 'disabled'
 dofile('rspamd/opensigweave.lua')
 status = 503
 local disabled_task, disabled_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(disabled_task) and not disabled_result.pre_result, 'disabled must not reject an engine failure')
+assert(callback(disabled_task) and disabled_result.pre_result
+  and disabled_result.pre_result.action == 'soft reject',
+  'without a verified Off snapshot global Disabled cannot prove effective Disabled')
 status = 200
 local disabled_bad_mutation, disabled_bad_mutation_r = task_case(
   'text/html; charset=utf-8','7bit','hello','hello',true)
@@ -776,14 +778,20 @@ end
 failure_policy = 'enabled'
 status = 503
 dofile('rspamd/opensigweave.lua')
+local global_on, global_on_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+assert(callback(global_on) and global_on_result.pre_result
+  and global_on_result.pre_result.action == 'soft reject',
+  'global Enabled must reject even when sender domain is verified Off')
+failure_policy = 'disabled'
+dofile('rspamd/opensigweave.lua')
 local exempt, exempt_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(exempt) and not exempt_result.pre_result and not exempt_result.modified,
-  'verified Off domain must pass unchanged on HTTP failure despite global enabled')
+  'verified Off plus global Disabled must pass unchanged on HTTP failure')
 local required, required_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 required.get_from = function() return {{addr='someone@REQUIRED.test'}} end
 assert(callback(required) and required_result.pre_result
   and required_result.pre_result.action == 'soft reject',
-  'required domain must receive temporary rejection on engine HTTP failure')
+  'domain On must reject engine failure despite global Disabled')
 local unknown, unknown_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 unknown.get_from = function() return {{addr='other@unknown.test'}} end
 assert(callback(unknown) and unknown_result.pre_result
@@ -800,7 +808,7 @@ status = 503
 -- Verify a 3-day outage does not expire a local v2 exemption.
 local persisted, persisted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(persisted) and not persisted_result.pre_result and not persisted_result.modified,
-  'trusted Off must survive 24-hour outage')
+  'trusted Off with global Disabled must survive prolonged outage')
 
 -- Domain-aware errors must treat malformed MIME as failures for On/unknown,
 -- but verified Off permits an entirely unchanged technical-failure message.
@@ -809,7 +817,7 @@ local optional_large, optional_large_r = task_case(
 optional_large.get_size = function() return 21 * 1024 * 1024 end
 assert(callback(optional_large) == false and not optional_large_r.pre_result
   and not optional_large_r.modified,
-  'verified Off domain must pass oversized unmodified mail')
+  'verified Off with global Disabled must pass oversized unmodified mail')
 local required_large, required_large_r = task_case(
   'text/html; charset=utf-8','7bit','hello','hello',true)
 required_large.get_from = function() return {{addr='someone@required.test'}} end
@@ -834,7 +842,7 @@ end
 marked.modify_header = function() marked_result.header_mutated = true end
 assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
   and not marked_result.header_mutated,
-  'exempt outage must retain original header, selector and body')
+  'verified-Off outage must retain original header, selector and body')
 offline_policy_fixture.domains['required.test']=false
 local tampered, tampered_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 tampered.get_from = function() return {{addr='someone@required.test'}} end

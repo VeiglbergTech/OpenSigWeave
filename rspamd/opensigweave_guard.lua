@@ -25,9 +25,10 @@ local failure_policy = adapter_options.failure_policy or "disabled"
 if failure_policy == "fail_open" or failure_policy == "none" then failure_policy = "disabled" end
 if failure_policy == "tempfail" or failure_policy == "standard"
     or failure_policy == "strict" or failure_policy == "light" then failure_policy = "enabled" end
--- A disabled failure policy must not turn a missing optional plugin into SMTP
--- rejection. A missing guard cannot independently enforce the policy.
-if options.enabled == true and failure_policy == "enabled" then
+-- Global Disabled cannot waive Signature required On. This optional guard
+-- enforces the effective OR policy per eligible authenticated sender and
+-- needs verifiable Off evidence to allow an absent injector.
+if options.enabled == true then
     local function require_injector(task)
         -- Never reject unauthenticated inbound SMTP for missing outbound plugin.
         local user_ok, user = pcall(task.get_user, task)
@@ -51,7 +52,9 @@ if options.enabled == true and failure_policy == "enabled" then
         end
 
         local defer = true
-        if domain_policy then
+        if failure_policy == "enabled" then
+            defer = true
+        elseif domain_policy then
             local ok, required = pcall(domain_policy.must_tempfail, task, failure_policy, adapter_options)
             defer = not ok or required ~= false
         end

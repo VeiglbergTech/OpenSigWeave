@@ -8,29 +8,33 @@ this supported Mailcow path.
 
 ## Fixed policy semantics
 
+**Updated 2026-12-06:** this matrix implements the final 2026-12-04 OR rule;
+earlier Prompt-09 policy precedence is superseded. Source/CI tests are not
+a real SMTP acceptance record. A missing/invalid snapshot cannot prove a
+Domain Off exemption and must not silently fail open during migration.
+
 The UI has only **Enabled** and **Disabled**. Historical adapter configuration
 aliases are accepted internally for migration, not offered as extra UI modes.
 Postfix authenticates and authorizes the SMTP envelope sender; the adapter
 does not trust an RFC 5322 From header as proof of identity.
 
-| Condition | Failure Policy Enabled + Signature required On or unknown domain | Enabled + verified Signature required Off | Disabled |
-| --- | --- | --- | --- |
-| Valid eligible mail, Engine healthy | Insert expected signature | Insert expected signature | Insert expected signature |
-| Engine HTTP 401 / 403 / 422 / 500 / 503 | Request temporary SMTP rejection | Pass **unchanged** without signature | Pass **unchanged** without signature |
-| DNS / TCP / timeout / TLS / Engine unreachable | Request temporary SMTP rejection | Pass unchanged | Pass unchanged |
-| Invalid Engine JSON/UCL, wrong field types or malformed response | Request temporary SMTP rejection | Pass unchanged | Pass unchanged |
-| Failed HTTP scheduling, synchronous Lua error or callback exception | Request temporary SMTP rejection | Pass unchanged | Pass unchanged |
-| Unsupported *technical* MIME preflight: oversized message, too many parts, header limit | Request temporary SMTP rejection, no Engine request | Pass unchanged, no Engine request | Pass unchanged, no Engine request |
-| Unsafe MIME rewrite, CID wrapping or flat-text decoding | Request temporary SMTP rejection | Pass unchanged **before** mutation | Pass unchanged **before** mutation |
-| Failed `task:set_message()` or header/Milter mutation **after attempt** | Request temporary SMTP rejection | Request temporary SMTP rejection | Request temporary SMTP rejection |
-| Engine returns legitimate empty/no signature, rule NONE, reply injection disabled | Intentional unchanged policy result | Intentional unchanged policy result | Intentional unchanged policy result |
-| Signed/encrypted S/MIME, PGP, attached message/rfc822 | Protected: never rewrite, intentional skip | Same | Same |
-| Unauthenticated inbound mail, DSN, unallowed auto-system mail | Excluded from outbound adapter, unchanged | Same | Same |
-| Missing/corrupt offline snapshot while Engine fails | Request temporary SMTP rejection | No valid Off exemption: reject | Pass unchanged |
-| Verified local **v2** Off snapshot retained during prolonged Engine or sync outage | Off exemption applies until authenticated update | Pass unchanged | Pass unchanged |
-| Expired legacy **v1** snapshot / hash mismatch / unknown domain | No verified Off exemption: reject | No verified Off exemption: reject | Pass unchanged |
-| Milter/Rspamd entirely unavailable on Submission | Postfix must have effective `milter_default_action=tempfail`; Rspamd code cannot enforce this itself | Postfix settings govern | Postfix settings govern |
-| All OpenSigWeave Rspamd enforcement modules removed while Rspamd itself stays healthy | **Known residual bypass: may accept unsigned** | Same | Same |
+| Condition | Effective Enabled: Global Enabled **OR** Domain On | Effective Disabled: Global Disabled **AND** verified Domain Off |
+| --- | --- | --- |
+| Eligible mail, Engine healthy | Insert expected signature | Insert expected signature |
+| Engine HTTP 401 / 403 / 422 / 500 / 503 | Request temporary SMTP rejection | Pass unchanged without signature |
+| DNS / TCP / timeout / TLS / Engine unreachable | Request temporary SMTP rejection | Pass unchanged |
+| Invalid Engine JSON/UCL or malformed response | Request temporary SMTP rejection | Pass unchanged |
+| Failed HTTP scheduling, synchronous Lua error or callback exception | Request temporary SMTP rejection | Pass unchanged |
+| Unsupported *technical* MIME preflight or unsafe rewrite before mutation | Request temporary SMTP rejection | Pass unchanged |
+| Failed `task:set_message()` or header/Milter mutation **after attempt** | Request temporary SMTP rejection | Request temporary SMTP rejection (avoid damaged mail) |
+| Engine returns legitimate no-signature, rule NONE, reply injection disabled | Intentional unchanged policy result | Intentional unchanged policy result |
+| Signed/encrypted S/MIME, PGP, attached message/rfc822 | Protected: never rewrite, intentional skip | Same |
+| Unauthenticated inbound, DSN, unallowed auto-system mail | Excluded, unchanged | Same |
+| Missing/corrupt offline snapshot while Engine fails | Request temporary SMTP rejection; effective state cannot be proved Off | No verified Off evidence: **treat as Enabled and reject** |
+| Trusted v2 Off snapshot during prolonged Engine or sync outage | Global Enabled still rejects; Domain On overrides Global Disabled | Global Disabled + verified Domain Off passes unchanged |
+| Expired legacy v1 snapshot / hash mismatch / unknown domain | Request temporary SMTP rejection | No valid Off evidence: reject |
+| Rspamd/Milter entirely unavailable on Submission | Native Postfix `milter_default_action` governs; inspect each listener | Native Postfix settings govern (no independent enforcement) |
+| All OpenSigWeave Rspamd enforcement modules removed while Rspamd stays healthy | Known residual unsigned-bypass risk | Same |
 
 An already attempted message mutation can leave non-atomic intermediate state
 if another Rspamd operation fails. The adapter therefore requests a temporary

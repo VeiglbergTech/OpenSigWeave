@@ -93,17 +93,15 @@ enabled = true
 failure_policy = "disabled"
 registered = nil
 dofile("rspamd/opensigweave_guard.lua")
-assert(registered == nil, "disabled mode must never register rejection guard")
+assert(registered ~= nil, "global Disabled without Off evidence needs the opt-in guard")
 failure_policy = "enabled"
 
--- Domain mode: Disabled must never register a rejecting guard, even when
--- the domain policy file is configured. Enabled uses the cached On/Off map.
+-- Domain requirements apply even if the global policy is Disabled.
 package.loaded["opensigweave_domain_policy"] = nil
 package.preload["opensigweave_domain_policy"] = function() return {
     must_tempfail = function(task, policy)
-        assert(policy == "enabled")
         local sender = task:get_from(1)[1].addr
-        return sender ~= "sender@optional.test"
+        return policy == "enabled" or sender ~= "sender@optional.test"
     end
 } end
 domain_policy_file = "/etc/rspamd/local.d/opensigweave-domain-policy.json"
@@ -111,24 +109,25 @@ failure_policy = "disabled"
 rspamd_config.get_symbol_callback = function() return nil end
 registered = nil
 dofile("rspamd/opensigweave_guard.lua")
-assert(registered == nil, "Disabled must not reject even with an offline policy file")
-failure_policy = "enabled"
-registered = nil
-dofile("rspamd/opensigweave_guard.lua")
-assert(registered ~= nil, "Enabled must activate the optional guard")
+assert(registered ~= nil, "Disabled must still enforce domain-level On")
 local domain_guard = registered.callback
 local off, off_result = task_case("sender@optional.test")
 off.get_from = function() return {{addr="sender@optional.test"}} end
 assert(domain_guard(off) == false and off_result.action == nil,
-    "verified optional domain must pass without injector")
+    "verified Off and global Disabled must pass without injector")
 local on, on_result = task_case("sender@required.test")
 on.get_from = function() return {{addr="sender@required.test"}} end
 assert(domain_guard(on) == true and on_result.action == "soft reject",
-    "required domain must be temporarily rejected under Enabled")
+    "domain On must reject despite global Disabled")
 local inbound_domain, inbound_domain_result = task_case(nil)
 inbound_domain.get_from = function() error("inbound sender must not be evaluated") end
 assert(domain_guard(inbound_domain) == false and inbound_domain_result.action == nil,
     "unauthenticated incoming mail unaffected by opted-in guard")
+failure_policy = "enabled"
+registered = nil
+dofile("rspamd/opensigweave_guard.lua")
+assert(registered and registered.callback(off) == true,
+    "global Enabled must reject even with verified Off")
 domain_policy_file = nil
 failure_policy = "enabled"
 
@@ -142,7 +141,7 @@ for _, alias in ipairs({"none", "fail_open", "disabled"}) do
     failure_policy = alias
     registered = nil
     dofile("rspamd/opensigweave_guard.lua")
-    assert(registered == nil, "disabled alias must not register guard: " .. alias)
+    assert(registered ~= nil, "unknown required status must register guard: " .. alias)
 end
 
 -- The optional guard must respect the same intentionally skipped mail classes.
