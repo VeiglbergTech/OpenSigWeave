@@ -778,10 +778,14 @@ end
 failure_policy = 'enabled'
 status = 503
 dofile('rspamd/opensigweave.lua')
-local global_on, global_on_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(global_on) and global_on_result.pre_result
-  and global_on_result.pre_result.action == 'soft reject',
-  'global Enabled must reject even when sender domain is verified Off')
+-- Keep this local fixture scoped: Lua 5.1 limits simultaneously active
+-- locals in the surrounding large integration-test chunk.
+do
+  local global_on, global_on_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(global_on) and global_on_result.pre_result
+    and global_on_result.pre_result.action == 'soft reject',
+    'global Enabled must reject even when sender domain is verified Off')
+end
 failure_policy = 'disabled'
 dofile('rspamd/opensigweave.lua')
 local exempt, exempt_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
