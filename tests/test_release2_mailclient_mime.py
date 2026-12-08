@@ -219,7 +219,12 @@ class MailclientMimeRegressionTests(unittest.TestCase):
                         self.assertLess(content.index(first),
                                         content.index("Historical signature"), kind)
                         self.assertEqual(content.count("Historical signature"), 1, kind)
-                        self.assertLess(content.index(first), content.index(earlier), kind)
+                        # English uses the same translated heading twice.
+                        # Search for the SECOND occurrence, not the first one.
+                        second_heading = content.find(
+                            earlier, content.index(first) + len(first)
+                        )
+                        self.assertGreater(second_heading, content.index(first), kind)
 
     def test_new_mail_without_quote_has_safe_append_in_both_adapters(self):
         for adapter in ("postfix", "stalwart"):
