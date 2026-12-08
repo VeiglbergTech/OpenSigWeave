@@ -55,45 +55,66 @@ end
 -- MIME-header list, so do not attempt to parse its opaque raw-header buffer
 -- ourselves. Preserve every original field except the two metadata fields that
 -- must change when the body is re-encoded.
-local function rewritten_part_headers(part, is_html, nl)
-    if type(part.get_headers) ~= "function" then
-        return nil, "parsed MIME headers unavailable"
+-- Rspamd mimepart:get_headers() and get_raw_headers() return opaque
+-- rspamd_text, NOT a table of parsed fields. Validate actual raw header
+-- framing before emitting any part, including parts we leave unchanged.
+-- Unchanged parts reuse the original raw bytes verbatim.
+local function validated_part_headers(part, nl)
+    if type(part.get_raw_headers) ~= "function" then
+        return nil, "missing MIME part raw header accessor"
     end
-    local headers = part:get_headers()
-    if type(headers) ~= "table" then
-        return nil, "parsed MIME headers unavailable"
+    local ok, original = pcall(part.get_raw_headers, part)
+    if not ok or original == nil then return nil, "missing MIME part raw headers" end
+    local kind = type(original)
+    if kind ~= "string" and kind ~= "userdata" then
+        return nil, "invalid MIME part raw header type"
     end
-
-    local result = {}
-    for _, header in ipairs(headers) do
-        if type(header) ~= "table" or type(header.name) ~= "string" or header.name == "" then
-            return nil, "invalid parsed MIME header"
-        end
-        local field = header.name:lower()
-        if field ~= "content-type" and field ~= "content-transfer-encoding" then
-            -- In Rspamd's FULL header representation, raw is the complete
-            -- original header field (name, colon, separator, value and any
-            -- folding), not merely the value. Reuse it verbatim whenever
-            -- available so Content-ID/disposition/custom fields stay intact.
-            local serialized = header.raw
-            if type(serialized) ~= "string" or serialized == "" then
-                local value = header.value
-                if value == nil then value = header.decoded end
-                if type(value) ~= "string" then
-                    return nil, "invalid parsed MIME header value"
-                end
-                local separator = ""
-                if header.tab_separated then
-                    separator = "\t"
-                elseif not header.empty_separator then
-                    separator = " "
-                end
-                serialized = header.name .. ":" .. separator .. value
+    local raw = tostring(original)
+    if #raw == 0 or #raw > 65536 or raw:find("\0", 1, true) then
+        return nil, "invalid MIME part raw header size or NUL"
+    end
+    local normalized = raw:gsub("\r\n", "\n")
+    if normalized:find("\r", 1, true) then
+        return nil, "malformed MIME part header newline"
+    end
+    normalized = normalized:gsub("\n+$", "")
+    local fields = {}
+    local current = nil
+    local have_ct = false
+    for line in (normalized .. "\n"):gmatch("(.-)\n") do
+        if line == "" then return nil, "empty line inside MIME part headers" end
+        if line:match("^[ \t]") then
+            if current == nil then return nil, "orphan MIME continuation" end
+            current.raw = current.raw .. nl .. line
+        else
+            local field = line:match("^([%w!#$%%&'*+%.%^_|~%-]+):")
+            if not field or #field > 78 then
+                return nil, "malformed MIME part header field"
             end
-            result[#result + 1] = serialized:gsub("[\r\n]+$", "")
+            local lower = field:lower()
+            if lower == "content-type" then
+                if have_ct then return nil, "duplicate MIME part Content-Type" end
+                have_ct = true
+            end
+            current = { name = lower, raw = line }
+            fields[#fields + 1] = current
         end
     end
+    if not have_ct then return nil, "missing MIME part Content-Type" end
+    return { original = original, fields = fields }
+end
 
+local function rewritten_part_headers(validated, is_html, nl)
+    local result = {}
+    for _, header in ipairs(validated.fields) do
+        local name = header.name
+        -- A rewritten text body has a different transfer encoding and byte
+        -- length. Retaining SOGo's old per-part Content-Length would be stale.
+        if name ~= "content-type" and name ~= "content-transfer-encoding"
+            and name ~= "content-length" then
+            result[#result + 1] = header.raw
+        end
+    end
     result[#result + 1] = "Content-Type: text/" .. (is_html and "html" or "plain") .. "; charset=utf-8"
     result[#result + 1] = "Content-Transfer-Encoding: quoted-printable"
     return table.concat(result, nl) .. nl
@@ -153,6 +174,15 @@ function M.rewrite(task, transform)
         end
     end
     local nl = newline(task)
+    -- Preflight the exact raw header representation that will be serialized.
+    -- In particular, a bare '--' line between a boundary and Content-Type
+    -- is NOT a MIME header. Reject the entire rewrite before any mutation.
+    local validated = {}
+    for index = 2, #parts do
+        local info, err = validated_part_headers(parts[index], nl)
+        if not info then return nil, err end
+        validated[index] = info
+    end
     local header = task:get_raw_headers()
     if not header then return nil, "missing message headers" end
 
@@ -210,7 +240,7 @@ function M.rewrite(task, transform)
             active = boundary
             if index > 1 then
                 local headers = part:get_raw_headers()
-                if headers and #headers > 0 then emit(headers) end
+                if validated[index] then emit(validated[index].original) end
             end
         else
             if boundary then
@@ -234,8 +264,7 @@ function M.rewrite(task, transform)
                 local updated = transform(original, minor == "html")
                 if type(updated) ~= "string" then return nil, "text transform failed" end
                 if updated ~= original then
-                    local part_headers, err = rewritten_part_headers(part, minor == "html", nl)
-                    if not part_headers then return nil, err end
+                    local part_headers = rewritten_part_headers(validated[index], minor == "html", nl)
                     local encoded = rspamd_util.encode_qp(updated, 76, task:get_newlines_type())
                     if not encoded then return nil, "quoted-printable encoding failed" end
                     emit(part_headers)
@@ -243,11 +272,11 @@ function M.rewrite(task, transform)
                     emit("")
                     changed = changed + 1
                 else
-                    emit(part:get_raw_headers())
+                    emit(validated[index].original)
                     emit(part:get_raw_content(), false)
                 end
             else
-                emit(part:get_raw_headers())
+                emit(validated[index].original)
                 emit(part:get_raw_content(), false)
             end
         end

@@ -44,7 +44,7 @@ local function part(major, minor, boundary, enclosed, raw_headers, raw, decoded,
   function o:get_boundary() return boundary end
   function o:get_enclosing_boundary() return enclosed end
   function o:get_raw_headers() return raw_headers or '' end
-  function o:get_headers() return headers(raw_headers or '') end
+  function o:get_headers() error('Rspamd get_headers is opaque, not a parsed table') end
   function o:get_raw_content() return raw or '' end
   function o:is_multipart() return major == 'multipart' end
   function o:is_message() return major == 'message' end
@@ -104,6 +104,24 @@ local outpath = assert(arg[1], 'output file path required')
 local f = assert(io.open(outpath, 'wb'))
 f:write(output)
 f:close()
+
+-- Preserve existing image/attachment MIME leaves verbatim; reject raw header
+-- framing defects, including the lone "--" observed in the real SOGo EML.
+local tampered = part('image','png','outer',nil,
+  '--\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n',
+  'AAEC/w==',nil,false)
+all = {root, alternative1, plain1, tampered, attachment}
+local invalid_chunks, invalid_reason = mime.rewrite(task, function(s) return s .. 'UNSAFE' end)
+assert(invalid_chunks == nil and invalid_reason == 'malformed MIME part header field',
+  'MIME header delimiter contamination must reject entire rewrite before mutation')
+all = {root, alternative1, plain1, attachment}
+local original_headers = attachment:get_raw_headers()
+local intact_chunks, intact_count = mime.rewrite(task, function(s) return s .. 'SIGN' end)
+assert(intact_chunks and intact_count == 1, 'valid image/attachment MIME should remain editable')
+local intact_message = table.concat(intact_chunks)
+assert(intact_message:find(original_headers, 1, true),
+  'unaltered attachment headers must be preserved verbatim')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 
 -- Message must be skipped atomically for protected/malformed/oversized structures.
 local before = all
