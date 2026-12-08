@@ -308,7 +308,7 @@ multipart_fixture:close()
 
 -- Reject malformed real-world multipart framing with a bounded diagnostic,
 -- tied to the same failure_id shown in SMTP, without leaking any raw header.
-do
+assert((function()
   local bad_task, bad_result = task_case(
     'multipart/alternative; boundary="' .. boundary .. '"', '7bit',
     '', '', false, '', true)
@@ -350,7 +350,8 @@ do
     'exceptions must have a stable public diagnostic code')
   assert(not exception_log:find('DO_NOT_LOG_THIS_EXCEPTION',1,true),
     'raw Lua exception must not leak into logs')
-end
+return true
+end)())
 
 -- Two tags in both multipart alternatives: preserve the upper tag and
 -- replace only the last one with the selected signature in each representation.
