@@ -544,6 +544,20 @@ end
 
 -- Valid-looking header text in HTML comments, attributes and script must not
 -- become a forward boundary; only the visible authored text gets the signature.
+-- Localized forwards must work even when the subject has NO known
+-- Fwd:/FW:/WG: prefix and there are no reply headers.
+local no_prefix_content = '<html><body><p>New text<br/><br/>'
+  .. '-------- 元のメッセージ --------<br/>Subject: test'
+  .. '<br/>Date: 2026-12-08 20:08<br/>From: sender@example.test'
+  .. '<br/>To: receiver@example.test<br/>Old OpenSigWeave Footer</p></body></html>'
+local no_prefix_result = run_and_save(dir..'/flat_sogo_no_prefix.eml',
+  'text/html; charset=utf-8', '7bit', no_prefix_content,
+  no_prefix_content, true)
+local no_prefix_decoded = decode_fixture_qp(no_prefix_result.modified)
+assert(assert(no_prefix_decoded:find('OpenSigWeave Footer',1,true))
+    < assert(no_prefix_decoded:find('-------- 元のメッセージ --------',1,true)),
+    'SOGo local-language forward must be positioned without Subject prefix')
+
 local spoof = '<html><body><!-- -------- Original Message --------'
   .. '<br>Subject: fake<br>Date: 2026-12-08'
   .. '<br>From: fake@example.test<br>To: victim@example.test -->'

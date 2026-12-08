@@ -910,7 +910,11 @@ local function inject_signature(task)
             local html_spacer_top = '\n<br clear="all"><br>\n<div style="display:block; clear:both;">\n'
             local html_spacer_bottom = '\n</div>\n<br>\n'
 
-            if has_quoted_history then
+            -- Do not rely on localized Subject prefixes (Fw:/WG:/etc).
+            -- A validated structural SOGo forward/reply is sufficient proof.
+            local structural_forward = sogo_quote.find(spliced, is_html) ~= nil
+            local structural_reply = sogo_quote.find_reply(spliced, is_html) ~= nil
+            if has_quoted_history or structural_forward or structural_reply then
                 local best_s, paragraph = first_quote_boundary(spliced, splitters)
                 if quote_hint then best_s, paragraph = quote_hint, nil end
                 if is_html and paragraph == false then
