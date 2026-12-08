@@ -339,7 +339,13 @@ assert((function()
   crash_task.get_text_parts = function()
     return {plain_part:get_text(), html_part:get_text()}
   end
+  -- The injector reads the original body once before invoking the MIME
+  -- rewriter. Fail the second read to exercise the INNER rewrite pcall,
+  -- not the outer callback's ENGINE_CALLBACK_EXCEPTION safeguard.
+  local raw_reads = 0
   crash_task.get_rawbody = function()
+    raw_reads = raw_reads + 1
+    if raw_reads == 1 then return multipart_task:get_rawbody() end
     error('DO_NOT_LOG_THIS_EXCEPTION')
   end
   assert(callback(crash_task) and not crash_result.modified
