@@ -564,6 +564,17 @@ local spoof = '<html><body><!-- -------- Original Message --------'
   .. '<p>Authored text</p></body></html>'
 local spoof_result = run_and_save(dir..'/flat_sogo_comment_spoof.eml',
   'text/html; charset=utf-8','7bit',spoof,spoof,true,'','forward')
+-- A Thunderbird-style forwarded marker inside an HTML comment must not
+-- be accepted as quoted history. Only DOM-visible content counts.
+local hidden_tb = '<html><body><!-- -------- Forwarded Message -------- -->'
+  .. '<p>Authored text</p></body></html>'
+local hidden_res = run_and_save(dir..'/flat_sogo_hidden_tb.eml',
+  'text/html; charset=utf-8', '7bit', hidden_tb, hidden_tb, true, '', 'forward')
+local hidden_decoded = decode_fixture_qp(hidden_res.modified)
+assert(assert(hidden_decoded:find('OpenSigWeave Footer',1,true))
+    > assert(hidden_decoded:find('Authored text',1,true)),
+    'HTML comment must not establish a Thunderbird forward quote boundary')
+
 local decoded_spoof = decode_fixture_qp(spoof_result.modified)
 assert(decoded_spoof:find('OpenSigWeave Footer', 1, true)
   > decoded_spoof:find('Authored text', 1, true),

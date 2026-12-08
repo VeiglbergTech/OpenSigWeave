@@ -191,6 +191,10 @@ function M.find_reply(source, html)
     return nil
 end
 
+function M.valid_html_marker(source, position)
+    return html_context(source, position) ~= false
+end
+
 return M
 end)()
 local cid_rewriter = require "opensigweave_cid"
@@ -384,7 +388,6 @@ local plain_splitters = {
     -- pair and otherwise split a new signature into the header block.
     '\r?\n%-+%s*[Ff]orwarded%s+[Mm]essage%s*%-+',
     '\r?\n%-+%s*[Ww]eitergeleitete%s+[Nn]achricht%s*%-+',
-    '\r?\n%-+ Original Message %-+',
     '\r?\nOn .- wrote:',
     '\r?\n[ \t]*Am[^\r\n]-schrieb%s+[^\r\n]-:',
     '\r?\nLe .- a écrit%s*:',
@@ -416,7 +419,8 @@ local function find_signature_text_marker(task, is_reply)
             local quote_start = #content + 1
             for _, pattern in ipairs(is_html and html_splitters or plain_splitters) do
                 local start_pos = string.find(content, pattern)
-                if start_pos and start_pos < quote_start then quote_start = start_pos end
+                if start_pos and (not is_html or sogo_quote.valid_html_marker(content, start_pos))
+                    and start_pos < quote_start then quote_start = start_pos end
             end
             local sogo_forward = sogo_quote.find(content, is_html)
             local sogo_reply = sogo_quote.find_reply(content, is_html)
@@ -802,11 +806,12 @@ local function inject_signature(task)
 
         local function first_quote_boundary(payload, splitters)
             local earliest, paragraph = nil, nil
+            local is_html = splitters == html_splitters
             for _, pattern in ipairs(splitters) do
                 local position = string.find(payload, pattern)
-                if position and (not earliest or position < earliest) then earliest = position end
+                if position and (not is_html or sogo_quote.valid_html_marker(payload, position))
+                    and (not earliest or position < earliest) then earliest = position end
             end
-            local is_html = splitters == html_splitters
             local sogo_forward, sogo_paragraph = sogo_quote.find(payload, is_html)
             if sogo_forward and (not earliest or sogo_forward < earliest) then
                 earliest, paragraph = sogo_forward, sogo_paragraph

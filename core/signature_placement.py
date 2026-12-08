@@ -9,7 +9,7 @@ from core.sogo_quote import (
 )
 
 _PLAIN = (
-    re.compile(r"(?im)^[ \t]*[-_]{2,}\s*(?:original message|forwarded message)\s*[-_]{2,}\s*$"),
+    re.compile(r"(?im)^[ \t]*[-_]{2,}\s*forwarded message\s*[-_]{2,}\s*$"),
     re.compile(r"(?im)^[ \t]*On .{1,240}\bwrote:\s*$"),
     re.compile(r"(?im)^[ \t]*Am .{1,240}\bschrieb .{1,160}:\s*$"),
     re.compile(r"(?im)^[ \t]*Le .{1,240}\bécrit\s*:\s*$"),
