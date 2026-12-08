@@ -28,7 +28,7 @@ SOGO_FORWARD_HEADINGS = {
     "Galician": "Mensaxe Orixinal",
     "Croatian": "Original Message",
     "German": "Original-Nachricht",
-    "Hebrew": "հաղորդ מקורית",
+    "Hebrew": "הודעה מקורית",
     "Hungarian": "Eredeti üzenet",
     "Indonesian": "Pesan Asli",
     "Icelandic": "Upprunalegt bréf",
@@ -85,7 +85,7 @@ class SogoLocalePlacementTests(unittest.TestCase):
         self.assertEqual(len(SOGO_FORWARD_HEADINGS), 46)
         for locale, title in SOGO_FORWARD_HEADINGS.items():
             with self.subTest(locale=locale):
-                separator = f"-------- {title} --------"
+                separator = f"--------{'  ' if locale == 'ChineseTaiwan' else ' '}{title} --------"
                 header_plain = (
                     f"{separator}\nSubject: old\nDate: 2026-12-08 20:08\n"
                     "From: Sender <sender@example.test>\n"
@@ -177,6 +177,17 @@ class SogoLocalePlacementTests(unittest.TestCase):
                     self.assertIsNone(find_html_quote_boundary(body))
                 else:
                     self.assertIsNone(find_plain_quote_boundary(body))
+
+
+    def test_non_ascii_digits_in_localized_forward_date(self):
+        message = (
+            "שלום\n\n-------- הודעה מקורית --------\n"
+            "נושא: test\nתאריך: ٢٠٢٦-١٢-٠٨\n"
+            "מאת: sender@example.test\nאל: receiver@example.test\n\nOld"
+        )
+        output, detected = insert_signature(message, "NEW SIGNATURE", html=False)
+        self.assertTrue(detected)
+        self.assertLess(output.index("NEW SIGNATURE"), output.index("--------"))
 
     def test_nested_inline_html_at_separator_must_fail_without_mutation(self):
         html = (

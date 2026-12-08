@@ -34,7 +34,7 @@ local function valid_headers(tail, html)
         end
         if count >= 12 then break end
     end
-    return count >= 3 and has_address and has_date
+    return has_address and (count >= 4 or (count >= 3 and has_date))
 end
 
 local void = {br=true, hr=true, img=true, meta=true, input=true, link=true,

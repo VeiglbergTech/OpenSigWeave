@@ -25,8 +25,9 @@ def _has_forward_headers(tail: str) -> bool:
         if len(value) > 400 or not _FIELD.match(value):
             break
         fields.append(value)
-    return (len(fields) >= 3 and any("@" in field for field in fields)
-            and any(any(ch.isdigit() for ch in field) for field in fields))
+    return (len(fields) >= 4 and any("@" in field for field in fields)
+            or (len(fields) >= 3 and any("@" in field for field in fields)
+                and any(any(ch.isdigit() for ch in field) for field in fields)))
 
 
 def plain_forward_boundary(body: str) -> int | None:

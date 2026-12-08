@@ -542,6 +542,20 @@ for i, title in ipairs(sogo_localized_headings) do
     'SOGo plain forward placed signature after history, locale ' .. i)
 end
 
+
+-- Date rendering can use Arabic-Indic numerals; SOGo's four forwarded
+-- header fields, not ASCII digits, establish the locale-neutral envelope.
+local rtl_date = '<html><body><p>New text<br/><br/>'
+  .. '-------- الرسالة الاصلية --------<br/>الموضوع: test'
+  .. '<br/>التاريخ: ٢٠٢٦-١٢-٠٨<br/>من: sender@example.test'
+  .. '<br/>إلى: receiver@example.test<br/>Old content</p></body></html>'
+local rtl_result = run_and_save(dir..'/flat_sogo_arabic_digits.eml',
+  'text/html; charset=utf-8', '7bit', rtl_date, rtl_date, true)
+local rtl_decoded = decode_fixture_qp(rtl_result.modified)
+assert(assert(rtl_decoded:find('OpenSigWeave Footer', 1, true))
+    < assert(rtl_decoded:find('-------- الرسالة الاصلية --------', 1, true)),
+    'localized non-ASCII date numerals must preserve first forward boundary')
+
 -- Valid-looking header text in HTML comments, attributes and script must not
 -- become a forward boundary; only the visible authored text gets the signature.
 -- Localized forwards must work even when the subject has NO known
