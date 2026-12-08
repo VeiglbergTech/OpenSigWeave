@@ -40,7 +40,7 @@ local function part(major, minor, boundary, headers, content, flags)
   function o:get_boundary() return boundary end
   function o:get_enclosing_boundary() return flags.enclosing_boundary or boundary end
   function o:get_raw_headers() return headers or '' end
-  function o:get_headers() error('get_headers must not be used for parsed fields') end
+  function o:get_headers() return parse_headers(headers or '') end
   function o:get_raw_content() return content or '' end
   function o:is_multipart() return major == 'multipart' end
   function o:is_message() return major == 'message' end
@@ -49,6 +49,7 @@ local function part(major, minor, boundary, headers, content, flags)
   function o:get_text() return { get_content = function(self, form) return flags.decoded or content end } end
   return o
 end
+-- Native Rspamd 4.2.3 get_headers() returns an ordered Lua table.
 local h = 'From: sender@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="mix"\r\n'
 local root = part('multipart','mixed','mix')
 local alt = part('multipart','alternative','alt','Content-Type: multipart/alternative; boundary="alt"\r\n',nil,{enclosing_boundary='mix'})

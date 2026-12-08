@@ -323,6 +323,34 @@ For the managed installer use its hash-checked rollback action above. For manual
 Official references: [Mailcow custom Rspamd modules](https://docs.mailcow.email/manual-guides/Rspamd/u-e-rspamd-add-additional-modules/), [Rspamd MIME API](https://docs.rspamd.com/lua/lua_mime/) and [Rspamd DKIM signing](https://docs.rspamd.com/modules/dkim_signing/).
 
 
+## Release-2 beta: bounded MIME rewrite diagnostics
+
+On a technical MIME failure, the Rspamd injector now logs the original
+`failure_id` together with a **fixed** `mime_code`, for example
+`reason=MULTIPART_REWRITE_FAILED policy=disabled mime_code=MIME_PART_HEADER_FIELD_INVALID`.
+The SMTP temporary rejection retains only the original failure ID; it never
+exposes MIME headers, message content or parser exceptions. Unknown reasons
+are always logged as `MIME_REASON_UNKNOWN`. A Lua exception is identified by
+`MIME_REWRITE_EXCEPTION`, never by its exception text. The fixed-code table
+lives in `rspamd/opensigweave_mime.lua`.
+
+`MIME_PART_CONTENT_TYPE_REQUIRED` concerns a MIME part without a required
+Content-Type. Ordinary **text/plain** leaves may legitimately omit this
+header under RFC 2045; Rspamd's parsed text/plain default is accepted and
+new explicit UTF-8/quoted-printable metadata is emitted when rewritten.
+Unrecognized containers, wrong explicit headers, unexpected leading `--`
+lines, invalid folds and inconsistent boundaries still fail closed according
+to the established failure policy. Do not remove the validation to work
+around a failed forward.
+
+The Lua unit/integration fixtures and Python MIME strict-parser checks do
+not replace a live Rspamd 4.2.3 Mailcow submission. To investigate a
+failure, correlate the SMTP `Error ID` with the same `failure_id` in
+Rspamd logs and record only the `reason`, `mime_code`, policy and test type.
+Do not upload user messages, credentials, or raw exception strings to issue
+trackers. An application-only beta update does **not** necessarily update
+the separately installed Mailcow Rspamd Lua modules.
+
 ## Technical audit — v1.0 Mailcow beta gate (2026-11-20)
 
 The repository validates the Rspamd adapter's **Lua logic and MIME output**, but does not run a real Mailcow Rspamd instance in CI. The separate Postfix-Milter compatibility job is a different adapter and must **not** be taken as proof of this Rspamd integration.

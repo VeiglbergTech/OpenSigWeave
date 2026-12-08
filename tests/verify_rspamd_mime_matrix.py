@@ -53,4 +53,25 @@ expected_ics = (
 assert parts[10].get_payload(decode=True) == expected_ics, (
     "SOGo iCalendar MIME part must stay unchanged, not be signed"
 )
+# Rspamd 4.2.3 legally infers text/plain for ordinary MIME leaves lacking
+# Content-Type. The serializer must add explicit UTF-8/QP metadata on rewrite
+# and still preserve any unrelated existing fields.
+for suffix, custom_header in ((".implicit.eml", False),
+                              (".implicit-headers.eml", True)):
+    item = BytesParser(policy=policy.strict).parsebytes(
+        Path(sys.argv[1] + suffix).read_bytes()
+    )
+    leaves = list(item.walk())
+    assert len(leaves) == 2, [p.get_content_type() for p in leaves]
+    assert leaves[1].get_content_type() == "text/plain"
+    assert leaves[1].get_content_charset() == "utf-8"
+    assert leaves[1].get("Content-Transfer-Encoding") == "quoted-printable"
+    assert "[NEW SIGNATURE]" in leaves[1].get_content()
+    assert not any(p.defects for p in leaves)
+    if custom_header:
+        assert leaves[1]["Content-Disposition"] == "inline"
+        assert leaves[1]["X-Safe-Test"] == "kept"
+    else:
+        assert leaves[1]["Content-Disposition"] is None
+
 print("Rspamd MIME matrix passed: nested siblings, inline CID, attachments, UTF-8, long headers, QP/base64 input, replies")

@@ -44,7 +44,7 @@ local function part(major, minor, boundary, enclosed, raw_headers, raw, decoded,
   function o:get_boundary() return boundary end
   function o:get_enclosing_boundary() return enclosed end
   function o:get_raw_headers() return raw_headers or '' end
-  function o:get_headers() error('Rspamd get_headers is opaque, not a parsed table') end
+  function o:get_headers() return headers(raw_headers or '') end
   function o:get_raw_content() return raw or '' end
   function o:is_multipart() return major == 'multipart' end
   function o:is_message() return major == 'message' end
@@ -121,6 +121,151 @@ assert(intact_chunks and intact_count == 1, 'valid image/attachment MIME should 
 local intact_message = table.concat(intact_chunks)
 assert(intact_message:find(original_headers, 1, true),
   'unaltered attachment headers must be preserved verbatim')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+-- Runtime-compatible MIME defaults: Rspamd 4.2.3 infers text/plain when
+-- an ordinary leaf has no explicit Content-Type (RFC 2045 section 5.2).
+-- These synthetic output messages are also re-parsed by Python strictly.
+local function output_fixture(path, parts, expected_count)
+  all = parts
+  local output_chunks, output_count = mime.rewrite(task, function(value)
+    return value .. ' [NEW SIGNATURE]'
+  end)
+  assert(output_chunks and output_count == expected_count,
+    'valid implicit MIME text/plain leaf must be editable')
+  local bytes = table.concat(output_chunks)
+  local file = assert(io.open(path, 'wb'))
+  file:write(bytes)
+  file:close()
+  return bytes
+end
+local implicit_plain = part('text','plain','outer',nil,'','Original body','Original body')
+output_fixture(arg[1] .. '.implicit.eml', {root,implicit_plain}, 1)
+local omitted_type_with_disposition = part('text','plain','outer',nil,
+  'Content-Disposition: inline\r\nX-Safe-Test: kept\r\n',
+  'Second body','Second body')
+local default_message = output_fixture(arg[1] .. '.implicit-headers.eml',
+  {root,omitted_type_with_disposition}, 1)
+assert(default_message:find('X-Safe-Test: kept',1,true),
+  'legal non-Content-Type header must survive text rewrite')
+
+-- Production exposes get_raw_headers() as rspamd_text userdata; the same
+-- conversion is exercised with a Lua 5.1 userdata __tostring metamethod.
+local raw_text = newproxy(true)
+getmetatable(raw_text).__tostring = function()
+  return 'Content-Type: text/plain\r\n'
+end
+local userdata_part = part('text','plain','outer',nil,
+  'Content-Type: text/plain\r\n', 'Body', 'Body')
+function userdata_part:get_raw_headers() return raw_text end
+all = {root, userdata_part}
+local userdata_chunks, userdata_count = mime.rewrite(task, function(value)
+  return value .. ' VERIFIED'
+end)
+assert(userdata_chunks and userdata_count == 1,
+  'rspamd_text-shaped MIME raw headers must be accepted')
+
+-- Verify rejection classes are emitted as FIXED diagnostic codes only.
+local function expect_rewrite_error(leaf, code)
+  all = {root, leaf}
+  local chunks, reason = mime.rewrite(task, function(value) return value .. ' CHANGED' end)
+  assert(chunks == nil, 'unsafe MIME leaf must be rejected')
+  assert(mime.diagnostic_code(reason) == code,
+    'wrong bounded diagnostic code for ' .. code .. ': '
+    .. tostring(mime.diagnostic_code(reason)))
+end
+expect_rewrite_error(part('image','png','outer',nil,
+  'Content-Disposition: inline\r\n', 'AAEC/w=='), 'MIME_PART_CONTENT_TYPE_REQUIRED')
+expect_rewrite_error(part('text','plain','outer',nil,
+  'Content-Disposition: inline\r\n--\r\n', 'text'),
+  'MIME_PART_HEADER_FIELD_INVALID')
+expect_rewrite_error(part('text','plain','outer',nil,
+  ' orphan fold\r\nContent-Type: text/plain\r\n', 'text'),
+  'MIME_PART_HEADER_ORPHAN_FOLD')
+expect_rewrite_error(part('text','plain','outer',nil,
+  'Content-Type: text/plain\r\nContent-Type: text/html\r\n', 'text'),
+  'MIME_PART_CONTENT_TYPE_DUPLICATE')
+expect_rewrite_error(part('text','plain','outer',nil,
+  'Content-Type: text/plain\r\nX-Test: hello\r\n\r\nX-Injected: unsafe\r\n', 'text'),
+  'MIME_PART_HEADER_BLANK_LINE')
+expect_rewrite_error(part('text','plain','outer',nil,
+  'Content-Type: text/plain\rX-Test: hello\r\n', 'text'),
+  'MIME_PART_HEADER_NEWLINE_INVALID')
+expect_rewrite_error(part('text','plain','outer',nil,
+  'Content-Type: text/plain\r\nX-\0Test: corrupt\r\n', 'text'),
+  'MIME_PART_RAW_HEADERS_INVALID')
+local bad_type = part('text','plain','outer',nil,'Content-Type: text/plain\r\n', 'text')
+function bad_type:get_raw_headers() return {} end
+expect_rewrite_error(bad_type, 'MIME_PART_RAW_HEADERS_TYPE_INVALID')
+local missing_raw = part('text','plain','outer',nil,'Content-Type: text/plain\r\n', 'text')
+function missing_raw:get_raw_headers() return nil end
+expect_rewrite_error(missing_raw, 'MIME_PART_RAW_HEADERS_MISSING')
+local missing_accessor = part('text','plain','outer',nil,'Content-Type: text/plain\r\n', 'text')
+missing_accessor.get_raw_headers = false
+expect_rewrite_error(missing_accessor, 'MIME_PART_HEADER_ACCESSOR_MISSING')
+expect_rewrite_error(part('text','plain','unexpected-parent',nil,
+  'Content-Type: text/plain\r\n','text'),
+  'MIME_BOUNDARY_TREE_INCONSISTENT')
+all = {root, plain1}
+local fail_transform_chunks, fail_transform_reason = mime.rewrite(task, function()
+  return nil
+end)
+assert(fail_transform_chunks == nil and
+  mime.diagnostic_code(fail_transform_reason) == 'MIME_TEXT_TRANSFORM_FAILED')
+local util = package.loaded['rspamd_util']
+local saved_encoder = util.encode_qp
+util.encode_qp = function() return nil end
+local fail_qp_chunks, fail_qp_reason = mime.rewrite(task, function(value)
+  return value .. ' MODIFIED'
+end)
+util.encode_qp = saved_encoder
+assert(fail_qp_chunks == nil and
+  mime.diagnostic_code(fail_qp_reason) == 'MIME_QP_ENCODING_FAILED')
+local unchanged_chunks, unchanged_reason = mime.rewrite(task, function(value)
+  return value
+end)
+assert(unchanged_chunks == nil and unchanged_reason == 'no editable text was changed'
+  and mime.diagnostic_code(unchanged_reason) == 'MIME_NO_EDITABLE_TEXT_CHANGED')
+
+-- Validate every defined mapping and the unknown-error fail-safe, without
+-- ever allowing user-provided raw messages or exceptions into logging.
+local valid_codes = {
+  {'missing MIME part raw header accessor','MIME_PART_HEADER_ACCESSOR_MISSING'},
+  {'missing MIME part raw headers','MIME_PART_RAW_HEADERS_MISSING'},
+  {'invalid MIME part raw header type','MIME_PART_RAW_HEADERS_TYPE_INVALID'},
+  {'invalid MIME part raw header size or NUL','MIME_PART_RAW_HEADERS_INVALID'},
+  {'malformed MIME part header newline','MIME_PART_HEADER_NEWLINE_INVALID'},
+  {'empty line inside MIME part headers','MIME_PART_HEADER_BLANK_LINE'},
+  {'orphan MIME continuation','MIME_PART_HEADER_ORPHAN_FOLD'},
+  {'malformed MIME part header field','MIME_PART_HEADER_FIELD_INVALID'},
+  {'duplicate MIME part Content-Type','MIME_PART_CONTENT_TYPE_DUPLICATE'},
+  {'missing MIME part Content-Type','MIME_PART_CONTENT_TYPE_REQUIRED'},
+  {'expected a multipart MIME root','MIME_ROOT_UNSUPPORTED'},
+  {'too many MIME parts','MIME_PARTS_LIMIT_EXCEEDED'},
+  {'message exceeds MIME rewrite limit','MIME_MESSAGE_SIZE_EXCEEDED'},
+  {'signed, encrypted or embedded message','MIME_PROTECTED_MESSAGE'},
+  {'multipart container without safe parsed boundary','MIME_BOUNDARY_INVALID'},
+  {'missing message headers','MIME_MESSAGE_HEADERS_MISSING'},
+  {'missing original multipart body','MIME_MESSAGE_BODY_MISSING'},
+  {'top-level MIME delimiters not found','MIME_ROOT_DELIMITERS_MISSING'},
+  {'inconsistent multipart parent boundary','MIME_PARENT_BOUNDARY_INCONSISTENT'},
+  {'inconsistent MIME boundary tree','MIME_BOUNDARY_TREE_INCONSISTENT'},
+  {'text part cannot be decoded safely','MIME_TEXT_DECODE_FAILED'},
+  {'text transform failed','MIME_TEXT_TRANSFORM_FAILED'},
+  {'quoted-printable encoding failed','MIME_QP_ENCODING_FAILED'},
+  {'no editable text was changed','MIME_NO_EDITABLE_TEXT_CHANGED'},
+  {'MIME_REWRITE_EXCEPTION','MIME_REWRITE_EXCEPTION'}
+}
+local seen_codes = {}
+for _, entry in ipairs(valid_codes) do
+  local code = mime.diagnostic_code(entry[1])
+  assert(code == entry[2], 'unmapped or mismapped internal reason')
+  assert(not seen_codes[code], 'diagnostic code collision')
+  seen_codes[code] = true
+end
+assert(mime.diagnostic_code('PRIVATE-EMAIL-CONTENT\nX-Secret: token')
+  == 'MIME_REASON_UNKNOWN', 'untrusted reason must be redacted')
+assert(mime.diagnostic_code(nil) == 'MIME_REASON_UNKNOWN')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 
 -- Message must be skipped atomically for protected/malformed/oversized structures.

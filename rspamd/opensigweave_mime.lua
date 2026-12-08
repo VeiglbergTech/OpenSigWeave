@@ -4,6 +4,41 @@ local M = {}
 local MAX_MESSAGE_BYTES = 20 * 1024 * 1024
 local MAX_MIME_PARTS = 256
 
+-- Only source-owned, finite diagnostic identifiers may cross into logs.
+-- Never log a MIME parser reason, header, payload or Lua exception verbatim.
+local DIAGNOSTIC_CODES = {
+    ["missing MIME part raw header accessor"] = "MIME_PART_HEADER_ACCESSOR_MISSING",
+    ["missing MIME part raw headers"] = "MIME_PART_RAW_HEADERS_MISSING",
+    ["invalid MIME part raw header type"] = "MIME_PART_RAW_HEADERS_TYPE_INVALID",
+    ["invalid MIME part raw header size or NUL"] = "MIME_PART_RAW_HEADERS_INVALID",
+    ["malformed MIME part header newline"] = "MIME_PART_HEADER_NEWLINE_INVALID",
+    ["empty line inside MIME part headers"] = "MIME_PART_HEADER_BLANK_LINE",
+    ["orphan MIME continuation"] = "MIME_PART_HEADER_ORPHAN_FOLD",
+    ["malformed MIME part header field"] = "MIME_PART_HEADER_FIELD_INVALID",
+    ["duplicate MIME part Content-Type"] = "MIME_PART_CONTENT_TYPE_DUPLICATE",
+    ["missing MIME part Content-Type"] = "MIME_PART_CONTENT_TYPE_REQUIRED",
+    ["expected a multipart MIME root"] = "MIME_ROOT_UNSUPPORTED",
+    ["too many MIME parts"] = "MIME_PARTS_LIMIT_EXCEEDED",
+    ["message exceeds MIME rewrite limit"] = "MIME_MESSAGE_SIZE_EXCEEDED",
+    ["signed, encrypted or embedded message"] = "MIME_PROTECTED_MESSAGE",
+    ["multipart container without safe parsed boundary"] = "MIME_BOUNDARY_INVALID",
+    ["missing message headers"] = "MIME_MESSAGE_HEADERS_MISSING",
+    ["missing original multipart body"] = "MIME_MESSAGE_BODY_MISSING",
+    ["top-level MIME delimiters not found"] = "MIME_ROOT_DELIMITERS_MISSING",
+    ["inconsistent multipart parent boundary"] = "MIME_PARENT_BOUNDARY_INCONSISTENT",
+    ["inconsistent MIME boundary tree"] = "MIME_BOUNDARY_TREE_INCONSISTENT",
+    ["text part cannot be decoded safely"] = "MIME_TEXT_DECODE_FAILED",
+    ["text transform failed"] = "MIME_TEXT_TRANSFORM_FAILED",
+    ["quoted-printable encoding failed"] = "MIME_QP_ENCODING_FAILED",
+    ["no editable text was changed"] = "MIME_NO_EDITABLE_TEXT_CHANGED",
+    ["MIME_REWRITE_EXCEPTION"] = "MIME_REWRITE_EXCEPTION",
+}
+
+function M.diagnostic_code(reason)
+    return DIAGNOSTIC_CODES[reason] or "MIME_REASON_UNKNOWN"
+end
+
+
 -- System-mail policy is evaluated before any HTTP request or MIME mutation.
 -- A From header and local network origin never authenticate a sender.
 function M.system_mail_skip_reason(task, options)
@@ -51,14 +86,11 @@ local function newline(task)
     return "\r\n"
 end
 
--- Update text part metadata only. Rspamd already exposes an ordered, parsed
--- MIME-header list, so do not attempt to parse its opaque raw-header buffer
--- ourselves. Preserve every original field except the two metadata fields that
--- must change when the body is re-encoded.
--- Rspamd mimepart:get_headers() and get_raw_headers() return opaque
--- rspamd_text, NOT a table of parsed fields. Validate actual raw header
--- framing before emitting any part, including parts we leave unchanged.
--- Unchanged parts reuse the original raw bytes verbatim.
+-- Rspamd 4.2.3 mimepart:get_headers() returns an ordered Lua table;
+-- get_raw_headers() returns opaque rspamd_text. Validate the original raw
+-- header framing before rewriting, retaining every unaffected byte verbatim.
+-- RFC 2045 permits omitted Content-Type on an ordinary text/plain MIME leaf.
+-- A malformed explicit header or a multipart without Content-Type still fails.
 local function validated_part_headers(part, nl)
     if type(part.get_raw_headers) ~= "function" then
         return nil, "missing MIME part raw header accessor"
@@ -70,9 +102,15 @@ local function validated_part_headers(part, nl)
         return nil, "invalid MIME part raw header type"
     end
     local raw = tostring(original)
-    if #raw == 0 or #raw > 65536 or raw:find("\0", 1, true) then
+    if #raw > 65536 or raw:find("\0", 1, true) then
         return nil, "invalid MIME part raw header size or NUL"
     end
+    -- An absent Content-Type is RFC-valid only for a parsed default
+    -- text/plain leaf; Rspamd itself exposes that default via get_type().
+    -- Do not infer a type for malformed explicit headers or containers.
+    local major, minor = part:get_type()
+    local default_plain = not part:is_multipart() and not part:is_message()
+        and major == "text" and minor == "plain" and part:is_text()
     local normalized = raw:gsub("\r\n", "\n")
     if normalized:find("\r", 1, true) then
         return nil, "malformed MIME part header newline"
@@ -81,6 +119,7 @@ local function validated_part_headers(part, nl)
     local fields = {}
     local current = nil
     local have_ct = false
+    if normalized ~= "" then
     for line in (normalized .. "\n"):gmatch("(.-)\n") do
         if line == "" then return nil, "empty line inside MIME part headers" end
         if line:match("^[ \t]") then
@@ -100,7 +139,10 @@ local function validated_part_headers(part, nl)
             fields[#fields + 1] = current
         end
     end
-    if not have_ct then return nil, "missing MIME part Content-Type" end
+    end
+    if not have_ct and not default_plain then
+        return nil, "missing MIME part Content-Type"
+    end
     return { original = original, fields = fields }
 end
 

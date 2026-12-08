@@ -15,11 +15,14 @@ local response = {
   strip_device_signatures = false,
 }
 local diagnostic_logs = {}
+local mime_failure_logs = {}
 local signature_success_events = 0
 package.preload['rspamd_logger'] = function()
   return {errx=function(_, fmt, ...)
     if type(fmt) == 'string' and fmt:find('engine HTTP failure', 1, true) then
       diagnostic_logs[#diagnostic_logs + 1] = string.format(fmt, ...)
+    elseif type(fmt) == 'string' and fmt:find('OpenSigWeave failure_id=', 1, true) then
+      mime_failure_logs[#mime_failure_logs + 1] = string.format(fmt, ...)
     end
   end, warnx=function() end, infox=function(_, fmt)
     if type(fmt) == 'string' and fmt:find('processing_success', 1, true) then
@@ -302,6 +305,52 @@ local multipart_fixture=assert(io.open(dir..'/multipart_sogo_nested_reply.eml','
 multipart_fixture:write(multipart_result.modified)
 multipart_fixture:close()
 
+
+-- Reject malformed real-world multipart framing with a bounded diagnostic,
+-- tied to the same failure_id shown in SMTP, without leaking any raw header.
+do
+  local bad_task, bad_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit',
+    '', '', false, '', true)
+  local invalid_part = mock_mime_part('text','html',
+    '--\r\nX-Private: DO_NOT_LOG_THIS_HEADER\r\nContent-Type: text/html\r\n',
+    '<html><body>Untrusted message</body></html>')
+  bad_task.get_parts = function() return {root_part, plain_part, invalid_part} end
+  bad_task.get_text_parts = function()
+    return {plain_part:get_text(), invalid_part:get_text()}
+  end
+  bad_task.get_rawbody = multipart_task.get_rawbody
+  status = 200
+  assert(callback(bad_task) and not bad_result.modified
+    and bad_result.pre_result and bad_result.pre_result.action == 'soft reject',
+    'unsafe MIME rewrite must reject atomically when Off is unverified')
+  local log = assert(mime_failure_logs[#mime_failure_logs])
+  assert(log:find('reason=MULTIPART_REWRITE_FAILED policy=disabled mime_code=MIME_PART_HEADER_FIELD_INVALID',1,true),
+    'real adapter must log bounded MIME code with existing policy')
+  assert(log:find('failure_id=fedcba987654',1,true),
+    'safe MIME diagnostic must correlate to SMTP error id')
+  assert(not log:find('DO_NOT_LOG_THIS_HEADER',1,true),
+    'untrusted MIME headers must never be logged')
+
+  local crash_task, crash_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit',
+    '', '', false, '', true)
+  crash_task.get_parts = function() return {root_part, plain_part, html_part} end
+  crash_task.get_text_parts = function()
+    return {plain_part:get_text(), html_part:get_text()}
+  end
+  crash_task.get_rawbody = function()
+    error('DO_NOT_LOG_THIS_EXCEPTION')
+  end
+  assert(callback(crash_task) and not crash_result.modified
+    and crash_result.pre_result and crash_result.pre_result.action == 'soft reject',
+    'MIME callback exceptions must be handled without body mutation')
+  local exception_log = assert(mime_failure_logs[#mime_failure_logs])
+  assert(exception_log:find('mime_code=MIME_REWRITE_EXCEPTION',1,true),
+    'exceptions must have a stable public diagnostic code')
+  assert(not exception_log:find('DO_NOT_LOG_THIS_EXCEPTION',1,true),
+    'raw Lua exception must not leak into logs')
+end
 
 -- Two tags in both multipart alternatives: preserve the upper tag and
 -- replace only the last one with the selected signature in each representation.

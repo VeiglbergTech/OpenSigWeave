@@ -266,10 +266,26 @@ local function should_tempfail(task)
     return not ok or required ~= false
 end
 
-local function technical_failure(task, reason, mutation_attempted)
+local function technical_failure(task, reason, mutation_attempted, mime_reason)
     local failure_id = rspamd_util.random_hex(8)
-    rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=%s policy=%s",
-        failure_id, reason, FAILURE_POLICY)
+    if mime_reason ~= nil then
+        -- Never log raw MIME parsing errors, headers, body text or exceptions.
+        -- The same failure_id links this bounded code to the SMTP rejection.
+        local safe_code = "MIME_REASON_UNKNOWN"
+        if type(mime_rewriter.diagnostic_code) == "function" then
+            local ok, code = pcall(mime_rewriter.diagnostic_code, mime_reason)
+            if ok and type(code) == "string" and #code <= 64
+                and code:match("^MIME_[A-Z0-9_]+$") then
+                safe_code = code
+            end
+        end
+        rspamd_logger.errx(task,
+            "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s",
+            failure_id, reason, FAILURE_POLICY, safe_code)
+    else
+        rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=%s policy=%s",
+            failure_id, reason, FAILURE_POLICY)
+    end
     -- Once a message mutation was attempted, a technical failure cannot
     -- safely accept a potentially partially rewritten email, even for Off.
     local defer = mutation_attempted or should_tempfail(task)
@@ -464,9 +480,9 @@ local function inject_signature(task)
     local mutation_attempted = false
     local processing_failed = false
     local message_processed = false
-    local function fail(reason)
+    local function fail(reason, mime_reason)
         processing_failed = true
-        technical_failure(task, reason, mutation_attempted)
+        technical_failure(task, reason, mutation_attempted, mime_reason)
     end
     local envfrom = task:get_from(1)
     local uname = task:get_user()
@@ -487,7 +503,7 @@ local function inject_signature(task)
         if reason == "signed, encrypted or embedded message" then
             submission_receipt(task, "protected_skip")
         else
-            fail("MIME_PREFLIGHT_UNSAFE")
+            fail("MIME_PREFLIGHT_UNSAFE", reason)
         end
         rspamd_logger.infox(task, "OpenSigWeave: MIME preflight did not allow rewriting")
         return false
@@ -1144,7 +1160,8 @@ local function inject_signature(task)
                 return rewritten
             end)
             if not rewrite_ok then
-                fail("MULTIPART_REWRITE_EXCEPTION")
+                -- A Lua exception can contain message data. Never print it.
+                fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")
             elseif message then
                 if not set_checked_message(message) then return end
                 -- The Rspamd Milter replaces the message body separately from
@@ -1164,7 +1181,9 @@ local function inject_signature(task)
                 end
                 rspamd_logger.infox(task, "OpenSigWeave: rewritten %s multipart MIME text parts", changed_or_reason)
             elseif changed_or_reason ~= "no editable text was changed" or not already_present then
-                fail("MULTIPART_REWRITE_FAILED")
+                -- Preserve the exact internal reason for allowlisted code mapping.
+                -- Arbitrary text cannot be emitted by the diagnostic logger.
+                fail("MULTIPART_REWRITE_FAILED", changed_or_reason)
             else
                 if not remove_deprecated_mode_header() then return end
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")

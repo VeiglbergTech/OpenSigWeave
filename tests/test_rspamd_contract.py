@@ -69,6 +69,29 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertIn('if adapter_options.domain_policy_file ~= nil then', guard)
         self.assertIn('domain_policy_unavailable', guard)
 
+    def test_mime_errors_have_bounded_stable_diagnostics(self):
+        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(
+            encoding="utf-8"
+        )
+        returned = set(re.findall(r'return nil, "([^"]+)"', mime))
+        mapped = dict(re.findall(
+            r'\["([^"]+)"\]\s*=\s*"(MIME_[A-Z0-9_]+)"', mime
+        ))
+        self.assertEqual(returned - set(mapped), set(),
+                         "Every literal MIME failure requires an allowlisted code")
+        self.assertEqual(len(mapped.values()), len(set(mapped.values())),
+                         "Different failures must not share a diagnostic code")
+        self.assertIn("MIME_REWRITE_EXCEPTION", mapped)
+        self.assertIn('return DIAGNOSTIC_CODES[reason] or "MIME_REASON_UNKNOWN"', mime)
+        self.assertIn("if not have_ct and not default_plain then", mime)
+        self.assertIn("part:is_text()", mime)
+        self.assertIn("if line == \"\" then return nil", mime)
+        self.assertIn('fail("MULTIPART_REWRITE_FAILED", changed_or_reason)', SOURCE)
+        self.assertIn('fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")',
+                      SOURCE)
+        self.assertIn('fail("MIME_PREFLIGHT_UNSAFE", reason)', SOURCE)
+        self.assertNotIn("rspamd_logger.errx(task, changed_or_reason", SOURCE)
+
     def test_multipart_uses_rspamd_parsed_mime_tree(self):
         self.assertIn('require "opensigweave_mime"', SOURCE)
         self.assertIn('pcall(mime_rewriter.rewrite, task, function(decoded, is_html)', SOURCE)
