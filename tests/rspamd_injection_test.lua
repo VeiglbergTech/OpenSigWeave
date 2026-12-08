@@ -454,6 +454,106 @@ tb_multipart_file:close()
 
 response.inject_on_replies = true
 
+
+-- Locale-neutral structural SOGo forward regression matrix. These 46
+-- headings are fixture evidence only: production detection has no dictionary.
+local sogo_localized_headings = {
+  "الرسالة الاصلية",
+  "Originalan E-mail",
+  "Original Message",
+  "Original Message",
+  "Original Message",
+  "原始訊息",
+  "原始信件",
+  "Původní zpráva",
+  "Original Message",
+  "Original Message",
+  "Original Message",
+  "Alkuperäinen viesti",
+  "Message original",
+  "Mensaxe Orixinal",
+  "Original Message",
+  "Original-Nachricht",
+  "հաղորդ מקורית",
+  "Eredeti üzenet",
+  "Pesan Asli",
+  "Upprunalegt bréf",
+  "Messaggio originale",
+  "元のメッセージ",
+  "Шығыс хат",
+  "원본 메시지",
+  "Sākotnējais ziņojums",
+  "Originalus pranešimas",
+  "Оригинална порака",
+  "Originalna poruka",
+  "Originalpost",
+  "Originalpost",
+  "Oryginalna wiadomość",
+  "Mensagem Original",
+  "Mesaj Inițial",
+  "Исходное сообщение",
+  "Оригинална порука",
+  "Originalna poruka",
+  "Pôvodná správa",
+  "Izvorno sporočilo",
+  "Mensaje Original",
+  "Mensaje Original",
+  "Originalmeddelande",
+  "ข้อความต้นทาง",
+  "Orjinal İleti",
+  "Початкове повідомлення",
+  "Original Message",
+  "Original Message"
+}
+local function decode_fixture_qp(data)
+  return data:gsub('=\r?\n', ''):gsub('=([A-Fa-f0-9][A-Fa-f0-9])',
+    function(hex) return string.char(tonumber(hex, 16)) end)
+end
+for i, title in ipairs(sogo_localized_headings) do
+  local sep = '-------- ' .. title .. ' --------'
+  local forward_html = '<html><body><p>New authored text<br/><br/>' .. sep
+    .. '<br/>Subject: test<br/>Date: 2026-12-08 20:08'
+    .. '<br/>From: sender@example.test<br/>To: receiver@example.test'
+    .. '<br/><br/>Old OpenSigWeave Footer</p></body></html>'
+  local html_case = run_and_save(dir..'/flat_sogo_locale_html_'..i..'.eml',
+    'text/html; charset=utf-8', '7bit', forward_html, forward_html, true, '', 'forward')
+  local decoded_html = decode_fixture_qp(html_case.modified)
+  local sig = assert(decoded_html:find('OpenSigWeave Footer', 1, true))
+  local forward_at = assert(decoded_html:find(sep, 1, true))
+  assert(decoded_html:find('New authored text', 1, true) < sig and sig < forward_at,
+    'SOGo HTML forward placed signature after history, locale ' .. i)
+  local _, copies = decoded_html:gsub('OpenSigWeave Footer', '')
+  assert(copies == 2, 'SOGo historical HTML signature was lost or duplicated')
+  assert(decoded_html:sub(1, sig):find('</p>', 1, true),
+    'SOGo HTML forward must close open paragraph before injected div')
+
+  local forward_plain = 'New authored text\r\n\r\n' .. sep .. '\r\n'
+    .. 'Subject: test\r\nDate: 2026-12-08 20:08\r\n'
+    .. 'From: sender@example.test\r\nTo: receiver@example.test\r\n\r\n'
+    .. 'Old OpenSigWeave Footer'
+  local plain_case = run_and_save(dir..'/flat_sogo_locale_plain_'..i..'.eml',
+    'text/plain; charset=utf-8', '7bit', forward_plain, forward_plain, false, '', 'forward')
+  local decoded_plain = decode_fixture_qp(plain_case.modified)
+  local plain_sig = assert(decoded_plain:find('OpenSigWeave Footer', 1, true))
+  local plain_forward_at = assert(decoded_plain:find(sep, 1, true))
+  assert(decoded_plain:find('New authored text', 1, true) < plain_sig
+     and plain_sig < plain_forward_at,
+    'SOGo plain forward placed signature after history, locale ' .. i)
+end
+
+-- Valid-looking header text in HTML comments, attributes and script must not
+-- become a forward boundary; only the visible authored text gets the signature.
+local spoof = '<html><body><!-- -------- Original Message --------'
+  .. '<br>Subject: fake<br>Date: 2026-12-08'
+  .. '<br>From: fake@example.test<br>To: victim@example.test -->'
+  .. '<p>Authored text</p></body></html>'
+local spoof_result = run_and_save(dir..'/flat_sogo_comment_spoof.eml',
+  'text/html; charset=utf-8','7bit',spoof,spoof,true,'','forward')
+local decoded_spoof = decode_fixture_qp(spoof_result.modified)
+assert(decoded_spoof:find('OpenSigWeave Footer', 1, true)
+  > decoded_spoof:find('Authored text', 1, true),
+  'SOGo comment spoof must not shift insertion into quoted history')
+
 local errtask, err = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 status=503
 assert(callback(errtask))

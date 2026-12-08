@@ -6,6 +6,193 @@ local rspamd_util = require "rspamd_util"
 -- Extend module search path without replacing Rspamd's own library paths.
 package.path = package.path .. ";/etc/rspamd/lua/?.lua"
 local mime_rewriter = require "opensigweave_mime"
+local sogo_quote = (function()
+-- Locale-neutral recognition of SOGo forwarded headers and standard reply attribution.
+-- Refuse decorative headings, HTML comments/attributes and uncertain nested markup.
+local M = {}
+
+local function valid_headers(tail, html)
+    tail = tail:sub(1, 2000)
+    if html then
+        tail = tail:gsub('<[bB][rR][^>]*>', '\n')
+            :gsub('</[pP][^>]*>', '\n'):gsub('</[dD][iI][vV][^>]*>', '\n')
+            :gsub('<[^>]*>', '')
+            :gsub('&nbsp;', ' '):gsub('&#160;', ' ')
+    end
+    local count, has_address, has_date = 0, false, false
+    for line in (tail .. '\n'):gmatch('([^\n]*)\n') do
+        line = line:gsub('^%s+', ''):gsub('%s+$', '')
+        if line == '' then
+            if count > 0 then break end
+        else
+            if #line > 400 then break end
+            local label, value = line:match('^([^:]+):%s*(%S.*)$')
+            if not label or #label > 64 then break end
+            count = count + 1
+            if value:find('@', 1, true) then has_address = true end
+            if value:find('%d') then has_date = true end
+        end
+        if count >= 12 then break end
+    end
+    return count >= 3 and has_address and has_date
+end
+
+local void = {br=true, hr=true, img=true, meta=true, input=true, link=true,
+              area=true, source=true, wbr=true}
+
+-- Context scan keeps source offsets intact. HTML comments and quoted tag
+-- attributes cannot establish a text boundary.
+local function html_context(source, position)
+    local stack, cursor = {}, 1
+    while cursor < position do
+        local left = source:find('<', cursor, true)
+        if not left or left >= position then break end
+        local last
+        if source:sub(left, left + 3) == '<!--' then
+            local close = source:find('-->', left + 4, true)
+            if not close then return false end
+            last = close + 2
+        else
+            local quote = nil
+            for i = left + 1, math.min(#source, left + 4096) do
+                local ch = source:sub(i, i)
+                if quote then
+                    if ch == quote then quote = nil end
+                elseif ch == '"' or ch == "'" then
+                    quote = ch
+                elseif ch == '>' then
+                    last = i
+                    break
+                end
+            end
+            if not last then return false end
+            local raw = source:sub(left, last)
+            local closing, name = raw:match('^<(/?)%s*([%a][%w%-]*)')
+            if name then
+                name = name:lower()
+                if closing == '/' then
+                    if #stack > 0 and stack[#stack].name == name then
+                        table.remove(stack)
+                    end
+                elseif not void[name] and not raw:match('/%s*>$') then
+                    stack[#stack + 1] = {name=name, opening=raw}
+                end
+            end
+        end
+        if last >= position then return false end
+        cursor = last + 1
+    end
+    for _, node in ipairs(stack) do
+        if node.name == 'script' or node.name == 'style'
+            or node.name == 'textarea' or node.name == 'template' then return false end
+    end
+    for i = #stack, 1, -1 do
+        if stack[i].name == 'p' then
+            if i ~= #stack then return false end
+            return stack[i].opening
+        end
+    end
+    return nil
+end
+
+local function valid_heading(s, pos, html)
+    if s:sub(pos, pos + 7) ~= '--------' or s:sub(pos + 8, pos + 8) == '-' then
+        return nil
+    end
+    local end_start = s:find('--------', pos + 8, true)
+    if not end_start or end_start > pos + 175 then return nil end
+    local title = s:sub(pos + 8, end_start - 1)
+    if not title:match('%S') or title:find('[\r\n<>]') then return nil end
+    if title:find('^%s*%-') then return nil end
+    local rest = s:sub(end_start + 8, end_start + 40)
+    if html then
+        if not rest:match('^%s*<[bB][rR][^>]*>') and not rest:match('^%s*</[pP]>')
+            and not rest:match('^[\r\n]') then return nil end
+    elseif not rest:match('[\r\n]') then
+        return nil
+    end
+    if not valid_headers(s:sub(end_start + 8, end_start + 2200), html) then
+        return nil
+    end
+    return true
+end
+
+function M.find(source, html)
+    local start = 1
+    while start <= #source do
+        local pos = source:find('--------', start, true)
+        if not pos then break end
+        start = pos + 8
+        local before = source:sub(math.max(1, pos - 80), pos - 1)
+        local line_start
+        if html then
+            line_start = before:match('<[bB][rR][^>]*>%s*$') ~= nil
+                or before:match('>%s*$') ~= nil
+                or before:match('[\r\n]%s*$') ~= nil
+        else
+            line_start = pos == 1 or before:match('[\r\n][ \t]*$') ~= nil
+        end
+        if line_start and valid_heading(source, pos, html) then
+            if html then
+                local paragraph = html_context(source, pos)
+                if paragraph ~= false then return pos, paragraph end
+                return pos, false -- valid boundary, but unsafe to split HTML
+            end
+            return pos, nil
+        end
+    end
+    return nil
+end
+
+-- SOGo standard replies localize every word of the introductory sentence.
+-- Date + sender address + adjacent actual quote remain structurally verifiable.
+function M.find_reply(source, html)
+    if not html then
+        local cursor = 1
+        while cursor <= #source do
+            local nl = source:find('\n', cursor, true)
+            local line = source:sub(cursor, nl and (nl - 1) or #source)
+            if #line <= 400 and line:match(':%s*$') and line:find('@', 1, true)
+                and line:find('%d') then
+                local following = source:sub((nl or #source) + 1, (nl or #source) + 800)
+                if following:match('^[\r\n%s]*>') then return cursor end
+            end
+            if not nl then break end
+            cursor = nl + 1
+        end
+        return nil
+    end
+    local cursor = 1
+    while cursor <= #source do
+        local block = source:find('<[bB][lL][oO][cC][kK][qQ][uU][oO][tT][eE][%s>]', cursor)
+        if not block then break end
+        cursor = block + 11
+        local before = source:sub(math.max(1, block - 1000), block - 1)
+        local decoded = before:gsub('<[bB][rR][^>]*>', '\n')
+            :gsub('</[pP][^>]*>', '\n'):gsub('</[dD][iI][vV][^>]*>', '\n')
+            :gsub('<[^>]*>', '')
+        local last_line = decoded:gsub('%s+$', ''):match('([^\n]*)$') or ''
+        if #last_line <= 400 and last_line:match(':%s*$')
+            and last_line:find('@', 1, true) and last_line:find('%d') then
+            local p_start = nil
+            for at in before:gmatch('()<[pP][%s>]') do p_start = at end
+            local source_start = math.max(1, block - #before)
+            if p_start then
+                local raw_start = source_start + p_start - 1
+                local between = source:sub(raw_start, block - 1)
+                if #between <= 700 and between:find('@', 1, true)
+                    and between:find('%d') then
+                    local context = html_context(source, raw_start)
+                    if context ~= false then return raw_start, nil end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+return M
+end)()
 local cid_rewriter = require "opensigweave_cid"
 -- ==========================================
 -- OPENSIGWEAVE CONFIGURATION
@@ -230,6 +417,11 @@ local function find_signature_text_marker(task, is_reply)
             for _, pattern in ipairs(is_html and html_splitters or plain_splitters) do
                 local start_pos = string.find(content, pattern)
                 if start_pos and start_pos < quote_start then quote_start = start_pos end
+            end
+            local sogo_forward = sogo_quote.find(content, is_html)
+            local sogo_reply = sogo_quote.find_reply(content, is_html)
+            for _, candidate in ipairs({sogo_forward, sogo_reply}) do
+                if candidate and candidate < quote_start then quote_start = candidate end
             end
             if not (is_reply and quote_start == #content + 1) then
                 local current = string.sub(content, 1, quote_start - 1)
@@ -609,12 +801,21 @@ local function inject_signature(task)
         end
 
         local function first_quote_boundary(payload, splitters)
-            local earliest = nil
+            local earliest, paragraph = nil, nil
             for _, pattern in ipairs(splitters) do
                 local position = string.find(payload, pattern)
                 if position and (not earliest or position < earliest) then earliest = position end
             end
-            return earliest
+            local is_html = splitters == html_splitters
+            local sogo_forward, sogo_paragraph = sogo_quote.find(payload, is_html)
+            if sogo_forward and (not earliest or sogo_forward < earliest) then
+                earliest, paragraph = sogo_forward, sogo_paragraph
+            end
+            local reply_start, reply_paragraph = sogo_quote.find_reply(payload, is_html)
+            if reply_start and (not earliest or reply_start < earliest) then
+                earliest, paragraph = reply_start, reply_paragraph
+            end
+            return earliest, paragraph
         end
 
         local function splice_body_logic(decoded_payload, splitters, signature, is_html, quote_hint)
@@ -710,7 +911,11 @@ local function inject_signature(task)
             local html_spacer_bottom = '\n</div>\n<br>\n'
 
             if has_quoted_history then
-                local best_s = quote_hint or first_quote_boundary(spliced, splitters)
+                local best_s, paragraph = first_quote_boundary(spliced, splitters)
+                if quote_hint then best_s, paragraph = quote_hint, nil end
+                if is_html and paragraph == false then
+                    error("Unsafe nested HTML at verified SOGo quote boundary")
+                end
 
                 if best_s then
                     local before = string.sub(spliced, 1, best_s - 1)
@@ -718,7 +923,12 @@ local function inject_signature(task)
 
                     if is_html then
                         before = clean_trailing_html(before)
-                        after = after:gsub("^([%s\r\n]*<[bB][rR]%s*/?>)+", "")
+                        if paragraph then
+                            before = before .. "</p>"
+                            after = paragraph .. after
+                        else
+                            after = after:gsub("^([%s\r\n]*<[bB][rR]%s*/?>)+", "")
+                        end
                         
                         local clean_sig = trim_whitespace and clean_trailing_html(signature):gsub("^[%s\r\n]+", "") or signature
                         spliced = before .. html_spacer_top .. clean_sig .. html_spacer_bottom .. after
@@ -787,7 +997,8 @@ local function inject_signature(task)
 
             decoded = decoded:gsub("^[%s\r\n]+", ""):gsub("[%s\r\n]+$", "")
 
-            local spliced_plain, _ = splice_body_logic(decoded, plain_splitters, plain_sig, false)
+            local ok_plain, spliced_plain = pcall(splice_body_logic, decoded, plain_splitters, plain_sig, false)
+            if not ok_plain then fail("PLAIN_QUOTE_PLACEMENT_FAILED"); return end
 
             local html_prefix = "<!DOCTYPE html>\n<html>\n<body>\n"
             local function escape_plain_as_html(text)
@@ -806,7 +1017,8 @@ local function inject_signature(task)
                 escaped_body = escape_plain_as_html(decoded)
             end
             local html_body = html_prefix .. escaped_body .. "\n</body>\n</html>"
-            local spliced_html, _ = splice_body_logic(html_body, html_splitters, html_sig, true, html_quote)
+            local ok_html, spliced_html = pcall(splice_body_logic, html_body, html_splitters, html_sig, true, html_quote)
+            if not ok_html then fail("HTML_QUOTE_PLACEMENT_FAILED"); return end
 
             local boundary = "----OpenSigWeaveAlt" .. rspamd_util.random_hex(12)
             
@@ -886,7 +1098,8 @@ local function inject_signature(task)
                 return
             end
             decoded = remove_deprecated_selector_markers(decoded)
-            local spliced_html, _ = splice_body_logic(decoded, html_splitters, html_sig, true)
+            local ok_html, spliced_html = pcall(splice_body_logic, decoded, html_splitters, html_sig, true)
+            if not ok_html then fail("HTML_QUOTE_PLACEMENT_FAILED"); return end
             local encoded_html = tostring(rspamd_util.encode_qp(spliced_html, 76) or spliced_html)
             local kept_headers, dropping_cte = {}, false
             for line in raw_headers:gmatch("([^\n]*\n?)") do

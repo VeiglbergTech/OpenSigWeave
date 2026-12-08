@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
+from core.sogo_quote import (
+    plain_forward_boundary, plain_reply_attribution_boundary,
+    html_forward_boundary, html_reply_attribution_boundary,
+)
 
 _PLAIN = (
     re.compile(r"(?im)^[ \t]*[-_]{2,}\s*(?:original message|forwarded message)\s*[-_]{2,}\s*$"),
@@ -41,6 +45,10 @@ class _QuoteParser(HTMLParser):
 
 def find_plain_quote_boundary(body: str) -> int | None:
     positions = [m.start() for pattern in _PLAIN if (m := pattern.search(body))]
+    for detector in (plain_forward_boundary, plain_reply_attribution_boundary):
+        boundary = detector(body)
+        if boundary is not None:
+            positions.append(boundary)
     return min(positions) if positions else None
 
 
@@ -59,7 +67,12 @@ def find_html_quote_boundary(body: str) -> int | None:
         # Use already validated parsed boundaries, if any; otherwise append
         # conservatively rather than split on a regex in unknown markup.
         pass
-    return min(parser.boundaries) if parser.boundaries else None
+    positions = list(parser.boundaries)
+    for detector in (html_forward_boundary, html_reply_attribution_boundary):
+        match = detector(body)
+        if match is not None:
+            positions.append(match[0])
+    return min(positions) if positions else None
 
 
 def insert_signature(
@@ -82,8 +95,23 @@ def insert_signature(
         before = body.rstrip() if trim_whitespace else body
         return before + "\n\n" + signature, False
     before, after = body[:boundary], body[boundary:]
+    paragraph = None
+    if html:
+        # A verified forward separator can occur inside SOGo's <p> element.
+        # Close that paragraph before a block-level signature, then reopen
+        # the same paragraph for forwarded content. Never nest <div> in <p>.
+        for detector in (html_forward_boundary, html_reply_attribution_boundary):
+            match = detector(body)
+            if match is not None and match[0] == boundary:
+                paragraph = match[1]
+                break
+        if paragraph == "":
+            raise ValueError("Unsafe nested HTML at quote insertion boundary")
     if trim_whitespace:
         before, after = before.rstrip(), after.lstrip()
     if html:
+        if paragraph:
+            before += "</p>"
+            after = paragraph + after
         return before + "<br><br>" + signature + "<br><br>" + after, True
     return before + "\n\n" + signature + "\n\n" + after, True
