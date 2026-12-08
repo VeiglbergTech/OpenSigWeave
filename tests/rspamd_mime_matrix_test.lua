@@ -274,6 +274,63 @@ assert(mime.diagnostic_code('PRIVATE-EMAIL-CONTENT\nX-Secret: token')
 assert(mime.diagnostic_code(nil) == 'MIME_REASON_UNKNOWN')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 
+-- Rspamd 4.2.3 lua_task_set_message accepts both Lua strings and
+-- rspamd_text userdata in a chunks table. Verify unedited binary MIME data
+-- is passed through as the exact original opaque object, never decoded,
+-- re-encoded or interpreted as part of the authored signature.
+assert((function()
+  local bytes = '\000\001\002\255'
+  local raw_image = newproxy(true)
+  getmetatable(raw_image).__tostring = function() return bytes end
+  local raw_part_headers = newproxy(true)
+  getmetatable(raw_part_headers).__tostring = function()
+    return 'Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <existing-image>\r\n'
+  end
+  local img = part('image','png','outer',nil,
+    'Content-Type: image/png\r\n', 'ignored',nil,false)
+  function img:get_raw_content() return raw_image end
+  function img:get_raw_headers() return raw_part_headers end
+  all = {root, img, part('text','plain','outer',nil,
+    'Content-Type: text/plain; charset=utf-8\r\n', 'New message','New message')}
+  local chunks, changed = mime.rewrite(task, function(value)
+    return value .. ' [SIGNATURE]'
+  end)
+  assert(chunks and changed == 1, 'mixed MIME with rspamd_text leaf must rewrite')
+  local found_image, found_headers = 0, 0
+  for _, chunk in ipairs(chunks) do
+    if chunk == raw_image then found_image = found_image + 1 end
+    if chunk == raw_part_headers then found_headers = found_headers + 1 end
+  end
+  assert(found_image == 1, 'binary rspamd_text must survive byte-for-byte')
+  assert(found_headers == 1, 'unchanged raw image headers must remain opaque')
+  assert(tostring(raw_image) == bytes)
+  return true
+end)())
+
+-- Signed, encrypted and forwarded attached messages remain protected.
+-- Negative cases must fail during preflight without selecting a signature.
+assert((function()
+  local protected = {
+    {'multipart','signed'}, {'multipart','encrypted'},
+    {'application','pkcs7-mime'}, {'application','x-pkcs7-mime'},
+    {'application','pgp-encrypted'}, {'application','pgp-signature'},
+    {'message','rfc822'},
+  }
+  for _, item in ipairs(protected) do
+    all = {root, part(item[1], item[2], 'outer', nil,
+      'Content-Type: ' .. item[1] .. '/' .. item[2] .. '\r\n', 'protected')}
+    local pass, reason = mime.preflight(task)
+    assert(pass == false and reason == 'signed, encrypted or embedded message',
+      'protected MIME must fail preflight: ' .. item[1] .. '/' .. item[2])
+    local chunks, unsafe_reason = mime.rewrite(task, function(value)
+      return value .. ' UNSAFE'
+    end)
+    assert(chunks == nil and mime.diagnostic_code(unsafe_reason) == 'MIME_PROTECTED_MESSAGE',
+      'protected MIME must not be rewritten')
+  end
+  return true
+end)())
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 -- Message must be skipped atomically for protected/malformed/oversized structures.
 local before = all
 all = {root, part('multipart','signed','sig','outer'), plain1}

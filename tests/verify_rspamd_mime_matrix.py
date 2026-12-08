@@ -1,5 +1,6 @@
 """Cross-validate the Rspamd nested fixture with Python's MIME parser."""
 from email import policy
+import hashlib
 from email.parser import BytesParser
 from pathlib import Path
 import sys
@@ -45,6 +46,21 @@ assert parts[8].get_content().index("OSW_INSERT") < parts[8].get_content().index
 assert parts[9].get_payload(decode=True) == b"\x01\x02\x03\x04"
 assert parts[9]["X-File-Trace"] == "intact"
 assert parts[9].get_filename() == "document.bin"
+# Preserve binary parts at the decoded-byte level. The Lua Rspamd adapter
+# may pass untouched attachments as rspamd_text, not only Lua strings.
+for mime_type, expected in (('image/png', b'\x00\x01\x02\xff'),
+                            ('application/octet-stream', b'\x01\x02\x03\x04')):
+    leaves = [p for p in parts if p.get_content_type() == mime_type]
+    assert len(leaves) == 1, mime_type
+    assert hashlib.sha256(leaves[0].get_payload(decode=True)).digest() == (
+        hashlib.sha256(expected).digest()
+    ), 'binary content changed during MIME rewrite'
+all_content_ids = [p.get('Content-ID') for p in parts if p.get('Content-ID')]
+assert len(all_content_ids) == len(set(all_content_ids)), (
+    'duplicate Content-ID after rewrite', all_content_ids
+)
+assert '<logo1>' in all_content_ids
+
 expected_ics = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\n"
     b"BEGIN:VEVENT\r\nUID:opensigweave@example.test\r\n"

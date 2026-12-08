@@ -82,6 +82,34 @@ class NestedSogoMimeSafetyTests(unittest.TestCase):
         tolerant = BytesParser(policy=policy.default).parsebytes(malformed)
         self.assertTrue(any(p.defects for p in tolerant.walk()))
 
+    def test_lone_dash_at_each_nested_mime_level_fails_closed(self):
+        """Reproduce the observed stray delimiter shape without user EML bytes."""
+        raw, _ = _mail()
+        head, sep, body = raw.partition(b"\r\n\r\n")
+        self.assertTrue(sep)
+        headers = []
+        for line in head.decode("ascii").split("\r\n"):
+            name, value = line.split(":", 1)
+            headers.append((name, value))
+        for boundary in (b"osw", b"mix", b"alt"):
+            with self.subTest(boundary=boundary):
+                opening = b"--" + boundary + b"\r\n"
+                self.assertIn(opening, body)
+                contaminated = body.replace(
+                    opening, opening + b"--\r\n", 1
+                )
+                with self.assertRaises(MissingHeaderBodySeparatorDefect):
+                    BytesParser(policy=policy.strict).parsebytes(
+                        head + sep + contaminated
+                    )
+                result = rewrite_message(
+                    headers, contaminated, "<div>NEW SIGNATURE</div>",
+                    inject_on_replies=True,
+                )
+                self.assertFalse(result.changed)
+                self.assertEqual(result.body, contaminated)
+                self.assertEqual(result.header_changes, ())
+
     def test_postfix_skips_corrupted_input_without_partial_mutation(self):
         raw, _ = _mail()
         head, sep, body = raw.partition(b"\r\n\r\n")
