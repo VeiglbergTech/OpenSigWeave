@@ -457,6 +457,7 @@ response.inject_on_replies = true
 
 -- Locale-neutral structural SOGo forward regression matrix. These 46
 -- headings are fixture evidence only: production detection has no dictionary.
+assert((function()
 local sogo_localized_headings = {
   "الرسالة الاصلية",
   "Originalan E-mail",
@@ -553,6 +554,9 @@ local decoded_spoof = decode_fixture_qp(spoof_result.modified)
 assert(decoded_spoof:find('OpenSigWeave Footer', 1, true)
   > decoded_spoof:find('Authored text', 1, true),
   'SOGo comment spoof must not shift insertion into quoted history')
+
+return true
+end)())
 
 local errtask, err = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 status=503
