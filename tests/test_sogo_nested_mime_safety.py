@@ -49,15 +49,15 @@ def _mail():
     mixed.attach(alternatives)
     old_image = EmailMessage()
     image_bytes = bytes(range(256))
+    old_image.set_content(image_bytes, maintype="image", subtype="png")
     old_image.add_header("Content-ID", "<prior1>")
     old_image.add_header("Content-Disposition", "inline", filename="old.png")
-    old_image.set_content(image_bytes, maintype="image", subtype="png")
     mixed.attach(old_image)
     outer.attach(mixed)
 
     osw_image = EmailMessage()
-    osw_image.add_header("Content-ID", "<new-osw>")
     osw_image.set_content(b"other image data", maintype="image", subtype="webp")
+    osw_image.add_header("Content-ID", "<new-osw>")
     outer.attach(osw_image)
     return outer.as_bytes(policy=policy.SMTP), image_bytes
 
