@@ -347,7 +347,7 @@ assert((function()
     'MIME callback exceptions must be handled without body mutation')
   local exception_log = assert(diagnostic_logs.mime[#diagnostic_logs.mime])
   assert(exception_log:find('mime_code=MIME_REWRITE_EXCEPTION',1,true),
-    'exceptions must have a stable public diagnostic code')
+    'exceptions must have a stable public diagnostic code: ' .. tostring(exception_log))
   assert(not exception_log:find('DO_NOT_LOG_THIS_EXCEPTION',1,true),
     'raw Lua exception must not leak into logs')
 return true
