@@ -211,7 +211,9 @@ local fail_transform_chunks, fail_transform_reason = mime.rewrite(task, function
   return nil
 end)
 assert(fail_transform_chunks == nil and
-  mime.diagnostic_code(fail_transform_reason) == 'MIME_TEXT_TRANSFORM_FAILED')
+  mime.diagnostic_code(fail_transform_reason) == 'MIME_TEXT_TRANSFORM_FAILED',
+  'transform failure diagnostics mismatch: reason=' .. tostring(fail_transform_reason)
+  .. ' code=' .. mime.diagnostic_code(fail_transform_reason))
 local util = package.loaded['rspamd_util']
 local saved_encoder = util.encode_qp
 util.encode_qp = function() return nil end
@@ -220,7 +222,9 @@ local fail_qp_chunks, fail_qp_reason = mime.rewrite(task, function(value)
 end)
 util.encode_qp = saved_encoder
 assert(fail_qp_chunks == nil and
-  mime.diagnostic_code(fail_qp_reason) == 'MIME_QP_ENCODING_FAILED')
+  mime.diagnostic_code(fail_qp_reason) == 'MIME_QP_ENCODING_FAILED',
+  'QP failure diagnostics mismatch: reason=' .. tostring(fail_qp_reason)
+  .. ' code=' .. mime.diagnostic_code(fail_qp_reason))
 local unchanged_chunks, unchanged_reason = mime.rewrite(task, function(value)
   return value
 end)
