@@ -206,7 +206,9 @@ expect_rewrite_error(missing_accessor, 'MIME_PART_HEADER_ACCESSOR_MISSING')
 expect_rewrite_error(part('text','plain','unexpected-parent',nil,
   'Content-Type: text/plain\r\n','text'),
   'MIME_BOUNDARY_TREE_INCONSISTENT')
-all = {root, plain1}
+-- Keep the multipart/alternative parent for a1: testing a missing parent
+-- would exercise the boundary guard instead of the text-transform guard.
+all = {root, alternative1, plain1}
 local fail_transform_chunks, fail_transform_reason = mime.rewrite(task, function()
   return nil
 end)
