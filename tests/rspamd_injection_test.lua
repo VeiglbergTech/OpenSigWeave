@@ -15,14 +15,14 @@ local response = {
   strip_device_signatures = false,
 }
 local diagnostic_logs = {}
-local mime_failure_logs = {}
+diagnostic_logs.mime = {}
 local signature_success_events = 0
 package.preload['rspamd_logger'] = function()
   return {errx=function(_, fmt, ...)
     if type(fmt) == 'string' and fmt:find('engine HTTP failure', 1, true) then
       diagnostic_logs[#diagnostic_logs + 1] = string.format(fmt, ...)
     elseif type(fmt) == 'string' and fmt:find('OpenSigWeave failure_id=', 1, true) then
-      mime_failure_logs[#mime_failure_logs + 1] = string.format(fmt, ...)
+      diagnostic_logs.mime[#diagnostic_logs.mime + 1] = string.format(fmt, ...)
     end
   end, warnx=function() end, infox=function(_, fmt)
     if type(fmt) == 'string' and fmt:find('processing_success', 1, true) then
@@ -324,7 +324,7 @@ assert((function()
   assert(callback(bad_task) and not bad_result.modified
     and bad_result.pre_result and bad_result.pre_result.action == 'soft reject',
     'unsafe MIME rewrite must reject atomically when Off is unverified')
-  local log = assert(mime_failure_logs[#mime_failure_logs])
+  local log = assert(diagnostic_logs.mime[#diagnostic_logs.mime])
   assert(log:find('reason=MULTIPART_REWRITE_FAILED policy=disabled mime_code=MIME_PART_HEADER_FIELD_INVALID',1,true),
     'real adapter must log bounded MIME code with existing policy')
   assert(log:find('failure_id=fedcba987654',1,true),
@@ -345,7 +345,7 @@ assert((function()
   assert(callback(crash_task) and not crash_result.modified
     and crash_result.pre_result and crash_result.pre_result.action == 'soft reject',
     'MIME callback exceptions must be handled without body mutation')
-  local exception_log = assert(mime_failure_logs[#mime_failure_logs])
+  local exception_log = assert(diagnostic_logs.mime[#diagnostic_logs.mime])
   assert(exception_log:find('mime_code=MIME_REWRITE_EXCEPTION',1,true),
     'exceptions must have a stable public diagnostic code')
   assert(not exception_log:find('DO_NOT_LOG_THIS_EXCEPTION',1,true),
