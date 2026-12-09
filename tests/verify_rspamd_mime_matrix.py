@@ -150,3 +150,18 @@ for suffix, expected_types in (
     if suffix == ".boundary-prefix.eml":
         image_leaf = next(p for p in leaves if p.get_content_type() == "image/png")
         assert image_leaf.get_payload(decode=True) == b"\x00\x01\x02\xff"
+
+
+# MIME header field order is irrelevant; both CT/CTE permutations must
+# produce a strictly parseable signed SOGo message without duplicate markers.
+for suffix in (".bare-reversed.eml", ".bare-reversed-parsed.eml"):
+    restored = Path(sys.argv[1] + suffix).read_bytes()
+    item = BytesParser(policy=policy.strict).parsebytes(restored)
+    parts = list(item.walk())
+    assert [p.get_content_type() for p in parts] == [
+        "multipart/mixed", "text/html",
+    ]
+    assert all(not part.defects for part in parts), suffix
+    assert restored.count(b"--outer\r\n") == 1
+    assert restored.count(b"--outer--") == 1
+    assert parts[1].get_content().count("[SIGNATURE]") == 1

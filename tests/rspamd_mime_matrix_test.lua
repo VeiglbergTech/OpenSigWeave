@@ -441,6 +441,10 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
   assert(details.lines >= details.line and details.raw_bytes == #raw)
   assert(details.parsed_fields == 1, 'parsed headers are context only')
   if expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' then
+    assert(details.bare_guard == 'RAW_PAIR_INVALID',
+      'bare separator must record why unsafe header pairing was rejected')
+  end
+  if expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' then
     assert(details.prefix_kind == 'BARE' and details.prefix_bytes == 2,
       'structural failure requires sanitized bounded prefix metadata')
     assert(details.parent_bytes == 5 and details.prior_strip == 'NONE')
@@ -449,7 +453,8 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
     assert(type(value) == 'number'
         or (key == 'subcode' and value == expected_subcode)
         or (key == 'prefix_kind' and value == (expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' and 'BARE' or 'NONE'))
-        or (key == 'prior_strip' and value == 'NONE'),
+        or (key == 'prior_strip' and value == 'NONE')
+        or (key == 'bare_guard' and value == 'RAW_PAIR_INVALID'),
       'raw MIME must never enter diagnostic metadata')
   end
 end
@@ -614,4 +619,55 @@ assert(not stripped_chunks and stripped_index == 2
   and mime.diagnostic_code(stripped_reason) == 'MIME_PART_HEADER_FIELD_INVALID')
 assert(stripped_details.prefix_kind == 'OTHER_BOUNDARY'
   and stripped_details.prior_strip == 'PARENT')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+
+-- SOGo may emit the two valid MIME fields in either RFC-valid order; the
+-- previous guard incorrectly treated CTE-before-CT as a malformed message.
+-- Rspamd may also return the parsed fields in a different ordering.
+local function reverse_bare_fixture(parsed_reversed)
+  local base = 'Content-Transfer-Encoding: 7bit\r\nContent-Type: text/html\r\n'
+  local leaf = part('text','html','outer',nil,base,
+    '<p>SOGo HTML</p>','<p>SOGo HTML</p>')
+  function leaf:get_raw_headers() return '--\r\n' .. base end
+  function leaf:get_headers()
+    return parsed_reversed and
+      {{name='Content-Type',value='text/html'},
+       {name='Content-Transfer-Encoding',value='7bit'}}
+      or {{name='Content-Transfer-Encoding',value='7bit'},
+          {name='Content-Type',value='text/html'}}
+  end
+  all = {root,leaf}
+  local chunks, changed = mime.rewrite(task,function(value)
+    return value .. ' [SIGNATURE]'
+  end)
+  assert(chunks and changed == 1,
+    'SOGo RFC-valid reverse header order must rewrite')
+  local written=table.concat(chunks)
+  assert(written:find('--outer\r\nContent-Type: text/html',1,true))
+  assert(not written:find('--outer\r\n--\r\n',1,true))
+  local f=assert(io.open(arg[1] .. (parsed_reversed and '.bare-reversed-parsed.eml'
+    or '.bare-reversed.eml'),'wb'))
+  f:write(written)
+  f:close()
+end
+reverse_bare_fixture(false)
+reverse_bare_fixture(true)
+-- A deceptive parsed list never overrides unknown or malformed raw fields.
+local bad = part('text','plain','outer',nil,
+  'X-Injection: no\r\nContent-Type: text/plain\r\n',
+  'test','test')
+function bad:get_raw_headers()
+  return '--\r\nX-Injection: no\r\nContent-Type: text/plain\r\n'
+end
+function bad:get_headers()
+  return {{name='Content-Type'}, {name='Content-Transfer-Encoding'}}
+end
+all = {root,bad}
+local rejected, rejected_reason, rejected_index, detail=mime.rewrite(task,function(value)
+  return value .. ' UNSAFE'
+end)
+assert(not rejected and rejected_index == 2
+  and mime.diagnostic_code(rejected_reason) == 'MIME_PART_HEADER_FIELD_INVALID'
+  and detail.bare_guard == 'RAW_PAIR_INVALID')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}

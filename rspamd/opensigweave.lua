@@ -279,6 +279,10 @@ local SAFE_MIME_PREFIX_KINDS = {
     PARENT_UNKNOWN = true, OTHER_BOUNDARY = true,
 }
 local SAFE_MIME_PREFIX_STRIPS = { NONE = true, BARE = true, PARENT = true }
+local SAFE_MIME_BARE_GUARDS = {
+    NONE = true, PART_UNSUPPORTED = true, RAW_PAIR_INVALID = true,
+    PARSED_PAIR_INVALID = true, VALID_PAIR = true,
+}
 local function bounded_mime_integer(n, low, high)
     return type(n) == "number" and n >= low and n <= high and n == math.floor(n)
 end
@@ -321,6 +325,11 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
                         " mime_prefix_kind=%s mime_prefix_bytes=%d mime_parent_bytes=%d mime_prior_strip=%s",
                         mime_detail.prefix_kind, mime_detail.prefix_bytes,
                         mime_detail.parent_bytes, mime_detail.prior_strip)
+                    if mime_detail.prefix_kind == "BARE"
+                        and SAFE_MIME_BARE_GUARDS[mime_detail.bare_guard] then
+                        safe_structure = safe_structure
+                            .. " mime_bare_guard=" .. mime_detail.bare_guard
+                    end
                 end
             end
             rspamd_logger.errx(task,

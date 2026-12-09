@@ -94,7 +94,55 @@ end
 -- A malformed explicit header or a multipart without Content-Type still fails.
 -- Rspamd 4.2.3 raw original bytes and parsed headers are distinct.
 -- Parser tolerance cannot make an invalid raw MIME header safe.
-local function invalid_field_context(part, line, line_number, lines_total, raw_bytes, prior_strip)
+-- Only Content-Type and Content-Transfer-Encoding may follow a bare
+-- delimiter artifact. Both RFC-valid field orders are accepted. Any
+-- unrecognized field, folding, duplicate, or newline defect is rejected.
+local function bare_raw_pair_kind(raw)
+    local text = raw:gsub("\r\n", "\n")
+    if text:find("\r", 1, true) or text:find("\n\n", 1, true) then
+        return "OTHER"
+    end
+    text = text:gsub("\n+$", "")
+    local names = {}
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        if #names >= 2 then return "OTHER" end
+        local name = line:match("^([!-9;-~]+):")
+        if not name then return "OTHER" end
+        names[#names + 1] = name:lower()
+    end
+    if #names ~= 2 then return "OTHER" end
+    if names[1] == "content-type" and names[2] == "content-transfer-encoding" then
+        return "CT_CTE"
+    end
+    if names[1] == "content-transfer-encoding" and names[2] == "content-type" then
+        return "CTE_CT"
+    end
+    return "OTHER"
+end
+
+local function bare_parsed_pair_kind(part)
+    if type(part.get_headers) ~= "function" then return "OTHER" end
+    local ok, fields = pcall(part.get_headers, part)
+    if not ok or type(fields) ~= "table" or #fields ~= 2 then
+        return "OTHER"
+    end
+    local names = {}
+    for i = 1, 2 do
+        if type(fields[i]) ~= "table" or type(fields[i].name) ~= "string" then
+            return "OTHER"
+        end
+        names[i] = fields[i].name:lower()
+    end
+    if names[1] == "content-type" and names[2] == "content-transfer-encoding" then
+        return "CT_CTE"
+    end
+    if names[1] == "content-transfer-encoding" and names[2] == "content-type" then
+        return "CTE_CT"
+    end
+    return "OTHER"
+end
+
+local function invalid_field_context(part, line, line_number, lines_total, raw_bytes, prior_strip, bare_guard)
     local colon = line:find(":", 1, true)
     local subcode
     if not colon and line:sub(1, 2) == "--" then
@@ -156,6 +204,7 @@ local function invalid_field_context(part, line, line_number, lines_total, raw_b
         raw_bytes = raw_bytes, parsed_fields = parsed_fields,
         prefix_kind = prefix_kind, prefix_bytes = prefix_bytes,
         parent_bytes = parent_bytes, prior_strip = prior_strip or "NONE",
+        bare_guard = bare_guard or "NONE",
     }
 end
 
@@ -179,6 +228,7 @@ local function validated_part_headers(part, nl)
     -- exact parent delimiter, or SOGo's isolated "--" before a two-field
     -- text leaf. Never strip arbitrary leading lines or closing boundaries.
     local normalized_prefix
+    local bare_guard = "NONE"
     if raw:sub(1, 2) == "--" then
         local first_eol = raw:find("\n", 1, true)
         if first_eol then
@@ -193,32 +243,22 @@ local function validated_part_headers(part, nl)
                 and #parent <= 70 and not parent:find("[\r\n]")
                 and first_line == "--" .. parent
             local major, minor = part:get_type()
-            local bare_text = first_line == "--" and not part:is_multipart()
-                and not part:is_message() and not part:is_attachment()
-                and part:is_text() and major == "text"
-                and (minor == "plain" or minor == "html")
+            local bare_text = first_line == "--"
             if bare_text then
-                -- Parser metadata alone is insufficient: the first actual
-                -- raw field after "--" must itself be Content-Type. Otherwise
-                -- preserve FIELD_INVALID (including the existing injection
-                -- regression with a deceptive parsed-header mock).
-                local first_field = raw:sub(first_eol + 1):match("^([!-9;-~]+):")
-                bare_text = first_field and first_field:lower() == "content-type"
-            end
-            if bare_text then
-                -- Do not classify arbitrary "--" as a harmless separator:
-                -- require Rspamd to have parsed the exact two SOGo headers
-                -- before suppressing the otherwise mandatory field error.
-                local ok_headers, parsed_headers =
-                    pcall(part.get_headers, part)
-                bare_text = ok_headers and type(parsed_headers) == "table"
-                    and #parsed_headers == 2
-                    and type(parsed_headers[1]) == "table"
-                    and type(parsed_headers[2]) == "table"
-                    and type(parsed_headers[1].name) == "string"
-                    and type(parsed_headers[2].name) == "string"
-                    and parsed_headers[1].name:lower() == "content-type"
-                    and parsed_headers[2].name:lower() == "content-transfer-encoding"
+                if part:is_multipart() or part:is_message() or part:is_attachment()
+                    or not part:is_text() or major ~= "text"
+                    or (minor ~= "plain" and minor ~= "html") then
+                    bare_guard = "PART_UNSUPPORTED"
+                    bare_text = false
+                elseif bare_raw_pair_kind(raw:sub(first_eol + 1)) == "OTHER" then
+                    bare_guard = "RAW_PAIR_INVALID"
+                    bare_text = false
+                elseif bare_parsed_pair_kind(part) == "OTHER" then
+                    bare_guard = "PARSED_PAIR_INVALID"
+                    bare_text = false
+                else
+                    bare_guard = "VALID_PAIR"
+                end
             end
             if exact_parent or bare_text then
                 normalized_prefix = bare_text and "bare" or "parent"
@@ -257,7 +297,7 @@ local function validated_part_headers(part, nl)
             local field = line:match("^([!-9;-~]+):")
             if not field or #field > 998 then
                 return nil, "malformed MIME part header field",
-                    invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper())
+                    invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard)
             end
             local lower = field:lower()
             if lower == "content-type" then
@@ -283,19 +323,26 @@ local function validated_part_headers(part, nl)
             or #parsed ~= #fields or not have_ct then
             return nil, "unsafe leading MIME boundary prefix"
         end
-        for i, field in ipairs(fields) do
-            local candidate = parsed[i]
-            if type(candidate) ~= "table" or type(candidate.name) ~= "string"
-                or candidate.name:lower() ~= field.name then
+        if normalized_prefix == "bare" then
+            -- Header field order is not mandated. Both representations must
+            -- independently contain exactly the same two known fields.
+            if #fields ~= 2 or not (
+                (fields[1].name == "content-type"
+                    and fields[2].name == "content-transfer-encoding")
+                or (fields[1].name == "content-transfer-encoding"
+                    and fields[2].name == "content-type"))
+                or bare_parsed_pair_kind(part) == "OTHER" then
                 return nil, "unsafe leading MIME boundary prefix"
             end
-        end
-        -- The bare marker is only recognized for the exact SOGo-like
-        -- text part shape: a CT field and a CTE field, no other headers.
-        if normalized_prefix == "bare" and not (#fields == 2
-            and fields[1].name == "content-type"
-            and fields[2].name == "content-transfer-encoding") then
-            return nil, "unsafe leading MIME boundary prefix"
+        else
+            -- Exact parent delimiters use the pre-existing ordered check.
+            for i, field in ipairs(fields) do
+                local candidate = parsed[i]
+                if type(candidate) ~= "table" or type(candidate.name) ~= "string"
+                    or candidate.name:lower() ~= field.name then
+                    return nil, "unsafe leading MIME boundary prefix"
+                end
+            end
         end
     end
     -- An untouched part remains opaque unless a verified delimiter prefix
