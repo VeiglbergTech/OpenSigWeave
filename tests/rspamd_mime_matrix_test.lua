@@ -454,7 +454,8 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
         or (key == 'subcode' and value == expected_subcode)
         or (key == 'prefix_kind' and value == (expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' and 'BARE' or 'NONE'))
         or (key == 'prior_strip' and value == 'NONE')
-        or (key == 'bare_guard' and value == 'RAW_PAIR_INVALID'),
+        or (key == 'bare_guard'
+            and (value == 'RAW_PAIR_INVALID' or value == 'NONE')),
       'raw MIME must never enter diagnostic metadata')
   end
 end
@@ -591,7 +592,8 @@ local function boundary_shape_fixture(marker, expected_kind)
   for key, value in pairs(details) do
     assert(type(value) == 'number' or (key == 'prefix_kind'
        and value == expected_kind) or (key == 'prior_strip' and value == 'NONE')
-       or (key == 'subcode' and value == 'MIME_FIELD_BOUNDARY_LIKE'))
+       or (key == 'subcode' and value == 'MIME_FIELD_BOUNDARY_LIKE')
+       or (key == 'bare_guard' and value == 'NONE'))
   end
 end
 boundary_shape_fixture('--out', 'PARTIAL_PARENT')

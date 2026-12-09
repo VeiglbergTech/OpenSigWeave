@@ -91,7 +91,7 @@ class RspamdAdapterContractTests(unittest.TestCase):
             SOURCE,
         )
         self.assertIn("return nil, err, index, detail", mime)
-        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper())", mime)
+        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard)", mime)
         self.assertIn("SAFE_MIME_PREFIX_KINDS[mime_detail.prefix_kind]", SOURCE)
         self.assertIn("SAFE_MIME_BARE_GUARDS[mime_detail.bare_guard]", SOURCE)
         self.assertIn("mime_bare_guard=", SOURCE)
