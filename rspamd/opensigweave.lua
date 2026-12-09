@@ -266,7 +266,7 @@ local function should_tempfail(task)
     return not ok or required ~= false
 end
 
-local function technical_failure(task, reason, mutation_attempted, mime_reason)
+local function technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index)
     local failure_id = rspamd_util.random_hex(8)
     if mime_reason ~= nil then
         -- Never log raw MIME parsing errors, headers, body text or exceptions.
@@ -279,9 +279,19 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason)
                 safe_code = code
             end
         end
-        rspamd_logger.errx(task,
-            "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s",
-            failure_id, reason, FAILURE_POLICY, safe_code)
+        -- Only a validated Rspamd traversal index may appear in diagnostics.
+        -- Never emit header names, header values, raw MIME or exception text.
+        if type(mime_part_index) == "number"
+            and mime_part_index >= 1 and mime_part_index <= 256
+            and mime_part_index == math.floor(mime_part_index) then
+            rspamd_logger.errx(task,
+                "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s mime_part=%d",
+                failure_id, reason, FAILURE_POLICY, safe_code, mime_part_index)
+        else
+            rspamd_logger.errx(task,
+                "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s",
+                failure_id, reason, FAILURE_POLICY, safe_code)
+        end
     else
         rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=%s policy=%s",
             failure_id, reason, FAILURE_POLICY)
@@ -480,9 +490,9 @@ local function inject_signature(task)
     local mutation_attempted = false
     local processing_failed = false
     local message_processed = false
-    local function fail(reason, mime_reason)
+    local function fail(reason, mime_reason, mime_part_index)
         processing_failed = true
-        technical_failure(task, reason, mutation_attempted, mime_reason)
+        technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index)
     end
     local envfrom = task:get_from(1)
     local uname = task:get_user()
@@ -1151,7 +1161,7 @@ local function inject_signature(task)
             -- Rspamd parses MIME boundaries; only decoded text is passed to the
             -- existing reply-placement algorithm. Attachments are unchanged.
             local already_present = false
-            local rewrite_ok, message, changed_or_reason = pcall(mime_rewriter.rewrite, task, function(decoded, is_html)
+            local rewrite_ok, message, changed_or_reason, failing_part_index = pcall(mime_rewriter.rewrite, task, function(decoded, is_html)
                 if is_html then decoded = remove_deprecated_selector_markers(decoded) end
                 local rewritten, inserted = splice_body_logic(decoded,
                     is_html and html_splitters or plain_splitters,
@@ -1183,7 +1193,7 @@ local function inject_signature(task)
             elseif changed_or_reason ~= "no editable text was changed" or not already_present then
                 -- Preserve the exact internal reason for allowlisted code mapping.
                 -- Arbitrary text cannot be emitted by the diagnostic logger.
-                fail("MULTIPART_REWRITE_FAILED", changed_or_reason)
+                fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index)
             else
                 if not remove_deprecated_mode_header() then return end
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")

@@ -126,8 +126,11 @@ local function validated_part_headers(part, nl)
             if current == nil then return nil, "orphan MIME continuation" end
             current.raw = current.raw .. nl .. line
         else
-            local field = line:match("^([%w!#$%%&'*+%.%^_|~%-]+):")
-            if not field or #field > 78 then
+            -- RFC 5322 ftext: ASCII 33-57 / 59-126 (colon excluded).
+            -- The former whitelist rejected valid SOGo-compatible extension
+            -- field names such as X-Trace/ID and X-Trace?Valid.
+            local field = line:match("^([!-9;-~]+):")
+            if not field or #field > 998 then
                 return nil, "malformed MIME part header field"
             end
             local lower = field:lower()
@@ -222,7 +225,7 @@ function M.rewrite(task, transform)
     local validated = {}
     for index = 2, #parts do
         local info, err = validated_part_headers(parts[index], nl)
-        if not info then return nil, err end
+        if not info then return nil, err, index end
         validated[index] = info
     end
     local header = task:get_raw_headers()

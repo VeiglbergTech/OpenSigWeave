@@ -105,6 +105,72 @@ local f = assert(io.open(outpath, 'wb'))
 f:write(output)
 f:close()
 
+
+-- RFC 5322 permits printable ASCII ftext beyond the former restrictive
+-- field-name whitelist. Reproduce the exact previous FIELD_INVALID failure
+-- on otherwise valid MIME, while preserving folded extension headers.
+local ftext_headers = 'X-Trace/ID: alpha\r\nX-Trace?Valid: beta\r\n'
+  .. 'X-Long-' .. string.rep('A', 84) .. ': value\r\n'
+  .. 'Content-Type: text/plain; charset=utf-8\r\n'
+  .. 'X-Folded: first\r\n\tsecond\r\n'
+local ftext_leaf = part('text','plain','outer',nil,ftext_headers,
+  'New SOGo message', 'New SOGo message')
+all = {root, ftext_leaf}
+local ftext_chunks, ftext_count = mime.rewrite(task, function(value)
+  return value .. ' [SIGNATURE]'
+end)
+assert(ftext_chunks and ftext_count == 1,
+  'valid RFC 5322 ftext header names must not trigger FIELD_INVALID')
+local ftext_result = table.concat(ftext_chunks)
+assert(ftext_result:find('X-Trace/ID: alpha',1,true), 'slash field name lost')
+assert(ftext_result:find('X-Trace?Valid: beta',1,true), 'question mark field name lost')
+assert(ftext_result:find('X-Folded: first\r\n\tsecond',1,true),
+  'folded extension header must be byte-identical')
+
+-- SOGo-like nested alternative/related MIME with an existing CID image and
+-- three binary attachment classes. The quote insertion point is supplied
+-- by the signature placement layer, and the MIME serializer must preserve
+-- quoted history and all unedited parts.
+local sogo_related = part('multipart','related','sogo-rel','outer',
+  'Content-Type: multipart/related; boundary="sogo-rel"\r\n')
+local sogo_alt = part('multipart','alternative','sogo-alt','sogo-rel',
+  'Content-Type: multipart/alternative; boundary="sogo-alt"\r\n')
+local quote_line = '-------- Original-Nachricht --------'
+local sogo_plain = part('text','plain','sogo-alt',nil,
+  'Content-Type: text/plain; charset=utf-8\r\nX-Trace/ID: A\r\n',
+  'new\r\n' .. quote_line .. '\r\nold history\r\nold signature',
+  'new\r\n' .. quote_line .. '\r\nold history\r\nold signature')
+local sogo_html = part('text','html','sogo-alt',nil,
+  'Content-Type: text/html; charset=utf-8\r\nX-Trace?Valid: yes\r\n',
+  '<html><body>new<br>' .. quote_line .. '<br>old history<img src="cid:sogo-logo"></body></html>',
+  '<html><body>new<br>' .. quote_line .. '<br>old history<img src="cid:sogo-logo"></body></html>')
+local sogo_jpeg = part('image','jpeg','sogo-rel',nil,
+  'Content-Type: image/jpeg\r\nContent-Transfer-Encoding: base64\r\n'
+    .. 'Content-ID: <sogo-logo>\r\nContent-Disposition: inline; filename="old.jpg"\r\n',
+  '/9j/4AAQSkZJRgAB/9k=',nil,false)
+local sogo_pdf = part('application','pdf','outer',nil,
+  'Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n'
+    .. 'Content-Disposition: attachment;\r\n filename="report.pdf"\r\n',
+  'JVBERi0xLjQKJSVFT0YK',nil,true)
+local sogo_zip = part('application','zip','outer',nil,
+  'Content-Type: application/zip\r\nContent-Transfer-Encoding: base64\r\n'
+    .. 'Content-Disposition: attachment; filename="bundle.zip"\r\n',
+  'UEsDBAAAAAAAAAAA',nil,true)
+all = {root,sogo_related,sogo_alt,sogo_plain,sogo_html,sogo_jpeg,sogo_pdf,sogo_zip}
+local sogo_chunks, sogo_count = mime.rewrite(task, function(value, is_html)
+  local pos = assert(value:find(quote_line,1,true))
+  local insertion = is_html and '<div>NEW SIGNATURE</div>' or 'NEW SIGNATURE\r\n'
+  return value:sub(1,pos-1) .. insertion .. value:sub(pos)
+end)
+assert(sogo_chunks and sogo_count == 2, 'SOGo alternatives must both be signed')
+local sogo_data = table.concat(sogo_chunks)
+assert(sogo_data:find('Content-ID: <sogo-logo>',1,true), 'original CID lost')
+assert(sogo_data:find('filename="report.pdf"',1,true), 'folded PDF name lost')
+local sogo_file = assert(io.open(arg[1] .. '.sogo.eml','wb'))
+sogo_file:write(sogo_data)
+sogo_file:close()
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
 -- Preserve existing image/attachment MIME leaves verbatim; reject raw header
 -- framing defects, including the lone "--" observed in the real SOGo EML.
 local tampered = part('image','png','outer',nil,

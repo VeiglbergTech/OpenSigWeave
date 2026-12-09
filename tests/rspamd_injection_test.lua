@@ -329,6 +329,8 @@ assert((function()
     'real adapter must log bounded MIME code with existing policy')
   assert(log:find('failure_id=fedcba987654',1,true),
     'safe MIME diagnostic must correlate to SMTP error id')
+  assert(log:find('mime_part=3',1,true),
+    'unsafe MIME leaf must be identified by bounded traversal index')
   assert(not log:find('DO_NOT_LOG_THIS_HEADER',1,true),
     'untrusted MIME headers must never be logged')
 
