@@ -147,14 +147,20 @@ local function validated_part_headers(part, nl)
         local first_eol = raw:find("\n", 1, true)
         if first_eol then
             local first_line = raw:sub(1, first_eol - 1):gsub("\r$", "")
-            local parent = part:is_multipart()
-                and part:get_enclosing_boundary() or part:get_boundary()
+            local parent
+            if part:is_multipart() then
+                parent = part:get_enclosing_boundary()
+            else
+                parent = part:get_boundary()
+            end
             local exact_parent = type(parent) == "string" and parent ~= ""
                 and #parent <= 70 and not parent:find("[\r\n]")
                 and first_line == "--" .. parent
+            local major, minor = part:get_type()
             local bare_text = first_line == "--" and not part:is_multipart()
                 and not part:is_message() and not part:is_attachment()
-                and part:is_text()
+                and part:is_text() and major == "text"
+                and (minor == "plain" or minor == "html")
             if exact_parent or bare_text then
                 normalized_prefix = bare_text and "bare" or "parent"
                 raw = raw:sub(first_eol + 1)
