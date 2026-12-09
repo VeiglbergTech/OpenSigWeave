@@ -446,7 +446,10 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
     assert(details.parent_bytes == 5 and details.prior_strip == 'NONE')
   end
   for key, value in pairs(details) do
-    assert(type(value) == 'number' or (key == 'subcode' and value == expected_subcode),
+    assert(type(value) == 'number'
+        or (key == 'subcode' and value == expected_subcode)
+        or (key == 'prefix_kind' and value == (expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' and 'BARE' or 'NONE'))
+        or (key == 'prior_strip' and value == 'NONE'),
       'raw MIME must never enter diagnostic metadata')
   end
 end
