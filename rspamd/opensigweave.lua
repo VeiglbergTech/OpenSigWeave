@@ -272,6 +272,13 @@ local SAFE_MIME_FIELD_SUBCODES = {
     MIME_FIELD_NAME_EMPTY = true, MIME_FIELD_NAME_TOO_LONG = true,
     MIME_FIELD_NAME_NON_FTEXT = true, MIME_FIELD_OTHER = true,
 }
+local SAFE_MIME_PREFIX_KINDS = {
+    NONE = true, BARE = true, EXACT_PARENT = true,
+    CLOSING_PARENT = true, PARTIAL_PARENT = true,
+    PARENT_WITH_SUFFIX = true, PARENT_TRAILING_SPACE = true,
+    PARENT_UNKNOWN = true, OTHER_BOUNDARY = true,
+}
+local SAFE_MIME_PREFIX_STRIPS = { NONE = true, BARE = true, PARENT = true }
 local function bounded_mime_integer(n, low, high)
     return type(n) == "number" and n >= low and n <= high and n == math.floor(n)
 end
@@ -305,6 +312,16 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
                     " mime_subcode=%s mime_line=%d mime_lines=%d mime_raw_bytes=%d mime_parsed_fields=%d",
                     mime_detail.subcode, mime_detail.line, mime_detail.lines,
                     mime_detail.raw_bytes, mime_detail.parsed_fields)
+                if mime_detail.subcode == "MIME_FIELD_BOUNDARY_LIKE"
+                    and SAFE_MIME_PREFIX_KINDS[mime_detail.prefix_kind]
+                    and SAFE_MIME_PREFIX_STRIPS[mime_detail.prior_strip]
+                    and bounded_mime_integer(mime_detail.prefix_bytes, 0, 998)
+                    and bounded_mime_integer(mime_detail.parent_bytes, 0, 70) then
+                    safe_structure = safe_structure .. string.format(
+                        " mime_prefix_kind=%s mime_prefix_bytes=%d mime_parent_bytes=%d mime_prior_strip=%s",
+                        mime_detail.prefix_kind, mime_detail.prefix_bytes,
+                        mime_detail.parent_bytes, mime_detail.prior_strip)
+                end
             end
             rspamd_logger.errx(task,
                 "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s mime_part=%d%s",

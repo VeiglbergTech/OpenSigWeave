@@ -440,6 +440,11 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
   assert(details and details.subcode == expected_subcode and details.line == expected_line)
   assert(details.lines >= details.line and details.raw_bytes == #raw)
   assert(details.parsed_fields == 1, 'parsed headers are context only')
+  if expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' then
+    assert(details.prefix_kind == 'BARE' and details.prefix_bytes == 2,
+      'structural failure requires sanitized bounded prefix metadata')
+    assert(details.parent_bytes == 5 and details.prior_strip == 'NONE')
+  end
   for key, value in pairs(details) do
     assert(type(value) == 'number' or (key == 'subcode' and value == expected_subcode),
       'raw MIME must never enter diagnostic metadata')
@@ -557,3 +562,53 @@ prefix_must_reject('--\r\nContent-Type: text/plain\r\n',
 prefix_must_reject('--\r\n' .. prefixed_good .. 'X Bad: injected\r\n')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
 
+
+-- Leading delimiter failures must distinguish boundary shape from a field
+-- without ever exposing a real boundary token in returned metadata.
+local function boundary_shape_fixture(marker, expected_kind)
+  local base = 'Content-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\n'
+  local leaf = part('text','html','outer',nil,base,
+    '<p>SOGo</p>','<p>SOGo</p>')
+  function leaf:get_raw_headers() return marker .. '\r\n' .. base end
+  function leaf:get_headers() return headers(base) end
+  all = {root,leaf}
+  local chunks, reason, index, details = mime.rewrite(task,function(value)
+    return value .. ' UNSAFE'
+  end)
+  assert(not chunks and index == 2)
+  assert(mime.diagnostic_code(reason) == 'MIME_PART_HEADER_FIELD_INVALID')
+  assert(details and details.prefix_kind == expected_kind)
+  assert(details.prefix_bytes == #marker and details.parent_bytes == 5)
+  assert(details.prior_strip == 'NONE')
+  for key, value in pairs(details) do
+    assert(type(value) == 'number' or (key == 'prefix_kind'
+       and value == expected_kind) or (key == 'prior_strip' and value == 'NONE')
+       or (key == 'subcode' and value == 'MIME_FIELD_BOUNDARY_LIKE'))
+  end
+end
+boundary_shape_fixture('--out', 'PARTIAL_PARENT')
+boundary_shape_fixture('--other', 'OTHER_BOUNDARY')
+boundary_shape_fixture('--outer--', 'CLOSING_PARENT')
+boundary_shape_fixture('--outer garbage', 'PARENT_WITH_SUFFIX')
+
+-- Two successive delimiter-like lines: the exact parent line is stripped,
+-- but the second arbitrary marker remains unsafe. This is intentionally
+-- diagnostic-only, not a bypass of the MIME integrity gate.
+local second_marker = part('text','html','outer',nil,
+  'Content-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\n',
+  '<p>SOGo</p>','<p>SOGo</p>')
+function second_marker:get_raw_headers()
+  return '--outer\r\n--not-the-parent\r\n'
+    .. 'Content-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\n'
+end
+function second_marker:get_headers()
+  return {{name='Content-Type'}, {name='Content-Transfer-Encoding'}}
+end
+all = {root,second_marker}
+local stripped_chunks, stripped_reason, stripped_index, stripped_details =
+  mime.rewrite(task,function(value) return value .. ' NEVER SIGN' end)
+assert(not stripped_chunks and stripped_index == 2
+  and mime.diagnostic_code(stripped_reason) == 'MIME_PART_HEADER_FIELD_INVALID')
+assert(stripped_details.prefix_kind == 'OTHER_BOUNDARY'
+  and stripped_details.prior_strip == 'PARENT')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}

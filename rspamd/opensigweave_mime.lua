@@ -94,7 +94,7 @@ end
 -- A malformed explicit header or a multipart without Content-Type still fails.
 -- Rspamd 4.2.3 raw original bytes and parsed headers are distinct.
 -- Parser tolerance cannot make an invalid raw MIME header safe.
-local function invalid_field_context(part, line, line_number, lines_total, raw_bytes)
+local function invalid_field_context(part, line, line_number, lines_total, raw_bytes, prior_strip)
     local colon = line:find(":", 1, true)
     local subcode
     if not colon and line:sub(1, 2) == "--" then
@@ -117,9 +117,45 @@ local function invalid_field_context(part, line, line_number, lines_total, raw_b
             parsed_fields = math.min(#parsed, 256)
         end
     end
+    local prefix_kind = "NONE"
+    local prefix_bytes, parent_bytes = 0, 0
+    if subcode == "MIME_FIELD_BOUNDARY_LIKE" then
+        -- Only fixed classes and counts; do not expose MIME boundary tokens,
+        -- raw header names/values or their hashes (which permit correlation).
+        prefix_bytes = math.min(#line, 998)
+        local ok_parent, parent = pcall(function()
+            if part:is_multipart() then
+                return part:get_enclosing_boundary()
+            end
+            return part:get_boundary()
+        end)
+        if not ok_parent or type(parent) ~= "string" then parent = "" end
+        parent_bytes = math.min(#parent, 70)
+        local marker = "--" .. parent
+        if line == "--" then
+            prefix_kind = "BARE"
+        elseif parent ~= "" and line == marker then
+            prefix_kind = "EXACT_PARENT"
+        elseif parent ~= "" and line == marker .. "--" then
+            prefix_kind = "CLOSING_PARENT"
+        elseif parent ~= "" and line:sub(1, 2) == "--"
+            and parent:sub(1, #line - 2) == line:sub(3) then
+            prefix_kind = "PARTIAL_PARENT"
+        elseif parent ~= "" and line:sub(1, #marker) == marker then
+            prefix_kind = "PARENT_WITH_SUFFIX"
+        elseif parent ~= "" and line:gsub("[ \t]+$", "") == marker then
+            prefix_kind = "PARENT_TRAILING_SPACE"
+        elseif parent == "" then
+            prefix_kind = "PARENT_UNKNOWN"
+        else
+            prefix_kind = "OTHER_BOUNDARY"
+        end
+    end
     return {
         subcode = subcode, line = line_number, lines = lines_total,
         raw_bytes = raw_bytes, parsed_fields = parsed_fields,
+        prefix_kind = prefix_kind, prefix_bytes = prefix_bytes,
+        parent_bytes = parent_bytes, prior_strip = prior_strip or "NONE",
     }
 end
 
@@ -221,7 +257,7 @@ local function validated_part_headers(part, nl)
             local field = line:match("^([!-9;-~]+):")
             if not field or #field > 998 then
                 return nil, "malformed MIME part header field",
-                    invalid_field_context(part, line, line_number, lines_total, #raw)
+                    invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper())
             end
             local lower = field:lower()
             if lower == "content-type" then
