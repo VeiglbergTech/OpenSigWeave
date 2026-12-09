@@ -719,3 +719,71 @@ other_pair_diagnostic(
   'Content-Type: text/html\r\nX-Private: DO_NOT_LOG\r\n',
   'CT','OTHER','NORMAL')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+
+-- Real SOGo failure 2026-12-09: bare "--" plus Content-Type and
+-- Content-Length (not CTE). MIME rewrite must drop obsolete length.
+local function sogo_content_length_fixture(reverse, parsed_reverse, subtype)
+  local ct='Content-Type: text/' .. (subtype or 'html') .. '; charset=UTF-8\r\n'
+  local cl='Content-Length: 17\r\n'
+  local fields=reverse and (cl .. ct) or (ct .. cl)
+  local decoded=subtype == 'plain' and 'SOGo plain body' or '<p>SOGo HTML</p>'
+  local leaf=part('text',subtype or 'html','outer',nil,fields,decoded,decoded)
+  function leaf:get_raw_headers() return '--\r\n' .. fields end
+  function leaf:get_headers()
+    return headers(parsed_reverse and (cl .. ct) or fields)
+  end
+  all={root,leaf}
+  local chunks, changed=mime.rewrite(task,function(v)
+    return v .. ' [SIGNATURE]'
+  end)
+  assert(chunks and changed == 1, 'CT+Content-Length SOGo text must sign')
+  local written=table.concat(chunks)
+  assert(not written:find('Content-Length:',1,true),
+    'stale Content-Length must be removed after text rewrite')
+  assert(written:find('Content-Transfer-Encoding: quoted-printable',1,true))
+  assert(written:find('[SIGNATURE]',1,true))
+  assert(not written:find('--outer\r\n--\r\n',1,true))
+  local path=arg[1] .. '.sogo-ct-length-'
+    .. (reverse and 'reverse' or 'normal')
+    .. (parsed_reverse and '-parsed' or '')
+    .. (subtype and '-plain' or '') .. '.eml'
+  local f=assert(io.open(path,'wb'))
+  f:write(written)
+  f:close()
+end
+sogo_content_length_fixture(false,false)
+sogo_content_length_fixture(true,false)
+sogo_content_length_fixture(false,true)
+sogo_content_length_fixture(false,false,'plain')
+
+local function reject_length_case(raw, parsed, expected)
+  local leaf=part('text','html','outer',nil,raw,
+    '<p>SOGo</p>','<p>SOGo</p>')
+  function leaf:get_raw_headers() return '--\r\n' .. raw end
+  function leaf:get_headers() return parsed end
+  all={root,leaf}
+  local chunks, reason, idx, detail=mime.rewrite(task,function(v)
+    return v .. ' SHOULD_NOT_BE_SIGNED'
+  end)
+  assert(not chunks and idx == 2 and
+    mime.diagnostic_code(reason)=='MIME_PART_HEADER_FIELD_INVALID')
+  assert(detail.bare_guard==expected)
+end
+reject_length_case(
+  'Content-Type: text/html\r\nContent-Length: nan\r\n',
+  headers('Content-Type: text/html\r\nContent-Length: nan\r\n'),
+  'RAW_PAIR_INVALID')
+reject_length_case(
+  'Content-Type: text/html\r\nContent-Length: 999999999\r\n',
+  headers('Content-Type: text/html\r\nContent-Length: 999999999\r\n'),
+  'RAW_PAIR_INVALID')
+reject_length_case(
+  'Content-Type: text/html\r\nContent-Length: 17\r\n',
+  headers('Content-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n'),
+  'PARSED_PAIR_INVALID')
+reject_length_case(
+  'Content-Type: text/html\r\nContent-Length: 17\r\nX-Untrusted: no\r\n',
+  headers('Content-Type: text/html\r\nContent-Length: 17\r\n'),
+  'RAW_PAIR_INVALID')
+all={root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}

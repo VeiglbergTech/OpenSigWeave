@@ -94,9 +94,22 @@ end
 -- A malformed explicit header or a multipart without Content-Type still fails.
 -- Rspamd 4.2.3 raw original bytes and parsed headers are distinct.
 -- Parser tolerance cannot make an invalid raw MIME header safe.
--- Only Content-Type and Content-Transfer-Encoding may follow a bare
--- delimiter artifact. Both RFC-valid field orders are accepted. Any
--- unrecognized field, folding, duplicate, or newline defect is rejected.
+-- SOGo's observed raw-header artifact may contain Content-Type plus
+-- either Content-Transfer-Encoding or a nonstandard Content-Length field.
+-- Recognize ONLY those two-field pairs and independently verify Rspamd's
+-- parsed field names. Rewritten text must never retain stale Content-Length.
+local function bare_pair_family(a, b)
+    if (a == "content-type" and b == "content-transfer-encoding")
+        or (a == "content-transfer-encoding" and b == "content-type") then
+        return "CT_CTE"
+    end
+    if (a == "content-type" and b == "content-length")
+        or (a == "content-length" and b == "content-type") then
+        return "CT_CLENGTH"
+    end
+    return "OTHER"
+end
+
 local function bare_raw_pair_kind(raw)
     local text = raw:gsub("\r\n", "\n")
     if text:find("\r", 1, true) or text:find("\n\n", 1, true) then
@@ -106,18 +119,18 @@ local function bare_raw_pair_kind(raw)
     local names = {}
     for line in (text .. "\n"):gmatch("(.-)\n") do
         if #names >= 2 then return "OTHER" end
-        local name = line:match("^([!-9;-~]+):")
+        local name, value = line:match("^([!-9;-~]+):(.*)$")
         if not name then return "OTHER" end
-        names[#names + 1] = name:lower()
+        name = name:lower()
+        if name == "content-length" then
+            -- Only bounded decimal metadata; reject injection/overflow.
+            local digits = value:match("^[ \t]*(%d+)[ \t]*$")
+            if not digits or #digits > 8 then return "OTHER" end
+        end
+        names[#names + 1] = name
     end
     if #names ~= 2 then return "OTHER" end
-    if names[1] == "content-type" and names[2] == "content-transfer-encoding" then
-        return "CT_CTE"
-    end
-    if names[1] == "content-transfer-encoding" and names[2] == "content-type" then
-        return "CTE_CT"
-    end
-    return "OTHER"
+    return bare_pair_family(names[1], names[2])
 end
 
 local function bare_parsed_pair_kind(part)
@@ -133,13 +146,7 @@ local function bare_parsed_pair_kind(part)
         end
         names[i] = fields[i].name:lower()
     end
-    if names[1] == "content-type" and names[2] == "content-transfer-encoding" then
-        return "CT_CTE"
-    end
-    if names[1] == "content-transfer-encoding" and names[2] == "content-type" then
-        return "CTE_CT"
-    end
-    return "OTHER"
+    return bare_pair_family(names[1], names[2])
 end
 
 -- Diagnostic metadata may identify allowlisted MIME header NAME classes,
@@ -308,20 +315,24 @@ local function validated_part_headers(part, nl)
                 and first_line == "--" .. parent
             local major, minor = part:get_type()
             local bare_text = first_line == "--"
+            local raw_pair_family = "OTHER"
             if bare_text then
                 if part:is_multipart() or part:is_message() or part:is_attachment()
                     or not part:is_text() or major ~= "text"
                     or (minor ~= "plain" and minor ~= "html") then
                     bare_guard = "PART_UNSUPPORTED"
                     bare_text = false
-                elseif bare_raw_pair_kind(raw:sub(first_eol + 1)) == "OTHER" then
-                    bare_guard = "RAW_PAIR_INVALID"
-                    bare_text = false
-                elseif bare_parsed_pair_kind(part) == "OTHER" then
-                    bare_guard = "PARSED_PAIR_INVALID"
-                    bare_text = false
                 else
-                    bare_guard = "VALID_PAIR"
+                    raw_pair_family = bare_raw_pair_kind(raw:sub(first_eol + 1))
+                    if raw_pair_family == "OTHER" then
+                        bare_guard = "RAW_PAIR_INVALID"
+                        bare_text = false
+                    elseif bare_parsed_pair_kind(part) ~= raw_pair_family then
+                        bare_guard = "PARSED_PAIR_INVALID"
+                        bare_text = false
+                    else
+                        bare_guard = "VALID_PAIR"
+                    end
                 end
             end
             if exact_parent or bare_text then
@@ -388,14 +399,12 @@ local function validated_part_headers(part, nl)
             return nil, "unsafe leading MIME boundary prefix"
         end
         if normalized_prefix == "bare" then
-            -- Header field order is not mandated. Both representations must
-            -- independently contain exactly the same two known fields.
-            if #fields ~= 2 or not (
-                (fields[1].name == "content-type"
-                    and fields[2].name == "content-transfer-encoding")
-                or (fields[1].name == "content-transfer-encoding"
-                    and fields[2].name == "content-type"))
-                or bare_parsed_pair_kind(part) == "OTHER" then
+            -- Both lists must describe the same narrowly approved pair,
+            -- irrespective of order; unknown fields cannot be suppressed.
+            if #fields ~= 2
+                or bare_pair_family(fields[1].name, fields[2].name) == "OTHER"
+                or bare_pair_family(fields[1].name, fields[2].name)
+                    ~= bare_parsed_pair_kind(part) then
                 return nil, "unsafe leading MIME boundary prefix"
             end
         else

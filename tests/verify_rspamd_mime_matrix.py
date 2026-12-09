@@ -165,3 +165,24 @@ for suffix in (".bare-reversed.eml", ".bare-reversed-parsed.eml"):
     assert restored.count(b"--outer\r\n") == 1
     assert restored.count(b"--outer--") == 1
     assert parts[1].get_content().count("[SIGNATURE]") == 1
+
+
+# Content-Length is extension metadata and must not survive rewriting an
+# independently verified SOGo CT + CL text part.
+for suffix in (".sogo-ct-length-normal.eml",
+               ".sogo-ct-length-reverse.eml",
+               ".sogo-ct-length-normal-parsed.eml",
+               ".sogo-ct-length-normal-plain.eml"):
+    restored = Path(sys.argv[1] + suffix).read_bytes()
+    item = BytesParser(policy=policy.strict).parsebytes(restored)
+    parts = list(item.walk())
+    assert len(parts) == 2 and parts[0].get_content_type() == "multipart/mixed"
+    assert parts[1].get_content_type() == (
+        "text/plain" if suffix.endswith("-plain.eml") else "text/html"
+    ), suffix
+    assert all(not part.defects for part in parts), suffix
+    assert parts[1].get("Content-Length") is None
+    assert parts[1].get("Content-Transfer-Encoding") == "quoted-printable"
+    assert parts[1].get_content().count("[SIGNATURE]") == 1
+    assert restored.count(b"--outer\r\n") == 1
+    assert restored.count(b"--outer--") == 1
