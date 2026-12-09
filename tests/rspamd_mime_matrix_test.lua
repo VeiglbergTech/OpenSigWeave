@@ -816,7 +816,9 @@ local image_h='Content-Type: image/png\r\n'
 local img=part('image','png','outer',nil,image_h,'AAEC/w==',nil,false)
 function img:get_raw_headers() return '--\r\n' .. image_h end
 function img:get_headers() return headers(image_h) end
-all={root,html2,img}
+local outer_html=part('text','html','outer',nil,
+  'Content-Type: text/html\r\n', '<p>SOGo HTML</p>','<p>SOGo HTML</p>')
+all={root,outer_html,img}
 local v2,n2=mime.rewrite(task,function(v) return v .. ' [SIGNATURE]' end)
 assert(v2 and n2==1,'one-header opaque image should not block signed HTML')
 local em2=table.concat(v2)
