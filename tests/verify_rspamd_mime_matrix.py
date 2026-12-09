@@ -200,4 +200,6 @@ for suffix,types in (
         assert pieces[2]["X-Safe-Test"]=="kept"
         assert pieces[2].get_content().count("[SIGNATURE]")==1
     else:
-        assert pieces[2].get_payload(decode=True)==b"\x00\x01\x02\xff"
+        # The one-header opaque part declares no transfer encoding: the
+        # ASCII payload is intentionally passed through, not base64-decoded.
+        assert pieces[2].get_payload(decode=True)==b"AAEC/w=="
