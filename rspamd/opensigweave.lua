@@ -281,7 +281,7 @@ local SAFE_MIME_PREFIX_KINDS = {
 local SAFE_MIME_PREFIX_STRIPS = { NONE = true, BARE = true, PARENT = true }
 local SAFE_MIME_BARE_GUARDS = {
     NONE = true, PART_UNSUPPORTED = true, RAW_PAIR_INVALID = true,
-    PARSED_PAIR_INVALID = true, VALID_PAIR = true,
+    PARSED_PAIR_INVALID = true, VALID_PAIR = true, VALID_HEADERS = true,
 }
 local SAFE_MIME_HEADER_NAME_CLASSES = {
     ABSENT = true, CT = true, CTE = true, CDISP = true, CID = true,

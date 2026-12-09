@@ -186,3 +186,18 @@ for suffix in (".sogo-ct-length-normal.eml",
     assert parts[1].get_content().count("[SIGNATURE]") == 1
     assert restored.count(b"--outer\r\n") == 1
     assert restored.count(b"--outer--") == 1
+
+
+for suffix,types in (
+    (".sogo-bare-container-three.eml",["multipart/mixed","multipart/alternative","text/html"]),
+    (".sogo-bare-image.eml",["multipart/mixed","text/html","image/png"]),
+):
+    msg=BytesParser(policy=policy.strict).parsebytes(Path(sys.argv[1]+suffix).read_bytes())
+    pieces=list(msg.walk())
+    assert [part.get_content_type() for part in pieces] == types, suffix
+    assert not any(part.defects for part in pieces), suffix
+    if suffix==".sogo-bare-container-three.eml":
+        assert pieces[2]["X-Safe-Test"]=="kept"
+        assert pieces[2].get_content().count("[SIGNATURE]")==1
+    else:
+        assert pieces[2].get_payload(decode=True)==b"\x00\x01\x02\xff"

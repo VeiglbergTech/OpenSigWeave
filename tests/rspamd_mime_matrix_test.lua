@@ -788,3 +788,40 @@ reject_length_case(
   headers('Content-Type: text/html\r\nContent-Length: 17\r\n'),
   'RAW_PAIR_INVALID')
 all={root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+
+-- Actual SOGo variants: nested multipart with one Content-Type and a
+-- three-field HTML part. Both have a bare "--" in Rspamd raw_headers.
+local nested_part=part('multipart','alternative','inner','outer',
+  'Content-Type: multipart/alternative; boundary="inner"\r\n')
+local raw_nested=nested_part:get_raw_headers()
+function nested_part:get_raw_headers() return '--\r\n' .. raw_nested end
+function nested_part:get_headers() return headers(raw_nested) end
+local html3='Content-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\nX-Safe-Test: kept\r\n'
+local leaf3=part('text','html','inner',nil,html3,'<p>SOGo</p>','<p>SOGo</p>')
+function leaf3:get_raw_headers() return '--\r\n' .. html3 end
+function leaf3:get_headers() return headers(html3) end
+all={root,nested_part,leaf3}
+local v1,n1=mime.rewrite(task,function(v) return v .. ' [SIGNATURE]' end)
+assert(v1 and n1==1,'one-header multipart plus three-header text failed')
+local em1=table.concat(v1)
+assert(em1:find('X-Safe-Test: kept',1,true))
+assert(not em1:find('--inner\r\n--\r\n',1,true))
+local file1=assert(io.open(arg[1] .. '.sogo-bare-container-three.eml','wb'))
+file1:write(em1)
+file1:close()
+
+-- Non-text MIME siblings must retain the original encoded payload.
+local image_h='Content-Type: image/png\r\n'
+local img=part('image','png','outer',nil,image_h,'AAEC/w==',nil,false)
+function img:get_raw_headers() return '--\r\n' .. image_h end
+function img:get_headers() return headers(image_h) end
+all={root,html2,img}
+local v2,n2=mime.rewrite(task,function(v) return v .. ' [SIGNATURE]' end)
+assert(v2 and n2==1,'one-header opaque image should not block signed HTML')
+local em2=table.concat(v2)
+assert(em2:find('AAEC/w==',1,true))
+local file2=assert(io.open(arg[1] .. '.sogo-bare-image.eml','wb'))
+file2:write(em2)
+file2:close()
+all={root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}

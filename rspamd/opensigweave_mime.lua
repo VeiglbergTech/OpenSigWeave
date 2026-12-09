@@ -279,6 +279,74 @@ local function invalid_field_context(part, line, line_number, lines_total, raw_b
     }
 end
 
+
+-- The single "--" exposed by Rspamd may precede any MIME part.
+-- Validate the ENTIRE header block against the independently parsed list,
+-- including extension fields, before discarding that marker.
+local function safe_bare_header_block(part, raw)
+    if type(raw) ~= "string" or #raw > 65536 or raw:find("\0",1,true) then
+        return false
+    end
+    local text=raw:gsub("\r\n","\n")
+    if text:find("\r",1,true) or text:find("\n\n",1,true) then
+        return false
+    end
+    text=text:gsub("\n+$","")
+    local names,seen,raw_major,raw_minor={},{},nil,nil
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        if line == "" then return false end
+        if line:match("^[ \t]") then
+            if #names == 0 then return false end
+        else
+            local name,value=line:match("^([!-9;-~]+):(.*)$")
+            if not name or #name > 998 or #names >= 16 then return false end
+            name=name:lower()
+            names[#names+1]=name
+            if #names == 1 and name ~= "content-type"
+                and name ~= "content-transfer-encoding"
+                and name ~= "content-length" then return false end
+            if name == "content-type" or name == "content-transfer-encoding"
+                or name == "content-length" then
+                if seen[name] then return false end
+                seen[name]=true
+            end
+            if name == "content-type" then
+                raw_major,raw_minor=value:match(
+                    "^%s*([%w!#$&^_.+%-]+)/([%w!#$&^_.+%-]+)")
+                if not raw_major or not raw_minor then return false end
+            elseif name == "content-length" then
+                local digits=value:match("^[ \t]*(%d+)[ \t]*$")
+                if not digits or #digits > 8 then return false end
+            end
+        end
+    end
+    if not seen["content-type"] or #names == 0 then return false end
+    -- Preserve the existing fail-closed regression for an uncorroborated
+    -- single-header text leaf. Containers/opaque parts can have just CT.
+    if #names == 1 and part:is_text() then return false end
+    local major,minor=part:get_type()
+    if type(major) ~= "string" or type(minor) ~= "string"
+        or raw_major:lower() ~= major:lower()
+        or raw_minor:lower() ~= minor:lower() then return false end
+    if type(part.get_headers) ~= "function" then return false end
+    local ok,parsed=pcall(part.get_headers,part)
+    if not ok or type(parsed) ~= "table" or #parsed ~= #names then
+        return false
+    end
+    local counts={}
+    for _,name in ipairs(names) do counts[name]=(counts[name] or 0)+1 end
+    for _,field in ipairs(parsed) do
+        if type(field) ~= "table" or type(field.name) ~= "string" then
+            return false
+        end
+        local name=field.name:lower()
+        if not counts[name] or counts[name] == 0 then return false end
+        counts[name]=counts[name]-1
+    end
+    for _,count in pairs(counts) do if count ~= 0 then return false end end
+    return true
+end
+
 local function validated_part_headers(part, nl)
     if type(part.get_raw_headers) ~= "function" then
         return nil, "missing MIME part raw header accessor"
@@ -313,27 +381,10 @@ local function validated_part_headers(part, nl)
             local exact_parent = type(parent) == "string" and parent ~= ""
                 and #parent <= 70 and not parent:find("[\r\n]")
                 and first_line == "--" .. parent
-            local major, minor = part:get_type()
-            local bare_text = first_line == "--"
-            local raw_pair_family = "OTHER"
-            if bare_text then
-                if part:is_multipart() or part:is_message() or part:is_attachment()
-                    or not part:is_text() or major ~= "text"
-                    or (minor ~= "plain" and minor ~= "html") then
-                    bare_guard = "PART_UNSUPPORTED"
-                    bare_text = false
-                else
-                    raw_pair_family = bare_raw_pair_kind(raw:sub(first_eol + 1))
-                    if raw_pair_family == "OTHER" then
-                        bare_guard = "RAW_PAIR_INVALID"
-                        bare_text = false
-                    elseif bare_parsed_pair_kind(part) ~= raw_pair_family then
-                        bare_guard = "PARSED_PAIR_INVALID"
-                        bare_text = false
-                    else
-                        bare_guard = "VALID_PAIR"
-                    end
-                end
+            local bare_text = first_line == "--" and not part:is_message()
+                and safe_bare_header_block(part, raw:sub(first_eol + 1))
+            if first_line == "--" then
+                bare_guard = bare_text and "VALID_HEADERS" or "RAW_PAIR_INVALID"
             end
             if exact_parent or bare_text then
                 normalized_prefix = bare_text and "bare" or "parent"
@@ -399,12 +450,7 @@ local function validated_part_headers(part, nl)
             return nil, "unsafe leading MIME boundary prefix"
         end
         if normalized_prefix == "bare" then
-            -- Both lists must describe the same narrowly approved pair,
-            -- irrespective of order; unknown fields cannot be suppressed.
-            if #fields ~= 2
-                or bare_pair_family(fields[1].name, fields[2].name) == "OTHER"
-                or bare_pair_family(fields[1].name, fields[2].name)
-                    ~= bare_parsed_pair_kind(part) then
+            if not safe_bare_header_block(part, raw) then
                 return nil, "unsafe leading MIME boundary prefix"
             end
         else
