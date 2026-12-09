@@ -161,6 +161,21 @@ local function validated_part_headers(part, nl)
                 and not part:is_message() and not part:is_attachment()
                 and part:is_text() and major == "text"
                 and (minor == "plain" or minor == "html")
+            if bare_text then
+                -- Do not classify arbitrary "--" as a harmless separator:
+                -- require Rspamd to have parsed the exact two SOGo headers
+                -- before suppressing the otherwise mandatory field error.
+                local ok_headers, parsed_headers =
+                    pcall(part.get_headers, part)
+                bare_text = ok_headers and type(parsed_headers) == "table"
+                    and #parsed_headers == 2
+                    and type(parsed_headers[1]) == "table"
+                    and type(parsed_headers[2]) == "table"
+                    and type(parsed_headers[1].name) == "string"
+                    and type(parsed_headers[2].name) == "string"
+                    and parsed_headers[1].name:lower() == "content-type"
+                    and parsed_headers[2].name:lower() == "content-transfer-encoding"
+            end
             if exact_parent or bare_text then
                 normalized_prefix = bare_text and "bare" or "parent"
                 raw = raw:sub(first_eol + 1)
