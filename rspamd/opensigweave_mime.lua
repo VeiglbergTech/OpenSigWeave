@@ -162,6 +162,14 @@ local function validated_part_headers(part, nl)
                 and part:is_text() and major == "text"
                 and (minor == "plain" or minor == "html")
             if bare_text then
+                -- Parser metadata alone is insufficient: the first actual
+                -- raw field after "--" must itself be Content-Type. Otherwise
+                -- preserve FIELD_INVALID (including the existing injection
+                -- regression with a deceptive parsed-header mock).
+                local first_field = raw:sub(first_eol + 1):match("^([!-9;-~]+):")
+                bare_text = first_field and first_field:lower() == "content-type"
+            end
+            if bare_text then
                 -- Do not classify arbitrary "--" as a harmless separator:
                 -- require Rspamd to have parsed the exact two SOGo headers
                 -- before suppressing the otherwise mandatory field error.
