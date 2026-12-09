@@ -782,7 +782,7 @@ reject_length_case(
 reject_length_case(
   'Content-Type: text/html\r\nContent-Length: 17\r\n',
   headers('Content-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n'),
-  'PARSED_PAIR_INVALID')
+  'RAW_PAIR_INVALID')
 reject_length_case(
   'Content-Type: text/html\r\nContent-Length: 17\r\nX-Untrusted: no\r\n',
   headers('Content-Type: text/html\r\nContent-Length: 17\r\n'),
