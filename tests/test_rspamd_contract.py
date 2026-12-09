@@ -86,7 +86,13 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertIn("if not have_ct and not default_plain then", mime)
         self.assertIn("part:is_text()", mime)
         self.assertIn("if line == \"\" then return nil", mime)
-        self.assertIn('fail("MULTIPART_REWRITE_FAILED", changed_or_reason)', SOURCE)
+        self.assertIn(
+            'fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index)',
+            SOURCE,
+        )
+        self.assertIn("return nil, err, index", mime)
+        self.assertIn("mime_part_index == math.floor(mime_part_index)", SOURCE)
+        self.assertIn("mime_part_index <= 256", SOURCE)
         self.assertIn('fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")',
                       SOURCE)
         self.assertIn('fail("MIME_PREFLIGHT_UNSAFE", reason)', SOURCE)
