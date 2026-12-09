@@ -457,3 +457,103 @@ header_failure_fixture('Content-Type: text/plain\r\n' .. string.rep('X', 999) ..
   'MIME_FIELD_NAME_TOO_LONG', 2)
 -- Restore the full matrix fixture state for future tests.
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+-- Real Rspamd 4.2.3 / SOGo failure signature:
+-- MIME_FIELD_BOUNDARY_LIKE at header line 1, two separately parsed fields.
+-- Rewriter emits the structural delimiter; never serialize a duplicate
+-- delimiter as part of the header block. Rspamd-text userdata is distinct
+-- from get_headers()'s parsed table.
+local prefixed_good = 'Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n'
+local prefixed_text = part('text','plain','outer',nil,prefixed_good,
+  'U29HbyByZXBseQ==', 'SOGo reply')
+local prefixed_ud = newproxy(true)
+getmetatable(prefixed_ud).__tostring = function()
+  return '--outer\r\n' .. prefixed_good
+end
+function prefixed_text:get_raw_headers() return prefixed_ud end
+function prefixed_text:get_headers() return headers(prefixed_good) end
+local prefixed_inline_headers = 'Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n'
+local prefixed_inline = part('image','png','outer',nil,prefixed_inline_headers,
+  'AAEC/w==',nil,false)
+function prefixed_inline:get_raw_headers() return '--outer\r\n' .. prefixed_inline_headers end
+function prefixed_inline:get_headers() return headers(prefixed_inline_headers) end
+all = {root, prefixed_text, prefixed_inline}
+local prefix_out, prefix_changed = mime.rewrite(task, function(value)
+  return value .. ' [SIGNATURE]'
+end)
+assert(prefix_out and prefix_changed == 1, 'exact enclosing delimiter must normalize safely')
+local prefix_eml = table.concat(prefix_out)
+assert(not prefix_eml:find('--outer\r\n--outer',1,true), 'duplicate structural boundary')
+assert(prefix_eml:find('--outer\r\nContent-Type: text/plain',1,true))
+assert(prefix_eml:find('--outer\r\nContent-Type: image/png',1,true))
+assert(prefix_eml:find('AAEC/w==',1,true), 'raw binary image payload lost')
+local prefix_file = assert(io.open(arg[1] .. '.boundary-prefix.eml','wb'))
+prefix_file:write(prefix_eml)
+prefix_file:close()
+
+-- Exact parent delimiter in nested container must also be normalized.
+local prefixed_container = part('multipart','alternative','sogo-a','outer',
+  'Content-Type: multipart/alternative; boundary="sogo-a"\r\n')
+local nc_headers = prefixed_container:get_raw_headers()
+function prefixed_container:get_raw_headers() return '--outer\r\n' .. nc_headers end
+function prefixed_container:get_headers() return headers(nc_headers) end
+local nested_plain = part('text','plain','sogo-a',nil,prefixed_good,
+  'U29HbyByZXBseQ==', 'SOGo nested reply')
+all = {root, prefixed_container, nested_plain}
+local nested_chunks, nested_count = mime.rewrite(task, function(value)
+  return value .. ' [SIGNATURE]'
+end)
+assert(nested_chunks and nested_count == 1, 'nested parent delimiter must normalize')
+local nested_eml = table.concat(nested_chunks)
+assert(not nested_eml:find('--outer\r\n--outer',1,true))
+assert(nested_eml:find('--outer\r\nContent-Type: multipart/alternative',1,true))
+local nested_file = assert(io.open(arg[1] .. '.nested-prefix.eml','wb'))
+nested_file:write(nested_eml)
+nested_file:close()
+
+-- The exact three-line SOGo shape is allowed only on editable text leaves,
+-- when both parsed fields agree. An otherwise invalid "--" cannot sanitize
+-- image, attachments, unrelated/closing boundaries, or extra unsafe lines.
+local bare_text = part('text','plain','outer',nil,prefixed_good,
+  'U29HbyByZXBseQ==', 'SOGo standalone')
+function bare_text:get_raw_headers() return '--\r\n' .. prefixed_good end
+function bare_text:get_headers() return headers(prefixed_good) end
+all = {root, bare_text}
+local bare_chunks, bare_count = mime.rewrite(task, function(value)
+  return value .. ' [SIGNATURE]'
+end)
+assert(bare_chunks and bare_count == 1, 'restricted SOGo bare separator must normalize')
+local bare_eml = table.concat(bare_chunks)
+assert(bare_eml:find('--outer\r\nContent-Type: text/plain',1,true))
+assert(not bare_eml:find('--outer\r\n--\r\n',1,true))
+local bare_file = assert(io.open(arg[1] .. '.bare-prefix.eml','wb'))
+bare_file:write(bare_eml)
+bare_file:close()
+
+local function prefix_must_reject(raw, parsed_headers, major, minor)
+  local item = part(major or 'text',minor or 'plain','outer',nil,
+    prefixed_good,'U29HbyByZXBseQ==','SOGo reply')
+  function item:get_raw_headers() return raw end
+  function item:get_headers() return parsed_headers or headers(prefixed_good) end
+  all = {root,item}
+  local chunks, reason = mime.rewrite(task,function(value)
+    return value .. ' UNSAFE'
+  end)
+  assert(not chunks, 'unverified MIME prefix must never be accepted')
+  assert(mime.diagnostic_code(reason) == 'MIME_PART_HEADER_FIELD_INVALID'
+    or mime.diagnostic_code(reason) == 'MIME_PART_BOUNDARY_PREFIX_UNSAFE',
+    'wrong rejection for unsafe delimiter prefix')
+end
+prefix_must_reject('--other\r\n' .. prefixed_good)
+prefix_must_reject('--outer--\r\n' .. prefixed_good)
+prefix_must_reject('--outer EXTRA\r\n' .. prefixed_good)
+prefix_must_reject('--outer\r\n' .. prefixed_good, {{name='Content-Type'}})
+prefix_must_reject('--outer\r\n' .. prefixed_good,
+  {{name='Content-Type'}, {name='X-Untrusted'}})
+prefix_must_reject('--\r\n' .. prefixed_good,'',
+  'image','png')
+prefix_must_reject('--\r\nContent-Type: text/plain\r\n',
+  {{name='Content-Type'}})
+prefix_must_reject('--\r\n' .. prefixed_good .. 'X Bad: injected\r\n')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+

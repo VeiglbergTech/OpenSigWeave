@@ -127,3 +127,26 @@ assert sogo_parts[6].get_filename() == "report.pdf"
 assert sogo_parts[7].get_filename() == "bundle.zip"
 
 print("Rspamd MIME matrix passed: nested siblings, inline CID, attachments, UTF-8, long headers, QP/base64 input, replies")
+
+
+# Real Rspamd API can expose an exact leading parent delimiter (or SOGo's
+# isolated marker) inside raw_headers even when parsed headers are intact.
+# The resulting message must have exactly one structural delimiter per part.
+for suffix, expected_types in (
+    (".boundary-prefix.eml", ["multipart/mixed", "text/plain", "image/png"]),
+    (".nested-prefix.eml", ["multipart/mixed", "multipart/alternative", "text/plain"]),
+    (".bare-prefix.eml", ["multipart/mixed", "text/plain"]),
+):
+    repaired = Path(sys.argv[1] + suffix).read_bytes()
+    parsed = BytesParser(policy=policy.strict).parsebytes(repaired)
+    leaves = list(parsed.walk())
+    assert [p.get_content_type() for p in leaves] == expected_types
+    assert all(not part.defects for part in leaves), suffix
+    assert repaired.count(b"--outer\r\n") == 1 if suffix != ".boundary-prefix.eml" else repaired.count(b"--outer\r\n") == 2
+    assert b"\r\n--outer\r\n--outer" not in repaired
+    text_leaf = next(p for p in leaves if p.get_content_type() == "text/plain")
+    assert text_leaf.get_content().count("[SIGNATURE]") == 1
+    assert text_leaf.get_content().startswith("SOGo")
+    if suffix == ".boundary-prefix.eml":
+        image_leaf = next(p for p in leaves if p.get_content_type() == "image/png")
+        assert image_leaf.get_payload(decode=True) == b"\x00\x01\x02\xff"

@@ -15,6 +15,7 @@ local DIAGNOSTIC_CODES = {
     ["empty line inside MIME part headers"] = "MIME_PART_HEADER_BLANK_LINE",
     ["orphan MIME continuation"] = "MIME_PART_HEADER_ORPHAN_FOLD",
     ["malformed MIME part header field"] = "MIME_PART_HEADER_FIELD_INVALID",
+    ["unsafe leading MIME boundary prefix"] = "MIME_PART_BOUNDARY_PREFIX_UNSAFE",
     ["duplicate MIME part Content-Type"] = "MIME_PART_CONTENT_TYPE_DUPLICATE",
     ["missing MIME part Content-Type"] = "MIME_PART_CONTENT_TYPE_REQUIRED",
     ["expected a multipart MIME root"] = "MIME_ROOT_UNSUPPORTED",
@@ -136,6 +137,30 @@ local function validated_part_headers(part, nl)
     if #raw > 65536 or raw:find("\0", 1, true) then
         return nil, "invalid MIME part raw header size or NUL"
     end
+    -- Rspamd 4.2.3 can expose a delimiter-like first line in raw_headers
+    -- although get_headers() has parsed the following MIME fields. The
+    -- serializer already emits the enclosing delimiter. Normalize ONLY an
+    -- exact parent delimiter, or SOGo's isolated "--" before a two-field
+    -- text leaf. Never strip arbitrary leading lines or closing boundaries.
+    local normalized_prefix
+    if raw:sub(1, 2) == "--" then
+        local first_eol = raw:find("\n", 1, true)
+        if first_eol then
+            local first_line = raw:sub(1, first_eol - 1):gsub("\r$", "")
+            local parent = part:is_multipart()
+                and part:get_enclosing_boundary() or part:get_boundary()
+            local exact_parent = type(parent) == "string" and parent ~= ""
+                and #parent <= 70 and not parent:find("[\r\n]")
+                and first_line == "--" .. parent
+            local bare_text = first_line == "--" and not part:is_multipart()
+                and not part:is_message() and not part:is_attachment()
+                and part:is_text()
+            if exact_parent or bare_text then
+                normalized_prefix = bare_text and "bare" or "parent"
+                raw = raw:sub(first_eol + 1)
+            end
+        end
+    end
     -- An absent Content-Type is RFC-valid only for a parsed default
     -- text/plain leaf; Rspamd itself exposes that default via get_type().
     -- Do not infer a type for malformed explicit headers or containers.
@@ -182,7 +207,35 @@ local function validated_part_headers(part, nl)
     if not have_ct and not default_plain then
         return nil, "missing MIME part Content-Type"
     end
-    return { original = original, fields = fields }
+    if normalized_prefix then
+        -- Cross-check each field against Rspamd's independent parsed header
+        -- list; an unparsed injected field may never disappear silently.
+        if type(part.get_headers) ~= "function" then
+            return nil, "unsafe leading MIME boundary prefix"
+        end
+        local parsed_ok, parsed = pcall(part.get_headers, part)
+        if not parsed_ok or type(parsed) ~= "table" or #fields == 0
+            or #parsed ~= #fields or not have_ct then
+            return nil, "unsafe leading MIME boundary prefix"
+        end
+        for i, field in ipairs(fields) do
+            local candidate = parsed[i]
+            if type(candidate) ~= "table" or type(candidate.name) ~= "string"
+                or candidate.name:lower() ~= field.name then
+                return nil, "unsafe leading MIME boundary prefix"
+            end
+        end
+        -- The bare marker is only recognized for the exact SOGo-like
+        -- text part shape: a CT field and a CTE field, no other headers.
+        if normalized_prefix == "bare" and not (#fields == 2
+            and fields[1].name == "content-type"
+            and fields[2].name == "content-transfer-encoding") then
+            return nil, "unsafe leading MIME boundary prefix"
+        end
+    end
+    -- An untouched part remains opaque unless a verified delimiter prefix
+    -- was removed; otherwise a second delimiter would corrupt the MIME tree.
+    return { original = normalized_prefix and raw or original, fields = fields }
 end
 
 local function rewritten_part_headers(validated, is_html, nl)
