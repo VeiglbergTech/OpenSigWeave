@@ -116,7 +116,7 @@ assert sogo_parts[5]["Content-ID"] == "<sogo-logo>"
 for index, expected in (
     (5, bytes.fromhex("ffd8ffe000104a4649460001ffd9")),
     (6, b"%PDF-1.4\n%%EOF\n"),
-    (7, b"PK\x03\x04\x00\x00\x00\x00\x00\x00"),
+    (7, b"PK\x03\x04\x00\x00\x00\x00\x00\x00\x00\x00"),
 ):
     actual = sogo_parts[index].get_payload(decode=True)
     assert hashlib.sha256(actual).digest() == hashlib.sha256(expected).digest(), (
