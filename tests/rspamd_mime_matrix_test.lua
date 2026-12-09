@@ -709,8 +709,9 @@ end
 other_pair_diagnostic(
   'Content-Type: text/html\r\nContent-Disposition: inline\r\n',
   'CT','CDISP','NORMAL')
+-- The Content-Length pair is accepted only with a bounded decimal value.
 other_pair_diagnostic(
-  'Content-Type: text/html\r\nContent-Length: 42\r\n',
+  'Content-Type: text/html\r\nContent-Length: not-a-number\r\n',
   'CT','CLENGTH','NORMAL')
 other_pair_diagnostic(
   'Content-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n\r\n',
