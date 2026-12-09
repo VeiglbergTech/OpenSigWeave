@@ -87,7 +87,7 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertIn("part:is_text()", mime)
         self.assertIn("if line == \"\" then return nil", mime)
         self.assertIn(
-            'fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index)',
+            'fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index, failing_part_detail)',
             SOURCE,
         )
         self.assertIn("return nil, err, index, detail", mime)
