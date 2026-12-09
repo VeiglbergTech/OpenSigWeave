@@ -90,7 +90,11 @@ class RspamdAdapterContractTests(unittest.TestCase):
             'fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index)',
             SOURCE,
         )
-        self.assertIn("return nil, err, index", mime)
+        self.assertIn("return nil, err, index, detail", mime)
+        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw)", mime)
+        self.assertIn("mime_subcode=%s mime_line=%d mime_lines=%d mime_raw_bytes=%d mime_parsed_fields=%d", SOURCE)
+        self.assertIn("SAFE_MIME_FIELD_SUBCODES[mime_detail.subcode]", SOURCE)
+        self.assertNotIn("rspamd_logger.errx(task, mime_detail", SOURCE)
         self.assertIn("mime_part_index == math.floor(mime_part_index)", SOURCE)
         self.assertIn("mime_part_index <= 256", SOURCE)
         self.assertIn('fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")',

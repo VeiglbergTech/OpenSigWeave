@@ -91,6 +91,37 @@ end
 -- header framing before rewriting, retaining every unaffected byte verbatim.
 -- RFC 2045 permits omitted Content-Type on an ordinary text/plain MIME leaf.
 -- A malformed explicit header or a multipart without Content-Type still fails.
+-- Rspamd 4.2.3 raw original bytes and parsed headers are distinct.
+-- Parser tolerance cannot make an invalid raw MIME header safe.
+local function invalid_field_context(part, line, line_number, lines_total, raw_bytes)
+    local colon = line:find(":", 1, true)
+    local subcode
+    if not colon and line:sub(1, 2) == "--" then
+        subcode = "MIME_FIELD_BOUNDARY_LIKE"
+    elseif not colon then
+        subcode = "MIME_FIELD_COLON_MISSING"
+    elseif colon == 1 then
+        subcode = "MIME_FIELD_NAME_EMPTY"
+    elseif colon - 1 > 998 then
+        subcode = "MIME_FIELD_NAME_TOO_LONG"
+    elseif line:sub(1, colon - 1):find("[^!-9;-~]") then
+        subcode = "MIME_FIELD_NAME_NON_FTEXT"
+    else
+        subcode = "MIME_FIELD_OTHER"
+    end
+    local parsed_fields = 0
+    if type(part.get_headers) == "function" then
+        local ok, parsed = pcall(part.get_headers, part)
+        if ok and type(parsed) == "table" then
+            parsed_fields = math.min(#parsed, 256)
+        end
+    end
+    return {
+        subcode = subcode, line = line_number, lines = lines_total,
+        raw_bytes = raw_bytes, parsed_fields = parsed_fields,
+    }
+end
+
 local function validated_part_headers(part, nl)
     if type(part.get_raw_headers) ~= "function" then
         return nil, "missing MIME part raw header accessor"
@@ -116,11 +147,15 @@ local function validated_part_headers(part, nl)
         return nil, "malformed MIME part header newline"
     end
     normalized = normalized:gsub("\n+$", "")
+    local lines_total = normalized == "" and 0
+        or (select(2, normalized:gsub("\n", "")) + 1)
+    local line_number = 0
     local fields = {}
     local current = nil
     local have_ct = false
     if normalized ~= "" then
     for line in (normalized .. "\n"):gmatch("(.-)\n") do
+        line_number = line_number + 1
         if line == "" then return nil, "empty line inside MIME part headers" end
         if line:match("^[ \t]") then
             if current == nil then return nil, "orphan MIME continuation" end
@@ -131,7 +166,8 @@ local function validated_part_headers(part, nl)
             -- field names such as X-Trace/ID and X-Trace?Valid.
             local field = line:match("^([!-9;-~]+):")
             if not field or #field > 998 then
-                return nil, "malformed MIME part header field"
+                return nil, "malformed MIME part header field",
+                    invalid_field_context(part, line, line_number, lines_total, #raw)
             end
             local lower = field:lower()
             if lower == "content-type" then
@@ -224,8 +260,8 @@ function M.rewrite(task, transform)
     -- is NOT a MIME header. Reject the entire rewrite before any mutation.
     local validated = {}
     for index = 2, #parts do
-        local info, err = validated_part_headers(parts[index], nl)
-        if not info then return nil, err, index end
+        local info, err, detail = validated_part_headers(parts[index], nl)
+        if not info then return nil, err, index, detail end
         validated[index] = info
     end
     local header = task:get_raw_headers()

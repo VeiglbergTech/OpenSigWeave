@@ -416,3 +416,44 @@ for i=1,257 do oversized[#oversized+1] = plain2 end
 all = oversized
 assert(mime.rewrite(task, function(s) return s .. 'DANGER' end) == nil)
 io.stderr:write('Rspamd matrix fixture generated and fail-closed guards passed\n')
+
+
+-- Diagnostic for actual Rspamd 4.2.3 API shapes: get_raw_headers() returns
+-- rspamd_text, get_headers() a separately parsed Lua array. Parser tolerance
+-- is not proof that the original bytes are a valid header block.
+local function header_failure_fixture(raw, expected_subcode, expected_line)
+  local fake = part('text','plain','outer',nil,'Content-Type: text/plain\r\n','SOGo body')
+  local data = newproxy(true)
+  getmetatable(data).__tostring = function() return raw end
+  function fake:get_raw_headers() return data end
+  function fake:get_headers()
+    return {{name = 'Content-Type', value = 'text/plain', raw = 'Content-Type: text/plain'}}
+  end
+  all = {root, fake}
+  local modified = false
+  local chunks, reason, index, details = mime.rewrite(task, function(value)
+    modified = true
+    return value .. ' NEVER SIGN AN UNSAFE PART'
+  end)
+  assert(not chunks and not modified and index == 2, 'reject before MIME mutation')
+  assert(mime.diagnostic_code(reason) == 'MIME_PART_HEADER_FIELD_INVALID')
+  assert(details and details.subcode == expected_subcode and details.line == expected_line)
+  assert(details.lines >= details.line and details.raw_bytes == #raw)
+  assert(details.parsed_fields == 1, 'parsed headers are context only')
+  for key, value in pairs(details) do
+    assert(type(value) == 'number' or (key == 'subcode' and value == expected_subcode),
+      'raw MIME must never enter diagnostic metadata')
+  end
+end
+header_failure_fixture('--\r\nContent-Type: text/plain\r\n',
+  'MIME_FIELD_BOUNDARY_LIKE', 1)
+header_failure_fixture('Content-Type: text/plain\r\nHeader-without-colon\r\n',
+  'MIME_FIELD_COLON_MISSING', 2)
+header_failure_fixture('Content-Type: text/plain\r\nX Bad: value\r\n',
+  'MIME_FIELD_NAME_NON_FTEXT', 2)
+header_failure_fixture('Content-Type: text/plain\r\n: value\r\n',
+  'MIME_FIELD_NAME_EMPTY', 2)
+header_failure_fixture('Content-Type: text/plain\r\n' .. string.rep('X', 999) .. ': value\r\n',
+  'MIME_FIELD_NAME_TOO_LONG', 2)
+-- Restore the full matrix fixture state for future tests.
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}

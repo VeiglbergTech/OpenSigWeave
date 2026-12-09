@@ -266,7 +266,17 @@ local function should_tempfail(task)
     return not ok or required ~= false
 end
 
-local function technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index)
+-- Logging accepts only fixed detail categories and bounded structure counts.
+local SAFE_MIME_FIELD_SUBCODES = {
+    MIME_FIELD_BOUNDARY_LIKE = true, MIME_FIELD_COLON_MISSING = true,
+    MIME_FIELD_NAME_EMPTY = true, MIME_FIELD_NAME_TOO_LONG = true,
+    MIME_FIELD_NAME_NON_FTEXT = true, MIME_FIELD_OTHER = true,
+}
+local function bounded_mime_integer(n, low, high)
+    return type(n) == "number" and n >= low and n <= high and n == math.floor(n)
+end
+
+local function technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index, mime_detail)
     local failure_id = rspamd_util.random_hex(8)
     if mime_reason ~= nil then
         -- Never log raw MIME parsing errors, headers, body text or exceptions.
@@ -284,9 +294,21 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
         if type(mime_part_index) == "number"
             and mime_part_index >= 1 and mime_part_index <= 256
             and mime_part_index == math.floor(mime_part_index) then
+            local safe_structure = ""
+            if type(mime_detail) == "table"
+                and SAFE_MIME_FIELD_SUBCODES[mime_detail.subcode]
+                and bounded_mime_integer(mime_detail.line, 1, 65536)
+                and bounded_mime_integer(mime_detail.lines, mime_detail.line, 65536)
+                and bounded_mime_integer(mime_detail.raw_bytes, 1, 65536)
+                and bounded_mime_integer(mime_detail.parsed_fields, 0, 256) then
+                safe_structure = string.format(
+                    " mime_subcode=%s mime_line=%d mime_lines=%d mime_raw_bytes=%d mime_parsed_fields=%d",
+                    mime_detail.subcode, mime_detail.line, mime_detail.lines,
+                    mime_detail.raw_bytes, mime_detail.parsed_fields)
+            end
             rspamd_logger.errx(task,
-                "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s mime_part=%d",
-                failure_id, reason, FAILURE_POLICY, safe_code, mime_part_index)
+                "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s mime_part=%d%s",
+                failure_id, reason, FAILURE_POLICY, safe_code, mime_part_index, safe_structure)
         else
             rspamd_logger.errx(task,
                 "OpenSigWeave failure_id=%s reason=%s policy=%s mime_code=%s",
@@ -490,9 +512,9 @@ local function inject_signature(task)
     local mutation_attempted = false
     local processing_failed = false
     local message_processed = false
-    local function fail(reason, mime_reason, mime_part_index)
+    local function fail(reason, mime_reason, mime_part_index, mime_detail)
         processing_failed = true
-        technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index)
+        technical_failure(task, reason, mutation_attempted, mime_reason, mime_part_index, mime_detail)
     end
     local envfrom = task:get_from(1)
     local uname = task:get_user()
@@ -1161,7 +1183,7 @@ local function inject_signature(task)
             -- Rspamd parses MIME boundaries; only decoded text is passed to the
             -- existing reply-placement algorithm. Attachments are unchanged.
             local already_present = false
-            local rewrite_ok, message, changed_or_reason, failing_part_index = pcall(mime_rewriter.rewrite, task, function(decoded, is_html)
+            local rewrite_ok, message, changed_or_reason, failing_part_index, failing_part_detail = pcall(mime_rewriter.rewrite, task, function(decoded, is_html)
                 if is_html then decoded = remove_deprecated_selector_markers(decoded) end
                 local rewritten, inserted = splice_body_logic(decoded,
                     is_html and html_splitters or plain_splitters,
@@ -1193,7 +1215,7 @@ local function inject_signature(task)
             elseif changed_or_reason ~= "no editable text was changed" or not already_present then
                 -- Preserve the exact internal reason for allowlisted code mapping.
                 -- Arbitrary text cannot be emitted by the diagnostic logger.
-                fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index)
+                fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index, failing_part_detail)
             else
                 if not remove_deprecated_mode_header() then return end
                 rspamd_logger.infox(task, "OpenSigWeave: existing signature retained")
