@@ -91,10 +91,12 @@ class RspamdAdapterContractTests(unittest.TestCase):
             SOURCE,
         )
         self.assertIn("return nil, err, index, detail", mime)
-        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard)", mime)
+        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard, raw)", mime)
         self.assertIn("SAFE_MIME_PREFIX_KINDS[mime_detail.prefix_kind]", SOURCE)
         self.assertIn("SAFE_MIME_BARE_GUARDS[mime_detail.bare_guard]", SOURCE)
         self.assertIn("mime_bare_guard=", SOURCE)
+        self.assertIn("SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_raw_a]", SOURCE)
+        self.assertIn("mime_bare_raw=%s_%s mime_bare_parsed=%s_%s mime_bare_framing=%s", SOURCE)
         self.assertIn("mime_prefix_kind=%s mime_prefix_bytes=%d mime_parent_bytes=%d mime_prior_strip=%s", SOURCE)
         self.assertIn("mime_subcode=%s mime_line=%d mime_lines=%d mime_raw_bytes=%d mime_parsed_fields=%d", SOURCE)
         self.assertIn("SAFE_MIME_FIELD_SUBCODES[mime_detail.subcode]", SOURCE)

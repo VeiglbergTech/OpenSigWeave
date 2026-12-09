@@ -142,7 +142,62 @@ local function bare_parsed_pair_kind(part)
     return "OTHER"
 end
 
-local function invalid_field_context(part, line, line_number, lines_total, raw_bytes, prior_strip, bare_guard)
+-- Diagnostic metadata may identify allowlisted MIME header NAME classes,
+-- never original field names, values, boundary tokens, hashes or message text.
+local function safe_header_name_class(name)
+    if type(name) ~= "string" then return "INVALID" end
+    name = name:lower()
+    if name == "content-type" then return "CT" end
+    if name == "content-transfer-encoding" then return "CTE" end
+    if name == "content-disposition" then return "CDISP" end
+    if name == "content-id" then return "CID" end
+    if name == "content-length" then return "CLENGTH" end
+    if name == "mime-version" then return "MIMEVERSION" end
+    if name:match("^[!-9;-~]+$") and #name <= 998 then return "OTHER" end
+    return "INVALID"
+end
+
+local function safe_bare_header_classes(part, raw)
+    local raw_a, raw_b, parsed_a, parsed_b = "ABSENT", "ABSENT", "ABSENT", "ABSENT"
+    local framing = "UNKNOWN"
+    local start = raw:find("\n", 1, true)
+    if start then
+        local remainder = raw:sub(start + 1)
+        local normalized = remainder:gsub("\r\n", "\n")
+        if normalized:find("\r", 1, true) then
+            framing = "BARE_CR"
+        elseif normalized:find("\n\n", 1, true) then
+            framing = "BLANK_LINE"
+        elseif remainder:find("\r\n", 1, true) and normalized:find("\n", 1, true)
+            and remainder:find("([^\r])\n") then
+            framing = "MIXED_EOL"
+        else
+            framing = "NORMAL"
+        end
+        normalized = normalized:gsub("\n+$", "")
+        local found = {}
+        for line in (normalized .. "\n"):gmatch("(.-)\n") do
+            if #found >= 3 then break end
+            local field = line:match("^([!-9;-~]+):")
+            if line:match("^[ \t]") then
+                found[#found + 1] = "FOLDED"
+            else
+                found[#found + 1] = field and safe_header_name_class(field) or "INVALID"
+            end
+        end
+        raw_a, raw_b = found[1] or "ABSENT", found[2] or "ABSENT"
+    end
+    if type(part.get_headers) == "function" then
+        local ok, parsed = pcall(part.get_headers, part)
+        if ok and type(parsed) == "table" then
+            parsed_a = parsed[1] and safe_header_name_class(parsed[1].name) or "ABSENT"
+            parsed_b = parsed[2] and safe_header_name_class(parsed[2].name) or "ABSENT"
+        end
+    end
+    return raw_a, raw_b, parsed_a, parsed_b, framing
+end
+
+local function invalid_field_context(part, line, line_number, lines_total, raw_bytes, prior_strip, bare_guard, raw_original)
     local colon = line:find(":", 1, true)
     local subcode
     if not colon and line:sub(1, 2) == "--" then
@@ -199,12 +254,21 @@ local function invalid_field_context(part, line, line_number, lines_total, raw_b
             prefix_kind = "OTHER_BOUNDARY"
         end
     end
+    local raw_a, raw_b, parsed_a, parsed_b, framing =
+        "ABSENT", "ABSENT", "ABSENT", "ABSENT", "UNKNOWN"
+    if prefix_kind == "BARE" and type(raw_original) == "string" then
+        raw_a, raw_b, parsed_a, parsed_b, framing =
+            safe_bare_header_classes(part, raw_original)
+    end
     return {
         subcode = subcode, line = line_number, lines = lines_total,
         raw_bytes = raw_bytes, parsed_fields = parsed_fields,
         prefix_kind = prefix_kind, prefix_bytes = prefix_bytes,
         parent_bytes = parent_bytes, prior_strip = prior_strip or "NONE",
         bare_guard = bare_guard or "NONE",
+        bare_raw_a = raw_a, bare_raw_b = raw_b,
+        bare_parsed_a = parsed_a, bare_parsed_b = parsed_b,
+        bare_framing = framing,
     }
 end
 
@@ -297,7 +361,7 @@ local function validated_part_headers(part, nl)
             local field = line:match("^([!-9;-~]+):")
             if not field or #field > 998 then
                 return nil, "malformed MIME part header field",
-                    invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard)
+                    invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard, raw)
             end
             local lower = field:lower()
             if lower == "content-type" then

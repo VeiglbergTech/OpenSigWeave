@@ -283,6 +283,15 @@ local SAFE_MIME_BARE_GUARDS = {
     NONE = true, PART_UNSUPPORTED = true, RAW_PAIR_INVALID = true,
     PARSED_PAIR_INVALID = true, VALID_PAIR = true,
 }
+local SAFE_MIME_HEADER_NAME_CLASSES = {
+    ABSENT = true, CT = true, CTE = true, CDISP = true, CID = true,
+    CLENGTH = true, MIMEVERSION = true, OTHER = true, INVALID = true,
+    FOLDED = true,
+}
+local SAFE_MIME_BARE_FRAMING = {
+    UNKNOWN = true, NORMAL = true, BARE_CR = true, BLANK_LINE = true,
+    MIXED_EOL = true,
+}
 local function bounded_mime_integer(n, low, high)
     return type(n) == "number" and n >= low and n <= high and n == math.floor(n)
 end
@@ -329,6 +338,17 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
                         and SAFE_MIME_BARE_GUARDS[mime_detail.bare_guard] then
                         safe_structure = safe_structure
                             .. " mime_bare_guard=" .. mime_detail.bare_guard
+                        if SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_raw_a]
+                            and SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_raw_b]
+                            and SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_parsed_a]
+                            and SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_parsed_b]
+                            and SAFE_MIME_BARE_FRAMING[mime_detail.bare_framing] then
+                            safe_structure = safe_structure .. string.format(
+                                " mime_bare_raw=%s_%s mime_bare_parsed=%s_%s mime_bare_framing=%s",
+                                mime_detail.bare_raw_a, mime_detail.bare_raw_b,
+                                mime_detail.bare_parsed_a, mime_detail.bare_parsed_b,
+                                mime_detail.bare_framing)
+                        end
                     end
                 end
             end

@@ -455,7 +455,12 @@ local function header_failure_fixture(raw, expected_subcode, expected_line)
         or (key == 'prefix_kind' and value == (expected_subcode == 'MIME_FIELD_BOUNDARY_LIKE' and 'BARE' or 'NONE'))
         or (key == 'prior_strip' and value == 'NONE')
         or (key == 'bare_guard'
-            and (value == 'RAW_PAIR_INVALID' or value == 'NONE')),
+            and (value == 'RAW_PAIR_INVALID' or value == 'NONE'))
+        or (key == 'bare_raw_a' and (value == 'CT' or value == 'ABSENT'))
+        or (key == 'bare_raw_b' and value == 'ABSENT')
+        or (key == 'bare_parsed_a' and value == 'CT')
+        or (key == 'bare_parsed_b' and value == 'ABSENT')
+        or (key == 'bare_framing' and (value == 'NORMAL' or value == 'UNKNOWN')),
       'raw MIME must never enter diagnostic metadata')
   end
 end
@@ -593,7 +598,12 @@ local function boundary_shape_fixture(marker, expected_kind)
     assert(type(value) == 'number' or (key == 'prefix_kind'
        and value == expected_kind) or (key == 'prior_strip' and value == 'NONE')
        or (key == 'subcode' and value == 'MIME_FIELD_BOUNDARY_LIKE')
-       or (key == 'bare_guard' and value == 'NONE'))
+       or (key == 'bare_guard' and value == 'NONE')
+       or (key == 'bare_raw_a' and value == 'CT')
+       or (key == 'bare_raw_b' and value == 'CTE')
+       or (key == 'bare_parsed_a' and value == 'CT')
+       or (key == 'bare_parsed_b' and value == 'CTE')
+       or (key == 'bare_framing' and value == 'NORMAL'))
   end
 end
 boundary_shape_fixture('--out', 'PARTIAL_PARENT')
@@ -672,4 +682,40 @@ end)
 assert(not rejected and rejected_index == 2
   and mime.diagnostic_code(rejected_reason) == 'MIME_PART_HEADER_FIELD_INVALID'
   and detail.bare_guard == 'RAW_PAIR_INVALID')
+all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+
+-- Diagnostic-only evidence for real SOGo bare markers with two valid
+-- parsed headers but a raw header name pairing outside CT + CTE.
+local function other_pair_diagnostic(raw_pair, expected_raw_a, expected_raw_b, framing)
+  local leaf=part('text','html','outer',nil,raw_pair,
+    '<p>SOGo HTML</p>','<p>SOGo HTML</p>')
+  function leaf:get_raw_headers() return '--\r\n' .. raw_pair end
+  function leaf:get_headers()
+    return {{name='Content-Type'}, {name='Content-Transfer-Encoding'}}
+  end
+  all={root,leaf}
+  local chunks, reason, idx, detail=mime.rewrite(task,function(v)
+    return v .. ' SHOULD_NOT_SIGN'
+  end)
+  assert(not chunks and idx == 2)
+  assert(mime.diagnostic_code(reason)=='MIME_PART_HEADER_FIELD_INVALID')
+  assert(detail.bare_guard=='RAW_PAIR_INVALID')
+  assert(detail.bare_raw_a==expected_raw_a and detail.bare_raw_b==expected_raw_b)
+  assert(detail.bare_parsed_a=='CT' and detail.bare_parsed_b=='CTE')
+  assert(detail.bare_framing==framing)
+  assert(not tostring(detail):find('DO_NOT_LOG',1,true))
+end
+other_pair_diagnostic(
+  'Content-Type: text/html\r\nContent-Disposition: inline\r\n',
+  'CT','CDISP','NORMAL')
+other_pair_diagnostic(
+  'Content-Type: text/html\r\nContent-Length: 42\r\n',
+  'CT','CLENGTH','NORMAL')
+other_pair_diagnostic(
+  'Content-Type: text/html\r\nContent-Transfer-Encoding: 8bit\r\n\r\n',
+  'CT','CTE','BLANK_LINE')
+other_pair_diagnostic(
+  'Content-Type: text/html\r\nX-Private: DO_NOT_LOG\r\n',
+  'CT','OTHER','NORMAL')
 all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
