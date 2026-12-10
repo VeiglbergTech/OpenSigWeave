@@ -285,5 +285,61 @@ class MigrationIntegrityFixtureTests(unittest.TestCase):
         self.assertEqual(str(failed.exception), "DATABASE_REVISION_UNKNOWN_OR_UNSTAMPED")
 
 
+    def test_oidc_session_state_integrity_and_idempotent_current_upgrade(self):
+        # Exercise the actual Alembic chain and preserve existing authorization
+        # and revocation rows during an idempotent current-head upgrade.
+        self.migrate("head")
+        with sqlite3.connect(self.database_path) as db:
+            db.execute(
+                "INSERT INTO identity_providers (id, display_name, provider_type, is_enabled) "
+                "VALUES (?, ?, ?, ?)",
+                ("oidc_recovery", "OIDC recovery", "authentik", 1),
+            )
+            db.execute(
+                "INSERT INTO oidc_group_role_mappings "
+                "(id, provider_id, group_value, role, is_enabled) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("c" * 32, "oidc_recovery", "Operations", "administrator", 1),
+            )
+            db.execute(
+                "INSERT INTO browser_session_settings "
+                "(id, duration_seconds, offer_remember_me) VALUES (?, ?, ?)",
+                (1, 900, 1),
+            )
+            db.execute(
+                "INSERT INTO browser_sessions "
+                "(session_hash, expires_at) VALUES (?, ?)",
+                ("d" * 64, 1900000000),
+            )
+        revision = SCRIPT.get_current_head()
+        evidence = self._snapshot(revision)
+        for table_name in (
+            "oidc_group_role_mappings", "browser_session_settings", "browser_sessions",
+        ):
+            with self.subTest(table=table_name):
+                self.assertEqual(evidence["tables"][table_name]["count"], 1)
+        self.migrate("head")
+        self.assertEqual(self._verify(evidence)["status"], "verified")
+        with sqlite3.connect(self.database_path) as db:
+            self.assertEqual(db.execute(
+                "SELECT duration_seconds, offer_remember_me "
+                "FROM browser_session_settings WHERE id = 1"
+            ).fetchone(), (900, 1))
+            self.assertEqual(db.execute(
+                "SELECT role, is_enabled FROM oidc_group_role_mappings "
+                "WHERE id = ?", ("c" * 32,),
+            ).fetchone(), ("administrator", 1))
+            db.execute(
+                "UPDATE oidc_group_role_mappings SET is_enabled = 0 "
+                "WHERE id = ?", ("c" * 32,),
+            )
+        with self.assertRaises(MigrationIntegrityError) as changed:
+            self._verify(evidence)
+        self.assertEqual(
+            str(changed.exception),
+            "MIGRATION_PRESERVATION_MISMATCH:oidc_group_role_mappings",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
