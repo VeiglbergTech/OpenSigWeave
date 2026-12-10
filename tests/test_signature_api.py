@@ -1733,7 +1733,7 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
         headers = {"Content-Type": "application/zip", "X-CSRF-Token": "csrf-test-token"}
         denied = self.client.post("/api/admin/imports/preview", content=b"not a zip", headers=headers)
         self.assertEqual(denied.status_code, 403)
-        self.assertEqual(denied.json(), {"detail": "Admins only"})
+        self.assertEqual(denied.json(), {"detail": "Permission denied"})
 
         self.authenticate({"email": "admin@example.org", "groups": ["signature-admins"]})
         missing_csrf = self.client.post(

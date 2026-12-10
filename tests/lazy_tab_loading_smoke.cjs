@@ -1,7 +1,7 @@
 // CI-only isolated authenticated browser regression for lazy admin tabs.
 const assert = require("node:assert/strict");
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCookies }) {
+module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCookies, normalUserSession }) {
   const context = await browser.newContext();
   await context.addCookies(adminCookies);
   const page = await context.newPage();
@@ -35,7 +35,7 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
       "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
     for(const asset of editorAssets) assert.equal(count(asset), 0, "cold load fetched editor asset: " + asset);
-    for(const url of ["/domains/", "/api/admin/signatures", "/api/admin/signature-groups",
+    for(const url of ["/domains/", "/api/admin/signature-domains", "/api/admin/signatures", "/api/admin/signature-groups",
       "/api/admin/rules", "/api/admin/branding", "/api/admin/identity-providers",
       "/api/admin/backups/locations", "/api/my-signature/effective"])
       assert.equal(count(url), 0, "inactive panel issued an API GET " + url);
@@ -46,11 +46,13 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     await visit("Signatures", "signatures");
     for(const asset of editorAssets) assert.equal(count(asset), 0, "signature list fetched editor asset: " + asset);
     assert.equal(count("/api/admin/signatures"), 1);
-    assert.equal(count("/domains/"), 2);
+    assert.equal(count("/domains/"), 1);
+    assert.equal(count("/api/admin/signature-domains"), 1);
     await visit("Domains", "domains");
     await visit("Signatures", "signatures");
     assert.equal(count("/api/admin/signatures"), 1, "warm tab refetched");
-    assert.equal(count("/domains/"), 2, "warm domains refetched");
+    assert.equal(count("/domains/"), 1, "warm domains refetched");
+    assert.equal(count("/api/admin/signature-domains"), 1, "warm signature domain labels refetched");
     await visit("Domains", "domains");
     await page.evaluate(() => window.dispatchEvent(new Event("osw-live-signatures")));
     await pause(200);
@@ -79,31 +81,57 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
       "background invalidation overwrote unsaved inline branding");
     assert.equal(count("/api/admin/branding"), brandingRequests,
       "dirty branding form must not refetch until submitted");
+    // The local recovery administrator has no User role. Verify that even
+    // client-side attempts cannot navigate into the personal editor.
+    assert.equal((await page.request.get(baseURL + "/user")).status(), 403,
+      "administrator role alone cannot load the personal editor");
     await page.evaluate(() => window.Alpine.$data(document.body).openPersonal());
-    await page.waitForFunction(() => location.pathname === "/user");
-    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible", timeout:60000});
-    for(const asset of editorAssets) assert.equal(count(asset), 1, "editor resource not loaded once: " + asset);
-    assert.equal(count("/api/my-signature/effective"), 1, "personal editor not lazy");
-    await page.getByRole("button", {name:"Admin", exact:true}).click();
-    await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
-    await page.getByRole("button", {name:"My Signature", exact:true}).click();
-    await page.waitForFunction(() => location.pathname === "/user");
-    assert.equal(count("/api/my-signature/effective"), 1, "personal editor reinitialized");
-    for(const asset of editorAssets) assert.equal(count(asset), 1, "editor resource loaded twice: " + asset);
-    // Admin sub-navigation is hidden while the personal section is active.
-    await page.getByRole("button", {name:"Admin", exact:true}).click();
-    await page.waitForFunction(() => location.pathname.startsWith("/admin/"));
+    await pause(250);
+    assert.notEqual(new URL(page.url()).pathname, "/user",
+      "administrator must not enter the personal editor via client JS");
+
+    // Admin signature editor remains lazy and loads each CKEditor asset once.
     await visit("Signatures", "signatures");
     await page.getByRole("button", {name:"+ Add Signature", exact:true}).click();
     await page.locator("#signature-template-editor .ck-editor__editable")
       .waitFor({state:"visible", timeout:60000});
-    for(const asset of editorAssets) assert.equal(count(asset), 1, "second CKEditor reloaded asset: " + asset);
+    for(const asset of editorAssets) assert.equal(count(asset), 1,
+      "admin signature editor must lazy-load each asset once: " + asset);
+
+    // Independent verified User session tests the personal editor lifecycle;
+    // never grant implicit personal access to the emergency admin.
+    assert.ok(normalUserSession, "CI must provide a verified User role session");
+    const userContext = await browser.newContext();
+    try {
+      await userContext.addCookies([{
+        name: "opensigweave-session", value: normalUserSession,
+        domain: "localhost", path: "/", httpOnly: true, secure: false, sameSite: "Lax",
+      }]);
+      const userPage = await userContext.newPage();
+      const userGets = [];
+      userPage.on("request", r => {
+        if (r.method() === "GET") userGets.push(new URL(r.url()).pathname);
+      });
+      assert.equal((await userPage.goto(baseURL + "/user")).status(), 200);
+      await userPage.locator("#user-rich-editor .ck-editor__editable")
+        .waitFor({state:"visible", timeout:60000});
+      for (const asset of editorAssets)
+        assert.equal(userGets.filter(path => path === asset).length, 1,
+          "personal editor must load its own asset once: " + asset);
+      assert.equal(userGets.filter(path => path === "/api/my-signature/effective").length, 1,
+        "verified User personal editor must fetch its effective signature once");
+      assert.equal((await userPage.request.get(baseURL + "/api/admin/signatures")).status(), 403,
+        "User-only session cannot read the administrator signature catalog");
+    } finally { await userContext.close(); }
 
     // A transient CKEditor network error must not destroy user-typed HTML,
     // and a manual retry must restore the full visual editor in the same host.
     const retryContext = await browser.newContext();
     try {
-      await retryContext.addCookies(adminCookies);
+      await retryContext.addCookies([{
+        name: "opensigweave-session", value: normalUserSession,
+        domain: "localhost", path: "/", httpOnly: true, secure: false, sameSite: "Lax",
+      }]);
       const retryPage = await retryContext.newPage();
       retryPage.setDefaultTimeout(60000);
       let failures = 0;

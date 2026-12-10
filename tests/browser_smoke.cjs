@@ -416,7 +416,8 @@ async function main() {
       restrictedSession: process.env.BROWSER_TEST_RESTRICTED_USER_SESSION
     });
     await require("./lazy_tab_loading_smoke.cjs")({
-      browser, baseURL, adminCookies: await page.context().cookies(baseURL)
+      browser, baseURL, adminCookies: await page.context().cookies(baseURL),
+      normalUserSession: process.env.BROWSER_TEST_NORMAL_USER_SESSION
     });
     // The local administrator has no User role. Run personal-editor coverage
     // in a separate explicitly mapped, signed OIDC User browser context.
