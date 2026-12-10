@@ -87,7 +87,8 @@ class PortalSessionTests(unittest.TestCase):
         self.assertIn('@app.websocket("/ws/portal")', source)
         self.assertIn("require_signature_user(websocket)", source)
         self.assertIn('if not _portal_websocket_same_origin(websocket)', source)
-        self.assertIn('is_admin = "signature-admins" in user.get("groups", [])', source)
+        self.assertIn("is_admin = role_from_session(user) == AccessRole.ADMINISTRATOR", source)
+        self.assertNotIn('is_admin = "signature-admins" in user.get("groups", [])', source)
         self.assertIn("and is_admin:", source)
 
     def test_realtime_status_and_backup_avoid_browser_polling(self):
