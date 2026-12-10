@@ -10,9 +10,9 @@ import json
 import math
 import re
 import time
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 
-from itsdangerous import BadSignature, TimestampSigner
+from itsdangerous import BadSignature
 from starlette.middleware.sessions import SessionMiddleware
 
 from core.access_control import SESSION_TTL_SECONDS, session_identity_is_active
@@ -87,11 +87,11 @@ class BrowserSessionMiddleware(SessionMiddleware):
             cookie = parsed.get(self.session_cookie)
             if cookie:
                 signed = cookie.value.encode("utf-8")
-                data = json.loads(base64.b64decode(TimestampSigner(str(self.signer.secret_key)).unsign(signed)))
+                data = json.loads(base64.b64decode(self.signer.unsign(signed)))
                 user = data.get("user") if isinstance(data, dict) else None
                 if isinstance(user, dict) and "issued_at" not in user:
-                    TimestampSigner(str(self.signer.secret_key)).unsign(signed, max_age=SESSION_TTL_SECONDS)
-        except (BadSignature, ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+                    self.signer.unsign(signed, max_age=SESSION_TTL_SECONDS)
+        except (BadSignature, CookieError, ValueError, TypeError, UnicodeError):
             # Invalid signatures are also rejected by Starlette. For legacy
             # over-age signatures, hide the cookie before Starlette can load it.
             scope = dict(scope)
