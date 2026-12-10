@@ -314,6 +314,13 @@ class IdentityProviderDB(Base):
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
+class BrowserSessionDB(Base):
+    """Server-side revocable record; only a hash of the random cookie session ID."""
+    __tablename__ = "browser_sessions"
+    session_hash = Column(String(64), primary_key=True)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
 class BrowserSessionSettingsDB(Base):
     """Single-row, administrator-configurable absolute browser-session policy."""
     __tablename__ = "browser_session_settings"
