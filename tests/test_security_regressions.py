@@ -58,7 +58,9 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_authentik_lookup_uses_encoded_query_parameters(self):
         provider_source = (ROOT / "identity" / "providers" / "authentik.py").read_text(encoding="utf-8")
-        self.assertIn('params={"search": email}', provider_source)
+        self.assertIn('params={"email": email, "include_groups": "true"}', provider_source)
+        self.assertNotIn('?email={email}', provider_source)
+        self.assertNotIn('?include_groups={', provider_source)
         self.assertNotIn("?search={email}", provider_source)
 
     def test_database_configuration_is_separate_and_url_driven(self):
