@@ -174,6 +174,10 @@ async function main() {
         const thead = table.querySelector("thead th");
         const td = table.querySelector("tbody td");
         const prop = node => {
+          // A newly configured provisioning table may have no body rows yet.
+          // Preserve header/table comparisons without dereferencing a missing
+          // sample cell; populated tables must still match every cell metric.
+          if (!node) return null;
           const s = getComputedStyle(node);
           return [s.fontFamily, s.fontSize, s.fontWeight, s.lineHeight,
             s.textTransform, s.letterSpacing, s.paddingTop, s.paddingLeft];
@@ -197,8 +201,16 @@ async function main() {
         head: data.head.slice(0, 6),
         cell: data.cell.slice(0, 6),
       });
-      assert.deepEqual(fontMetrics(candidate.data), fontMetrics(parity.reference),
-        label + " typography must match Domain Management: " + JSON.stringify(candidate));
+      const candidateMetrics = fontMetrics(candidate.data);
+      const referenceMetrics = fontMetrics(parity.reference);
+      assert.deepEqual(candidateMetrics.table, referenceMetrics.table,
+        label + " table typography must match Domain Management: " + JSON.stringify(candidate));
+      assert.deepEqual(candidateMetrics.head, referenceMetrics.head,
+        label + " header typography must match Domain Management: " + JSON.stringify(candidate));
+      if (candidateMetrics.cell) {
+        assert.deepEqual(candidateMetrics.cell, referenceMetrics.cell,
+          label + " cell typography must match Domain Management: " + JSON.stringify(candidate));
+      }
     }
     const tables = section.locator(".osw-table-scroll");
     for (let i = 0; i < await tables.count(); i++) {
