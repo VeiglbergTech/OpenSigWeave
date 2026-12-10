@@ -139,9 +139,14 @@ async function run() {
 
     await editor.openProviderEditor(store.providers[1], 'web');
     assert.deepEqual(editor.editorMappings.map(item=>item.group_value),['Different']);
+    const beforeProvisioningCalls=calls.length;
     await editor.openProviderEditor(store.providers[2], 'provisioning');
-    assert.equal(editor.editorCanMap(),true,'LDAP groups may also be used for web roles');
+    assert.equal(editor.editorCanMap(),false,'Provisioning editor must not expose web-role mapping');
     assert.equal(editor.editorCanProvision(),true);
+    assert.equal(editor.editorMappings.length,0,'Provisioning editor must not fetch web-role mappings');
+    assert.ok(!calls.slice(beforeProvisioningCalls).some(call=>
+        call.path==='/api/admin/oidc-role-mappings'),
+        'Provisioning editor must not query web-role mapping endpoint');
     assert.equal(editor.editorProvisioningGroups[0].is_enabled,false);
     editor.addEditorProvisioningGroup();
     editor.editorProvisioningGroups.at(-1).group_value='AllowedMail';
@@ -155,7 +160,14 @@ async function run() {
     assert.equal(store.maps.directory.length,0,
         'Provisioning groups must never implicitly grant a Web Interface role');
 
+    const beforeWebCalls=calls.length;
     await editor.openProviderEditor(store.providers[2], 'web');
+    assert.equal(editor.editorCanMap(),true,'LDAP web login still supports web-role mapping');
+    assert.equal(editor.editorCanProvision(),false,'Web editor must not expose provisioning groups');
+    assert.equal(editor.editorProvisioningGroups.length,0,'Web editor must not fetch provisioning groups');
+    assert.ok(!calls.slice(beforeWebCalls).some(call=>
+        call.path==='/api/admin/idp-provisioning-groups'),
+        'Web editor must not query provisioning endpoint');
     editor.addEditorMapping();
     editor.editorMappings.at(-1).group_value='DirectoryAdmin';
     editor.editorMappings.at(-1).role='administrator';
