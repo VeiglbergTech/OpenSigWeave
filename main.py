@@ -627,23 +627,28 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
     """
     async def dispatch(self, request: Request, call_next):
         user = request.session.get("user")
-        if isinstance(user, dict) and "session_expires_at" in user:
-            try:
-                with SessionLocal() as db:
-                    settings = read_browser_settings(db)
-                    valid_record = browser_session_record_valid(db, user)
-                if not browser_session_allowed(user, settings) or not valid_record:
-                    request.session.clear()
-                    if request.url.path == "/login":
-                        return await call_next(request)
-                    if request.url.path.startswith("/api/"):
-                        return JSONResponse({"detail": "Authentication required"}, status_code=401)
-                    return RedirectResponse("/login", status_code=303)
-                if not settings["offer_remember_me"]:
-                    request.session.pop("remember_me", None)
-            except SQLAlchemyError as exc:
-                logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
-                return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+        if isinstance(user, dict):
+            # Also reject expired pre-upgrade cookies on /login. Their signer
+            # timestamp alone is no longer enough with the longer upper bound.
+            valid = session_identity_is_active(user)
+            if valid and "session_expires_at" in user:
+                try:
+                    with SessionLocal() as db:
+                        settings = read_browser_settings(db)
+                        valid = (browser_session_allowed(user, settings)
+                                 and browser_session_record_valid(db, user))
+                    if valid and not settings["offer_remember_me"]:
+                        request.session.pop("remember_me", None)
+                except SQLAlchemyError as exc:
+                    logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
+                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+            if not valid:
+                request.session.clear()
+                if request.url.path == "/login":
+                    return await call_next(request)
+                if request.url.path.startswith("/api/"):
+                    return JSONResponse({"detail": "Authentication required"}, status_code=401)
+                return RedirectResponse("/login", status_code=303)
         return await call_next(request)
 
 
