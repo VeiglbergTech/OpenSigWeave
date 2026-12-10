@@ -24,6 +24,7 @@ from admin_export import (
 from models import (
     DomainDB,
     IdentityProviderDB,
+    OIDCGroupRoleMappingDB,
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
@@ -33,6 +34,7 @@ from models import (
     SignatureRuleConditionDB,
     SignatureVersionDB,
 )
+from core.oidc_role_mapping import ASSIGNABLE_ROLES, valid_oidc_groups
 from signature_sanitizer import sanitize_signature_html
 from core.domain_fallbacks import validate_fallback_values
 from signature_storage import MAX_SIGNATURE_BYTES, SignatureFileStore, SignatureStorageError
@@ -258,6 +260,48 @@ def inspect_admin_import(
                 additions["identity_providers"] += 1
             imported_providers[provider_id] = expected
             provider_ids.add(provider_id)
+
+    if "oidc_role_mappings" in components:
+        seen_ids = set()
+        seen_groups = set()
+        for row in data["oidc_role_mappings"]:
+            row = _object(row, "OIDC role mapping")
+            mapping_id = _identifier(row.get("id"), "OIDC mapping id")
+            provider_id = _string(row.get("provider_id"), "OIDC mapping provider", 64)
+            group_value = _string(row.get("group_value"), "OIDC group value", 255)
+            role = _string(row.get("role"), "OIDC role", 32)
+            enabled = _boolean(row.get("is_enabled"), "OIDC mapping enabled state")
+            if not PROVIDER_ID_PATTERN.fullmatch(provider_id) or not valid_oidc_groups([group_value]):
+                raise AdminImportError("OIDC mapping has invalid provider or exact group value")
+            if role not in ASSIGNABLE_ROLES:
+                raise AdminImportError("OIDC mapping references an unsupported browser role")
+            if mapping_id in seen_ids or (provider_id, group_value) in seen_groups:
+                conflicts.append("Duplicate OIDC mapping identifier or provider/group pair")
+            seen_ids.add(mapping_id)
+            seen_groups.add((provider_id, group_value))
+            provider_metadata = imported_providers.get(provider_id)
+            if provider_metadata is None:
+                existing_provider = db.get(IdentityProviderDB, provider_id)
+                provider_metadata = _provider_signature(existing_provider) if existing_provider else None
+            if provider_metadata is None or provider_metadata[1] not in {"authentik", "oidc"}:
+                conflicts.append("OIDC mapping references a missing or non-OIDC login provider")
+            existing_by_id = db.get(OIDCGroupRoleMappingDB, mapping_id)
+            existing_by_group = db.query(OIDCGroupRoleMappingDB).filter_by(
+                provider_id=provider_id, group_value=group_value,
+            ).first()
+            if existing_by_id is not None or existing_by_group is not None:
+                if (
+                    existing_by_id is None or existing_by_group is None
+                    or existing_by_id.id != existing_by_group.id
+                    or (existing_by_id.provider_id, existing_by_id.group_value,
+                        existing_by_id.role, existing_by_id.is_enabled)
+                       != (provider_id, group_value, role, enabled)
+                ):
+                    conflicts.append("OIDC mapping conflicts with existing local authorization")
+                else:
+                    reusable["oidc_role_mappings"] += 1
+            else:
+                additions["oidc_role_mappings"] += 1
 
     if "domains" in components:
         for row in data["domains"]:
@@ -573,6 +617,16 @@ def apply_admin_import(
                     db.add(IdentityProviderDB(
                         id=row["id"], display_name=row["display_name"],
                         provider_type=row["provider_type"], is_enabled=row["is_enabled"],
+                    ))
+            db.flush()
+
+        if "oidc_role_mappings" in components:
+            for row in data["oidc_role_mappings"]:
+                if db.get(OIDCGroupRoleMappingDB, row["id"]) is None:
+                    db.add(OIDCGroupRoleMappingDB(
+                        id=row["id"], provider_id=row["provider_id"],
+                        group_value=row["group_value"], role=row["role"],
+                        is_enabled=row["is_enabled"],
                     ))
             db.flush()
 

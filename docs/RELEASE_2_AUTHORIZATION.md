@@ -114,3 +114,56 @@ python -m unittest discover -s tests -v
 All test fixtures use disposable SQLite, signed test sessions and mocks.
 The full project GitHub workflow additionally exercises PostgreSQL, Docker,
 the mail adapter and security scans; inspect runs for the **exact final SHA**.
+
+## OIDC Group-to-Role-Mapping (Prompt 01, 2026-12-10)
+
+- **Deny by default:** all new Authentik and generic OIDC logins require an
+  enabled matching entry in `oidc_group_role_mappings`. No entries are seeded,
+  so installing this migration does **not** silently grant a provider group
+  administrator rights. Missing, empty, unsupported or malformed OIDC group
+  claims are rejected at the callback.
+- Administrators MUST sign in using the independent local emergency account and
+  create enabled mappings **before** existing OIDC administrators can use the
+  upgraded system. Existing OIDC browser cookies without the new
+  `oidc_role`/`oidc_groups` assertion are intentionally denied.
+  This is a deliberate access-control change, not a credential migration.
+- Administrative endpoints:
+  `GET /api/admin/oidc-role-mappings?provider_id=<id>`,
+  `POST /api/admin/oidc-role-mappings`,
+  `PUT /api/admin/oidc-role-mappings/{id}`,
+  `DELETE /api/admin/oidc-role-mappings/{id}`.
+  JSON fields are `provider_id`, `group_value`, `role`
+  (`signature_user` or `administrator`) and `is_enabled`.
+  Provider IDs must reference an existing Authentik/OIDC login provider;
+  only explicitly created administrator mappings authorize administration.
+  User-facing mapping controls are a later UI task.
+- OIDC groups are exact, case-sensitive strings in the verified `userinfo.groups`
+  array; no trimming, case folding, substring matching, nesting, LDAP lookup,
+  profile attributes or signature cache is used for authorization. An IdP can
+  emit stable group IDs as strings by explicitly configuring the group claim;
+  Authentik's default name-based claim is not assumed to be a stable UUID.
+  Only strings actually present in the verified claim can match mappings.
+  Providers are isolated by `provider_id`.
+- With multiple matching groups, the defined order is
+  `administrator` > `signature_user`. The chosen role is converted to
+  the portal's internal labels; raw provider group names cannot themselves
+  become portal roles.
+- Every protected HTTP operation and authenticated WebSocket event rechecks
+  the active mapping in the local database. A disabled, deleted or changed
+  mapping (including a downgrade) invalidates the signed OIDC session.
+  PostgreSQL verification failure denies access with 503; local recovery
+  and independent management-machine credentials remain available.
+  This does **not** detect removals at the remote IdP between logins:
+  IdP-side group revocation is bounded by the signed cookie's maximum
+  one-hour lifetime or the shorter validated token expiry.
+- Alembic `0024_oidc_group_roles` introduces only the mapping table; it
+  does not alter existing users, providers, domain links or session secrets.
+  The normal full PostgreSQL `pg_dump` backup/restore covers the table
+  automatically. The component export/import supports the separately
+  selected `oidc_role_mappings` component; the default admin export includes
+  it. Imports are additive, validate provider references and role values,
+  reject conflicting existing mappings and are explicit administrator actions.
+  Preview before applying imports containing active administrator mappings.
+- This change does not affect LDAP's existing direct-group mapping, mail
+  adapters, or any production environment. It does not complete real-IdP
+  acceptance and does not authorize Release-2 stable promotion.

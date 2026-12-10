@@ -38,7 +38,7 @@ from core.access_control import (
     role_from_session, session_is_active,
 )
 from database import Base
-from models import DomainDB, IdentityProviderDB
+from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB
 
 
 class AuthorizationMatrixTests(unittest.TestCase):
@@ -53,6 +53,7 @@ class AuthorizationMatrixTests(unittest.TestCase):
                 self.assertTrue(
                     ("is_admin_user(request)" in code or
                      "_require_backup_location_admin(request)" in code or
+                     "_oidc_mapping_admin(request)" in code or
                      "_retired_backup_api(request)" in code),
                     "Missing server-side guard for " + path,
                 )
@@ -72,7 +73,8 @@ class AuthorizationMatrixTests(unittest.TestCase):
 
     def test_tampered_groups_and_expiring_claims_are_denied(self):
         now = 1764870000.0
-        base = {"email": "alice@example.test", "groups": ["signature-admins"],
+        base = {"email": "alice@example.test", "groups": ["signature-admins", "signature-users"],
+                "oidc_groups": ["Engineering"], "oidc_role": "administrator",
                 "auth_source": "oidc", "auth_provider_id": "oidc-one",
                 "issued_at": now - 20, "auth_expires_at": now + 20}
         self.assertEqual(role_from_session(base, now=now), Role.ADMINISTRATOR)
@@ -87,6 +89,9 @@ class AuthorizationMatrixTests(unittest.TestCase):
             {"groups": [["signature-admins"]]},
             {"auth_source": "unknown"},
             {"auth_provider_id": None},
+            {"oidc_role": None},
+            {"oidc_groups": "Engineering"},
+            {"oidc_groups": []},
         ):
             with self.subTest(changes=changes):
                 self.assertEqual(role_from_session({**base, **changes}, now=now),
@@ -206,6 +211,10 @@ class AuthorizationHTTPTests(unittest.TestCase):
                 id="auth-one", display_name="Test OIDC", provider_type="oidc",
                 is_enabled=True,
             ))
+            db.add(OIDCGroupRoleMappingDB(
+                id="b" * 32, provider_id="auth-one", group_value="Engineering",
+                role="administrator", is_enabled=True,
+            ))
             domain = db.query(DomainDB).filter(
                 DomainDB.domain_name == "example.test"
             ).one()
@@ -214,6 +223,7 @@ class AuthorizationHTTPTests(unittest.TestCase):
         self.login_cookie(
             groups=["signature-admins", "signature-users"],
             auth_source="oidc", auth_provider_id="auth-one",
+            oidc_groups=["Engineering"], oidc_role="administrator",
             issued_at=now, auth_expires_at=now + 1800,
         )
         with patch.object(main, "SessionLocal", self.Session):

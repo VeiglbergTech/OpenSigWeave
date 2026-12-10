@@ -313,3 +313,17 @@ class IdentityProviderDB(Base):
     provider_type = Column(String(32), nullable=False)
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+class OIDCGroupRoleMappingDB(Base):
+    """Exact OIDC group claim -> internal browser role, scoped to one login provider."""
+    __tablename__ = "oidc_group_role_mappings"
+    id = Column(String(32), primary_key=True)
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"), nullable=False, index=True)
+    group_value = Column(String(255), nullable=False)
+    role = Column(String(32), nullable=False)
+    is_enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("provider_id", "group_value", name="uq_oidc_mapping_provider_group"),
+        CheckConstraint("role IN ('signature_user', 'administrator')", name="ck_oidc_mapping_supported_role"),
+    )

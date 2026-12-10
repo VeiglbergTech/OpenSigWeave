@@ -28,7 +28,7 @@ os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("correct hor
 
 import main
 from database import Base
-from models import IdentityCacheDB, IdentityProviderDB
+from models import IdentityCacheDB, IdentityProviderDB, OIDCGroupRoleMappingDB
 
 
 class AuthenticationConfigurationTests(unittest.TestCase):
@@ -259,7 +259,8 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_oidc_role", return_value=main.AccessRole.SIGNATURE_USER):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
 
         self.assertEqual(response.status_code, 303)
@@ -441,7 +442,8 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_oidc_role", return_value=main.AccessRole.SIGNATURE_USER):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(request.session["user"]["email"], "alice@example.org")
@@ -465,7 +467,10 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
             identity_provider_id="oidc-main",
             authentication_provider_id="oidc-main",
         )
-        self.db.add_all([provider, domain])
+        self.db.add_all([provider, domain, OIDCGroupRoleMappingDB(
+            id="a" * 32, provider_id="oidc-main", group_value="engineering",
+            role="signature_user", is_enabled=True,
+        )])
         self.db.commit()
 
     def tearDown(self):

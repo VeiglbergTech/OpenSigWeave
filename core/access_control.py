@@ -100,6 +100,18 @@ def session_is_active(user: Any, *, now: float | None = None) -> bool:
 def role_from_session(user: Any, *, now: float | None = None) -> Role:
     if not session_is_active(user, now=now):
         return Role.ANONYMOUS
+    if user.get("auth_source") == "oidc":
+        # Old signed OIDC cookies and raw provider labels never imply a role.
+        # The middleware and WebSocket guard recheck this assertion against
+        # current provider-scoped PostgreSQL mappings on every protected use.
+        from core.oidc_role_mapping import browser_role_groups, valid_oidc_groups
+        role_value = user.get("oidc_role")
+        if role_value not in {Role.ADMINISTRATOR.value, Role.SIGNATURE_USER.value}:
+            return Role.ANONYMOUS
+        if not valid_oidc_groups(user.get("oidc_groups")):
+            return Role.ANONYMOUS
+        role = Role(role_value)
+        return role if user.get("groups") == browser_role_groups(role) else Role.ANONYMOUS
     groups = set(user.get("groups", ()))
     if "signature-admins" in groups:
         return Role.ADMINISTRATOR
@@ -142,4 +154,14 @@ def managed_login_still_authorized(db, user: dict) -> bool:
         return False
     if user["auth_source"] == "ldap":
         return provider.provider_type == "ldap"
-    return provider.provider_type in {"oidc", "authentik"}
+    if provider.provider_type not in {"oidc", "authentik"}:
+        return False
+    # A local mapping deletion/disable/downgrade must revoke the cookie on the
+    # next protected operation. Neither cached profile groups nor the cookie's
+    # own claimed role can keep a permission alive.
+    from core.oidc_role_mapping import resolve_oidc_role
+    asserted_role = role_from_session(user)
+    return (
+        asserted_role in {Role.SIGNATURE_USER, Role.ADMINISTRATOR}
+        and resolve_oidc_role(db, provider_id, user.get("oidc_groups")) == asserted_role
+    )

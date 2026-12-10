@@ -46,7 +46,7 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB
+from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -64,6 +64,7 @@ from core.access_control import (
     role_from_session, session_is_active, session_identity_is_active,
     managed_login_still_authorized, SESSION_TTL_SECONDS,
 )
+from core.oidc_role_mapping import resolve_oidc_role, valid_oidc_groups, browser_role_groups
 from core.adapter_contract import (
     AdapterCapabilities,
     AdapterOutcome,
@@ -932,6 +933,7 @@ _OIDC_CALLBACK_FAILURE_CODES = {
     "OIDC account email is not verified": "email_not_verified",
     "OIDC account does not match the requested email": "submitted_email_mismatch",
     "OIDC groups claim has an invalid format": "groups_claim_invalid",
+    "OIDC account has no permitted group role mapping": "group_mapping_denied",
     "OIDC subject exceeds the supported length": "subject_too_long",
     "Email domain is no longer assigned to this OIDC provider": "email_domain_not_assigned",
 }
@@ -957,12 +959,8 @@ def _valid_oidc_identity(user: object, expected_email: str | None = None):
     normalized_email = email.strip().casefold()
     if expected_email and not hmac.compare_digest(normalized_email, expected_email):
         raise ValueError("OIDC account does not match the requested email")
-    groups = user.get("groups", [])
-    if (
-        not isinstance(groups, list)
-        or len(groups) > 128
-        or not all(isinstance(group, str) and 0 < len(group) <= 255 for group in groups)
-    ):
+    groups = user.get("groups")
+    if not valid_oidc_groups(groups):
         raise ValueError("OIDC groups claim has an invalid format")
     if len(str(user["sub"])) > 255:
         raise ValueError("OIDC subject exceeds the supported length")
@@ -1208,6 +1206,9 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email.rsplit("@", 1)[1]).first()
         if domain is None or not domain.is_active or domain.authentication_provider_id != provider_id:
             raise ValueError("Email domain is no longer assigned to this OIDC provider")
+        mapped_role = resolve_oidc_role(db, provider_id, groups)
+        if mapped_role is None:
+            raise ValueError("OIDC account has no permitted group role mapping")
         # Expiration supplied by the already validated OIDC token is a ceiling
         # on the session; it must not be used to extend the server's one-hour TTL.
         issued_at = int(datetime.now(timezone.utc).timestamp())
@@ -1274,7 +1275,9 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "email": email,
             "email_verified": True,
             "name": str(user.get("name") or "")[:256],
-            "groups": groups,
+            "groups": browser_role_groups(mapped_role),
+            "oidc_groups": groups,
+            "oidc_role": mapped_role.value,
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
@@ -1701,6 +1704,109 @@ def delete_my_signature(request: Request, db: Session = Depends(get_db)):
         db.commit()
         return {"status": "deleted"}
     return {"status": "not_found"}
+
+
+class OIDCGroupRoleMappingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_id: str = Field(min_length=1, max_length=64)
+    group_value: str = Field(min_length=1, max_length=255)
+    role: Literal["signature_user", "administrator"]
+    is_enabled: bool = True
+
+    @field_validator("group_value")
+    @classmethod
+    def validate_group_value(cls, value: str) -> str:
+        # Never normalize or case-fold group names: their meaning is exact.
+        if not value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("OIDC group value must be a nonempty exact string without control characters")
+        return value
+
+
+def _oidc_mapping_admin(request: Request) -> None:
+    if not is_admin_user(request):
+        raise HTTPException(status_code=403, detail="Admins only")
+
+
+def _oidc_mapping_provider(db: Session, provider_id: str) -> None:
+    provider = db.get(IdentityProviderDB, provider_id)
+    if provider is None or provider.provider_type not in {"authentik", "oidc"}:
+        raise HTTPException(status_code=422, detail="An existing OIDC login provider is required")
+
+
+def _oidc_mapping_record(row: OIDCGroupRoleMappingDB) -> dict:
+    return {"id": row.id, "provider_id": row.provider_id,
+            "group_value": row.group_value, "role": row.role, "is_enabled": row.is_enabled}
+
+
+@app.get("/api/admin/oidc-role-mappings")
+def list_oidc_role_mappings(request: Request, provider_id: Optional[str] = None,
+                            db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    query = db.query(OIDCGroupRoleMappingDB)
+    if provider_id is not None:
+        _oidc_mapping_provider(db, provider_id)
+        query = query.filter(OIDCGroupRoleMappingDB.provider_id == provider_id)
+    return [_oidc_mapping_record(row) for row in query.order_by(
+        OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value
+    ).all()]
+
+
+@app.post("/api/admin/oidc-role-mappings", status_code=201)
+def create_oidc_role_mapping(payload: OIDCGroupRoleMappingInput, request: Request,
+                             db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    _oidc_mapping_provider(db, payload.provider_id)
+    duplicate = db.query(OIDCGroupRoleMappingDB).filter_by(
+        provider_id=payload.provider_id, group_value=payload.group_value,
+    ).first()
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
+    row = OIDCGroupRoleMappingDB(id=uuid.uuid4().hex, **payload.model_dump())
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict") from None
+    return _oidc_mapping_record(row)
+
+
+@app.put("/api/admin/oidc-role-mappings/{mapping_id}")
+def update_oidc_role_mapping(mapping_id: str, payload: OIDCGroupRoleMappingInput,
+                             request: Request, db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    row = db.get(OIDCGroupRoleMappingDB, mapping_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="OIDC mapping not found")
+    _oidc_mapping_provider(db, payload.provider_id)
+    duplicate = db.query(OIDCGroupRoleMappingDB).filter(
+        OIDCGroupRoleMappingDB.provider_id == payload.provider_id,
+        OIDCGroupRoleMappingDB.group_value == payload.group_value,
+        OIDCGroupRoleMappingDB.id != mapping_id,
+    ).first()
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
+    for field, value in payload.model_dump().items():
+        setattr(row, field, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict") from None
+    return _oidc_mapping_record(row)
+
+
+@app.delete("/api/admin/oidc-role-mappings/{mapping_id}", status_code=204)
+def delete_oidc_role_mapping(mapping_id: str, request: Request,
+                             db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    row = db.get(OIDCGroupRoleMappingDB, mapping_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="OIDC mapping not found")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
+
 
 @app.get("/api/admin/domains/{domain_id}/users")
 async def list_domain_users(
@@ -2218,7 +2324,7 @@ async def portal_realtime_socket(websocket: WebSocket):
         except SQLAlchemyError:
             await websocket.close(code=1011)
             return
-    is_admin = "signature-admins" in user.get("groups", [])
+    is_admin = role_from_session(user) == AccessRole.ADMINISTRATOR
     queue = portal_realtime_hub.subscribe()
     subscribed = False
     backups_subscribed = False
@@ -2739,7 +2845,7 @@ def reset_admin_branding(request: Request, db: Session = Depends(get_db)):
 @app.get("/api/admin/exports")
 def export_admin_components(
     request: Request,
-    components: str = "signatures,domains,rules,groups,identity_providers",
+    components: str = "signatures,domains,rules,groups,identity_providers,oidc_role_mappings",
     db: Session = Depends(get_db),
 ):
     """Download selected non-secret administrator configuration components."""

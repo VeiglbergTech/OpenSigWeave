@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from models import (
     DomainDB,
     IdentityProviderDB,
+    OIDCGroupRoleMappingDB,
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
@@ -36,6 +37,7 @@ EXPORT_VERSION = 2
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 ALLOWED_COMPONENTS = frozenset({
     "signatures", "domains", "rules", "groups", "identity_providers",
+    "oidc_role_mappings",
 })
 
 
@@ -214,6 +216,18 @@ def build_admin_export(
                 "created_at": _timestamp(item.created_at),
                 "credentials_included": False,
             } for item in providers]
+
+        if "oidc_role_mappings" in selected:
+            mappings = db.query(OIDCGroupRoleMappingDB).order_by(
+                OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value
+            ).all()
+            manifest["data"]["oidc_role_mappings"] = [{
+                "id": item.id,
+                "provider_id": item.provider_id,
+                "group_value": item.group_value,
+                "role": item.role,
+                "is_enabled": item.is_enabled,
+            } for item in mappings]
 
         manifest_bytes = json.dumps(
             manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")

@@ -90,6 +90,12 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
             self.assertIn("identity_attribute_cache", tables)
             self.assertIn("signature_domains", tables)
             self.assertIn("identity_providers", tables)
+            self.assertIn("oidc_group_role_mappings", tables)
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM oidc_group_role_mappings").fetchone(),
+                (0,),
+                "Migration must never seed implicit OIDC permissions",
+            )
             self.assertIn("signature_groups", tables)
             self.assertIn("signature_group_domains", tables)
             self.assertIn("signature_group_members", tables)
