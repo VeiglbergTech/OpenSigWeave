@@ -15,8 +15,8 @@ contract is not a public third-party API.
 - **OIDC / Authentik sign-in:** the configured provider validates the token,
   and the callback verifies `sub`, exact verified email, domain assignment,
   enabled provider and bounded group claims. The verified token's
-  `expires_at`, if provided, caps the one-hour browser session instead of
-  extending it. An expired token cannot create a session.
+  `expires_at`, if provided, caps the configured absolute browser session
+  lifetime instead of extending it. An expired token cannot create a session.
 - **LDAP / Active Directory:** explicit domain-specific authentication
   provider assignment and independent LDAPS user bind. Unknown, disabled or
   non-bindable accounts are denied; an unavailable provider does not
@@ -26,13 +26,15 @@ contract is not a public third-party API.
   determines login; `identity_provider_id` supplies profile attributes.
   Missing identity attributes or stale profile caches do not authorize a
   browser session or add administrator roles.
-- **Browser session:** a signed Starlette cookie, SameSite=Lax, Secure by
-  default, fixed one-hour max age, with CSRF on state-changing calls.
+- **Browser session:** a signed Starlette cookie, SameSite=Lax and Secure by
+  default, with CSRF on state-changing calls. The configurable **absolute**
+  session limit defaults to one hour (maximum selection 30 days); server-side
+  registry verification and issuance time enforce the effective deadline.
   New sessions have `issued_at`; OIDC sessions also record the bounded
   `auth_expires_at` (never the access or refresh token). Malformed group
   claims, non-finite times, unknown authentication source and expired
-  timestamps are rejected. Preexisting signed cookies retain their existing
-  Starlette max-age and naturally expire without a mass logout.
+  timestamps are rejected. Pre-upgrade cookies without a session record remain
+  restricted to their original signed-timestamp one-hour lifetime.
 - **Local revocation:** on protected HTTP access and on WebSocket connection/
   periodic event processing, managed LDAP/OIDC sessions revalidate current
   domain activation, login-provider assignment and enabled/type status from
@@ -44,8 +46,9 @@ contract is not a public third-party API.
 - **External revocation limit:** deletion, suspension or group removal
   *solely at the external IdP* cannot be instantaneously detected by this
   version without back-channel logout, introspection or a directory session
-  validation feature. It is bounded by the signed cookie's maximum lifetime
-  and should be tested during the separate AD/Authentik acceptance. Local
+  validation feature. It is bounded by the effective configured session and
+  OIDC identity-proof lifetimes, potentially longer than one hour, and should
+  be tested during the separate AD/Authentik acceptance. Local
   provider/domain revocation is immediate at the next protected operation.
 
 ## Server-side permission matrix
