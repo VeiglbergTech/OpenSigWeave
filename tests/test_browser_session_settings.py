@@ -1,4 +1,5 @@
 """Regression tests for the two-setting browser session policy and OIDC UI."""
+from contextlib import closing
 import base64
 import json
 import os
@@ -224,7 +225,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         csrf = self._session_csrf()
         self.assertTrue(stolen_cookie)
 
-        with TestClient(main.app, base_url="https://app.example.org") as second_client:
+        with closing(TestClient(main.app, base_url="https://app.example.org")) as second_client:
             second_login = second_client.get("/login")
             self.assertEqual(second_login.status_code, 200)
             csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', second_login.text)
@@ -238,7 +239,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(stolen_cookie, second_client.cookies.get(self.COOKIE))
             self.assertEqual(second_client.get("/api/session/status").status_code, 204)
 
-            with TestClient(main.app, base_url="https://app.example.org") as replay_client:
+            with closing(TestClient(main.app, base_url="https://app.example.org")) as replay_client:
                 replay_client.cookies.set(self.COOKIE, stolen_cookie)
                 self.assertEqual(replay_client.get("/api/session/status").status_code, 204)
                 revoked = self.client.post("/logout", headers={"X-CSRF-Token": csrf})
