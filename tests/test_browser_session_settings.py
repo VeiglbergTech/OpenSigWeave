@@ -79,6 +79,9 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         raw = base64.b64encode(json.dumps({"user": user, "csrf_token": csrf},
                                           separators=(",", ":")).encode())
         cookie = TimestampSigner(main.session_secret).sign(raw).decode()
+        # Avoid duplicate host-only and domain-scoped cookies after real logins;
+        # otherwise the server may receive a stale CSRF token from another jar entry.
+        self.client.cookies.clear()
         self.client.cookies.set(self.COOKIE, cookie)
 
     def admin(self):
