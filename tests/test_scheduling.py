@@ -47,8 +47,8 @@ class SchedulingTests(unittest.TestCase):
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.Session()
-        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"]}})
-        self.viewer = SimpleNamespace(session={"user": {"groups": ["signature-users"]}})
+        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"], "auth_source": "local"}}, url=SimpleNamespace(path="/api/admin/schedules"), method="POST")
+        self.viewer = SimpleNamespace(session={"user": {"groups": ["signature-users"]}}, url=SimpleNamespace(path="/api/admin/schedules"), method="GET")
         self.domain = DomainDB(
             domain_name="example.org", is_active=True,
             allow_overrides=True, template_html="<p>Normal signature</p>",
@@ -288,6 +288,8 @@ class SchedulingTests(unittest.TestCase):
             patch.object(main, "get_identity_attributes", new=AsyncMock(return_value=attributes)),
             patch.object(main, "signature_file_store", store),
             patch.object(main, "ENGINE_API_KEY", "valid-engine-key"),
+            # This regression verifies schedule selection, not directory provisioning.
+            patch.object(main, "_verify_signature_provisioning", new=AsyncMock(return_value=True)),
         ):
             for instant, expected in moments:
                 with self.subTest(instant=instant):

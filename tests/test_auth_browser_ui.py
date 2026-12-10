@@ -9,7 +9,7 @@ class AuthBrowserUITests(unittest.TestCase):
     def test_existing_admin_panel_exposes_both_administration_sections(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
         js = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
-        for value in ("Group mappings", "Session management", "osw-mapping-provider",
+        for value in ("Web role group mappings", "Session management", "osw-mapping-provider",
                       "osw-mapping-value", "osw-mapping-role", "osw-session-duration",
                       "osw-session-remember", "mappingForm.is_enabled", "mapping.is_enabled"):
             self.assertIn(value, html)

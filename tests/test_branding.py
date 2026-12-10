@@ -62,8 +62,8 @@ class BrandingTests(unittest.TestCase):
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.Session()
-        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"]}})
-        self.normal = SimpleNamespace(session={"user": {"groups": ["signature-users"]}})
+        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"], "auth_source": "local"}}, url=SimpleNamespace(path="/api/admin/branding"), method="PUT")
+        self.normal = SimpleNamespace(session={"user": {"groups": ["signature-users"]}}, url=SimpleNamespace(path="/api/admin/branding"), method="PUT")
 
     def tearDown(self):
         self.db.close()

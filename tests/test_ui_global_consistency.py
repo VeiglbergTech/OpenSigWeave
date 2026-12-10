@@ -44,7 +44,8 @@ class GlobalUIConsistencyTests(unittest.TestCase):
         self.assertIn("provider.is_enabled", portal_js)
         self.assertIn('webProviderStatus(provider)', html)
         self.assertIn('provisioningProviderStatus(provider)', html)
-        self.assertNotIn("? 'Enabled' : 'Disabled'", html)
+        # Provisioning-group entries intentionally retain Enabled/Disabled.
+        self.assertIn("group.is_enabled ? 'Enabled' : 'Disabled'", html)
         self.assertGreaterEqual(html.count("? 'Active' : 'Disabled'"), 5)
         for binding in ('x-model="form.is_enabled"', 'x-model="ruleForm.enabled"',
                         'x-model="locationForm.enabled"'):

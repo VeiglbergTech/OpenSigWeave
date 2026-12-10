@@ -48,7 +48,7 @@ class PortalSessionTests(unittest.TestCase):
     def test_canonical_paths_and_legacy_query_links(self):
         def request(path, query, groups):
             return SimpleNamespace(
-                url=SimpleNamespace(path=path),
+                url=SimpleNamespace(path=path), method="GET",
                 query_params=query,
                 session={"user": {"email": "operator@example.org", "groups": groups,
                                   "auth_source": "local"}},

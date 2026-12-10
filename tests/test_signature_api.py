@@ -390,18 +390,25 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.previous_store = main.signature_file_store
         main.signature_file_store = SignatureFileStore(self.tempdir.name)
+        # Legacy signature-selection fixtures exercise rendering, not fresh IdP
+        # provisioning. Fail-closed authorization has separate focused tests.
+        self.provisioning_patch = patch.object(main, "_verify_signature_provisioning",
+                                               new=AsyncMock(return_value=True))
+        self.provisioning_patch.start()
         self.admin_request = SimpleNamespace(
             session={"user": {"groups": ["signature-admins"], "email": "admin@example.org",
                               "auth_source": "local"}}, headers={},
             url=SimpleNamespace(path="/api/admin/signatures"), method="GET",
         )
         self.user_request = SimpleNamespace(
+            url=SimpleNamespace(path="/api/admin/signatures"), method="GET",
             session={"user": {"groups": ["signature-users"], "email": "user@example.org",
                               "auth_source": "oidc", "auth_provider_id": "test-idp",
                               "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
 
     def tearDown(self):
+        self.provisioning_patch.stop()
         main.signature_file_store = self.previous_store
         self.db.close()
         self.engine.dispose()
@@ -1770,7 +1777,7 @@ class AuthorizationEndpointTests(unittest.TestCase):
             "user": {"email": "admin@example.org", "groups": ["signature-admins"],
                      "auth_source": "local"}
         }, headers={}, url=SimpleNamespace(path="/api/admin/signatures"), method="GET")
-        self.anonymous_request = SimpleNamespace(session={})
+        self.anonymous_request = SimpleNamespace(session={}, headers={}, url=SimpleNamespace(path="/api/admin/signatures"), method="GET")
 
     def tearDown(self):
         self.db.close()
