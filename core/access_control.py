@@ -84,10 +84,24 @@ def session_identity_is_active(user: Any, *, now: float | None = None) -> bool:
         value = user[field]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return False
-        if field == "issued_at" and (value > instant + 60 or value + SESSION_TTL_SECONDS <= instant):
+        if field == "issued_at" and value > instant + 60:
             return False
         if field == "auth_expires_at" and value <= instant:
             return False
+    issued = user.get("issued_at")
+    explicit_expiry = user.get("session_expires_at")
+    if explicit_expiry is not None:
+        # A new session must carry a fixed, bounded expiry signed by Starlette.
+        if (isinstance(issued, bool) or not isinstance(issued, (int, float))
+                or not math.isfinite(issued) or isinstance(explicit_expiry, bool)
+                or not isinstance(explicit_expiry, (int, float))
+                or not math.isfinite(explicit_expiry)
+                or explicit_expiry <= instant or explicit_expiry <= issued
+                or explicit_expiry > issued + 2592000):
+            return False
+    elif isinstance(issued, (int, float)) and issued + SESSION_TTL_SECONDS <= instant:
+        # Old one-hour signed sessions never become longer after an upgrade.
+        return False
     return True
 
 
