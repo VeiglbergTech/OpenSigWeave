@@ -131,7 +131,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("httpx.AsyncClient", self.source)
         provider_source = (ROOT / "identity" / "providers" / "authentik.py").read_text(encoding="utf-8")
         self.assertIn("class AuthentikAttributeProvider", provider_source)
-        self.assertIn('params={"search": email}', provider_source)
+        self.assertIn('params={"email": email, "include_groups": "true"}', provider_source)
         protocol_source = (ROOT / "identity" / "providers" / "base.py").read_text(encoding="utf-8")
         self.assertIn("class AttributeProvider(Protocol)", protocol_source)
 
