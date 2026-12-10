@@ -266,7 +266,7 @@ jobs:
           docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
           # Resolve the CKEditor asset version from the checked-out Dockerfile so
           # frontend updates cannot leave this container smoke test stale.
-          ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+\\.[0-9]+\\.[0-9]+) esbuild@.*/\\1/p' Dockerfile)"
+          ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+[.][0-9]+[.][0-9]+) esbuild@.*/\1/p' Dockerfile)"
           test -n "$ckeditor_version"
           docker compose exec -T opensigweave test -s "/app/static/vendor/ckeditor5/$ckeditor_version/ckeditor5.css"
           curl --fail --silent --show-error -H 'Host: signature.example.test'             http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.png
