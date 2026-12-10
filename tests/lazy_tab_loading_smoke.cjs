@@ -1,5 +1,10 @@
 // CI-only isolated authenticated browser regression for lazy admin tabs.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+// Match the pinned CKEditor build, not a stale test-local version constant.
+const ckeditorVersion = fs.readFileSync("Dockerfile", "utf8")
+  .match(/ckeditor5@([0-9]+[.][0-9]+[.][0-9]+) esbuild@/)?.[1];
+assert.ok(ckeditorVersion, "Dockerfile must pin a concrete CKEditor version");
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCookies, normalUserSession }) {
   const context = await browser.newContext();
@@ -32,8 +37,8 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     assert.equal(await page.evaluate(() => typeof window.OpenSigWeaveEmailZoom?.factor),
       "function", "Deferred email-zoom helper must be ready after Alpine startup");
     await pause(500);
-    const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
-      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
+    const editorAssets = [`/static/vendor/ckeditor5/${ckeditorVersion}/ckeditor5.js`,
+      `/static/vendor/ckeditor5/${ckeditorVersion}/ckeditor5.css`, "/static/js/rich-editor.js"];
     for(const asset of editorAssets) assert.equal(count(asset), 0, "cold load fetched editor asset: " + asset);
     for(const url of ["/domains/", "/api/admin/signature-domains", "/api/admin/signatures", "/api/admin/signature-groups",
       "/api/admin/rules", "/api/admin/branding", "/api/admin/identity-providers",
@@ -135,7 +140,7 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
       const retryPage = await retryContext.newPage();
       retryPage.setDefaultTimeout(60000);
       let failures = 0;
-      await retryPage.route("**/static/vendor/ckeditor5/49.1.0/ckeditor5.js*", route => {
+      await retryPage.route(`**/static/vendor/ckeditor5/${ckeditorVersion}/ckeditor5.js*`, route => {
         if (failures++ === 0) return route.abort("failed");
         return route.continue();
       });
