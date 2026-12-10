@@ -1824,6 +1824,30 @@ def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: 
     return read_browser_settings(db)
 
 
+@app.get("/api/admin/oidc-group-suggestions")
+async def oidc_group_suggestions(request: Request, provider_id: str,
+                                 db: Session = Depends(get_db)):
+    """Optional Authentik picker; manual exact-claim input always remains valid."""
+    _oidc_mapping_admin(request)
+    _oidc_mapping_provider(db, provider_id)
+    provider = db.get(IdentityProviderDB, provider_id)
+    if provider.provider_type != "authentik":
+        return {"available": False, "groups": [], "truncated": False}
+    try:
+        config = identity_provider_registry.get_config(provider_id)
+        if not config.get("AUTHENTIK_URL") or not config.get("AUTHENTIK_API_TOKEN"):
+            return {"available": False, "groups": [], "truncated": False}
+        suggestions = AuthentikAttributeProvider(
+            config["AUTHENTIK_URL"], config["AUTHENTIK_API_TOKEN"],
+            timeout=float(config.get("AUTHENTIK_TIMEOUT", "5")),
+        )
+        groups, truncated = await suggestions.list_groups()
+        return {"available": True, "groups": groups, "truncated": truncated}
+    except (ProviderConfigError, IdentityProviderUnavailable, ValueError, TypeError) as exc:
+        logger.warning("OIDC group picker unavailable (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Authentik group suggestions are unavailable; enter the exact OIDC group claim manually") from None
+
+
 @app.get("/api/admin/oidc-role-mappings/roles")
 def list_oidc_assignable_roles(request: Request):
     _oidc_mapping_admin(request)
