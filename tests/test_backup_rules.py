@@ -69,7 +69,8 @@ class BackupRuleTests(unittest.TestCase):
 
     def auth(self, roles):
         payload = base64.b64encode(json.dumps({
-            "user": {"email": "admin@example.org", "groups": roles}, "csrf_token": "backup-rule-csrf"
+            "user": {"email": "admin@example.org", "groups": roles,
+                     "auth_source": "local"}, "csrf_token": "backup-rule-csrf"
         }).encode())
         cookie = TimestampSigner(main.session_secret).sign(payload).decode()
         self.client.cookies.set(os.getenv("SESSION_COOKIE_NAME", "__Host-opensigweave-session"), cookie)
