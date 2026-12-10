@@ -42,9 +42,11 @@ class OverrideRemovalTests(unittest.TestCase):
         self.db.commit()
         self.ids = {r.user_email: r.id for r in self.db.query(UserOverrideDB).all()}
         self.admin = SimpleNamespace(session={"user":{"email":"admin@example.org",
-             "groups":["signature-admins"]}}, headers={})
+             "groups":["signature-admins"], "auth_source":"local"}}, headers={},
+             url=SimpleNamespace(path="/api/admin/overrides/example.org"), method="DELETE")
         self.user = SimpleNamespace(session={"user":{"email":"bob@example.org",
-             "groups":["signature-users"]}}, headers={})
+             "groups":["signature-users"]}}, headers={},
+             url=SimpleNamespace(path="/api/admin/overrides/example.org"), method="DELETE")
 
     def tearDown(self):
         self.db.close()

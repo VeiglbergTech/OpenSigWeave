@@ -391,10 +391,14 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.previous_store = main.signature_file_store
         main.signature_file_store = SignatureFileStore(self.tempdir.name)
         self.admin_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-admins"], "email": "admin@example.org"}}
+            session={"user": {"groups": ["signature-admins"], "email": "admin@example.org",
+                              "auth_source": "local"}}, headers={},
+            url=SimpleNamespace(path="/api/admin/signatures"), method="GET",
         )
         self.user_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "user@example.org"}}
+            session={"user": {"groups": ["signature-users"], "email": "user@example.org",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
 
     def tearDown(self):
@@ -864,7 +868,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
         ))
         self.db.commit()
         uppercase_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "User@EXAMPLE.ORG"}}
+            session={"user": {"groups": ["signature-users"], "email": "User@EXAMPLE.ORG",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
         main.save_my_signature(
             main.OverrideUpdate(html_content="<p>Personal {{ first_name }}</p>"),
@@ -933,7 +939,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
         ])
         self.db.commit()
         request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "user_name@example.org"}}
+            session={"user": {"groups": ["signature-users"], "email": "user_name@example.org",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
         result = main.get_my_signature(request, self.db)
         self.assertEqual(result["html_content"], "<p>Exact account</p>")
@@ -1724,11 +1732,14 @@ class AuthorizationEndpointTests(unittest.TestCase):
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.Session()
         self.user_request = SimpleNamespace(session={
-            "user": {"email": "user@example.org", "groups": ["signature-users"]}
-        })
+            "user": {"email": "user@example.org", "groups": ["signature-users"],
+                     "auth_source": "oidc", "auth_provider_id": "test-idp",
+                     "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}
+        }, headers={}, url=SimpleNamespace(path="/api/my-signature"), method="GET")
         self.admin_request = SimpleNamespace(session={
-            "user": {"email": "admin@example.org", "groups": ["signature-admins"]}
-        })
+            "user": {"email": "admin@example.org", "groups": ["signature-admins"],
+                     "auth_source": "local"}
+        }, headers={}, url=SimpleNamespace(path="/api/admin/signatures"), method="GET")
         self.anonymous_request = SimpleNamespace(session={})
 
     def tearDown(self):

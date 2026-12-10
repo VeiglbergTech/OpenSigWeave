@@ -28,7 +28,7 @@ class BackupAdminApiTests(unittest.TestCase):
 
     def authenticate(self, groups, csrf="backup-test-csrf"):
         value = base64.b64encode(json.dumps({
-            "user": {"email": "admin@example.org", "groups": groups},
+            "user": {"email": "admin@example.org", "groups": groups, "auth_source": "local"},
             "csrf_token": csrf,
         }, separators=(",", ":")).encode("utf-8"))
         cookie = TimestampSigner(main.session_secret).sign(value).decode("utf-8")

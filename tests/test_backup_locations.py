@@ -56,7 +56,7 @@ class BackupLocationApiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def auth(self, groups):
-        data = base64.b64encode(json.dumps({"user": {"email": "admin@example.org", "groups": groups},
+        data = base64.b64encode(json.dumps({"user": {"email": "admin@example.org", "groups": groups, "auth_source": "local"},
                                            "csrf_token": "location-csrf"}).encode("utf-8"))
         cookie = TimestampSigner(main.session_secret).sign(data).decode("utf-8")
         self.client.cookies.set(os.getenv("SESSION_COOKIE_NAME", "__Host-opensigweave-session"), cookie)

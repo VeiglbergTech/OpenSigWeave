@@ -53,7 +53,7 @@ class ManagementKeyAuthorizationTests(unittest.TestCase):
 
     def authenticate(self, groups):
         payload = base64.b64encode(json.dumps({
-            "user": {"email": "admin@example.org", "groups": groups},
+            "user": {"email": "admin@example.org", "groups": groups, "auth_source": "local"},
             "csrf_token": "test-csrf-token",
         }, separators=(",", ":")).encode("utf-8"))
         signed = TimestampSigner(main.session_secret).sign(payload).decode("utf-8")

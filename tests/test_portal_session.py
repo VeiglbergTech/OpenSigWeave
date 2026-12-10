@@ -29,10 +29,17 @@ class PortalSessionTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 403)
 
     def test_authenticated_portal_user_gets_non_cacheable_status(self):
-        for group in ("signature-users", "signature-admins"):
-            with self.subTest(group=group):
+        import time
+        now = int(time.time())
+        for role in ("signature_user", "administrator", "auditor"):
+            with self.subTest(role=role):
+                group = ("signature-users" if role == "signature_user" else
+                         "signature-admins" if role == "administrator" else None)
                 request = SimpleNamespace(session={"user": {
-                    "email": "user@example.org", "groups": [group],
+                    "email": "user@example.org", "groups": [group] if group else [],
+                    "auth_source": "oidc", "auth_provider_id": "idp-one",
+                    "oidc_groups": ["Engineering"], "idp_roles": [role],
+                    "issued_at": now, "auth_expires_at": now + 1800,
                 }})
                 response = main.portal_session_status(request)
                 self.assertEqual(response.status_code, 204)
@@ -43,12 +50,13 @@ class PortalSessionTests(unittest.TestCase):
             return SimpleNamespace(
                 url=SimpleNamespace(path=path),
                 query_params=query,
-                session={"user": {"email": "operator@example.org", "groups": groups}},
+                session={"user": {"email": "operator@example.org", "groups": groups,
+                                  "auth_source": "local"}},
             )
 
         for query, expected in (
-            ({}, "/user"),
-            ({"view": "personal"}, "/user"),
+            ({}, "/admin/system"),
+            ({"view": "personal"}, "/admin/system"),
             ({"view": "admin", "section": "signatures"}, "/admin/signatures"),
             ({"view": "admin", "section": "imports"}, "/admin/import-export"),
             ({"view": "admin", "section": "scheduling"}, "/admin/rules"),
@@ -85,11 +93,11 @@ class PortalSessionTests(unittest.TestCase):
 
         source = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn('@app.websocket("/ws/portal")', source)
-        self.assertIn("require_signature_user(websocket)", source)
+        self.assertIn("require_portal_user(websocket)", source)
         self.assertIn('if not _portal_websocket_same_origin(websocket)', source)
-        self.assertIn("is_admin = role_from_session(user) == AccessRole.ADMINISTRATOR", source)
+        self.assertIn("can_system = has_permission(ws_roles, AccessCapability.SYSTEM_STATUS)", source)
         self.assertNotIn('is_admin = "signature-admins" in user.get("groups", [])', source)
-        self.assertIn("and is_admin:", source)
+        self.assertIn("and can_system:", source)
 
     def test_realtime_status_and_backup_avoid_browser_polling(self):
         portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
@@ -120,8 +128,12 @@ class PortalSessionTests(unittest.TestCase):
             ("system", "systemStatusManager", "loadAdapterSettings"),
         ):
             with self.subTest(section=section):
-                self.assertIn(
-                    f'portalTabData.register("{section}", this, "{method}")', portal)
+                if section == "system":
+                    self.assertIn('portalTabData.register("system", this,', portal)
+                    self.assertIn('readOnlySystemStatus', portal)
+                else:
+                    self.assertIn(
+                        f'portalTabData.register("{section}", this, "{method}")', portal)
                 self.assertIn(f'x-data="{manager}"', template)
                 self.assertNotIn(f'x-data="{manager}" x-init=', template)
         self.assertIn('if (window.location.pathname === "/user") void ensurePersonalEditor()', portal)

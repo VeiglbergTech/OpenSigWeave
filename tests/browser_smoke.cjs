@@ -16,7 +16,7 @@ async function main() {
     headless: true,
     args: ["--no-sandbox"],
   });
-  const page = await browser.newPage();
+  let page = await browser.newPage();
   // Bound browser operations so CI reports the stalled action before its outer timeout.
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(30000);
@@ -398,10 +398,14 @@ async function main() {
     await page.getByLabel("Email address").fill(email);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await page.waitForURL(url => url.origin === new URL(baseURL).origin && url.pathname === "/user");
+    await page.waitForURL(url => url.origin === new URL(baseURL).origin && url.pathname === "/admin/system");
     await page.locator("#logout-button").waitFor();
-    await assertAttribution("personal");
+    await assertAttribution("administrator");
     await page.getByRole("button", { name: "Admin", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "My Signature", exact: true }).count(), 0,
+      "the local recovery administrator does not receive personal User permissions");
+    assert.equal((await page.request.get(baseURL + "/api/my-signature")).status(), 403,
+      "the administrator role must not implicitly grant personal signature access");
 
     checkpoint("login: complete");
     // Separate authenticated contexts exercise slow/expired sessions without
@@ -414,6 +418,19 @@ async function main() {
     await require("./lazy_tab_loading_smoke.cjs")({
       browser, baseURL, adminCookies: await page.context().cookies(baseURL)
     });
+    // The local administrator has no User role. Run personal-editor coverage
+    // in a separate explicitly mapped, signed OIDC User browser context.
+    const administratorPage = page;
+    const personalContext = await browser.newContext();
+    await personalContext.addCookies([{
+      name: "opensigweave-session",
+      value: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
+      domain: "localhost", path: "/", httpOnly: true, secure: false, sameSite: "Lax",
+    }]);
+    page = await personalContext.newPage();
+    await page.goto(baseURL + "/user");
+    await page.getByRole("heading", { name: "Personal Signature Override" }).waitFor({ state: "visible" });
+    await assertAttribution("personal");
     // Exercise the self-hosted CKEditor 5 surface and verify synchronization to the source textarea.
     const personalEditor = page.locator("#user-rich-editor .ck-editor__editable");
     await personalEditor.waitFor({ state: "visible" });
@@ -615,9 +632,12 @@ async function main() {
 
     checkpoint("personal editor: complete");
     const personal = await page.request.get(baseURL + "/api/my-signature", { timeout: 15000 });
-    assert.equal(personal.status(), 200, "signed-in administrator can load personal signature");
+    assert.equal(personal.status(), 200, "mapped User role can load personal signature");
+    await personalContext.close();
+    page = administratorPage;
 
     await page.getByRole("button", { name: "Admin", exact: true }).click();
+    await page.getByRole("button", { name: "Identity Providers", exact: true }).click();
     assert.equal(await page.locator('div[x-show="tab === \'admin\'"] > div').first().locator('button').first().textContent(), "System",
       "System must be the first administrator navigation item");
     await page.getByRole("heading", { name: "Identity Providers" }).waitFor({ state: "visible" });
@@ -630,11 +650,11 @@ async function main() {
     await page.reload();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     assert.equal(new URL(page.url()).pathname, "/admin/domains", "admin path must survive reload");
-    await page.getByRole("button", { name: "My Signature", exact: true }).click();
-    await page.getByRole("button", { name: "Admin", exact: true }).click();
-    await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
+    assert.equal(await page.getByRole("button", { name: "My Signature", exact: true }).count(), 0);
+    assert.equal((await page.request.get(baseURL + "/user")).status(), 403,
+      "administrator navigation must not reach personal editor without User role");
     await page.goBack();
-    await page.getByRole("heading", { name: "Personal Signature Override" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Identity Providers" }).waitFor({ state: "visible" });
     await page.goForward();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     await page.goto(baseURL + "/admin/system");
