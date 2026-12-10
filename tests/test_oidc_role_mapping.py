@@ -182,6 +182,42 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
             self.local_admin()
             self.assertEqual(self.client.get("/api/admin/system-status").status_code, 200)
 
+
+    def test_disabled_oidc_provider_denies_existing_cookie_but_not_local_admin(self):
+        self.add_mapping("Engineering", "administrator")
+        self.oidc_session(["Engineering"])
+        with patch.object(main, "SessionLocal", self.Session):
+            self.assertEqual(self.client.get("/api/admin/system-status").status_code, 200)
+            with self.Session.begin() as db:
+                db.get(IdentityProviderDB, "oidc-one").is_enabled = False
+            self.assertEqual(self.client.get("/api/admin/system-status").status_code, 401)
+            self.local_admin()
+            self.assertEqual(self.client.get("/api/admin/system-status").status_code, 200)
+
+    def test_websocket_auth_respects_oidc_role_and_local_mapping_revocation(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        self.add_mapping("Engineering", "signature_user")
+        self.oidc_session(["Engineering"], role="signature_user")
+        signed_cookie = self.client.cookies.get(self.COOKIE)
+        headers = {
+            "Origin": "https://app.example.org", "Host": "app.example.org",
+            "Cookie": f"{self.COOKIE}={signed_cookie}",
+        }
+        with patch.object(main, "SessionLocal", self.Session):
+            with self.client.websocket_connect("/ws/portal", headers=headers) as ws:
+                message = ws.receive_json()
+                self.assertEqual(message["type"], "ready")
+                self.assertFalse(message["status_available"])
+
+            with self.Session.begin() as db:
+                db.get(OIDCGroupRoleMappingDB, "a" * 32).is_enabled = False
+
+            with self.assertRaises(WebSocketDisconnect) as denied:
+                with self.client.websocket_connect("/ws/portal", headers=headers) as ws:
+                    ws.receive_json()
+            self.assertEqual(denied.exception.code, 1008)
+
     def test_admin_crud_server_permissions_conflicts_and_revocation(self):
         payload = {"provider_id": "oidc-one", "group_value": "Engineering",
                    "role": "administrator", "is_enabled": True}
