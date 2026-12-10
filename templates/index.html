@@ -182,6 +182,92 @@
     </table>
   </div>
 </section>
+    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-oidc-mapping-title">
+      <div class="osw-section-header mb-3">
+        <div>
+          <h2 id="osw-oidc-mapping-title" class="text-xl font-semibold">Group mappings</h2>
+          <p class="mt-1 text-sm text-gray-400">Assign exact OIDC groups claim values to OpenSigWeave roles. Authentik is supported; generic OIDC uses the same mapping contract.</p>
+        </div>
+        <button type="button" class="bg-blue-600 hover:bg-blue-500 rounded px-4 py-2 text-sm disabled:opacity-40" @click="newMapping()" :disabled="!mappingProviderId || !mappingRoles.length">+ Add mapping</button>
+      </div>
+      <label class="osw-idp-field" for="osw-mapping-provider">OIDC login provider
+        <select id="osw-mapping-provider" class="osw-idp-input" x-model="mappingProviderId" @change="selectMappingProvider()">
+          <option value="">Select a configured provider</option>
+          <template x-for="provider in oidcLoginProviders()" :key="provider.id">
+            <option :value="provider.id" x-text="provider.display_name"></option>
+          </template>
+        </select>
+      </label>
+      <p x-show="!oidcLoginProviders().length" class="text-sm text-amber-300">Configure an OIDC login provider under Web Interface first.</p>
+      <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll" x-show="!!mappingProviderId">
+        <table class="w-full text-left osw-data-table osw-idp-table">
+          <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>External group (exact)</th><th>OpenSigWeave role</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody class="divide-y divide-gray-700">
+            <template x-for="mapping in mappings" :key="mapping.id">
+              <tr>
+                <td data-label="External group" class="break-all" x-text="mapping.group_value"></td>
+                <td data-label="Role" x-text="(mappingRoles.find(r => r.value === mapping.role) || {}).label || mapping.role"></td>
+                <td data-label="Status" :class="mapping.is_enabled ? 'text-green-400' : 'text-gray-400'" x-text="mapping.is_enabled ? 'Active' : 'Disabled'"></td>
+                <td data-label="Actions"><div class="osw-idp-actions">
+                  <button type="button" @click="editMapping(mapping)" class="text-blue-400 text-sm">Edit</button>
+                  <button type="button" @click="toggleMapping(mapping)" class="text-amber-300 text-sm" x-text="mapping.is_enabled ? 'Disable' : 'Enable'"></button>
+                  <button type="button" @click="deleteMapping(mapping)" class="text-red-400 text-sm">Delete</button>
+                </div></td>
+              </tr>
+            </template>
+            <tr x-show="!mappings.length"><td colspan="4" class="text-center text-gray-400">No group mappings for this provider. Access is denied until a matching role mapping is enabled.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <form x-show="editingMapping && !!mappingProviderId" x-cloak @submit.prevent="saveMapping()" class="rounded-lg border border-gray-700 p-4 space-y-4" aria-label="OIDC group mapping editor">
+        <h3 class="font-semibold" x-text="mappingId ? 'Edit group mapping' : 'Add group mapping'"></h3>
+        <p class="text-sm text-gray-400">Group names are matched exactly, including case and spaces. No additional Authentik API token is needed for manual entry.</p>
+        <label class="osw-idp-field" for="osw-mapping-value">External group claim value
+          <input id="osw-mapping-value" x-model="mappingForm.group_value" required maxlength="255" class="osw-idp-input" autocomplete="off" placeholder="Exact groups claim value">
+        </label>
+        <div x-show="suggestionsAvailable && groupSuggestions.length">
+          <label class="osw-idp-field" for="osw-mapping-suggestions">Choose an Authentik group (optional)
+            <select id="osw-mapping-suggestions" class="osw-idp-input" x-model="mappingForm.group_value">
+              <option value="">Enter the group manually</option>
+              <template x-for="suggestion in groupSuggestions" :key="suggestion">
+                <option :value="suggestion" x-text="suggestion"></option>
+              </template>
+            </select>
+          </label>
+        </div>
+        <p class="text-xs text-gray-400" role="status" x-text="suggestionNotice"></p>
+        <label class="osw-idp-field" for="osw-mapping-role">OpenSigWeave role
+          <select id="osw-mapping-role" x-model="mappingForm.role" required class="osw-idp-input">
+            <template x-for="role in mappingRoles" :key="role.value"><option :value="role.value" x-text="role.label"></option></template>
+          </select>
+        </label>
+        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" x-model="mappingForm.is_enabled"> Mapping enabled</label>
+        <div class="flex flex-wrap gap-3 justify-end">
+          <button type="button" @click="editingMapping=false" class="rounded bg-gray-700 px-4 py-2 text-sm">Cancel</button>
+          <button type="submit" :disabled="mappingSaving || !mappingRoles.length" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="mappingSaving ? 'Saving…' : 'Save mapping'"></button>
+        </div>
+      </form>
+    </section>
+    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
+      <div>
+        <h2 id="osw-session-title" class="text-xl font-semibold">Session management</h2>
+        <p class="mt-1 text-sm text-gray-400">Absolute browser-session lifetime. This is not an inactivity timeout. An OIDC token or identity provider may impose an earlier expiry.</p>
+      </div>
+      <label class="osw-idp-field" for="osw-session-duration">Session lifetime
+        <select id="osw-session-duration" class="osw-idp-input" x-model="sessionSettings.duration_seconds">
+          <template x-for="duration in sessionDurations" :key="duration.value">
+            <option :value="duration.value" x-text="duration.label"></option>
+          </template>
+        </select>
+      </label>
+      <label class="osw-idp-enabled" for="osw-session-remember">
+        <input id="osw-session-remember" type="checkbox" x-model="sessionSettings.offer_remember_me" class="osw-switch">
+        Offer “Stay signed in” on the login page
+      </label>
+      <div class="flex justify-end">
+        <button type="button" @click="saveSessionSettings()" :disabled="sessionSaving" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="sessionSaving ? 'Saving…' : 'Save session settings'"></button>
+      </div>
+    </section>
   </div>
   <div class="osw-modal-root">
   <div class="osw-modal-placement">
