@@ -184,6 +184,22 @@ class ProviderClassificationTests(unittest.TestCase):
         self.assertIn("return 'Generic OIDC';", js)
         self.assertIn("return ({oidc:'Generic OIDC', authentik:'Authentik'", js)
 
+    def test_group_mapping_tables_are_exclusive_to_their_editor(self):
+        html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+        page = html.split('x-data="identityProviderManager"', 1)[1].split(
+            'x-data="domainManager"', 1)[0]
+        web_editor, provisioning_editor = page.split(
+            'aria-label="User Provisioning provider editor"', 1)
+        self.assertEqual(web_editor.count('aria-label="Web Interface – Group Map"'), 1)
+        self.assertNotIn('aria-label="User Provisioning – Allowed Signature Groups"', web_editor)
+        self.assertEqual(
+            provisioning_editor.count('aria-label="User Provisioning – Allowed Signature Groups"'), 1)
+        self.assertNotIn('aria-label="Web Interface – Group Map"', provisioning_editor)
+        self.assertIn('x-for="(mapping, index) in editorMappings"', web_editor)
+        self.assertNotIn('x-for="(group, index) in editorProvisioningGroups"', web_editor)
+        self.assertIn('x-for="(group, index) in editorProvisioningGroups"', provisioning_editor)
+        self.assertNotIn('x-for="(mapping, index) in editorMappings"', provisioning_editor)
+
     def test_overlays_and_selection_keep_shared_accessible_design(self):
         html = (ROOT / "templates/index.html").read_text(encoding="utf-8")
         css = (ROOT / "static/css/portal.css").read_text(encoding="utf-8")
