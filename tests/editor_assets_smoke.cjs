@@ -6,8 +6,8 @@ const vm = require("node:vm");
 const loaderSource = fs.readFileSync("static/js/editor-assets.js", "utf8");
 const template = fs.readFileSync("templates/index.html", "utf8");
 const assetPaths = [
-  "/static/vendor/ckeditor5/49.1.0/ckeditor5.css",
-  "/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
+  "/static/vendor/ckeditor5/49.2.1/ckeditor5.css",
+  "/static/vendor/ckeditor5/49.2.1/ckeditor5.js",
   "/static/js/rich-editor.js"
 ];
 function environment({ failedPath = "", timeoutPath = "" } = {}) {
