@@ -11,6 +11,14 @@ const password = process.env.PERF_ADMIN_PASSWORD;
 const output = process.env.PERF_OUTPUT || "benchmark-results/web-baseline.json";
 const samples = Number(process.env.PERF_SAMPLES || 3);
 const observeMs = 900;
+const ckeditorVersion = fs.readFileSync("Dockerfile", "utf8")
+  .match(/ckeditor5@([0-9]+[.][0-9]+[.][0-9]+) esbuild@/)?.[1];
+assert.ok(ckeditorVersion, "Dockerfile must pin a concrete CKEditor version");
+const EDITOR_ASSETS = [
+  `/static/vendor/ckeditor5/${ckeditorVersion}/ckeditor5.js`,
+  `/static/vendor/ckeditor5/${ckeditorVersion}/ckeditor5.css`,
+  "/static/js/rich-editor.js"
+];
 const tabs = [
   ["Domains", "domains"], ["Signatures", "signatures"],
   ["Signature Groups", "signature-groups"], ["Rules", "rules"],
@@ -249,8 +257,7 @@ async function oneSample(browser, number) {
     // Full administrators deliberately have no personal User role. Measure
     // the real administrative signature editor rather than querying a
     // forbidden My Signature tab. Do not grant the benchmark user extra roles.
-    const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
-      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
+    const editorAssets = EDITOR_ASSETS;
     await nav.getByRole("button", {name:"Signatures", exact:true}).click();
     await page.waitForFunction(() => location.pathname === "/admin/signatures");
     const openEditor = async () => {
@@ -335,8 +342,7 @@ async function main() {
     warm_load_ms:stats(runs.map(r => r.loads.warm_load.portal_ready_wall_ms)),
     first_fcp_ms:stats(runs.map(r => r.loads.first_load.fcp_ms)),
     first_api_requests:stats(runs.map(r => r.loads.first_load.network.api_requests)),
-    cold_editor_asset_requests:stats(runs.map(r => ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
-      "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"]
+    cold_editor_asset_requests:stats(runs.map(r => EDITOR_ASSETS
       .reduce((n, p) => n + (r.loads.first_load.network.requests_by_path[p] || 0), 0))),
     first_editor_open_ms:stats(runs.map(r => r.editor_first_open.visible_ms)),
     first_editor_asset_requests:stats(runs.map(r => r.editor_first_open.asset_requests)),
