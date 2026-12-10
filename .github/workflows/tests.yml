@@ -347,6 +347,9 @@ jobs:
           # modules may import main before the HTTP test fixtures set env vars.
           # The production TrustedHostMiddleware remains strict.
           APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
+          # Do not inherit the HTTP-only smoke-test cookie settings from .env.
+          SESSION_COOKIE_NAME: __Host-opensigweave-session
+          SESSION_COOKIE_SECURE: "true"
         run: python -m unittest discover -s tests -v
       - name: Emit exact-SHA test-stage coverage evidence
         if: success()
