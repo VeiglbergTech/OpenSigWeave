@@ -613,10 +613,21 @@ def _managed_session_is_current(user: dict) -> bool:
         return managed_login_still_authorized(db, user)
 
 
-def _browser_policy_is_current(user: dict) -> bool:
+def _browser_policy_with_remember_setting(user: dict) -> tuple[bool, bool]:
+    """Read policy and revocation atomically in one short-lived DB session.
+
+    Called off the event loop: a saturated SQLAlchemy pool must never block
+    other ASGI requests from completing and returning their connections.
+    """
     with SessionLocal() as db:
-        return (browser_session_allowed(user, read_browser_settings(db))
-                and browser_session_record_valid(db, user))
+        settings = read_browser_settings(db)
+        valid = (browser_session_allowed(user, settings)
+                 and browser_session_record_valid(db, user))
+        return valid, settings["offer_remember_me"]
+
+
+def _browser_policy_is_current(user: dict) -> bool:
+    return _browser_policy_with_remember_setting(user)[0]
 
 
 class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
@@ -633,11 +644,10 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
             valid = session_identity_is_active(user)
             if valid and "session_expires_at" in user:
                 try:
-                    with SessionLocal() as db:
-                        settings = read_browser_settings(db)
-                        valid = (browser_session_allowed(user, settings)
-                                 and browser_session_record_valid(db, user))
-                    if valid and not settings["offer_remember_me"]:
+                    valid, offer_remember_me = await to_thread.run_sync(
+                        _browser_policy_with_remember_setting, user
+                    )
+                    if valid and not offer_remember_me:
                         request.session.pop("remember_me", None)
                 except SQLAlchemyError as exc:
                     logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
