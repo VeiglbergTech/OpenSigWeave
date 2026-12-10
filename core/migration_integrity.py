@@ -40,6 +40,9 @@ PRESERVED_FACTS: dict[str, tuple[str, ...]] = {
     "branding_settings": ("id", "app_name", "app_color", "logo_png", "favicon_data"),
     "local_admin": ("id", "email", "password_hash"),
     "system_setup": ("id", "mail_server", "monitoring_enabled", "controller_url"),
+    "oidc_group_role_mappings": ("id", "provider_id", "group_value", "role", "is_enabled"),
+    "browser_session_settings": ("id", "duration_seconds", "offer_remember_me"),
+    "browser_sessions": ("session_hash", "expires_at"),
 }
 # The historical 0014 compatibility conversion adds members and removes
 # unreferenced generated groups. Their identity/row-count is not a stable
