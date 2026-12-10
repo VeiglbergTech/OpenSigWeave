@@ -194,3 +194,32 @@ promotion remains the only writer of beta, with main and WAL-TEST-01 untouched.
 ## Release-2 support-boundary clarification (Prompt 21)
 
 The passing disposable [backend CI run](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/47520097081) corresponds to the *previous* verified SHA `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`; results from historical failed or cancelled runs must not be merged into a successful benchmark. A single-instance, reproducible load test is not a multi-node capacity claim, production hardware SLA or a real LDAP/Mailcow network benchmark. R2-23 requires explicit quantitative limits, load profile and error metrics for the final candidate.
+
+
+## Browser-session load regression, 10 December 2026
+
+During the Release 2 OIDC/session integration, the exact-SHA administration
+benchmark on `a3dc6719f31c55ceeb71909c86d78c90ca01cff8` failed under
+24 concurrent requests. The diagnostic log recorded PostgreSQL SQLAlchemy
+QueuePool timeouts (including a six-connection dense-profile pool), HTTP 503,
+and client `ReadTimeout` failures. This is a genuine failed benchmark;
+the passing functional and security CI did not establish load acceptance.
+
+Investigation identified synchronous SQLAlchemy operations inside async
+`BrowserSessionPolicyGuardMiddleware.dispatch`. Under pool exhaustion,
+these operations could block the event loop while other requests needed
+that same loop to complete and return connections. The guard now uses
+`anyio.to_thread.run_sync` for one read of the current browser policy
+and server-side revocation record. It still fails closed on SQLAlchemy
+errors, does not cache or extend authorization, and retains the existing
+per-request policy and expiry checks.
+
+This change is a *diagnosed contention fix*, not evidence of a passing
+benchmark until a new full exact-SHA administration benchmark completes
+without any HTTP or transport failures. Maintain the existing 1/8/24
+concurrency stages, pool profiles, and strict zero-error check.
+
+Beta promotion remains automatic and contingent on complete exact-SHA
+Tests and Security checks plus any cumulatively required non-skipped
+backend/Postfix jobs; a skipped or failed required job is not acceptable.
+No direct beta ref update is authorized.
