@@ -9,8 +9,8 @@
         return /^[a-f0-9]{16}$/.test(revision || "") ? path + "?v=" + revision : path;
     }
     const resources = {
-        css: { tag: "link", url: "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", loaded: false, flight: null },
-        core: { tag: "script", url: "/static/vendor/ckeditor5/49.1.0/ckeditor5.js", loaded: false, flight: null },
+        css: { tag: "link", url: "/static/vendor/ckeditor5/49.2.1/ckeditor5.css", loaded: false, flight: null },
+        core: { tag: "script", url: "/static/vendor/ckeditor5/49.2.1/ckeditor5.js", loaded: false, flight: null },
         adapter: { tag: "script", url: "/static/js/rich-editor.js", loaded: false, flight: null }
     };
     let loadFlight = null;
