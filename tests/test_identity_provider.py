@@ -75,7 +75,7 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
         )
-        self.assertEqual(client.request["params"], {"search": "alice@example.org"})
+        self.assertEqual(client.request["params"], {"email": "alice@example.org", "include_groups": "true"})
         self.assertEqual(client.request["url"], "https://auth.example.org/api/v3/core/users/")
 
 
