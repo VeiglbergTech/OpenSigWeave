@@ -198,8 +198,8 @@ async function main() {
       // need to be identical when both render as conventional tables.
       const fontMetrics = data => ({
         table: data.table.slice(0, 6),
-        head: data.head.slice(0, 6),
-        cell: data.cell.slice(0, 6),
+        head: data.head?.slice(0, 6) ?? null,
+        cell: data.cell?.slice(0, 6) ?? null,
       });
       const candidateMetrics = fontMetrics(candidate.data);
       const referenceMetrics = fontMetrics(parity.reference);
