@@ -241,7 +241,7 @@
             <template x-for="role in mappingRoles" :key="role.value"><option :value="role.value" x-text="role.label"></option></template>
           </select>
         </label>
-        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" x-model="mappingForm.is_enabled"> Mapping enabled</label>
+        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" role="switch" x-model="mappingForm.is_enabled"> Mapping enabled</label>
         <div class="flex flex-wrap gap-3 justify-end">
           <button type="button" @click="editingMapping=false" class="rounded bg-gray-700 px-4 py-2 text-sm">Cancel</button>
           <button type="submit" :disabled="mappingSaving || !mappingRoles.length" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="mappingSaving ? 'Saving…' : 'Save mapping'"></button>
@@ -261,7 +261,7 @@
         </select>
       </label>
       <label class="osw-idp-enabled" for="osw-session-remember">
-        <input id="osw-session-remember" type="checkbox" x-model="sessionSettings.offer_remember_me" class="osw-switch">
+        <input id="osw-session-remember" type="checkbox" role="switch" x-model="sessionSettings.offer_remember_me" class="osw-switch">
         Offer “Stay signed in” on the login page
       </label>
       <div class="flex justify-end">
