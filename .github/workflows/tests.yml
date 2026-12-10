@@ -20,7 +20,9 @@ concurrency:
 
 jobs:
   unit:
-    runs-on: ubuntu-latest
+    # Lua 5.1 regression fixtures require the Ubuntu universe package; pin
+    # the supported LTS runner instead of relying on ubuntu-latest rotation.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     services:
       postgres:
