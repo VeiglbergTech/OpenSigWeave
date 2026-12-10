@@ -18,6 +18,41 @@ def _attribute_value(value) -> str:
     return str(value)
 
 
+def _verified_group_names(user: dict) -> frozenset[str]:
+    """Resolve current Authentik API group UUIDs to exact group names.
+
+    The /core/users/ response uses UUIDs in 'groups' and supplies names in
+    'groups_obj'. Never mistake UUIDs for configured group names and never
+    authorize from incomplete or inconsistent membership metadata.
+    """
+    group_ids = user.get("groups")
+    group_objects = user.get("groups_obj")
+    if (not isinstance(group_ids, list) or not isinstance(group_objects, list)
+            or len(group_ids) > 128 or len(group_objects) > 128):
+        raise IdentityProviderUnavailable("Authentik group membership data is unavailable")
+    if any(not isinstance(value, str) or not value or len(value) > 64
+           for value in group_ids):
+        raise IdentityProviderUnavailable("Authentik group identifiers are invalid")
+    object_ids: list[str] = []
+    names: list[str] = []
+    for group in group_objects:
+        if not isinstance(group, dict):
+            raise IdentityProviderUnavailable("Authentik group details are invalid")
+        group_id, name = group.get("pk"), group.get("name")
+        if (not isinstance(group_id, str) or not group_id or len(group_id) > 64
+                or not isinstance(name, str) or not name.strip()
+                or len(name) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            raise IdentityProviderUnavailable("Authentik group details are invalid")
+        object_ids.append(group_id)
+        names.append(name)
+    if (len(group_ids) != len(set(group_ids))
+            or len(object_ids) != len(set(object_ids))
+            or len(names) != len(set(names))
+            or set(group_ids) != set(object_ids)):
+        raise IdentityProviderUnavailable("Authentik group membership data is inconsistent")
+    return frozenset(names)
+
+
 class AuthentikAttributeProvider:
     def __init__(self, base_url: str, api_token: str, timeout: float = 5.0):
         self.base_url = base_url.rstrip("/")
@@ -171,12 +206,7 @@ class AuthentikAttributeProvider:
             attributes = user.get("attributes")
             if not isinstance(attributes, dict):
                 attributes = {}
-            raw_groups = user.get("groups", [])
-            groups = frozenset(
-                str(group.get("name") or group.get("pk") or "") if isinstance(group, dict) else str(group)
-                for group in raw_groups if isinstance(group, (str, int, dict))
-            ) if isinstance(raw_groups, list) else frozenset()
-            groups = frozenset(group for group in groups if group)
+            groups = _verified_group_names(user)
             claim_keys = ("username", "email", "name", "is_active", "uid", "path", "type")
             claims = {key: user[key] for key in claim_keys if key in user}
             stable_pk = user.get("pk")
