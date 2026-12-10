@@ -3415,10 +3415,21 @@ async function main() {
       "mobile administrative view must not scroll horizontally: " + JSON.stringify(mobileLayout));
     // User and Admin overrides share the same CKEditor toolbar. Exercise it
     // at phone/tablet widths rather than only testing the admin tables.
-    await mobilePage.goto(baseURL + "/user");
-    const mobileEditor = mobilePage.locator("#user-rich-editor .ck-editor__editable");
+    // The local administrator must never gain User rights. Test the
+    // responsive personal editor under an independently authorized User cookie.
+    assert.equal((await mobilePage.request.get(baseURL + "/user")).status(), 403,
+      "administrator-only mobile session must not access the personal editor");
+    const mobileUserContext = await browser.newContext({ viewport: { width, height } });
+    await mobileUserContext.addCookies([{
+      name: "opensigweave-session", value: process.env.BROWSER_TEST_NORMAL_USER_SESSION,
+      domain: "localhost", path: "/", httpOnly: true, secure: false, sameSite: "Lax",
+    }]);
+    const mobileUserPage = await mobileUserContext.newPage();
+    assert.equal((await mobileUserPage.goto(baseURL + "/user")).status(), 200,
+      "mapped mobile User session should open the personal editor");
+    const mobileEditor = mobileUserPage.locator("#user-rich-editor .ck-editor__editable");
     await mobileEditor.waitFor({ state: "visible" });
-    const responsiveEditor = await mobilePage.evaluate(() => {
+    const responsiveEditor = await mobileUserPage.evaluate(() => {
       const host = document.querySelector("#user-rich-editor");
       const items = host.querySelector(".ck-toolbar__items");
       const fields = [...host.querySelectorAll(".osw-ckeditor-font-input input")];
@@ -3442,6 +3453,7 @@ async function main() {
     assert.ok(responsiveEditor.fieldBounds.every(rect => rect.left >= -2
       && rect.right <= responsiveEditor.viewport + 2),
       "font controls must remain reachable without horizontal page scrolling");
+    await mobileUserContext.close();
     await mobilePage.goto(baseURL + "/admin/domains");
     await mobilePage.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     const mobileRow = mobilePage.locator('[x-data="domainManager"] tbody tr').filter({ hasText: "browser-smoke-domain.test" });
