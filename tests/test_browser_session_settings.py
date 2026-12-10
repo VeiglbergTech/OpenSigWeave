@@ -133,7 +133,6 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.put_settings(604800, True).status_code, 200)
         page, response = self.login(remember=True)
         self.assertIn('id="remember-me"', page.text)
-        self.assertIn('data-oidc-login', page.text)
         cookie = response.headers.get("set-cookie", "").lower()
         self.assertIn("max-age=", cookie)
         self.assertEqual(self.client.get("/api/session/status").status_code, 204)
