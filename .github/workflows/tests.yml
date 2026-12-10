@@ -20,9 +20,8 @@ concurrency:
 
 jobs:
   unit:
-    # Lua 5.1 regression fixtures require the Ubuntu universe package; pin
-    # the supported LTS runner instead of relying on ubuntu-latest rotation.
-    runs-on: ubuntu-24.04
+    # Follow the latest hosted Ubuntu runner. Lua 5.1 comes from universe.
+    runs-on: ubuntu-latest
     timeout-minutes: 35
     services:
       postgres:
@@ -90,6 +89,27 @@ jobs:
         run: bash tests/scheduled_backup_smoke.sh
       - name: Check Rspamd Lua syntax
         run: |
+          # GitHub's Ubuntu 26.04 runner image may omit the universe component.
+          # The Rspamd adapter specifically targets Lua 5.1; do not silently
+          # substitute Lua 5.4, which has incompatible language/API semantics.
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          path = Path("/etc/apt/sources.list.d/ubuntu.sources")
+          if not path.is_file():
+              raise SystemExit("Ubuntu Deb822 sources missing; cannot enable universe safely")
+          lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+          found = False
+          for index, line in enumerate(lines):
+              if line.startswith("Components:"):
+                  found = True
+                  components = line.removeprefix("Components:").split()
+                  if "universe" not in components:
+                      components.append("universe")
+                      lines[index] = "Components: " + " ".join(components) + "\\n"
+          if not found:
+              raise SystemExit("No Ubuntu Components entries found")
+          path.write_text("".join(lines), encoding="utf-8")
+          PY
           sudo apt-get update
           sudo apt-get install -y lua5.1
           luac5.1 -p rspamd/opensigweave.lua rspamd/opensigweave_mime.lua rspamd/opensigweave_cid.lua rspamd/opensigweave_domain_policy.lua rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
