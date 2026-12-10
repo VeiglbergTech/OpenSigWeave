@@ -95,6 +95,47 @@ class AuthentikAttributeProvider:
             logger.warning("Authentik directory listing failed: %s", type(exc).__name__)
             raise IdentityProviderUnavailable("Authentik user listing failed") from exc
 
+    async def list_groups(self, max_results: int = 500) -> tuple[list[str], bool]:
+        """Optional bounded group picker for an EXISTING, credentialed Authentik API.
+
+        These names are suggestions, not authorization evidence. Actual role
+        grants continue to require exact groups in the verified OIDC callback.
+        """
+        if not self.base_url or not self.api_token:
+            raise IdentityProviderUnavailable("Authentik API access is not configured")
+        if not 1 <= max_results <= 500:
+            raise ValueError("Invalid group listing limit")
+        headers = {"Authorization": f"Bearer {self.api_token}", "Accept": "application/json"}
+        page_size = min(max_results, 100)
+        names: set[str] = set()
+        try:
+            async with httpx.AsyncClient(verify=True, timeout=httpx.Timeout(self.timeout)) as client:
+                for page in range(1, (max_results + page_size - 1) // page_size + 1):
+                    response = await client.get(
+                        f"{self.base_url}/api/v3/core/groups/",
+                        params={"page": page, "page_size": page_size}, headers=headers,
+                    )
+                    if response.status_code != 200:
+                        raise IdentityProviderUnavailable("Authentik group listing is unavailable")
+                    payload = response.json()
+                    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+                        raise IdentityProviderUnavailable("Invalid Authentik groups response")
+                    for item in payload["results"]:
+                        name = item.get("name") if isinstance(item, dict) else None
+                        if (isinstance(name, str) and 0 < len(name) <= 255 and name.strip()
+                                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+                            names.add(name)
+                    pagination = payload.get("pagination")
+                    has_next = bool(pagination.get("next")) if isinstance(pagination, dict) else False
+                    if not has_next:
+                        return sorted(names), False
+            return sorted(names), True
+        except IdentityProviderUnavailable:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning("Authentik group listing failed (%s)", type(exc).__name__)
+            raise IdentityProviderUnavailable("Authentik group listing failed") from exc
+
     async def get_attributes(self, email: str) -> IdentityAttributes:
         if not self.base_url or not self.api_token:
             raise IdentityProviderUnavailable("Authentik attribute provider is not configured")
