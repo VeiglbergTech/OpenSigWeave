@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 from core.browser_session import (
     BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
     read_browser_settings, finish_browser_login, browser_session_allowed,
+    browser_session_record_valid, revoke_browser_session,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -614,7 +615,8 @@ def _managed_session_is_current(user: dict) -> bool:
 
 def _browser_policy_is_current(user: dict) -> bool:
     with SessionLocal() as db:
-        return browser_session_allowed(user, read_browser_settings(db))
+        return (browser_session_allowed(user, read_browser_settings(db))
+                and browser_session_record_valid(db, user))
 
 
 class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
@@ -629,7 +631,9 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
             try:
                 with SessionLocal() as db:
                     settings = read_browser_settings(db)
-                if not browser_session_allowed(user, settings):
+                with SessionLocal() as db:
+                    valid_record = browser_session_record_valid(db, user)
+                if not browser_session_allowed(user, settings) or not valid_record:
                     request.session.clear()
                     if request.url.path == "/login":
                         return await call_next(request)
@@ -1084,7 +1088,7 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
         "groups": ["signature-admins", "signature-users"],
         "attributes": {}, "auth_source": "local",
     }
-    finish_browser_login(request.session, read_browser_settings(db))
+    finish_browser_login(request.session, read_browser_settings(db), db=db)
     request.session["csrf_token"] = secrets.token_urlsafe(32)
     return RedirectResponse(url="/admin/system", status_code=303)
 
@@ -1170,7 +1174,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
-        finish_browser_login(request.session, session_settings, remember=remember_requested)
+        finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
         request.session["csrf_token"] = secrets.token_urlsafe(32)
         return RedirectResponse(url="/", status_code=303)
 
@@ -1213,7 +1217,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "auth_provider_id": provider_id,
                 "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
-            finish_browser_login(request.session, session_settings, remember=remember_requested)
+            finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
             request.session["csrf_token"] = secrets.token_urlsafe(32)
             return RedirectResponse(url="/", status_code=303)
         if provider_meta.provider_type in {"authentik", "oidc"}:
@@ -1340,7 +1344,7 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "auth_expires_at": expires_at,
         }
         finish_browser_login(
-            request.session, read_browser_settings(db),
+            request.session, read_browser_settings(db), db=db,
             remember=pending.get("remember_me") is True,
         )
         request.session["csrf_token"] = secrets.token_urlsafe(32)
@@ -1362,6 +1366,14 @@ async def logout(request: Request):
     user = request.session.get("user") or {}
     auth_source = user.get("auth_source")
     provider_id = user.get("auth_provider_id")
+    if user.get("session_id"):
+        try:
+            with SessionLocal() as db:
+                revoke_browser_session(db, user)
+        except SQLAlchemyError as exc:
+            logger.error("Browser session revocation failed (%s)", type(exc).__name__)
+            request.session.clear()
+            return JSONResponse({"detail": "Server could not revoke the browser session"}, status_code=503)
     request.session.clear()
 
     if auth_source == "oidc" and provider_id:
