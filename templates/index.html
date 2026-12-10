@@ -206,7 +206,7 @@
             <template x-for="mapping in mappings" :key="mapping.id">
               <tr>
                 <td data-label="External group" class="break-all" x-text="mapping.group_value"></td>
-                <td data-label="Role" x-text="(mappingRoles.find(r => r.value === mapping.role) || {}).label || mapping.role"></td>
+                <td data-label="Role" x-text="mappingRoleLabel(mapping.role)"></td>
                 <td data-label="Status" :class="mapping.is_enabled ? 'text-green-400' : 'text-gray-400'" x-text="mapping.is_enabled ? 'Active' : 'Disabled'"></td>
                 <td data-label="Actions"><div class="osw-idp-actions">
                   <button type="button" @click="editMapping(mapping)" class="text-blue-400 text-sm">Edit</button>
