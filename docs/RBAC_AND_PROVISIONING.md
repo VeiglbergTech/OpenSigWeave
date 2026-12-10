@@ -21,6 +21,50 @@ Engine and management keys retain their separate machine trust boundaries.
 | User | Personal signature read/edit, subject to domain policy |
 | Backup administrator | System info read; backups and safe exports/imports |
 
+## Executable permission matrix (Prompt 03)
+
+The authoritative grants are defined in core/access_control.py. The
+tests/test_rbac_prompt03_matrix.py HTTP matrix and tests/test_rbac_additive.py
+capability matrix exercise role combinations. **Yes** means granted;
+**No** means denied. Administrator intentionally does *not* imply User.
+Personal signature operations are always limited to the caller's own address
+and any additional domain restrictions.
+
+| Capability / action | Administrator | Signature administrator | Auditor | User | Backup administrator |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| View signature catalog, groups, rules | Yes | Yes | Yes | No | No |
+| Create/edit/delete/enable catalog signatures | Yes | Yes | No | No | No |
+| Create/edit/delete/enable signature groups | Yes | Yes | No | No | No |
+| Create/edit/delete/enable rules and schedules | Yes | Yes | No | No | No |
+| View system status | Yes | No | Yes | No | Yes |
+| View/change domains and global configuration | Yes | No | No | No | No |
+| Manage IdPs, browser session policy, role/provisioning mappings | Yes | No | No | No | No |
+| View user directory and global overrides | Yes | No | No | No | No |
+| Create/edit/delete other users' overrides | Yes | No | No | No | No |
+| Read/preview own personal signature | No | No | No | Yes | No |
+| Edit/remove own personal signature | No | No | No | Yes | No |
+| Manage backup locations, rules, runs, downloads | Yes | No | No | No | Yes |
+| Export/import signatures, groups and rules | Yes | No | No | No | Yes |
+| Export/import IdPs, roles, provisioning and domains | Yes | No | No | No | No |
+| Full system backup restore via Web API | No | No | No | No | No |
+| Engine signing / machine-only management key | No | No | No | No | No |
+
+The table shows role grants, not an unrestricted route guarantee: CSRF,
+session validity, provider/domain checks, request shape and feature policy
+still apply. Write privileges include activation and deactivation where
+supported. Backup-location management is a powerful delegated operation,
+but does not confer administrator identity or provider-policy write access.
+Administrator exports and imports of authorization components remain
+privileged; backup administrators are restricted to signatures, groups and
+rules even when an archive is forged.
+
+Authorization is enforced by HTTP route guards and the WebSocket subscription
+dispatcher, not by hidden UI buttons. Unit tests exhaust all 2^5 combinations
+using the union of each role's grants; the Prompt-03 integration fixture
+exercises the same role sets against real FastAPI routes. An unmapped identity
+is always denied. This fixture is *not* proof of a real Authentik, LDAPS,
+Mailcow or SOGo installation.
+
 To obtain both administrator and personal-signature privileges, assign both
 `administrator` and `signature_user`. Neither role grants permission to sign
 outgoing mail by itself.
@@ -51,6 +95,14 @@ failure raises `IDENTITY_PROVIDER_UNAVAILABLE` and fails closed.
 Generic OIDC without a trusted directory membership API cannot currently
 provision mail-only senders and therefore does not grant mail signature access.
 Configure an LDAP or Authentik provisioning provider for the domain.
+
+Authentik's /api/v3/core/users/ returns group UUIDs in the groups field
+and corresponding group objects with names in groups_obj. Provisioning uses
+the exact names from groups_obj, checks that both lists agree, and rejects
+absent, inconsistent, duplicate or malformed memberships as unavailable
+directory data. Never configure an opaque group UUID as though it were a
+group name. Regression fixtures verify this API shape; a real API token and
+current Authentik installation must still be acceptance-tested.
 
 The provisioning allowlist is empty following migration. **No sender is
 implicitly permitted.** Configure groups deliberately before enabling the
