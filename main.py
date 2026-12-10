@@ -1117,10 +1117,10 @@ async def managed_oidc_login(provider_id: str, request: Request, db: Session = D
         client, config = managed_oidc_client(provider_id)
         settings = read_browser_settings(db)
         remember = (settings["offer_remember_me"]
-                    and request.query_params.get("remember_me") == "1")
-        request.session["pending_managed_login"] = {
-            "provider_id": provider_id, "remember_me": bool(remember),
-        }
+                    and getattr(request, "query_params", {}).get("remember_me") == "1")
+        request.session["pending_managed_login"] = {"provider_id": provider_id}
+        if remember:
+            request.session["pending_managed_login"]["remember_me"] = True
         return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
     except Exception as exc:
         logger.warning("Managed OIDC sign-in could not start (%s)", type(exc).__name__)
@@ -1226,7 +1226,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 request.session["pending_managed_login"] = {
                     "email": submitted_email,
                     "provider_id": provider_id,
-                    "remember_me": remember_requested,
+                    **({"remember_me": True} if remember_requested else {}),
                 }
                 return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
             except Exception as exc:
