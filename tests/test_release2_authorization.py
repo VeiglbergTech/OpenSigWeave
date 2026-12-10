@@ -54,7 +54,8 @@ class AuthorizationMatrixTests(unittest.TestCase):
                     ("is_admin_user(request)" in code or
                      "_require_backup_location_admin(request)" in code or
                      "_oidc_mapping_admin(request)" in code or
-                     "_retired_backup_api(request)" in code),
+                     "_retired_backup_api(request)" in code or
+                     "require_capability(request" in code),
                     "Missing server-side guard for " + path,
                 )
 
@@ -73,8 +74,8 @@ class AuthorizationMatrixTests(unittest.TestCase):
 
     def test_tampered_groups_and_expiring_claims_are_denied(self):
         now = 1764870000.0
-        base = {"email": "alice@example.test", "groups": ["signature-admins", "signature-users"],
-                "oidc_groups": ["Engineering"], "oidc_role": "administrator",
+        base = {"email": "alice@example.test", "groups": ["signature-admins"],
+                "oidc_groups": ["Engineering"], "idp_roles": ["administrator"],
                 "auth_source": "oidc", "auth_provider_id": "oidc-one",
                 "issued_at": now - 20, "auth_expires_at": now + 20}
         self.assertEqual(role_from_session(base, now=now), Role.ADMINISTRATOR)
@@ -89,7 +90,7 @@ class AuthorizationMatrixTests(unittest.TestCase):
             {"groups": [["signature-admins"]]},
             {"auth_source": "unknown"},
             {"auth_provider_id": None},
-            {"oidc_role": None},
+            {"idp_roles": None},
             {"oidc_groups": "Engineering"},
             {"oidc_groups": []},
         ):
@@ -120,6 +121,8 @@ class AuthorizationHTTPTests(unittest.TestCase):
         self.rate_limiter_patch = patch.object(rate_limiter, "engine", self.engine)
         self.rate_limiter_patch.start()
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
+        self.runtime_patch = patch.object(main, "SessionLocal", self.Session)
+        self.runtime_patch.start()
         self.app_override = main.app.dependency_overrides.get(main.get_db)
 
         def get_db():
@@ -142,6 +145,7 @@ class AuthorizationHTTPTests(unittest.TestCase):
         else:
             main.app.dependency_overrides[main.get_db] = self.app_override
         self.client.close()
+        self.runtime_patch.stop()
         self.rate_limiter_patch.stop()
         self.engine.dispose()
 
@@ -153,7 +157,24 @@ class AuthorizationHTTPTests(unittest.TestCase):
         self.client.cookies.set(self.COOKIE, signed)
 
     def login_cookie(self, email="alice@example.test", groups=None, **extra):
-        user = {"email": email, "groups": groups or ["signature-users"], **extra}
+        if groups is None and "auth_source" not in extra:
+            with self.Session.begin() as db:
+                if db.get(IdentityProviderDB, "web-users") is None:
+                    db.add(IdentityProviderDB(
+                        id="web-users", display_name="Web users",
+                        provider_type="oidc", is_enabled=True))
+                    db.add(OIDCGroupRoleMappingDB(
+                        id="a" * 32, provider_id="web-users", group_value="WebUsers",
+                        role="signature_user", is_enabled=True))
+                db.query(DomainDB).filter(
+                    DomainDB.domain_name == "example.test"
+                ).one().authentication_provider_id = "web-users"
+            extra = {**extra, "auth_source": "oidc",
+                     "auth_provider_id": "web-users", "oidc_groups": ["WebUsers"],
+                     "idp_roles": ["signature_user"],
+                     "issued_at": int(time.time()),
+                     "auth_expires_at": int(time.time()) + 1800}
+        user = {"email": email, "groups": groups if groups is not None else ["signature-users"], **extra}
         self.signed_session({"user": user, "csrf_token": "known-csrf"})
 
     def test_signed_but_unauthorized_group_is_403_and_expired_identity_is_401(self):
@@ -223,7 +244,7 @@ class AuthorizationHTTPTests(unittest.TestCase):
         self.login_cookie(
             groups=["signature-admins", "signature-users"],
             auth_source="oidc", auth_provider_id="auth-one",
-            oidc_groups=["Engineering"], oidc_role="administrator",
+            oidc_groups=["Engineering"], idp_roles=["administrator"],
             issued_at=now, auth_expires_at=now + 1800,
         )
         with patch.object(main, "SessionLocal", self.Session):
@@ -302,9 +323,15 @@ class AuthorizationHTTPTests(unittest.TestCase):
             db.query(DomainDB).filter(
                 DomainDB.domain_name == "example.test"
             ).one().authentication_provider_id = "ldap-one"
+        with self.Session.begin() as db:
+            db.add(OIDCGroupRoleMappingDB(
+                id="c" * 32, provider_id="ldap-one", group_value="Staff",
+                role="signature_user", is_enabled=True))
         with self.Session() as db:
             user = {"email": "alice@example.test", "groups": ["signature-users"],
-                    "auth_source": "ldap", "auth_provider_id": "ldap-one"}
+                    "auth_source": "ldap", "auth_provider_id": "ldap-one",
+                    "ldap_groups": ["Staff"], "idp_roles": ["signature_user"],
+                    "issued_at": int(time.time())}
             self.assertTrue(managed_login_still_authorized(db, user))
         with self.Session.begin() as db:
             db.query(DomainDB).filter(

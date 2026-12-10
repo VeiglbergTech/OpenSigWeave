@@ -25,6 +25,7 @@ from models import (
     DomainDB,
     IdentityProviderDB,
     OIDCGroupRoleMappingDB,
+    IdPProvisioningGroupDB,
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
@@ -275,19 +276,19 @@ def inspect_admin_import(
                 raise AdminImportError("OIDC mapping has invalid provider or exact group value")
             if role not in ASSIGNABLE_ROLES:
                 raise AdminImportError("OIDC mapping references an unsupported browser role")
-            if mapping_id in seen_ids or (provider_id, group_value) in seen_groups:
-                conflicts.append("Duplicate OIDC mapping identifier or provider/group pair")
+            if mapping_id in seen_ids or (provider_id, group_value, role) in seen_groups:
+                conflicts.append("Duplicate IdP mapping identifier or provider/group/role tuple")
             seen_ids.add(mapping_id)
-            seen_groups.add((provider_id, group_value))
+            seen_groups.add((provider_id, group_value, role))
             provider_metadata = imported_providers.get(provider_id)
             if provider_metadata is None:
                 existing_provider = db.get(IdentityProviderDB, provider_id)
                 provider_metadata = _provider_signature(existing_provider) if existing_provider else None
-            if provider_metadata is None or provider_metadata[1] not in {"authentik", "oidc"}:
-                conflicts.append("OIDC mapping references a missing or non-OIDC login provider")
+            if provider_metadata is None or provider_metadata[1] not in {"authentik", "oidc", "ldap"}:
+                conflicts.append("IdP mapping references a missing or unsupported provider")
             existing_by_id = db.get(OIDCGroupRoleMappingDB, mapping_id)
             existing_by_group = db.query(OIDCGroupRoleMappingDB).filter_by(
-                provider_id=provider_id, group_value=group_value,
+                provider_id=provider_id, group_value=group_value, role=role,
             ).first()
             if existing_by_id is not None or existing_by_group is not None:
                 if (
@@ -302,6 +303,44 @@ def inspect_admin_import(
                     reusable["oidc_role_mappings"] += 1
             else:
                 additions["oidc_role_mappings"] += 1
+
+    if "idp_provisioning_groups" in components:
+        seen_ids = set()
+        seen_groups = set()
+        for row in data["idp_provisioning_groups"]:
+            row = _object(row, "provisioning group")
+            group_id = _identifier(row.get("id"), "provisioning group id")
+            provider_id = _string(row.get("provider_id"), "provisioning provider id", 64)
+            group_value = _string(row.get("group_value"), "provisioning group value", 255)
+            enabled = _boolean(row.get("is_enabled"), "provisioning enabled")
+            if not PROVIDER_ID_PATTERN.fullmatch(provider_id) or not valid_oidc_groups([group_value]):
+                raise AdminImportError("Provisioning group has an invalid provider or value")
+            if group_id in seen_ids or (provider_id, group_value) in seen_groups:
+                conflicts.append("Duplicate provisioning identifier or group")
+            seen_ids.add(group_id)
+            seen_groups.add((provider_id, group_value))
+            provider_metadata = imported_providers.get(provider_id)
+            if provider_metadata is None:
+                found = db.get(IdentityProviderDB, provider_id)
+                provider_metadata = _provider_signature(found) if found else None
+            if provider_metadata is None or provider_metadata[1] not in {"authentik", "ldap", "oidc"}:
+                conflicts.append("Provisioning group references an unsupported provider")
+            existing_by_id = db.get(IdPProvisioningGroupDB, group_id)
+            existing_by_group = db.query(IdPProvisioningGroupDB).filter_by(
+                provider_id=provider_id, group_value=group_value,
+            ).first()
+            if existing_by_id is not None or existing_by_group is not None:
+                if (
+                    existing_by_id is None or existing_by_group is None
+                    or existing_by_id.id != existing_by_group.id
+                    or (existing_by_id.provider_id, existing_by_id.group_value,
+                        existing_by_id.is_enabled) != (provider_id, group_value, enabled)
+                ):
+                    conflicts.append("Provisioning group conflicts with existing local authorization")
+                else:
+                    reusable["idp_provisioning_groups"] += 1
+            else:
+                additions["idp_provisioning_groups"] += 1
 
     if "domains" in components:
         for row in data["domains"]:
@@ -627,6 +666,15 @@ def apply_admin_import(
                         id=row["id"], provider_id=row["provider_id"],
                         group_value=row["group_value"], role=row["role"],
                         is_enabled=row["is_enabled"],
+                    ))
+            db.flush()
+
+        if "idp_provisioning_groups" in components:
+            for row in data["idp_provisioning_groups"]:
+                if db.get(IdPProvisioningGroupDB, row["id"]) is None:
+                    db.add(IdPProvisioningGroupDB(
+                        id=row["id"], provider_id=row["provider_id"],
+                        group_value=row["group_value"], is_enabled=row["is_enabled"],
                     ))
             db.flush()
 

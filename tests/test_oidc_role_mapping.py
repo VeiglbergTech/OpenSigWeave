@@ -25,8 +25,8 @@ import main
 import rate_limiter
 from admin_export import build_admin_export
 from admin_import import apply_admin_import, inspect_admin_import
-from core.access_control import Role, managed_login_still_authorized, role_from_session
-from core.oidc_role_mapping import browser_role_groups, resolve_oidc_role, valid_oidc_groups
+from core.access_control import Role, managed_login_still_authorized, role_from_session, roles_from_session, has_permission, Capability
+from core.oidc_role_mapping import browser_role_groups_for_roles, resolve_oidc_role, resolve_provider_roles, valid_oidc_groups
 from database import Base
 from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB
 from signature_storage import SignatureFileStore
@@ -84,7 +84,7 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
 
     def local_admin(self):
         self.sign_session({
-            "email": "admin@example.org", "groups": ["signature-admins", "signature-users"],
+            "email": "admin@example.org", "groups": ["signature-admins"],
             "auth_source": "local", "issued_at": int(time.time()),
         })
 
@@ -93,7 +93,7 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
         self.sign_session({
             "email": "alice@example.org", "auth_source": "oidc",
             "auth_provider_id": provider, "oidc_groups": groups,
-            "oidc_role": role, "groups": browser_role_groups(Role(role)),
+            "idp_roles": [role], "groups": browser_role_groups_for_roles({Role(role)}),
             "issued_at": now, "auth_expires_at": now + 1800,
         })
 
@@ -137,6 +137,19 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(valid_oidc_groups(["Engineering\n"]))
         self.assertFalse(valid_oidc_groups(["x"] * 129))
 
+    def test_additive_roles_for_one_group_and_multiple_groups(self):
+        self.add_mapping("Engineering", "signature_user", mapping_id="a" * 32)
+        self.add_mapping("Engineering", "signature_administrator", mapping_id="d" * 32)
+        self.add_mapping("Auditors", "auditor", mapping_id="e" * 32)
+        with self.Session() as db:
+            roles = resolve_provider_roles(db, "oidc-one", ["Engineering", "Auditors"])
+            self.assertEqual(roles, {Role.SIGNATURE_USER, Role.SIGNATURE_ADMINISTRATOR, Role.AUDITOR})
+            self.assertTrue(has_permission(roles, Capability.SIGNATURE_WRITE))
+            self.assertTrue(has_permission(roles, Capability.SYSTEM_STATUS))
+            self.assertTrue(has_permission(roles, Capability.PERSONAL_READ))
+            self.assertFalse(has_permission(roles, Capability.BACKUP))
+            self.assertEqual(resolve_provider_roles(db, "oidc-two", ["Engineering"]), frozenset())
+
     async def test_oidc_login_deny_by_default_and_validated_claims(self):
         for groups in (["signature-admins"], ["unknown"], [], None, "Engineering",
                        [123], [{"name": "Engineering"}], ...):
@@ -147,8 +160,8 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
         self.add_mapping("Engineering", "administrator")
         response, session = await self.callback(["Engineering", "signature-admins"])
         self.assertEqual(response.headers["location"], "/")
-        self.assertEqual(session["user"]["oidc_role"], "administrator")
-        self.assertEqual(session["user"]["groups"], ["signature-admins", "signature-users"])
+        self.assertEqual(session["user"]["idp_roles"], ["administrator"])
+        self.assertEqual(session["user"]["groups"], ["signature-admins"])
         self.assertEqual(session["user"]["oidc_groups"], ["Engineering", "signature-admins"])
 
     async def test_provider_outage_never_grants_new_login(self):

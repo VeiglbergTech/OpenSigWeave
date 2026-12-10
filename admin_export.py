@@ -20,6 +20,7 @@ from models import (
     DomainDB,
     IdentityProviderDB,
     OIDCGroupRoleMappingDB,
+    IdPProvisioningGroupDB,
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
@@ -37,7 +38,7 @@ EXPORT_VERSION = 2
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 ALLOWED_COMPONENTS = frozenset({
     "signatures", "domains", "rules", "groups", "identity_providers",
-    "oidc_role_mappings",
+    "oidc_role_mappings", "idp_provisioning_groups",
 })
 
 
@@ -219,7 +220,8 @@ def build_admin_export(
 
         if "oidc_role_mappings" in selected:
             mappings = db.query(OIDCGroupRoleMappingDB).order_by(
-                OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value
+                OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value,
+                OIDCGroupRoleMappingDB.role
             ).all()
             manifest["data"]["oidc_role_mappings"] = [{
                 "id": item.id,
@@ -228,6 +230,17 @@ def build_admin_export(
                 "role": item.role,
                 "is_enabled": item.is_enabled,
             } for item in mappings]
+
+        if "idp_provisioning_groups" in selected:
+            provisioning_groups = db.query(IdPProvisioningGroupDB).order_by(
+                IdPProvisioningGroupDB.provider_id, IdPProvisioningGroupDB.group_value
+            ).all()
+            manifest["data"]["idp_provisioning_groups"] = [{
+                "id": item.id,
+                "provider_id": item.provider_id,
+                "group_value": item.group_value,
+                "is_enabled": item.is_enabled,
+            } for item in provisioning_groups]
 
         manifest_bytes = json.dumps(
             manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")

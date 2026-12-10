@@ -17,7 +17,7 @@
     <script src="/static/js/theme.js?v={{ static_version() }}"></script>
     <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
 </head>
-<body class="osw-application-page bg-gray-900 text-gray-100 font-sans antialiased" x-data="portalShell" data-user-data="{{ {"first_name": first_name, "last_name": last_name, "email": user.email, "title": title, "phone": phone}|tojson|forceescape }}" data-csrf-token="{{ csrf_token }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-is-admin="{{ 'true' if is_admin else 'false' }}" data-idp-setup-required="{{ 'true' if idp_setup_required else 'false' }}" data-mail-setup-required="{{ 'true' if mail_setup_required else 'false' }}" data-app-color="{{ app_color|e }}" data-static-version="{{ static_version() }}">
+<body class="osw-application-page bg-gray-900 text-gray-100 font-sans antialiased" x-data="portalShell" data-user-data="{{ {"first_name": first_name, "last_name": last_name, "email": user.email, "title": title, "phone": phone}|tojson|forceescape }}" data-csrf-token="{{ csrf_token }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-is-admin="{{ 'true' if is_admin else 'false' }}" data-is-user="{{ 'true' if is_user else 'false' }}" data-allowed-admin-tabs="{{ allowed_admin_sections|tojson|forceescape }}" data-can-write-signatures="{{ 'true' if can_write_signatures else 'false' }}" data-can-write-groups="{{ 'true' if can_write_groups else 'false' }}" data-can-write-rules="{{ 'true' if can_write_rules else 'false' }}" data-can-import-privileged="{{ 'true' if can_import_privileged else 'false' }}" data-can-manage-system="{{ 'true' if can_manage_system else 'false' }}" data-idp-setup-required="{{ 'true' if idp_setup_required else 'false' }}" data-mail-setup-required="{{ 'true' if mail_setup_required else 'false' }}" data-app-color="{{ app_color|e }}" data-static-version="{{ static_version() }}">
     <div id="osw-modal-backdrop" class="osw-dialog-backdrop" aria-hidden="true"></div>
 
     <div x-data="toastManager" @notify.window="add($event)" class="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
@@ -35,7 +35,7 @@
         </div>
         <div class="flex items-center space-x-6">
             <div class="osw-tabs flex space-x-2 bg-gray-900 rounded-lg p-1" role="navigation" aria-label="Main application sections">
-                <button :aria-pressed="tab === 'personal'" @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>
+                {% if is_user %}<button :aria-pressed="tab === 'personal'" @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>{% endif %}
                 {% if is_admin %}<button :aria-pressed="tab === 'admin'" @click="openAdmin()" :class="tab === 'admin' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2">Admin</button>{% endif %}
             </div>
             <button id="theme-toggle" type="button" aria-label="Switch to light mode" aria-pressed="false" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">Light mode</button>
@@ -46,6 +46,7 @@
 
     <div class="osw-app-content mx-auto mt-4">
 
+        {% if is_user %}
         <div x-show="tab === 'personal'" x-cloak class="osw-personal-layout grid grid-cols-1 gap-6">
             <div class="osw-personal-info-column">
                 <div class="bg-gray-800 rounded-lg p-5 shadow border border-gray-700">
@@ -114,19 +115,39 @@
                 </div>
         </div>
 
+        {% endif %}
         {% if is_admin %}
         <div x-show="tab === 'admin'" x-cloak>
             <div class="osw-tabs flex flex-wrap gap-2 mb-6 border-b border-gray-700 pb-4" role="navigation" aria-label="Administration sections">
+{% if 'system' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'system'" @click="setAdminTab('system')" :class="adminTab === 'system' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">System</button>
+{% endif %}
+{% if 'identity-providers' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'identity-providers'" @click="setAdminTab('identity-providers')"  :class="adminTab === 'identity-providers' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Identity Providers</button>
+{% endif %}
+{% if 'domains' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'domains'" @click="setAdminTab('domains')" :class="adminTab === 'domains' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Domains</button>
+{% endif %}
+{% if 'signatures' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'signatures'" @click="setAdminTab('signatures')" :class="adminTab === 'signatures' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signatures</button>
+{% endif %}
+{% if 'signature-groups' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'signature-groups'" @click="setAdminTab('signature-groups')" :class="adminTab === 'signature-groups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signature Groups</button>
+{% endif %}
+{% if 'rules' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'rules'" @click="setAdminTab('rules')" :class="adminTab === 'rules' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Rules</button>
+{% endif %}
+{% if 'branding' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'branding'" @click="setAdminTab('branding')" :class="adminTab === 'branding' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Branding</button>
+{% endif %}
+{% if 'backups' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'backups'" @click="setAdminTab('backups')" :class="adminTab === 'backups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Backup</button>
+{% endif %}
+{% if 'import-export' in allowed_admin_sections %}
                 <button :aria-pressed="adminTab === 'import-export'" @click="setAdminTab('import-export')" :class="adminTab === 'import-export' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Import / Export</button>
+{% endif %}
             </div>
+        {% if 'identity-providers' in allowed_admin_sections %}
         <div x-show="adminTab === 'identity-providers'" x-cloak x-data="identityProviderManager" class="osw-admin-section">
   <div class="osw-section-header mb-6"><h1 class="text-2xl font-semibold">Identity Providers</h1></div>
   <div class="osw-idp-sections">
@@ -185,20 +206,20 @@
     <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-oidc-mapping-title">
       <div class="osw-section-header mb-3">
         <div>
-          <h2 id="osw-oidc-mapping-title" class="text-xl font-semibold">Group mappings</h2>
-          <p class="mt-1 text-sm text-gray-400">Assign exact OIDC groups claim values to OpenSigWeave roles. Authentik is supported; generic OIDC uses the same mapping contract.</p>
+          <h2 id="osw-oidc-mapping-title" class="text-xl font-semibold">Web role group mappings</h2>
+          <p class="mt-1 text-sm text-gray-400">Map verified exact OIDC groups or authenticated LDAP memberOf groups to any of the five web roles. Multiple grants per group are supported. Provisioning is configured separately.</p>
         </div>
         <button type="button" class="bg-blue-600 hover:bg-blue-500 rounded px-4 py-2 text-sm disabled:opacity-40" @click="newMapping()" :disabled="!mappingProviderId || !mappingRoles.length">+ Add mapping</button>
       </div>
-      <label class="osw-idp-field" for="osw-mapping-provider">OIDC login provider
+      <label class="osw-idp-field" for="osw-mapping-provider">Identity provider
         <select id="osw-mapping-provider" class="osw-idp-input" x-model="mappingProviderId" @change="selectMappingProvider()">
           <option value="">Select a configured provider</option>
-          <template x-for="provider in oidcLoginProviders()" :key="provider.id">
+          <template x-for="provider in webProviders()" :key="provider.id">
             <option :value="provider.id" x-text="provider.display_name"></option>
           </template>
         </select>
       </label>
-      <p x-show="!oidcLoginProviders().length" class="text-sm text-amber-300">Configure an OIDC login provider under Web Interface first.</p>
+      <p x-show="!webProviders().length" class="text-sm text-amber-300">Configure an identity provider under Web Interface first.</p>
       <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll" x-show="!!mappingProviderId">
         <table class="w-full text-left osw-data-table osw-idp-table">
           <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>External group (exact)</th><th>OpenSigWeave role</th><th>Status</th><th>Actions</th></tr></thead>
@@ -219,10 +240,10 @@
           </tbody>
         </table>
       </div>
-      <form x-show="editingMapping && !!mappingProviderId" x-cloak @submit.prevent="saveMapping()" class="rounded-lg border border-gray-700 p-4 space-y-4" aria-label="OIDC group mapping editor">
+      <form x-show="editingMapping && !!mappingProviderId" x-cloak @submit.prevent="saveMapping()" class="rounded-lg border border-gray-700 p-4 space-y-4" aria-label="Identity-provider group mapping editor">
         <h3 class="font-semibold" x-text="mappingId ? 'Edit group mapping' : 'Add group mapping'"></h3>
-        <p class="text-sm text-gray-400">Group names are matched exactly, including case and spaces. No additional Authentik API token is needed for manual entry.</p>
-        <label class="osw-idp-field" for="osw-mapping-value">External group claim value
+        <p class="text-sm text-gray-400">Group values are matched exactly, including case. The Web role alone never grants mail provisioning.</p>
+        <label class="osw-idp-field" for="osw-mapping-value">External group name or claim value
           <input id="osw-mapping-value" x-model="mappingForm.group_value" required maxlength="255" class="osw-idp-input" autocomplete="off" placeholder="Exact groups claim value">
         </label>
         <div x-show="suggestionsAvailable && groupSuggestions.length">
@@ -246,6 +267,37 @@
           <button type="button" @click="editingMapping=false" class="rounded bg-gray-700 px-4 py-2 text-sm">Cancel</button>
           <button type="submit" :disabled="mappingSaving || !mappingRoles.length" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="mappingSaving ? 'Saving…' : 'Save mapping'"></button>
         </div>
+      </form>
+    </section>
+    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-provisioning-groups-title">
+      <div class="osw-section-header mb-3">
+        <div><h2 id="osw-provisioning-groups-title" class="text-xl font-semibold">Mail signature provisioning groups</h2>
+          <p class="mt-1 text-sm text-gray-400">Independent from web roles. Only members of explicitly enabled groups at the selected identity provider are eligible for signature insertion. Current LDAP/Authentik directory membership is verified when mail is processed.</p>
+        </div>
+        <button type="button" class="rounded bg-blue-600 px-4 py-2 text-sm" @click="newProvisioningGroup()" :disabled="!provisioningProviderId">+ Add group</button>
+      </div>
+      <label class="osw-idp-field">Provisioning identity provider
+        <select class="osw-idp-input" x-model="provisioningProviderId" @change="loadProvisioningGroups()">
+          <option value="">Select a configured provider</option>
+          <template x-for="provider in provisioningProviders()" :key="provider.id"><option :value="provider.id" x-text="provider.display_name"></option></template>
+        </select>
+      </label>
+      <div x-show="!!provisioningProviderId" class="osw-table-scroll">
+        <table class="w-full text-left osw-data-table osw-idp-table">
+          <thead><tr><th>Exact group</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody><template x-for="group in provisioningGroups" :key="group.id">
+            <tr><td class="break-all" x-text="group.group_value"></td><td x-text="group.is_enabled ? 'Enabled' : 'Disabled'"></td><td class="osw-idp-actions">
+              <button type="button" @click="editProvisioningGroup(group)" class="text-blue-400 text-sm">Edit</button>
+              <button type="button" @click="deleteProvisioningGroup(group)" class="text-red-400 text-sm">Delete</button>
+            </td></tr>
+          </template></tbody>
+        </table>
+      </div>
+      <form x-show="editingProvisioningGroup" x-cloak @submit.prevent="saveProvisioningGroup()" class="rounded-lg border border-gray-700 p-4 space-y-3">
+        <label class="osw-idp-field">Exact group value<input class="osw-idp-input" x-model="provisioningForm.group_value" required maxlength="255"></label>
+        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" x-model="provisioningForm.is_enabled"> Allow signature provisioning</label>
+        <div class="flex justify-end gap-3"><button type="button" @click="editingProvisioningGroup=false" class="rounded bg-gray-700 px-4 py-2">Cancel</button>
+          <button type="submit" :disabled="provisioningSaving" class="rounded bg-blue-600 px-4 py-2">Save group</button></div>
       </form>
     </section>
     <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
@@ -353,6 +405,8 @@
 </div>
 </div>
 
+        {% endif %}
+        {% if 'domains' in allowed_admin_sections %}
         <div x-show="adminTab === 'domains'" x-cloak x-data="domainManager" class="osw-admin-section">
             <div class="osw-section-header mb-6">
                 <h1 class="text-2xl font-semibold">Managed Domains</h1>
@@ -384,7 +438,9 @@
             </div>
         </div>
 
-        <div x-show="adminTab === 'signatures'" x-cloak x-data="signatureManager" class="osw-admin-section">
+        {% endif %}
+        {% if 'signatures' in allowed_admin_sections %}
+        <div x-show="adminTab === 'signatures'" x-cloak data-rbac-readonly="{{ 'false' if can_write_signatures else 'true' }}" x-data="signatureManager" class="osw-admin-section">
             <div class="osw-section-header mb-6">
                 <h1 class="text-2xl font-semibold">Signature Catalog</h1>
                 <button type="button" @click="newSignature()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Signature</button>
@@ -511,7 +567,9 @@
         </div>
 
 
-        <div x-show="adminTab === 'signature-groups'" x-cloak x-data="signatureGroupManager" class="osw-admin-section">
+        {% endif %}
+        {% if 'signature-groups' in allowed_admin_sections %}
+        <div x-show="adminTab === 'signature-groups'" x-cloak data-rbac-readonly="{{ 'false' if can_write_groups else 'true' }}" x-data="signatureGroupManager" class="osw-admin-section">
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Signature Groups</h2>
                 <div class="flex flex-wrap gap-2"><button @click="openMemberEditor()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded text-sm">+ Add Signature to Group</button><button @click="newGroup()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Group</button></div>
@@ -610,7 +668,9 @@
             </div>
         </div>
 
-        <div x-show="adminTab === 'rules'" x-cloak x-data="ruleManager" class="osw-admin-section">
+        {% endif %}
+        {% if 'rules' in allowed_admin_sections %}
+        <div x-show="adminTab === 'rules'" x-cloak data-rbac-readonly="{{ 'false' if can_write_rules else 'true' }}" x-data="ruleManager" class="osw-admin-section">
             <details class="rounded border border-gray-700 bg-gray-800 p-3 text-sm text-gray-300 mb-4">
                 <summary class="cursor-pointer">Scheduling priority</summary>
                 <p class="mt-2 text-xs text-gray-400">Active time-bound rules override always-on rules, regardless of normal priority. Higher priority wins within the same category. Older schedules remain active and are converted to rules when edited and saved.</p>
@@ -705,6 +765,8 @@
                 </div>
             </div>
         </div>
+        {% endif %}
+        {% if 'branding' in allowed_admin_sections %}
         <div x-show="adminTab === 'branding'" x-cloak x-data="brandingManager" class="osw-admin-section space-y-5">
             <div class="osw-section-header"><h2 class="text-2xl font-semibold">Branding</h2></div>
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -739,6 +801,8 @@
             </div>
         </div>
 
+        {% endif %}
+        {% if 'import-export' in allowed_admin_sections %}
         <div x-show="adminTab === 'import-export'" x-cloak class="osw-admin-section space-y-5">
             <div class="osw-section-header"><h2 class="text-2xl font-semibold">Import / Export</h2></div>
 <section x-data="adminImportManager" aria-labelledby="osw-import-section" class="space-y-4">
@@ -786,10 +850,14 @@
             <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                     <label class="flex items-center gap-2"><input type="checkbox" value="signatures" x-model="selected" class="osw-switch" role="switch"> Signatures and all HTML versions</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" value="domains" x-model="selected" class="osw-switch" role="switch"> Domains and original templates</label>
+                    {% if can_import_privileged %}<label class="flex items-center gap-2"><input type="checkbox" value="domains" x-model="selected" class="osw-switch" role="switch"> Domains and original templates</label>{% endif %}
                     <label class="flex items-center gap-2"><input type="checkbox" value="groups" x-model="selected" class="osw-switch" role="switch"> Signature groups and memberships</label>
                     <label class="flex items-center gap-2"><input type="checkbox" value="rules" x-model="selected" class="osw-switch" role="switch"> Rules and conditions</label>
+                    {% if can_import_privileged %}
                     <label class="flex items-center gap-2"><input type="checkbox" value="identity_providers" x-model="selected" class="osw-switch" role="switch"> Identity-provider metadata</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="oidc_role_mappings" x-model="selected" class="osw-switch" role="switch"> Web role group mappings</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="idp_provisioning_groups" x-model="selected" class="osw-switch" role="switch"> Mail provisioning groups</label>
+                    {% endif %}
                 </div>
                 <div class="rounded border border-amber-700 bg-amber-950/30 p-3 text-sm text-amber-200">
                     Provider credentials, application secrets, personal user overrides and identity caches are never included. Rule conditions can still contain email addresses or other identifiers; review the archive before sharing. This is a selective configuration export, not a disaster-recovery backup.
@@ -801,6 +869,8 @@
             </div>
         </section>
         </div>
+        {% endif %}
+        {% if 'backups' in allowed_admin_sections %}
         <div x-show="adminTab === 'backups'" x-cloak x-data="backupManager" class="osw-admin-section space-y-5">
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Backup Management</h2>
@@ -1098,7 +1168,10 @@
             </template>
 
         </div>
+        {% endif %}
+        {% if 'system' in allowed_admin_sections %}
         <div id="osw-system-status-panel" x-show="adminTab === 'system'" x-cloak x-data="systemStatusManager" class="osw-admin-section space-y-5">
+            {% if can_manage_system %}
             <section class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4" aria-labelledby="mail-adapter-config-title">
               <div class="flex flex-wrap gap-3 justify-between items-start">
                 <div>
@@ -1200,6 +1273,7 @@
               </div>
             </section>
 
+            {% endif %}
             <div class="osw-section-header">
                 <div><h2 class="text-2xl font-semibold">System Status</h2><p class="mt-1 text-xs text-gray-400">Live via WebSocket · connection: <span x-text="connection">Connecting</span>. The page does not poll or reload.</p></div>
                 <button type="button" @click="refresh()" :disabled="loading" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 px-4 py-2 rounded text-sm" x-text="loading ? 'Checking…' : 'Refresh Status'">Refresh Status</button>
@@ -1269,6 +1343,7 @@
                 <p>External identity providers and mail servers are not checked.</p>
             </div>
         </div>
+        {% endif %}
         </div>
         {% endif %}
 

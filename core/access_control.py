@@ -20,14 +20,29 @@ class Role(str, Enum):
     ANONYMOUS = "anonymous"
     SIGNATURE_USER = "signature_user"
     ADMINISTRATOR = "administrator"
+    SIGNATURE_ADMINISTRATOR = "signature_administrator"
+    AUDITOR = "auditor"
+    BACKUP_ADMINISTRATOR = "backup_administrator"
     MANAGEMENT = "management_machine"
     ENGINE = "engine_machine"
+
+
+WEB_ROLES = frozenset({
+    Role.SIGNATURE_USER, Role.ADMINISTRATOR, Role.SIGNATURE_ADMINISTRATOR,
+    Role.AUDITOR, Role.BACKUP_ADMINISTRATOR,
+})
 
 
 class Capability(str, Enum):
     PERSONAL_READ = "personal.read"
     PERSONAL_WRITE = "personal.write"
     PERSONAL_PREVIEW = "personal.preview"
+    SIGNATURE_READ = "signatures.read"
+    SIGNATURE_WRITE = "signatures.write"
+    GROUP_READ = "signature_groups.read"
+    GROUP_WRITE = "signature_groups.write"
+    RULE_READ = "signature_rules.read"
+    RULE_WRITE = "signature_rules.write"
     ADMIN_READ = "admin.read"
     ADMIN_WRITE = "admin.write"
     IMPORT_EXPORT = "admin.import_export"
@@ -37,19 +52,42 @@ class Capability(str, Enum):
     ENGINE_RESOLVE = "engine.resolve"
 
 
+_SIGNATURES = frozenset({Capability.SIGNATURE_READ, Capability.SIGNATURE_WRITE,
+                         Capability.GROUP_READ, Capability.GROUP_WRITE,
+                         Capability.RULE_READ, Capability.RULE_WRITE})
+_PERSONAL = frozenset({Capability.PERSONAL_READ, Capability.PERSONAL_WRITE,
+                       Capability.PERSONAL_PREVIEW})
 PERMISSIONS: dict[Role, frozenset[Capability]] = {
     Role.ANONYMOUS: frozenset(),
-    Role.SIGNATURE_USER: frozenset({
-        Capability.PERSONAL_READ, Capability.PERSONAL_WRITE,
-        Capability.PERSONAL_PREVIEW,
-    }),
-    Role.ADMINISTRATOR: frozenset(Capability) - {Capability.ENGINE_RESOLVE},
-    Role.MANAGEMENT: frozenset({
-        Capability.ADMIN_READ, Capability.ADMIN_WRITE, Capability.IMPORT_EXPORT,
-        Capability.BACKUP, Capability.SYSTEM_STATUS, Capability.PROVIDER_CONFIG,
-    }),
+    Role.SIGNATURE_USER: _PERSONAL,
+    Role.ADMINISTRATOR: frozenset(Capability) - _PERSONAL - {Capability.ENGINE_RESOLVE},
+    Role.SIGNATURE_ADMINISTRATOR: _SIGNATURES,
+    Role.AUDITOR: frozenset({Capability.SYSTEM_STATUS, Capability.SIGNATURE_READ,
+                             Capability.GROUP_READ, Capability.RULE_READ}),
+    Role.BACKUP_ADMINISTRATOR: frozenset({Capability.SYSTEM_STATUS,
+                                          Capability.IMPORT_EXPORT, Capability.BACKUP}),
+    Role.MANAGEMENT: (frozenset(Capability) - _PERSONAL -
+                      {Capability.ENGINE_RESOLVE}),
     Role.ENGINE: frozenset({Capability.ENGINE_RESOLVE}),
 }
+
+
+def allowed(role: Role, capability: Capability) -> bool:
+    return capability in PERMISSIONS.get(role, frozenset())
+
+
+def has_permission(roles: object, capability: Capability) -> bool:
+    """Union of explicit grants. Missing grants never cancel another role."""
+    if not isinstance(roles, (list, tuple, set, frozenset)):
+        return False
+    return any(isinstance(role, Role) and allowed(role, capability) for role in roles)
+
+
+def effective_permissions(roles: object) -> frozenset[Capability]:
+    if not isinstance(roles, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(capability for role in roles if role in WEB_ROLES
+                     for capability in PERMISSIONS[role])
 
 
 def valid_group_claim(groups: Any) -> bool:
@@ -111,71 +149,78 @@ def session_is_active(user: Any, *, now: float | None = None) -> bool:
             and valid_group_claim(user.get("groups", [])))
 
 
-def role_from_session(user: Any, *, now: float | None = None) -> Role:
+def roles_from_session(user: Any, *, now: float | None = None) -> frozenset[Role]:
+    """Only signed sessions created by a valid login assert roles.
+
+    Managed sessions are revalidated against live local provider mappings by the
+    HTTP/WebSocket guards; the stored assertions alone are never enough.
+    """
     if not session_is_active(user, now=now):
-        return Role.ANONYMOUS
-    if user.get("auth_source") == "oidc":
-        # Old signed OIDC cookies and raw provider labels never imply a role.
-        # The middleware and WebSocket guard recheck this assertion against
-        # current provider-scoped PostgreSQL mappings on every protected use.
-        from core.oidc_role_mapping import browser_role_groups, valid_oidc_groups
-        role_value = user.get("oidc_role")
-        if role_value not in {Role.ADMINISTRATOR.value, Role.SIGNATURE_USER.value}:
-            return Role.ANONYMOUS
-        if not valid_oidc_groups(user.get("oidc_groups")):
-            return Role.ANONYMOUS
-        role = Role(role_value)
-        return role if user.get("groups") == browser_role_groups(role) else Role.ANONYMOUS
-    groups = set(user.get("groups", ()))
-    if "signature-admins" in groups:
-        return Role.ADMINISTRATOR
-    if "signature-users" in groups:
-        return Role.SIGNATURE_USER
+        return frozenset()
+    source = user.get("auth_source")
+    if source == "local":
+        return frozenset({Role.ADMINISTRATOR}) if "signature-admins" in user.get("groups", []) else frozenset()
+    if source not in {"oidc", "ldap"}:
+        return frozenset()
+    from core.oidc_role_mapping import valid_oidc_groups, browser_role_groups_for_roles
+    groups_key = "oidc_groups" if source == "oidc" else "ldap_groups"
+    if not valid_oidc_groups(user.get(groups_key)):
+        return frozenset()
+    raw_roles = user.get("idp_roles")
+    if (not isinstance(raw_roles, list) or not raw_roles
+            or len(raw_roles) > len(WEB_ROLES)
+            or len(raw_roles) != len(set(str(item) for item in raw_roles))
+            or any(not isinstance(item, str) or item not in {r.value for r in WEB_ROLES}
+                   for item in raw_roles)):
+        return frozenset()
+    roles = frozenset(Role(role) for role in raw_roles)
+    if user.get("groups") != browser_role_groups_for_roles(roles):
+        return frozenset()
+    return roles
+
+
+def role_from_session(user: Any, *, now: float | None = None) -> Role:
+    """Legacy one-role view only; use roles_from_session for authorization."""
+    roles = roles_from_session(user, now=now)
+    for role in (Role.ADMINISTRATOR, Role.SIGNATURE_ADMINISTRATOR,
+                 Role.AUDITOR, Role.BACKUP_ADMINISTRATOR, Role.SIGNATURE_USER):
+        if role in roles:
+            return role
     return Role.ANONYMOUS
 
 
-def allowed(role: Role, capability: Capability) -> bool:
-    return capability in PERMISSIONS[role]
-
-
 def managed_login_still_authorized(db, user: dict) -> bool:
-    """Only checks locally managed assignments; never pretends to query an IdP.
+    """Revalidate local provider, domain and EXACT effective roles per request.
 
-    Deleted/disabled domain or provider revoke the cached browser session on
-    its next HTTP access. A user disabled at the external IdP after login is
-    bounded by the signed cookie lifetime, not instantaneously discovered.
+    Removing IdP memberships remotely cannot be detected until the next trusted
+    login/identity refresh; this guard provides immediate *local* mapping
+    revocation only. Never authorize from identity-attribute caches.
     """
-    if not session_is_active(user):
-        return False
-    if user.get("auth_source") not in {"ldap", "oidc"}:
+    if not session_is_active(user) or user.get("auth_source") not in {"ldap", "oidc"}:
         return False
     email = user.get("email", "")
     if not isinstance(email, str) or email.count("@") != 1:
         return False
     from sqlalchemy import func
     from models import DomainDB, IdentityProviderDB
-
-    domain_name = email.rsplit("@", 1)[-1].casefold()
+    from core.oidc_role_mapping import resolve_provider_roles
     domain = db.query(DomainDB).filter(
-        func.lower(DomainDB.domain_name) == domain_name
+        func.lower(DomainDB.domain_name) == email.rsplit("@", 1)[-1].casefold()
     ).first()
-    provider_id = user["auth_provider_id"]
+    provider_id = user.get("auth_provider_id")
+    if not isinstance(provider_id, str) or not provider_id:
+        return False
     if (domain is None or not domain.is_active or
             domain.authentication_provider_id != provider_id):
         return False
     provider = db.get(IdentityProviderDB, provider_id)
-    if provider is None or not provider.is_enabled:
+    if (provider is None or not provider.is_enabled
+            or (user["auth_source"] == "ldap" and provider.provider_type != "ldap")
+            or (user["auth_source"] == "oidc" and provider.provider_type not in {"oidc", "authentik"})):
         return False
-    if user["auth_source"] == "ldap":
-        return provider.provider_type == "ldap"
-    if provider.provider_type not in {"oidc", "authentik"}:
+    asserted = roles_from_session(user)
+    if not asserted:
         return False
-    # A local mapping deletion/disable/downgrade must revoke the cookie on the
-    # next protected operation. Neither cached profile groups nor the cookie's
-    # own claimed role can keep a permission alive.
-    from core.oidc_role_mapping import resolve_oidc_role
-    asserted_role = role_from_session(user)
-    return (
-        asserted_role in {Role.SIGNATURE_USER, Role.ADMINISTRATOR}
-        and resolve_oidc_role(db, provider_id, user.get("oidc_groups")) == asserted_role
-    )
+    group_field = "oidc_groups" if user["auth_source"] == "oidc" else "ldap_groups"
+    current = resolve_provider_roles(db, provider_id, user.get(group_field))
+    return bool(current and current == asserted)

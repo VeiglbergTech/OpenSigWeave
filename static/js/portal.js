@@ -630,10 +630,11 @@ const portalTabData = (() => {
         function portalShell() {
     const stateKey = "opensigweave.portal-state.v1";
     const isAdmin = document.body.dataset.isAdmin === "true";
-    const allowedAdminTabs = new Set([
-        "system", "identity-providers", "domains", "signatures",
-        "signature-groups", "rules", "branding", "backups", "import-export"
-    ]);
+    const hasPersonal = document.body.dataset.isUser === "true";
+    let visibleAdminTabs = [];
+    try { visibleAdminTabs = JSON.parse(document.body.dataset.allowedAdminTabs || "[]"); } catch (_e) {}
+    const allowedAdminTabs = new Set(Array.isArray(visibleAdminTabs) ? visibleAdminTabs : []);
+    const firstAdminTab = visibleAdminTabs[0] || "system";
     const normalizeAdminTab = section => ({
         imports: "import-export", exports: "import-export", scheduling: "rules"
     })[section] || section;
@@ -643,15 +644,16 @@ const portalTabData = (() => {
     const tabFromPath = () => {
         const path = currentPath();
         if (isAdmin && (path === "/admin" || path.startsWith("/admin/"))) {
-            const section = normalizeAdminTab(path.split("/")[2] || "system");
-            return { tab: "admin", adminTab: allowedAdminTabs.has(section) ? section : "system" };
+            const section = normalizeAdminTab(path.split("/")[2] || firstAdminTab);
+            return { tab: "admin", adminTab: allowedAdminTabs.has(section) ? section : firstAdminTab };
         }
-        return { tab: "personal", adminTab: "" };
+        return hasPersonal ? { tab: "personal", adminTab: "" }
+            : { tab: "admin", adminTab: firstAdminTab };
     };
     const route = tabFromPath();
     const previousAdminTab = normalizeAdminTab(saved.adminTab);
     const initialAdminTab = route.tab === "admin" ? route.adminTab
-        : allowedAdminTabs.has(previousAdminTab) ? previousAdminTab : "identity-providers";
+        : allowedAdminTabs.has(previousAdminTab) ? previousAdminTab : firstAdminTab;
     return {
         tab: route.tab,
         adminTab: initialAdminTab,
@@ -673,7 +675,7 @@ const portalTabData = (() => {
             portalRealtime.connect();
             // The bare /admin entry point displays System, and keeps its URL
             // until the user explicitly selects a tab.
-            if (currentPath() !== "/admin") this.saveNavigation(false);
+            if (currentPath() !== "/admin" || firstAdminTab !== "system") this.saveNavigation(false);
             else {
                 portalRealtime.setStatusActive(document.visibilityState === "visible");
                 portalRealtime.setBackupActive(false);
@@ -711,7 +713,7 @@ const portalTabData = (() => {
             void checkPortalSession();
         },
         async openPersonal() {
-            if (portalSessionRedirecting) return;
+            if (!hasPersonal || portalSessionRedirecting) return;
             this.tab = "personal";
             this.saveNavigation();
             void checkPortalSession();
@@ -811,6 +813,9 @@ function identityProviderManager() { return {
     providers: [], editing: false, editorSection: null, saving: false,
     mappingProviderId: '', mappings: [], mappingRoles: [], editingMapping: false, mappingSaving: false,
     mappingId: null, mappingForm: {group_value:'', role:'', is_enabled:true},
+    provisioningProviderId: '', provisioningGroups: [], editingProvisioningGroup: false,
+    provisioningGroupId: null, provisioningSaving: false,
+    provisioningForm: {group_value:'', is_enabled:true},
     groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
     sessionSettings: {duration_seconds:3600, offer_remember_me:false}, sessionSaving: false,
     sessionDurations: [
@@ -880,10 +885,14 @@ function identityProviderManager() { return {
             return false;
         }
         this.providers=await response.json();
-        const available=this.oidcLoginProviders();
+        const available=this.webProviders();
         if (!available.some(provider => provider.id === this.mappingProviderId))
             this.mappingProviderId=available.length ? available[0].id : '';
-        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles(), this.loadMappings()]);
+        const prov = this.provisioningProviders();
+        if (!prov.some(provider => provider.id === this.provisioningProviderId))
+            this.provisioningProviderId = prov.length ? prov[0].id : '';
+        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles(),
+            this.loadMappings(), this.loadProvisioningGroups()]);
         return true;
     },
     async loadSessionSettings() {
@@ -1006,6 +1015,53 @@ function identityProviderManager() { return {
         if (!response.ok) notify(await this.mappingError(response), 'error');
         else { notify('OIDC mapping deleted.'); if (this.mappingId===mapping.id) this.editingMapping=false; }
         await this.loadMappings();
+    },
+    async loadProvisioningGroups() {
+        this.editingProvisioningGroup = false;
+        if (!this.provisioningProviderId) { this.provisioningGroups=[]; return; }
+        const response = await fetch('/api/admin/idp-provisioning-groups?provider_id='+
+            encodeURIComponent(this.provisioningProviderId));
+        if (response.ok) this.provisioningGroups = await response.json();
+        else { this.provisioningGroups=[]; notify('Could not load provisioning groups.', 'error'); }
+    },
+    newProvisioningGroup() {
+        if (!this.provisioningProviderId) return;
+        this.provisioningGroupId=null;
+        this.provisioningForm={group_value:'',is_enabled:true};
+        this.editingProvisioningGroup=true;
+    },
+    editProvisioningGroup(group) {
+        this.provisioningGroupId=group.id;
+        this.provisioningForm={group_value:group.group_value,is_enabled:group.is_enabled};
+        this.editingProvisioningGroup=true;
+    },
+    async saveProvisioningGroup() {
+        if (!this.provisioningProviderId || this.provisioningSaving) return;
+        this.provisioningSaving=true;
+        const body={provider_id:this.provisioningProviderId,
+            group_value:this.provisioningForm.group_value,
+            is_enabled:!!this.provisioningForm.is_enabled};
+        const url=this.provisioningGroupId
+            ? '/api/admin/idp-provisioning-groups/'+encodeURIComponent(this.provisioningGroupId)
+            : '/api/admin/idp-provisioning-groups';
+        try {
+            const response=await fetch(url,{method:this.provisioningGroupId?'PUT':'POST',
+                headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+            if (!response.ok) throw new Error(await this.mappingError(response));
+            this.editingProvisioningGroup=false;
+            await this.loadProvisioningGroups();
+            notify('Mail provisioning group saved.');
+        } catch (error) {
+            notify(error.message || 'Could not save provisioning group.', 'error');
+        } finally { this.provisioningSaving=false; }
+    },
+    async deleteProvisioningGroup(group) {
+        if (!await oswAskConfirmation({title:'Delete provisioning group?',
+            message:'Revoke the mail signature provisioning allowance for '+group.group_value+'?'})) return;
+        const response=await fetch('/api/admin/idp-provisioning-groups/'+encodeURIComponent(group.id),{method:'DELETE'});
+        if (!response.ok) notify(await this.mappingError(response),'error');
+        else notify('Mail signature provisioning group deleted.');
+        await this.loadProvisioningGroups();
     },
     defaultsForType(type) {
         if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
@@ -1313,7 +1369,7 @@ function identityProviderManager() { return {
                 async fetchAll() {
                     try {
                         const [signaturesResponse, domainsResponse] = await Promise.all([
-                            fetch('/api/admin/signatures'), fetch('/domains/')
+                            fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
                         if (!signaturesResponse.ok || !domainsResponse.ok) throw new Error('Could not load signature catalog');
                         [this.signatures, this.domains] = await Promise.all([
@@ -1445,7 +1501,7 @@ function identityProviderManager() { return {
                 async fetchAll() {
                     try {
                         const responses = await Promise.all([
-                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signatures'), fetch('/domains/')
+                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load signature group data');
                         [this.groups, this.signatures, this.domains] = await Promise.all(responses.map(response => response.json()));
@@ -1670,7 +1726,7 @@ function identityProviderManager() { return {
                     try {
                         const responses = await Promise.all([
                             fetch('/api/admin/rules'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-groups'),
-                            fetch('/api/admin/schedules'), fetch('/domains/')
+                            fetch('/api/admin/schedules'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load rule data');
                         const data = await Promise.all(responses.map(response => response.json()));
@@ -1794,7 +1850,7 @@ function identityProviderManager() { return {
                     try {
                         const responses = await Promise.all([
                             fetch('/api/admin/schedules'), fetch('/api/admin/signatures'),
-                            fetch('/api/admin/signature-groups'), fetch('/domains/')
+                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load scheduling data');
                         [this.schedules, this.signatures, this.groups, this.domains] = await Promise.all(responses.map(response => response.json()));
@@ -2644,7 +2700,10 @@ function confirmModal() {
 
 function adminExportManager() {
     return {
-        selected: ["signatures", "domains", "rules", "groups", "identity_providers"],
+        selected: document.body.dataset.canImportPrivileged === "true"
+            ? ["signatures", "domains", "rules", "groups", "identity_providers",
+               "oidc_role_mappings", "idp_provisioning_groups"]
+            : ["signatures", "rules", "groups"],
         busy: false,
         error: "",
         async download() {
@@ -2699,7 +2758,9 @@ function adminImportManager() {
             domains: "Domains",
             groups: "Signature groups",
             rules: "Rules",
-            identity_providers: "Identity providers"
+            identity_providers: "Identity providers",
+            oidc_role_mappings: "Web role group mappings",
+            idp_provisioning_groups: "Mail provisioning groups"
         },
         selectFile(event) {
             this.file = event.target.files && event.target.files[0] ? event.target.files[0] : null;
@@ -3253,7 +3314,9 @@ function systemStatusManager() {
         connectionListener: null,
         init() { this.start(); },
         start() {
-            portalTabData.register("system", this, "loadAdapterSettings");
+            portalTabData.register("system", this,
+                document.body.dataset.canManageSystem === "true"
+                    ? "loadAdapterSettings" : "readOnlySystemStatus");
             // Update labels locally; no HTTP polling, full page refresh or extra service.
             const updateRelativeLabels = () => {
                 this.statusClock = Date.now();
@@ -3284,6 +3347,10 @@ function systemStatusManager() {
             if (this.connectionListener) window.removeEventListener("osw-realtime-connection", this.connectionListener);
             if (this.relativeClockTimer !== null) clearTimeout(this.relativeClockTimer);
             this.relativeClockTimer = null;
+        },
+        readOnlySystemStatus() {
+            portalRealtime.refreshStatus();
+            return true;
         },
         async loadAdapterSettings() {
             if (this.loadingAdapterSettings) return;
@@ -3605,4 +3672,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const saveButton = document.getElementById("save-user-signature");
     if (saveButton) saveButton.addEventListener("click", saveUserSignature);
 
+});
+
+
+// A read-only view must not display mutating controls. The server independently
+// enforces every Capability on each request; UI hiding never grants permission.
+document.addEventListener('DOMContentLoaded', () => {
+    const intent = /(?:new|edit|delete|remove|save|toggleSignature|toggleSchedule|addMember|openMemberEditor|restore|upload|import|activate|deactivate|create|bulkDelete|clearOverride)/i;
+    for (const root of document.querySelectorAll('[data-rbac-readonly="true"]')) {
+        const enforce = () => {
+            for (const element of root.querySelectorAll('button,input,textarea,select')) {
+                const actions = Array.from(element.attributes)
+                    .filter(attribute => /(?:^@(?:click|change|submit)|^x-on:)/.test(attribute.name))
+                    .map(attribute => attribute.value).join(' ');
+                const isMutating = intent.test(actions) ||
+                    (element.matches('input[type="number"],input[type="checkbox"],input[type="file"],textarea')
+                     && !element.matches('input[type="search"]'));
+                if (!isMutating) continue;
+                if (element.tagName === 'BUTTON') element.hidden = true;
+                else element.disabled = true;
+            }
+        };
+        enforce();
+        new MutationObserver(enforce).observe(root, {childList:true,subtree:true});
+    }
 });

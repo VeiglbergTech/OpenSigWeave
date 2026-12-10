@@ -131,9 +131,10 @@ class SignatureEngineService:
     can replace external collaborators.
     """
 
-    def __init__(self, identity_resolver, file_store):
+    def __init__(self, identity_resolver, file_store, provisioning_guard=None):
         self.identity_resolver = identity_resolver
         self.file_store = file_store
+        self.provisioning_guard = provisioning_guard
 
     async def resolve(
         self,
@@ -158,6 +159,26 @@ class SignatureEngineService:
         )
         if not domain_obj or not domain_obj.is_active:
             return empty_result
+
+        # Outgoing signatures require an independent explicit provisioning grant.
+        # The guard always uses a fresh directory response, never the identity
+        # attribute cache. Preview-only operations do not send mail.
+        if not preview_only and preview_template_html is None and self.provisioning_guard is not None:
+            try:
+                provisioned = await self.provisioning_guard(db, normalized_email, domain_obj)
+            except Exception as exc:
+                if isinstance(exc, SignatureEngineError):
+                    raise
+                raise SignatureEngineError(
+                    "IDENTITY_PROVIDER_UNAVAILABLE",
+                    "Signature provisioning identity verification unavailable",
+                ) from exc
+            if not provisioned:
+                if domain_obj.signature_required:
+                    raise SignatureEngineError(
+                        "PROVISIONING_DENIED", "Signature provisioning is not authorized"
+                    )
+                return empty_result
 
         # Unknown senders may rotate if this domain has fallbacks, using a
         # sender-scoped key that is never saved as a provider identity.

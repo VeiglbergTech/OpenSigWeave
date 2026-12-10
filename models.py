@@ -345,6 +345,23 @@ class OIDCGroupRoleMappingDB(Base):
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     __table_args__ = (
-        UniqueConstraint("provider_id", "group_value", name="uq_oidc_mapping_provider_group"),
-        CheckConstraint("role IN ('signature_user', 'administrator')", name="ck_oidc_mapping_supported_role"),
+        UniqueConstraint("provider_id", "group_value", "role", name="uq_oidc_mapping_provider_group_role"),
+        CheckConstraint("role IN ('signature_user', 'administrator', 'signature_administrator', 'auditor', 'backup_administrator')", name="ck_oidc_mapping_supported_role"),
+    )
+
+class IdPProvisioningGroupDB(Base):
+    """Independent, explicit IdP group allowlist for outgoing mail signatures.
+
+    NEVER infer provisioning from the five browser roles. Entries contain only
+    exact provider-scoped group identifiers, not credentials or cached claims.
+    """
+    __tablename__ = "idp_provisioning_groups"
+    id = Column(String(32), primary_key=True)
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"),
+                         nullable=False, index=True)
+    group_value = Column(String(255), nullable=False)
+    is_enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("provider_id", "group_value", name="uq_idp_provisioning_provider_group"),
     )

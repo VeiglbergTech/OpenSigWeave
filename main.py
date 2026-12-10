@@ -50,7 +50,7 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, BrowserSessionSettingsDB
+from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -65,10 +65,15 @@ from core.engine_contract import (
 from core.engine_service import SignatureEngineService
 from core.access_control import (
     Role as AccessRole, Capability as AccessCapability, allowed as access_allowed,
-    role_from_session, session_is_active, session_identity_is_active,
+    role_from_session, roles_from_session, has_permission,
+    session_is_active, session_identity_is_active,
     managed_login_still_authorized, SESSION_TTL_SECONDS,
 )
-from core.oidc_role_mapping import resolve_oidc_role, valid_oidc_groups, browser_role_groups
+from core.oidc_role_mapping import (
+    resolve_provider_roles, valid_oidc_groups, browser_role_groups_for_roles,
+    ROLE_PRECEDENCE, ROLE_LABELS, ASSIGNABLE_ROLES,
+)
+from core.provisioning import authorized_for_mail_signature
 from core.adapter_contract import (
     AdapterCapabilities,
     AdapterOutcome,
@@ -888,16 +893,65 @@ def session_user(request: Request) -> dict:
     return user
 
 
-def is_admin_user(request: Request):
-    user = request.session.get("user")
-    return (access_allowed(role_from_session(user), AccessCapability.ADMIN_READ)
-            or has_valid_management_key(request))
+def required_admin_capability(path: str, method: str = "GET") -> AccessCapability:
+    """One explicit, deny-by-default API capability dispatcher.
+
+    All existing administrator handlers call is_admin_user(). This dispatcher
+    preserves the machine key boundary and avoids a role-name bypass in
+    routes with historical generic admin checks.
+    """
+    read = method.upper() in {"GET", "HEAD"}
+    if path == "/api/admin/signature-preview":
+        # A preview does not save or activate a signature, despite using POST.
+        return AccessCapability.SIGNATURE_READ
+    if path.startswith(("/api/admin/signatures", "/api/admin/signature-assets")):
+        return AccessCapability.SIGNATURE_READ if read else AccessCapability.SIGNATURE_WRITE
+    if path.startswith("/api/admin/signature-groups"):
+        return AccessCapability.GROUP_READ if read else AccessCapability.GROUP_WRITE
+    if path == "/api/admin/signature-domains":
+        return AccessCapability.SIGNATURE_READ if read else AccessCapability.ADMIN_WRITE
+    if path.startswith(("/api/admin/rules", "/api/admin/schedules")):
+        return AccessCapability.RULE_READ if read else AccessCapability.RULE_WRITE
+    if path == "/api/admin/system-status":
+        return AccessCapability.SYSTEM_STATUS if read else AccessCapability.ADMIN_WRITE
+    if path.startswith("/api/admin/backups"):
+        return AccessCapability.BACKUP
+    if path.startswith(("/api/admin/exports", "/api/admin/imports")):
+        return AccessCapability.IMPORT_EXPORT
+    if path.startswith(("/api/admin/identity-providers", "/api/admin/oidc-",
+                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-")):
+        return AccessCapability.PROVIDER_CONFIG
+    # User-directory enumeration, identity settings, mail adapters, branding,
+    # domains and unknown admin endpoints stay exclusive to full admins.
+    return AccessCapability.ADMIN_READ if read else AccessCapability.ADMIN_WRITE
+
+
+def is_admin_user(request: Request) -> bool:
+    if has_valid_management_key(request):
+        return True
+    roles = roles_from_session(request.session.get("user"))
+    return has_permission(roles, required_admin_capability(request.url.path, request.method))
+
+
+def require_capability(request: Request, capability: AccessCapability) -> None:
+    if not has_valid_management_key(request) and not has_permission(
+        roles_from_session(request.session.get("user")), capability
+    ):
+        raise HTTPException(status_code=403, detail="Permission denied")
 
 
 def require_signature_user(request: Request) -> dict:
     user = session_user(request)
-    if role_from_session(user) not in {AccessRole.ADMINISTRATOR, AccessRole.SIGNATURE_USER}:
-        raise HTTPException(status_code=403, detail="Signature portal access required")
+    if not has_permission(roles_from_session(user), AccessCapability.PERSONAL_READ):
+        raise HTTPException(status_code=403, detail="Personal signature access required")
+    return user
+
+
+def require_portal_user(request: Request) -> dict:
+    user = session_user(request)
+    roles = roles_from_session(user)
+    if not roles:
+        raise HTTPException(status_code=403, detail="Portal role required")
     return user
 
 
@@ -1183,7 +1237,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "sub": f"local-admin:{local_email}",
             "email": local_email,
             "name": local_email.split("@", 1)[0],
-            "groups": ["signature-admins", "signature-users"],
+            "groups": ["signature-admins"],
             "attributes": {},
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
@@ -1212,7 +1266,14 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             if identity is None:
                 request.session.clear()
                 return login_page(request, True, 401, db)
-            groups = [str(group)[:255] for group in sorted(identity.groups)[:128] if group]
+            groups = sorted(identity.groups)
+            if not valid_oidc_groups(groups):
+                request.session.clear()
+                return login_page(request, True, 401, db)
+            mapped_roles = resolve_provider_roles(db, provider_id, groups)
+            if not mapped_roles:
+                request.session.clear()
+                return login_page(request, True, 401, db)
             display_name = " ".join(part for part in (identity.first_name, identity.last_name) if part).strip()
             claims = identity.claims if isinstance(identity.claims, dict) else {}
             stable_dn = str(claims.get("distinguishedname") or submitted_email)[:255]
@@ -1222,7 +1283,9 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "email": submitted_email,
                 "email_verified": True,
                 "name": display_name or submitted_email.split("@", 1)[0],
-                "groups": groups,
+                "groups": browser_role_groups_for_roles(mapped_roles),
+                "ldap_groups": groups,
+                "idp_roles": sorted(role.value for role in mapped_roles),
                 "attributes": {
                     "phone": identity.phone[:256],
                     "title": identity.title[:256],
@@ -1272,8 +1335,8 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email.rsplit("@", 1)[1]).first()
         if domain is None or not domain.is_active or domain.authentication_provider_id != provider_id:
             raise ValueError("Email domain is no longer assigned to this OIDC provider")
-        mapped_role = resolve_oidc_role(db, provider_id, groups)
-        if mapped_role is None:
+        mapped_roles = resolve_provider_roles(db, provider_id, groups)
+        if not mapped_roles:
             raise ValueError("OIDC account has no permitted group role mapping")
         # OIDC proof lifetime is an independent ceiling. An absent provider
         # token expiry does not grant a multi-day identity proof by default.
@@ -1348,9 +1411,9 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "email": email,
             "email_verified": True,
             "name": str(user.get("name") or "")[:256],
-            "groups": browser_role_groups(mapped_role),
+            "groups": browser_role_groups_for_roles(mapped_roles),
             "oidc_groups": groups,
-            "oidc_role": mapped_role.value,
+            "idp_roles": sorted(role.value for role in mapped_roles),
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
@@ -1415,14 +1478,31 @@ async def logout(request: Request):
 @app.get("/api/session/status", status_code=204)
 def portal_session_status(request: Request):
     """Lightweight, non-cacheable check for the browser portal session."""
-    require_signature_user(request)
+    require_portal_user(request)
     return Response(status_code=204, headers={"Cache-Control": "no-store, private"})
 
 
-PORTAL_ADMIN_SECTIONS = frozenset({
+PORTAL_ADMIN_SECTION_ORDER = (
     "system", "identity-providers", "domains", "signatures",
     "signature-groups", "rules", "branding", "backups", "import-export",
-})
+)
+PORTAL_ADMIN_SECTIONS = frozenset(PORTAL_ADMIN_SECTION_ORDER)
+PORTAL_SECTION_PERMISSIONS = {
+    "system": AccessCapability.SYSTEM_STATUS,
+    "identity-providers": AccessCapability.PROVIDER_CONFIG,
+    "domains": AccessCapability.ADMIN_READ,
+    "signatures": AccessCapability.SIGNATURE_READ,
+    "signature-groups": AccessCapability.GROUP_READ,
+    "rules": AccessCapability.RULE_READ,
+    "branding": AccessCapability.ADMIN_READ,
+    "backups": AccessCapability.BACKUP,
+    "import-export": AccessCapability.IMPORT_EXPORT,
+}
+
+
+def permitted_admin_sections(roles: frozenset[AccessRole]) -> tuple[str, ...]:
+    return tuple(section for section in PORTAL_ADMIN_SECTION_ORDER
+                 if has_permission(roles, PORTAL_SECTION_PERMISSIONS[section]))
 
 
 def canonical_admin_section(value: str | None) -> str | None:
@@ -1459,9 +1539,11 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
         return RedirectResponse(url='/login', status_code=303)
     csrf_token = request.session.setdefault("csrf_token", secrets.token_urlsafe(32))
 
-    current_role = role_from_session(user)
-    is_admin = current_role == AccessRole.ADMINISTRATOR
-    is_user = current_role == AccessRole.SIGNATURE_USER
+    roles = roles_from_session(user)
+    allowed_sections = permitted_admin_sections(roles)
+    is_admin = bool(allowed_sections)
+    is_user = has_permission(roles, AccessCapability.PERSONAL_READ)
+    is_full_admin = AccessRole.ADMINISTRATOR in roles
     if not is_admin and not is_user:
         return templates.TemplateResponse(request, "error.html", {"request": request, "message": "You do not have permission to access the Signature Portal.", "csrf_token": csrf_token}, status_code=403)
 
@@ -1470,26 +1552,35 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
     if path == "/":
         legacy_view = request.query_params.get("view")
         legacy_section = canonical_admin_section(request.query_params.get("section"))
-        target = ("/admin/" + legacy_section if legacy_section else "/admin") if (
-            is_admin and (legacy_view == "admin" or (legacy_view is None and legacy_section))
-        ) else "/user"
+        target = "/user" if is_user else "/admin/" + allowed_sections[0]
+        if is_admin and (legacy_view == "admin" or (legacy_view is None and legacy_section)):
+            target = "/admin/" + (legacy_section if legacy_section in allowed_sections else allowed_sections[0])
         return RedirectResponse(url=target, status_code=303)
     if path == "/user":
+        if not is_user:
+            raise HTTPException(status_code=403, detail="Personal signature access required")
         if request.query_params.get("view") == "admin" and is_admin:
             legacy_section = canonical_admin_section(request.query_params.get("section"))
-            return RedirectResponse(url="/admin/" + legacy_section if legacy_section else "/admin", status_code=303)
+            target = legacy_section if legacy_section in allowed_sections else allowed_sections[0]
+            return RedirectResponse(url="/admin/" + target, status_code=303)
     else:
         if not is_admin:
-            raise HTTPException(status_code=403, detail="Admins only")
+            raise HTTPException(status_code=403, detail="Administrative capability required")
+        if section is None and path == "/admin" and "system" not in allowed_sections:
+            return RedirectResponse(url="/admin/" + allowed_sections[0], status_code=303)
         if section is not None:
             canonical = canonical_admin_section(section)
             if canonical is None:
                 raise HTTPException(status_code=404, detail="Unknown administrator section")
+            if canonical not in allowed_sections:
+                raise HTTPException(status_code=403, detail="Section access denied")
             if canonical != section:
                 return RedirectResponse(url="/admin/" + canonical, status_code=303)
         if request.query_params.get("section"):
             canonical = canonical_admin_section(request.query_params.get("section"))
             if canonical:
+                if canonical not in allowed_sections:
+                    raise HTTPException(status_code=403, detail="Section access denied")
                 return RedirectResponse(url="/admin/" + canonical, status_code=303)
 
     brand = branding_context(db)
@@ -1529,27 +1620,44 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
             lock_reason = "Signatures for your domain are currently disabled by the administrator."
         elif not domain_obj.allow_overrides:
             lock_reason = "Custom overrides are disabled. Rules and schedules determine the managed signature."
-        else:
+        elif is_user:
             can_edit = True
             lock_reason = ""
+        else:
+            lock_reason = "Personal signature access requires the User role."
     
     setup_config = db.get(SystemSetupDB, 1)
     # Only web-bootstrapped deployments should force first-run navigation.
     # Established .env/OIDC administrators must retain their existing landing page.
     first_run_wizard = (
-        is_admin and db.get(LocalAdminDB, 1) is not None
+        is_full_admin and db.get(LocalAdminDB, 1) is not None
         and (setup_config is None or not setup_config.setup_completed)
     )
     return templates.TemplateResponse(request, "index.html", {
         "request": request, "has_logo": has_logo, "has_favicon": has_favicon, "app_name": app_name, "app_color": app_color,
-        "user": user, "is_admin": is_admin,
+        "user": user, "is_admin": is_admin, "is_user": is_user,
+        "allowed_admin_sections": allowed_sections,
+        "can_write_signatures": has_permission(roles, AccessCapability.SIGNATURE_WRITE),
+        "can_write_groups": has_permission(roles, AccessCapability.GROUP_WRITE),
+        "can_write_rules": has_permission(roles, AccessCapability.RULE_WRITE),
+        "can_manage_system": is_full_admin,
+        "can_import_privileged": is_full_admin,
         "phone": phone, "title": title, "first_name": first_name, "last_name": last_name,
         "can_edit": can_edit, "lock_reason": lock_reason, "csrf_token": csrf_token,
-        "idp_setup_required": is_admin and db.query(IdentityProviderDB).count() == 0,
+        "idp_setup_required": is_full_admin and db.query(IdentityProviderDB).count() == 0,
         "mail_setup_required": first_run_wizard
     })
 
 # --- API Endpoints ---
+@app.get("/api/admin/signature-domains")
+def list_signature_domains(request: Request, db: Session = Depends(get_db)):
+    """Minimal read-only catalog domain labels, not domain configuration."""
+    require_capability(request, AccessCapability.SIGNATURE_READ)
+    return [{"id": item.id, "domain_name": item.domain_name,
+             "is_active": item.is_active}
+            for item in db.query(DomainDB).order_by(DomainDB.domain_name.asc()).all()]
+
+
 @app.get("/domains/")
 def read_domains(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
@@ -1796,7 +1904,7 @@ class OIDCGroupRoleMappingInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=64)
     group_value: str = Field(min_length=1, max_length=255)
-    role: Literal["signature_user", "administrator"]
+    role: Literal["signature_user", "administrator", "signature_administrator", "auditor", "backup_administrator"]
     is_enabled: bool = True
 
     @field_validator("group_value")
@@ -1815,8 +1923,8 @@ def _oidc_mapping_admin(request: Request) -> None:
 
 def _oidc_mapping_provider(db: Session, provider_id: str) -> None:
     provider = db.get(IdentityProviderDB, provider_id)
-    if provider is None or provider.provider_type not in {"authentik", "oidc"}:
-        raise HTTPException(status_code=422, detail="An existing OIDC login provider is required")
+    if provider is None or provider.provider_type not in {"authentik", "oidc", "ldap"}:
+        raise HTTPException(status_code=422, detail="An existing identity provider is required")
 
 
 def _oidc_mapping_record(row: OIDCGroupRoleMappingDB) -> dict:
@@ -1877,9 +1985,7 @@ async def oidc_group_suggestions(request: Request, provider_id: str,
 @app.get("/api/admin/oidc-role-mappings/roles")
 def list_oidc_assignable_roles(request: Request):
     _oidc_mapping_admin(request)
-    from core.oidc_role_mapping import ROLE_PRECEDENCE
-    return [{"value": role.value,
-             "label": "Administrator" if role == AccessRole.ADMINISTRATOR else "Signature user"}
+    return [{"value": role.value, "label": ROLE_LABELS[role]}
             for role in ROLE_PRECEDENCE]
 
 
@@ -1892,7 +1998,8 @@ def list_oidc_role_mappings(request: Request, provider_id: Optional[str] = None,
         _oidc_mapping_provider(db, provider_id)
         query = query.filter(OIDCGroupRoleMappingDB.provider_id == provider_id)
     return [_oidc_mapping_record(row) for row in query.order_by(
-        OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value
+        OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value,
+        OIDCGroupRoleMappingDB.role
     ).all()]
 
 
@@ -1903,6 +2010,7 @@ def create_oidc_role_mapping(payload: OIDCGroupRoleMappingInput, request: Reques
     _oidc_mapping_provider(db, payload.provider_id)
     duplicate = db.query(OIDCGroupRoleMappingDB).filter_by(
         provider_id=payload.provider_id, group_value=payload.group_value,
+        role=payload.role,
     ).first()
     if duplicate is not None:
         raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
@@ -1927,6 +2035,7 @@ def update_oidc_role_mapping(mapping_id: str, payload: OIDCGroupRoleMappingInput
     duplicate = db.query(OIDCGroupRoleMappingDB).filter(
         OIDCGroupRoleMappingDB.provider_id == payload.provider_id,
         OIDCGroupRoleMappingDB.group_value == payload.group_value,
+        OIDCGroupRoleMappingDB.role == payload.role,
         OIDCGroupRoleMappingDB.id != mapping_id,
     ).first()
     if duplicate is not None:
@@ -1948,6 +2057,95 @@ def delete_oidc_role_mapping(mapping_id: str, request: Request,
     row = db.get(OIDCGroupRoleMappingDB, mapping_id)
     if row is None:
         raise HTTPException(status_code=404, detail="OIDC mapping not found")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
+
+
+class IdPProvisioningGroupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_id: str = Field(min_length=1, max_length=64)
+    group_value: str = Field(min_length=1, max_length=255)
+    is_enabled: bool = True
+
+    @field_validator("group_value")
+    @classmethod
+    def validate_group(cls, value: str) -> str:
+        if not valid_oidc_groups([value]):
+            raise ValueError("Invalid exact identity-provider group")
+        return value
+
+
+def _provisioning_group_record(row: IdPProvisioningGroupDB) -> dict:
+    return {"id": row.id, "provider_id": row.provider_id,
+            "group_value": row.group_value, "is_enabled": row.is_enabled}
+
+
+@app.get("/api/admin/idp-provisioning-groups")
+def list_idp_provisioning_groups(request: Request, provider_id: Optional[str] = None,
+                                 db: Session = Depends(get_db)):
+    require_capability(request, AccessCapability.PROVIDER_CONFIG)
+    query = db.query(IdPProvisioningGroupDB)
+    if provider_id is not None:
+        _oidc_mapping_provider(db, provider_id)
+        query = query.filter(IdPProvisioningGroupDB.provider_id == provider_id)
+    return [_provisioning_group_record(row) for row in query.order_by(
+        IdPProvisioningGroupDB.provider_id, IdPProvisioningGroupDB.group_value
+    ).all()]
+
+
+@app.post("/api/admin/idp-provisioning-groups", status_code=201)
+def create_idp_provisioning_group(payload: IdPProvisioningGroupInput, request: Request,
+                                  db: Session = Depends(get_db)):
+    require_capability(request, AccessCapability.PROVIDER_CONFIG)
+    _oidc_mapping_provider(db, payload.provider_id)
+    existing = db.query(IdPProvisioningGroupDB).filter_by(
+        provider_id=payload.provider_id, group_value=payload.group_value
+    ).first()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Provisioning group already exists")
+    row = IdPProvisioningGroupDB(id=uuid.uuid4().hex, **payload.model_dump())
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Provisioning group conflict") from None
+    return _provisioning_group_record(row)
+
+
+@app.put("/api/admin/idp-provisioning-groups/{group_id}")
+def update_idp_provisioning_group(group_id: str, payload: IdPProvisioningGroupInput,
+                                  request: Request, db: Session = Depends(get_db)):
+    require_capability(request, AccessCapability.PROVIDER_CONFIG)
+    row = db.get(IdPProvisioningGroupDB, group_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provisioning group not found")
+    _oidc_mapping_provider(db, payload.provider_id)
+    existing = db.query(IdPProvisioningGroupDB).filter(
+        IdPProvisioningGroupDB.provider_id == payload.provider_id,
+        IdPProvisioningGroupDB.group_value == payload.group_value,
+        IdPProvisioningGroupDB.id != group_id,
+    ).first()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Provisioning group conflict")
+    for field, value in payload.model_dump().items():
+        setattr(row, field, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Provisioning group conflict") from None
+    return _provisioning_group_record(row)
+
+
+@app.delete("/api/admin/idp-provisioning-groups/{group_id}", status_code=204)
+def delete_idp_provisioning_group(group_id: str, request: Request,
+                                  db: Session = Depends(get_db)):
+    require_capability(request, AccessCapability.PROVIDER_CONFIG)
+    row = db.get(IdPProvisioningGroupDB, group_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provisioning group not found")
     db.delete(row)
     db.commit()
     return Response(status_code=204)
@@ -2457,7 +2655,7 @@ async def portal_realtime_socket(websocket: WebSocket):
         await websocket.close(code=1008)
         return
     try:
-        user = require_signature_user(websocket)
+        user = require_portal_user(websocket)
         if "session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user):
             raise HTTPException(status_code=401, detail="Browser session expired")
     except (HTTPException, SQLAlchemyError):
@@ -2471,12 +2669,14 @@ async def portal_realtime_socket(websocket: WebSocket):
         except SQLAlchemyError:
             await websocket.close(code=1011)
             return
-    is_admin = role_from_session(user) == AccessRole.ADMINISTRATOR
+    ws_roles = roles_from_session(user)
+    can_system = has_permission(ws_roles, AccessCapability.SYSTEM_STATUS)
+    can_backup = has_permission(ws_roles, AccessCapability.BACKUP)
     queue = portal_realtime_hub.subscribe()
     subscribed = False
     backups_subscribed = False
     await websocket.accept()
-    await websocket.send_json({"type": "ready", "status_available": is_admin})
+    await websocket.send_json({"type": "ready", "status_available": can_system})
 
     async def push_events():
         last_status = None
@@ -2503,8 +2703,12 @@ async def portal_realtime_socket(websocket: WebSocket):
                     except SQLAlchemyError:
                         await websocket.close(code=1011)
                         return
-                if event and event.get("type") == "resource-changed" and is_admin:
-                    await websocket.send_json(event)
+                if event and event.get("type") == "resource-changed":
+                    changed_path = event.get("path", "")
+                    if isinstance(changed_path, str) and changed_path.startswith("/api/admin/"):
+                        capability = required_admin_capability(changed_path, "GET")
+                        if has_permission(ws_roles, capability):
+                            await websocket.send_json(event)
                 if backups_subscribed:
                     try:
                         revision = await asyncio.to_thread(_portal_backup_revision)
@@ -2539,15 +2743,15 @@ async def portal_realtime_socket(websocket: WebSocket):
             if not isinstance(message, dict):
                 continue
             action = message.get("type")
-            if action == "subscribe-status" and is_admin:
+            if action == "subscribe-status" and can_system:
                 subscribed = True
                 portal_realtime_hub.enqueue(queue, {"type": "refresh-status"})
             elif action == "unsubscribe-status":
                 subscribed = False
-            elif action == "refresh-status" and is_admin:
+            elif action == "refresh-status" and can_system:
                 subscribed = True
                 portal_realtime_hub.enqueue(queue, {"type": "refresh-status"})
-            elif action == "subscribe-backups" and is_admin:
+            elif action == "subscribe-backups" and can_backup:
                 backups_subscribed = True
                 portal_realtime_hub.enqueue(queue, {"type": "refresh-backups"})
             elif action == "unsubscribe-backups":
@@ -2997,6 +3201,26 @@ def reset_admin_branding(request: Request, db: Session = Depends(get_db)):
     return get_admin_branding(request, db)
 
 
+SAFE_BACKUP_ADMIN_COMPONENTS = frozenset({"signatures", "groups", "rules"})
+
+
+def _is_full_administrator(request: Request) -> bool:
+    return has_valid_management_key(request) or AccessRole.ADMINISTRATOR in roles_from_session(
+        request.session.get("user")
+    )
+
+
+def _verify_import_scope(request: Request, payload: bytes) -> None:
+    if _is_full_administrator(request):
+        return
+    from admin_import import read_admin_import
+    from admin_export import ALLOWED_COMPONENTS
+    manifest, _ = read_admin_import(payload)
+    components = manifest["components"]
+    if not set(components).issubset(SAFE_BACKUP_ADMIN_COMPONENTS):
+        raise HTTPException(status_code=403, detail="Import contains administrator-only components")
+
+
 @app.get("/api/admin/exports")
 def export_admin_components(
     request: Request,
@@ -3007,6 +3231,8 @@ def export_admin_components(
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     selected = [item.strip() for item in components.split(",") if item.strip()]
+    if not _is_full_administrator(request) and not set(selected).issubset(SAFE_BACKUP_ADMIN_COMPONENTS):
+        raise HTTPException(status_code=403, detail="Export contains administrator-only components")
     try:
         archive, filename = build_admin_export(db, signature_file_store, selected)
     except AdminExportError as exc:
@@ -3026,12 +3252,12 @@ def export_admin_components(
 @app.post("/api/admin/imports/preview")
 async def preview_admin_import(request: Request, db: Session = Depends(get_db)):
     """Validate an administrator ZIP and return an additive-import preview."""
-    if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+    require_capability(request, AccessCapability.IMPORT_EXPORT)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":
         raise HTTPException(status_code=415, detail="Import archive must use application/zip")
     try:
         payload = await request.body()
+        _verify_import_scope(request, payload)
         return inspect_admin_import(db, signature_file_store, payload)
     except AdminImportError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -3040,12 +3266,12 @@ async def preview_admin_import(request: Request, db: Session = Depends(get_db)):
 @app.post("/api/admin/imports/apply")
 async def apply_admin_import_endpoint(request: Request, db: Session = Depends(get_db)):
     """Apply a previously reviewed archive after validating it again."""
-    if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+    require_capability(request, AccessCapability.IMPORT_EXPORT)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":
         raise HTTPException(status_code=415, detail="Import archive must use application/zip")
     try:
         payload = await request.body()
+        _verify_import_scope(request, payload)
         return apply_admin_import(db, signature_file_store, payload)
     except AdminImportError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -3998,11 +4224,18 @@ def delete_signature_rule(
 # ==========================================
 # SHARED SIGNATURE ENGINE
 # ==========================================
+async def _verify_signature_provisioning(db: Session, email: str, domain: DomainDB) -> bool:
+    return await authorized_for_mail_signature(
+        db, email, domain, identity_provider_registry
+    )
+
+
 def _signature_engine_service() -> SignatureEngineService:
     """Build the shared service from application-owned collaborators."""
     return SignatureEngineService(
         identity_resolver=get_identity_attributes,
         file_store=signature_file_store,
+        provisioning_guard=_verify_signature_provisioning,
     )
 
 
@@ -4063,6 +4296,7 @@ _ENGINE_ERROR_HTTP_STATUS = {
     "GROUP_SIGNATURE_ASSET_UNAVAILABLE": 503,
     "INVALID_TEMPLATE": 422,
     "IDENTITY_PROVIDER_UNAVAILABLE": 503,
+    "PROVISIONING_DENIED": 503,
     "ROTATION_CONTENTION": 503,
     "DATABASE_POOL_EXHAUSTED": 503,
     "INLINE_IMAGE_ASSET_UNAVAILABLE": 503,
