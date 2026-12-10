@@ -809,6 +809,16 @@ function domainManager() { return {
 } }
 function identityProviderManager() { return {
     providers: [], editing: false, editorSection: null, saving: false,
+    mappingProviderId: '', mappings: [], mappingRoles: [], editingMapping: false, mappingSaving: false,
+    mappingId: null, mappingForm: {group_value:'', role:'', is_enabled:true},
+    groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
+    sessionSettings: {duration_seconds:3600, offer_remember_me:false}, sessionSaving: false,
+    sessionDurations: [
+        {value:900,label:'15 minutes'}, {value:1800,label:'30 minutes'},
+        {value:3600,label:'1 hour'}, {value:28800,label:'8 hours'},
+        {value:86400,label:'24 hours'}, {value:604800,label:'7 days'},
+        {value:2592000,label:'30 days'}
+    ],
     init() { portalTabData.register("identity-providers", this, "fetchAll"); },
     form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
     webProviders() {
@@ -856,11 +866,142 @@ function identityProviderManager() { return {
         if (!provider.is_enabled) return 'Disabled';
         return this.provisioningProviderReady(provider) ? 'Active' : 'Provisioning not configured';
     },
+    oidcLoginProviders() {
+        return this.webProviders().filter(provider =>
+            provider.provider_type === 'oidc' || provider.provider_type === 'authentik');
+    },
+    selectedOidcProvider() {
+        return this.oidcLoginProviders().find(provider => provider.id === this.mappingProviderId) || null;
+    },
     async fetchAll() {
         const response=await fetch('/api/admin/identity-providers');
-        if (response.ok) this.providers=await response.json();
-        else notify('Could not load identity providers.', 'error');
-        return response.ok;
+        if (!response.ok) {
+            notify('Could not load identity providers.', 'error');
+            return false;
+        }
+        this.providers=await response.json();
+        const available=this.oidcLoginProviders();
+        if (!available.some(provider => provider.id === this.mappingProviderId))
+            this.mappingProviderId=available.length ? available[0].id : '';
+        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles(), this.loadMappings()]);
+        return true;
+    },
+    async loadSessionSettings() {
+        const response=await fetch('/api/admin/browser-session-settings');
+        if (response.ok) this.sessionSettings=await response.json();
+        else notify('Could not load browser session settings.', 'error');
+    },
+    async saveSessionSettings() {
+        if (this.sessionSaving) return;
+        this.sessionSaving=true;
+        try {
+            const response=await fetch('/api/admin/browser-session-settings', {
+                method:'PUT', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({
+                    duration_seconds:Number(this.sessionSettings.duration_seconds),
+                    offer_remember_me:!!this.sessionSettings.offer_remember_me
+                })
+            });
+            if (!response.ok) throw new Error('HTTP '+response.status);
+            this.sessionSettings=await response.json();
+            notify('Browser session settings saved.');
+        } catch (_error) {
+            notify('Could not save session settings.', 'error');
+            await this.loadSessionSettings();
+        } finally { this.sessionSaving=false; }
+    },
+    async loadMappingRoles() {
+        const response=await fetch('/api/admin/oidc-role-mappings/roles');
+        if (response.ok) this.mappingRoles=await response.json();
+        else { this.mappingRoles=[]; notify('Could not load supported roles.', 'error'); }
+    },
+    async selectMappingProvider() {
+        this.editingMapping=false;
+        await Promise.all([this.loadMappings(), this.loadGroupSuggestions()]);
+    },
+    async loadMappings() {
+        if (!this.mappingProviderId) { this.mappings=[]; this.groupSuggestions=[]; return; }
+        const response=await fetch('/api/admin/oidc-role-mappings?provider_id='+encodeURIComponent(this.mappingProviderId));
+        if (response.ok) this.mappings=await response.json();
+        else { this.mappings=[]; notify('Could not load OIDC group mappings.', 'error'); }
+    },
+    async loadGroupSuggestions() {
+        this.groupSuggestions=[];
+        this.suggestionsAvailable=false;
+        this.suggestionNotice='Enter the exact groups claim value from a verified OIDC login.';
+        if (!this.mappingProviderId) return;
+        const provider=this.selectedOidcProvider();
+        if (!provider || provider.provider_type!=='authentik' || !provider.authentik_api_secret_configured) return;
+        try {
+            const response=await fetch('/api/admin/oidc-group-suggestions?provider_id='+encodeURIComponent(this.mappingProviderId));
+            if (!response.ok) throw new Error('API unavailable');
+            const result=await response.json();
+            this.suggestionsAvailable=result.available === true;
+            this.groupSuggestions=Array.isArray(result.groups) ? result.groups : [];
+            if (this.suggestionsAvailable) this.suggestionNotice=result.truncated
+                ? 'Only the first 500 Authentik groups are shown. Manual entry remains available.'
+                : 'Authentik group names are suggestions; the verified OIDC claim must match exactly.';
+        } catch (_error) {
+            this.suggestionNotice='Authentik groups could not be loaded. Enter the exact OIDC group claim manually.';
+        }
+    },
+    newMapping() {
+        if (!this.mappingProviderId || !this.mappingRoles.length) return;
+        this.mappingId=null;
+        this.mappingForm={group_value:'',role:this.mappingRoles[0].value,is_enabled:true};
+        this.editingMapping=true;
+        void this.loadGroupSuggestions();
+    },
+    editMapping(mapping) {
+        this.mappingId=mapping.id;
+        this.mappingForm={group_value:mapping.group_value,role:mapping.role,is_enabled:mapping.is_enabled};
+        this.editingMapping=true;
+        void this.loadGroupSuggestions();
+    },
+    async mappingError(response) {
+        try {
+            const payload=await response.json();
+            return typeof payload.detail === 'string' ? payload.detail : 'Request rejected (HTTP '+response.status+').';
+        } catch (_error) { return 'Request rejected (HTTP '+response.status+').'; }
+    },
+    async saveMapping() {
+        if (this.mappingSaving || !this.mappingProviderId || !this.mappingRoles.some(r=>r.value===this.mappingForm.role)) return;
+        if (!this.mappingForm.group_value || !this.mappingForm.group_value.trim()) {
+            notify('Enter the exact OIDC groups claim value.', 'error'); return;
+        }
+        this.mappingSaving=true;
+        const payload={provider_id:this.mappingProviderId, group_value:this.mappingForm.group_value,
+            role:this.mappingForm.role, is_enabled:!!this.mappingForm.is_enabled};
+        const url=this.mappingId
+            ? '/api/admin/oidc-role-mappings/'+encodeURIComponent(this.mappingId)
+            : '/api/admin/oidc-role-mappings';
+        try {
+            const response=await fetch(url,{method:this.mappingId?'PUT':'POST',
+                headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+            if (!response.ok) throw new Error(await this.mappingError(response));
+            this.editingMapping=false;
+            await this.loadMappings();
+            notify('OIDC group mapping saved. Existing sessions are checked against the current mappings.');
+        } catch (error) {
+            notify(error.message || 'Could not save OIDC mapping.', 'error');
+        } finally { this.mappingSaving=false; }
+    },
+    async toggleMapping(mapping) {
+        const payload={provider_id:mapping.provider_id,group_value:mapping.group_value,
+            role:mapping.role,is_enabled:!mapping.is_enabled};
+        const response=await fetch('/api/admin/oidc-role-mappings/'+encodeURIComponent(mapping.id),
+            {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        if (!response.ok) notify(await this.mappingError(response), 'error');
+        else notify(payload.is_enabled ? 'Mapping activated.' : 'Mapping deactivated.');
+        await this.loadMappings();
+    },
+    async deleteMapping(mapping) {
+        if (!await oswAskConfirmation({title:'Delete OIDC mapping?',
+            message:'Delete the exact mapping for '+mapping.group_value+'? Affected sessions lose access immediately.'})) return;
+        const response=await fetch('/api/admin/oidc-role-mappings/'+encodeURIComponent(mapping.id),{method:'DELETE'});
+        if (!response.ok) notify(await this.mappingError(response), 'error');
+        else { notify('OIDC mapping deleted.'); if (this.mappingId===mapping.id) this.editingMapping=false; }
+        await this.loadMappings();
     },
     defaultsForType(type) {
         if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
