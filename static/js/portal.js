@@ -910,6 +910,10 @@ function identityProviderManager() { return {
             await this.loadSessionSettings();
         } finally { this.sessionSaving=false; }
     },
+    mappingRoleLabel(role) {
+        const match=this.mappingRoles.find(item => item.value===role);
+        return match ? match.label : role;
+    },
     async loadMappingRoles() {
         const response=await fetch('/api/admin/oidc-role-mappings/roles');
         if (response.ok) this.mappingRoles=await response.json();
