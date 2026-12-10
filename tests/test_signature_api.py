@@ -1418,6 +1418,8 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
 
         self.previous_override = main.app.dependency_overrides.get(main.get_db)
         main.app.dependency_overrides[main.get_db] = override_get_db
+        self.session_patch = patch.object(main, "SessionLocal", self.Session)
+        self.session_patch.start()
         self.client = TestClient(main.app, base_url="https://app.example.org")
 
     def tearDown(self):
@@ -1425,9 +1427,37 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
             main.app.dependency_overrides.pop(main.get_db, None)
         else:
             main.app.dependency_overrides[main.get_db] = self.previous_override
+        self.session_patch.stop()
         self.engine.dispose()
 
     def authenticate(self, user, csrf_token="csrf-test-token"):
+        user = user.copy()
+        if user.get("groups") == ["signature-admins"]:
+            user["auth_source"] = "local"
+        elif user.get("groups") == ["signature-users"]:
+            import time
+            from models import IdentityProviderDB, OIDCGroupRoleMappingDB
+            from sqlalchemy import func
+            now = int(time.time())
+            user.update(auth_source="oidc", auth_provider_id="test-idp",
+                        oidc_groups=["TestUsers"], idp_roles=["signature_user"],
+                        issued_at=now, auth_expires_at=now + 1800)
+            domain_name = user["email"].rsplit("@", 1)[-1]
+            with self.Session.begin() as db:
+                if db.get(IdentityProviderDB, "test-idp") is None:
+                    db.add(IdentityProviderDB(id="test-idp",
+                        display_name="Test verified OIDC group identity",
+                        provider_type="oidc", is_enabled=True))
+                    db.add(OIDCGroupRoleMappingDB(id="a"*32, provider_id="test-idp",
+                        group_value="TestUsers", role="signature_user",
+                        is_enabled=True))
+                domain = db.query(main.DomainDB).filter(
+                    func.lower(main.DomainDB.domain_name) == domain_name.casefold()).first()
+                if domain is None:
+                    db.add(main.DomainDB(domain_name=domain_name, is_active=True,
+                        authentication_provider_id="test-idp"))
+                else:
+                    domain.authentication_provider_id = "test-idp"
         payload = base64.b64encode(
             json.dumps(
                 {"user": user, "csrf_token": csrf_token},
