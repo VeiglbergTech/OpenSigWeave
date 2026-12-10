@@ -136,10 +136,25 @@ class BrowserSessionMiddleware(SessionMiddleware):
             cookie = parsed.get(self.session_cookie)
             if cookie:
                 signed = cookie.value.encode("utf-8")
-                data = json.loads(base64.b64decode(self.signer.unsign(signed)))
+                unsigned, signed_at = self.signer.unsign(signed, return_timestamp=True)
+                data = json.loads(base64.b64decode(unsigned))
                 user = data.get("user") if isinstance(data, dict) else None
                 if isinstance(user, dict) and "issued_at" not in user:
+                    # Preserve the ORIGINAL signed-cookie timestamp as an
+                    # absolute ceiling. Without stamping issuance, Starlette's
+                    # normal per-response re-signing would extend legacy users.
                     self.signer.unsign(signed, max_age=SESSION_TTL_SECONDS)
+                    user["issued_at"] = int(signed_at.timestamp())
+                    upgraded = self.signer.sign(base64.b64encode(
+                        json.dumps(data, separators=(",", ":")).encode("utf-8"),
+                    )).decode("ascii")
+                    previous = (self.session_cookie + "=" + cookie.value).encode("latin-1")
+                    replacement = (self.session_cookie + "=" + upgraded).encode("latin-1")
+                    scope = dict(scope)
+                    scope["headers"] = [
+                        (k, v.replace(previous, replacement, 1) if k.lower() == b"cookie" else v)
+                        for k, v in scope["headers"]
+                    ]
         except (BadSignature, CookieError, ValueError, TypeError, UnicodeError):
             # Invalid signatures are also rejected by Starlette. For legacy
             # over-age signatures, hide the cookie before Starlette can load it.
