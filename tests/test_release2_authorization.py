@@ -242,7 +242,7 @@ class AuthorizationHTTPTests(unittest.TestCase):
             domain.authentication_provider_id = "auth-one"
         now = int(time.time())
         self.login_cookie(
-            groups=["signature-admins", "signature-users"],
+            groups=["signature-admins"],
             auth_source="oidc", auth_provider_id="auth-one",
             oidc_groups=["Engineering"], idp_roles=["administrator"],
             issued_at=now, auth_expires_at=now + 1800,
