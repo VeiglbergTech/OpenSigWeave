@@ -136,7 +136,7 @@ the mail adapter and security scans; inspect runs for the **exact final SHA**.
   (`signature_user` or `administrator`) and `is_enabled`.
   Provider IDs must reference an existing Authentik/OIDC login provider;
   only explicitly created administrator mappings authorize administration.
-  User-facing mapping controls are a later UI task.
+  Interactive administrator mapping controls are implemented in the Identity Providers UI; see [OIDC and session setup](OIDC_GROUPS_AND_BROWSER_SESSIONS.md).
 - OIDC groups are exact, case-sensitive strings in the verified `userinfo.groups`
   array; no trimming, case folding, substring matching, nesting, LDAP lookup,
   profile attributes or signature cache is used for authorization. An IdP can
@@ -154,8 +154,11 @@ the mail adapter and security scans; inspect runs for the **exact final SHA**.
   PostgreSQL verification failure denies access with 503; local recovery
   and independent management-machine credentials remain available.
   This does **not** detect removals at the remote IdP between logins:
-  IdP-side group revocation is bounded by the signed cookie's maximum
-  one-hour lifetime or the shorter validated token expiry.
+  IdP-side group revocation is bounded by the currently effective OpenSigWeave
+  absolute session limit and the validated token/identity proof expiry.
+  The configurable maximum can reach 30 days, although provider token expiry
+  often limits actual sessions to substantially less. This is not immediate
+  Authentik-side revocation; see [session lifetime details](OIDC_GROUPS_AND_BROWSER_SESSIONS.md).
 - Alembic `0024_oidc_group_roles` introduces only the mapping table; it
   does not alter existing users, providers, domain links or session secrets.
   The normal full PostgreSQL `pg_dump` backup/restore covers the table
