@@ -163,6 +163,18 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.sign_session(session["user"])
         self.assertEqual(self.client.get("/api/session/status").status_code, 401)
 
+    def test_expired_preupgrade_cookie_does_not_redirect_login_forever(self):
+        # Before the upgrade Starlette expired the signed cookie after one
+        # hour. With the new 30-day signature ceiling the application must
+        # also reject historic issuance metadata on the login route.
+        self.sign_session({
+            "email":"admin@example.org", "groups":["signature-admins"],
+            "auth_source":"local", "issued_at":int(time.time()) - 4200,
+        })
+        response = self.client.get("/login", follow_redirects=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('name="csrf_token"', response.text)
+
     def test_invalid_signed_sessions_and_logout(self):
         self.sign_session({"email":"admin@example.org","groups":["signature-admins"],
                            "auth_source":"local","issued_at":int(time.time())-4000})
