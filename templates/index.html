@@ -305,37 +305,6 @@
               </table>
             </div>
           </section>
-          <section x-show="editorCanProvision()" class="osw-idp-inline-section osw-card space-y-3" aria-label="User Provisioning – Allowed Signature Groups">
-            <div class="osw-section-header">
-              <div><h3 class="font-semibold">User Provisioning – Allowed Signature Groups</h3>
-                <p class="osw-idp-help">Only members of the configured groups are eligible for signature provisioning.</p>
-                <p class="osw-idp-help">Independent of Web Interface roles. Group membership must be verifiable by this provider.</p></div>
-              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
-                @click="addEditorProvisioningGroup()" :disabled="editorProvisioningGroups.length >= 128">Add</button>
-            </div>
-            <div class="osw-table-scroll">
-              <table class="w-full text-left osw-data-table osw-idp-table">
-                <thead><tr><th>Remote Group</th><th>Action</th></tr></thead>
-                <tbody>
-                  <template x-for="(group, index) in editorProvisioningGroups" :key="group.draftKey">
-                    <tr>
-                      <td data-label="Remote Group">
-                        <input class="osw-idp-input" x-model="group.group_value" maxlength="255"
-                          autocomplete="off" aria-label="Allowed Signature Group" placeholder="Exact external group" required>
-                        <label class="osw-idp-enabled text-xs mt-1">
-                          <input type="checkbox" class="osw-switch" role="switch" x-model="group.is_enabled"> Enabled
-                        </label>
-                      </td>
-                      <td data-label="Action"><button type="button" class="text-red-400 text-sm"
-                        @click="deleteEditorProvisioningGroup(index)">Delete</button></td>
-                    </tr>
-                  </template>
-                  <tr x-show="editorProvisioningGroups.length === 0"><td colspan="2" class="text-sm text-gray-400">
-                    No allowed signature groups configured.</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
         </fieldset>
       </div>
       <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving || editorLoading || !!editorError" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
@@ -380,45 +349,6 @@
         <div x-show="editorLoading" role="status" class="osw-idp-help">Loading this provider's existing group settings…</div>
         <div x-show="editorError" role="alert" class="osw-idp-warning" x-text="editorError"></div>
         <fieldset :disabled="saving || editorLoading || !!editorError" class="space-y-5">
-          <section x-show="editorCanMap()" class="osw-idp-inline-section osw-card space-y-3" aria-label="Web Interface – Group Map">
-            <div class="osw-section-header">
-              <div><h3 class="font-semibold">Web Interface – Group Map</h3>
-                <p class="osw-idp-help">Remote groups are matched exactly, including case. Multiple roles are additive. No match means no Web Interface access.</p></div>
-              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
-                @click="addEditorMapping()" :disabled="editorMappings.length >= 640">Add</button>
-            </div>
-            <div class="osw-table-scroll">
-              <table class="w-full text-left osw-data-table osw-idp-table">
-                <thead><tr><th>Remote Group</th><th>Local Role</th><th>Action</th></tr></thead>
-                <tbody>
-                  <template x-for="(mapping, index) in editorMappings" :key="mapping.draftKey">
-                    <tr>
-                      <td data-label="Remote Group">
-                        <input class="osw-idp-input" x-model="mapping.group_value" maxlength="255"
-                          autocomplete="off" aria-label="Remote Group" placeholder="Exact external group" required>
-                      </td>
-                      <td data-label="Local Role">
-                        <select class="osw-idp-input" x-model="mapping.role" aria-label="Local Role">
-                          <template x-for="role in mappingRoles" :key="role.value">
-                            <option :value="role.value" x-text="role.label"></option>
-                          </template>
-                        </select>
-                        <label class="osw-idp-enabled text-xs mt-1">
-                          <input type="checkbox" class="osw-switch" role="switch" x-model="mapping.is_enabled"> Enabled
-                        </label>
-                      </td>
-                      <td data-label="Action">
-                        <button type="button" class="text-red-400 text-sm"
-                          @click="deleteEditorMapping(index)">Delete</button>
-                      </td>
-                    </tr>
-                  </template>
-                  <tr x-show="editorMappings.length === 0"><td colspan="3" class="text-sm text-gray-400">
-                    No group mappings configured. Access is denied by default.</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
           <section x-show="editorCanProvision()" class="osw-idp-inline-section osw-card space-y-3" aria-label="User Provisioning – Allowed Signature Groups">
             <div class="osw-section-header">
               <div><h3 class="font-semibold">User Provisioning – Allowed Signature Groups</h3>
