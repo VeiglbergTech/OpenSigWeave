@@ -16,10 +16,10 @@ ROLE_PRECEDENCE = (
 ASSIGNABLE_ROLES = frozenset(role.value for role in WEB_ROLES)
 ROLE_LABELS = {
     Role.ADMINISTRATOR: "Administrator",
-    Role.SIGNATURE_ADMINISTRATOR: "Signature administrator",
+    Role.SIGNATURE_ADMINISTRATOR: "Signaturadministrator",
     Role.AUDITOR: "Auditor",
     Role.SIGNATURE_USER: "User",
-    Role.BACKUP_ADMINISTRATOR: "Backup administrator",
+    Role.BACKUP_ADMINISTRATOR: "Backupadministrator",
 }
 
 

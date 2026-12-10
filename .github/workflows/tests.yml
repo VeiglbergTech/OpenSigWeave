@@ -69,7 +69,9 @@ jobs:
           npm install --no-save --package-lock=false @alpinejs/csp@3.17.5 jsdom@26.1.0
           node tests/frontend_csp_smoke.cjs
       - name: Test identity and override selection controllers
-        run: node tests/identity_management_smoke.cjs
+        run: |
+          node tests/identity_management_smoke.cjs
+          node tests/identity_provider_editor_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n install.sh generate_config.sh update.sh

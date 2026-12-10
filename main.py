@@ -2014,6 +2014,9 @@ def create_oidc_role_mapping(payload: OIDCGroupRoleMappingInput, request: Reques
     ).first()
     if duplicate is not None:
         raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
+    # At most 128 distinct groups with five assignable roles each.
+    if db.query(OIDCGroupRoleMappingDB).filter_by(provider_id=payload.provider_id).count() >= 640:
+        raise HTTPException(status_code=422, detail="Provider group mapping limit reached (640)")
     row = OIDCGroupRoleMappingDB(id=uuid.uuid4().hex, **payload.model_dump())
     db.add(row)
     try:
@@ -2104,6 +2107,8 @@ def create_idp_provisioning_group(payload: IdPProvisioningGroupInput, request: R
     ).first()
     if existing is not None:
         raise HTTPException(status_code=409, detail="Provisioning group already exists")
+    if db.query(IdPProvisioningGroupDB).filter_by(provider_id=payload.provider_id).count() >= 128:
+        raise HTTPException(status_code=422, detail="Provider provisioning group limit reached (128)")
     row = IdPProvisioningGroupDB(id=uuid.uuid4().hex, **payload.model_dump())
     db.add(row)
     try:

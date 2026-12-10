@@ -167,7 +167,7 @@
             <td data-label="Status"><span class="osw-admin-status" :class="webProviderReady(provider) ? 'text-green-400' : (!provider.is_enabled ? 'text-gray-500' : 'text-amber-300')" x-text="webProviderStatus(provider)"></span></td>
             <td data-label="Actions" class="text-right"><div class="osw-idp-actions">
               <button type="button" @click="testProvider(provider)" class="text-green-400 text-sm">Test Connection</button>
-              <button type="button" @click="editProvider(provider, 'web')" class="text-blue-400 text-sm">Edit</button>
+              <button type="button" @click="openProviderEditor(provider, 'web')" class="text-blue-400 text-sm">Edit</button>
               <button type="button" @click="deleteProvider(provider)" class="text-red-400 text-sm">Delete</button>
             </div></td>
           </tr>
@@ -193,7 +193,7 @@
             <td data-label="Status"><span class="osw-admin-status" :class="provisioningProviderReady(provider) ? 'text-green-400' : (!provider.is_enabled ? 'text-gray-500' : 'text-amber-300')" x-text="provisioningProviderStatus(provider)"></span></td>
             <td data-label="Actions" class="text-right"><div class="osw-idp-actions">
               <button type="button" @click="testProvider(provider)" class="text-green-400 text-sm">Test Connection</button>
-              <button type="button" @click="editProvider(provider, 'provisioning')" class="text-blue-400 text-sm">Edit</button>
+              <button type="button" @click="openProviderEditor(provider, 'provisioning')" class="text-blue-400 text-sm">Edit</button>
               <button type="button" @click="deleteProvider(provider)" class="text-red-400 text-sm">Delete</button>
             </div></td>
           </tr>
@@ -203,103 +203,6 @@
     </table>
   </div>
 </section>
-    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-oidc-mapping-title">
-      <div class="osw-section-header mb-3">
-        <div>
-          <h2 id="osw-oidc-mapping-title" class="text-xl font-semibold">Web role group mappings</h2>
-          <p class="mt-1 text-sm text-gray-400">Map verified exact OIDC groups or authenticated LDAP memberOf groups to any of the five web roles. Multiple grants per group are supported. Provisioning is configured separately.</p>
-        </div>
-        <button type="button" class="bg-blue-600 hover:bg-blue-500 rounded px-4 py-2 text-sm disabled:opacity-40" @click="newMapping()" :disabled="!mappingProviderId || !mappingRoles.length">+ Add mapping</button>
-      </div>
-      <label class="osw-idp-field" for="osw-mapping-provider">Identity provider
-        <select id="osw-mapping-provider" class="osw-idp-input" x-model="mappingProviderId" @change="selectMappingProvider()">
-          <option value="">Select a configured provider</option>
-          <template x-for="provider in webProviders()" :key="provider.id">
-            <option :value="provider.id" x-text="provider.display_name"></option>
-          </template>
-        </select>
-      </label>
-      <p x-show="!webProviders().length" class="text-sm text-amber-300">Configure an identity provider under Web Interface first.</p>
-      <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll" x-show="!!mappingProviderId">
-        <table class="w-full text-left osw-data-table osw-idp-table">
-          <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>External group (exact)</th><th>OpenSigWeave role</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody class="divide-y divide-gray-700">
-            <template x-for="mapping in mappings" :key="mapping.id">
-              <tr>
-                <td data-label="External group" class="break-all" x-text="mapping.group_value"></td>
-                <td data-label="Role" x-text="mappingRoleLabel(mapping.role)"></td>
-                <td data-label="Status" :class="mapping.is_enabled ? 'text-green-400' : 'text-gray-400'" x-text="mapping.is_enabled ? 'Active' : 'Disabled'"></td>
-                <td data-label="Actions"><div class="osw-idp-actions">
-                  <button type="button" @click="editMapping(mapping)" class="text-blue-400 text-sm">Edit</button>
-                  <button type="button" @click="toggleMapping(mapping)" class="text-amber-300 text-sm" x-text="mapping.is_enabled ? 'Disable' : 'Enable'"></button>
-                  <button type="button" @click="deleteMapping(mapping)" class="text-red-400 text-sm">Delete</button>
-                </div></td>
-              </tr>
-            </template>
-            <tr x-show="!mappings.length"><td colspan="4" class="text-center text-gray-400">No group mappings for this provider. Access is denied until a matching role mapping is enabled.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <form x-show="editingMapping && !!mappingProviderId" x-cloak @submit.prevent="saveMapping()" class="rounded-lg border border-gray-700 p-4 space-y-4" aria-label="Identity-provider group mapping editor">
-        <h3 class="font-semibold" x-text="mappingId ? 'Edit group mapping' : 'Add group mapping'"></h3>
-        <p class="text-sm text-gray-400">Group values are matched exactly, including case. The Web role alone never grants mail provisioning.</p>
-        <label class="osw-idp-field" for="osw-mapping-value">External group name or claim value
-          <input id="osw-mapping-value" x-model="mappingForm.group_value" required maxlength="255" class="osw-idp-input" autocomplete="off" placeholder="Exact groups claim value">
-        </label>
-        <div x-show="suggestionsAvailable && groupSuggestions.length">
-          <label class="osw-idp-field" for="osw-mapping-suggestions">Choose an Authentik group (optional)
-            <select id="osw-mapping-suggestions" class="osw-idp-input" x-model="mappingForm.group_value">
-              <option value="">Enter the group manually</option>
-              <template x-for="suggestion in groupSuggestions" :key="suggestion">
-                <option :value="suggestion" x-text="suggestion"></option>
-              </template>
-            </select>
-          </label>
-        </div>
-        <p class="text-xs text-gray-400" role="status" x-text="suggestionNotice"></p>
-        <label class="osw-idp-field" for="osw-mapping-role">OpenSigWeave role
-          <select id="osw-mapping-role" x-model="mappingForm.role" required class="osw-idp-input">
-            <template x-for="role in mappingRoles" :key="role.value"><option :value="role.value" x-text="role.label"></option></template>
-          </select>
-        </label>
-        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" role="switch" x-model="mappingForm.is_enabled"> Mapping enabled</label>
-        <div class="flex flex-wrap gap-3 justify-end">
-          <button type="button" @click="editingMapping=false" class="rounded bg-gray-700 px-4 py-2 text-sm">Cancel</button>
-          <button type="submit" :disabled="mappingSaving || !mappingRoles.length" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="mappingSaving ? 'Saving…' : 'Save mapping'"></button>
-        </div>
-      </form>
-    </section>
-    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-provisioning-groups-title">
-      <div class="osw-section-header mb-3">
-        <div><h2 id="osw-provisioning-groups-title" class="text-xl font-semibold">Mail signature provisioning groups</h2>
-          <p class="mt-1 text-sm text-gray-400">Independent from web roles. Only members of explicitly enabled groups at the selected identity provider are eligible for signature insertion. Current LDAP/Authentik directory membership is verified when mail is processed.</p>
-        </div>
-        <button type="button" class="rounded bg-blue-600 px-4 py-2 text-sm" @click="newProvisioningGroup()" :disabled="!provisioningProviderId">+ Add group</button>
-      </div>
-      <label class="osw-idp-field">Provisioning identity provider
-        <select class="osw-idp-input" x-model="provisioningProviderId" @change="loadProvisioningGroups()">
-          <option value="">Select a configured provider</option>
-          <template x-for="provider in provisioningProviders()" :key="provider.id"><option :value="provider.id" x-text="provider.display_name"></option></template>
-        </select>
-      </label>
-      <div x-show="!!provisioningProviderId" class="osw-table-scroll">
-        <table class="w-full text-left osw-data-table osw-idp-table">
-          <thead><tr><th>Exact group</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody><template x-for="group in provisioningGroups" :key="group.id">
-            <tr><td class="break-all" x-text="group.group_value"></td><td x-text="group.is_enabled ? 'Enabled' : 'Disabled'"></td><td class="osw-idp-actions">
-              <button type="button" @click="editProvisioningGroup(group)" class="text-blue-400 text-sm">Edit</button>
-              <button type="button" @click="deleteProvisioningGroup(group)" class="text-red-400 text-sm">Delete</button>
-            </td></tr>
-          </template></tbody>
-        </table>
-      </div>
-      <form x-show="editingProvisioningGroup" x-cloak @submit.prevent="saveProvisioningGroup()" class="rounded-lg border border-gray-700 p-4 space-y-3">
-        <label class="osw-idp-field">Exact group value<input class="osw-idp-input" x-model="provisioningForm.group_value" required maxlength="255"></label>
-        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" role="switch" x-model="provisioningForm.is_enabled"> Allow signature provisioning</label>
-        <div class="flex justify-end gap-3"><button type="button" @click="editingProvisioningGroup=false" class="rounded bg-gray-700 px-4 py-2">Cancel</button>
-          <button type="submit" :disabled="provisioningSaving" class="rounded bg-blue-600 px-4 py-2">Save group</button></div>
-      </form>
-    </section>
     <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
       <div>
         <h2 id="osw-session-title" class="text-xl font-semibold">Session management</h2>
@@ -359,8 +262,83 @@
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
   </div>
+
+        <div x-show="editorLoading" role="status" class="osw-idp-help">Loading this provider's existing group settings…</div>
+        <div x-show="editorError" role="alert" class="osw-idp-warning" x-text="editorError"></div>
+        <fieldset :disabled="saving || editorLoading || !!editorError" class="space-y-5">
+          <section x-show="editorCanMap()" class="osw-idp-inline-section osw-card space-y-3" aria-label="Web Interface – Group Map">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">Web Interface – Group Map</h3>
+                <p class="osw-idp-help">Remote groups are matched exactly, including case. Multiple roles are additive. No match means no Web Interface access.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorMapping()" :disabled="editorMappings.length >= 640">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Local Role</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(mapping, index) in editorMappings" :key="mapping.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="mapping.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Remote Group" placeholder="Exact external group" required>
+                      </td>
+                      <td data-label="Local Role">
+                        <select class="osw-idp-input" x-model="mapping.role" aria-label="Local Role">
+                          <template x-for="role in mappingRoles" :key="role.value">
+                            <option :value="role.value" x-text="role.label"></option>
+                          </template>
+                        </select>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" x-model="mapping.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action">
+                        <button type="button" class="text-red-400 text-sm"
+                          @click="deleteEditorMapping(index)">Delete</button>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorMappings.length === 0"><td colspan="3" class="text-sm text-gray-400">
+                    No group mappings configured. Access is denied by default.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section x-show="editorCanProvision()" class="osw-idp-inline-section osw-card space-y-3" aria-label="User Provisioning – Allowed Signature Groups">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">User Provisioning – Allowed Signature Groups</h3>
+                <p class="osw-idp-help">Only members of the configured groups are eligible for signature provisioning.</p>
+                <p class="osw-idp-help">Independent of Web Interface roles. Group membership must be verifiable by this provider.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorProvisioningGroup()" :disabled="editorProvisioningGroups.length >= 128">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(group, index) in editorProvisioningGroups" :key="group.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="group.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Allowed Signature Group" placeholder="Exact external group" required>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" x-model="group.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action"><button type="button" class="text-red-400 text-sm"
+                        @click="deleteEditorProvisioningGroup(index)">Delete</button></td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorProvisioningGroups.length === 0"><td colspan="2" class="text-sm text-gray-400">
+                    No allowed signature groups configured.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </fieldset>
       </div>
-      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
+      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving || editorLoading || !!editorError" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
     </div>
   </div>
 </div>
@@ -398,8 +376,83 @@
     <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
     <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
   </div>
+
+        <div x-show="editorLoading" role="status" class="osw-idp-help">Loading this provider's existing group settings…</div>
+        <div x-show="editorError" role="alert" class="osw-idp-warning" x-text="editorError"></div>
+        <fieldset :disabled="saving || editorLoading || !!editorError" class="space-y-5">
+          <section x-show="editorCanMap()" class="osw-idp-inline-section osw-card space-y-3" aria-label="Web Interface – Group Map">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">Web Interface – Group Map</h3>
+                <p class="osw-idp-help">Remote groups are matched exactly, including case. Multiple roles are additive. No match means no Web Interface access.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorMapping()" :disabled="editorMappings.length >= 640">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Local Role</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(mapping, index) in editorMappings" :key="mapping.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="mapping.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Remote Group" placeholder="Exact external group" required>
+                      </td>
+                      <td data-label="Local Role">
+                        <select class="osw-idp-input" x-model="mapping.role" aria-label="Local Role">
+                          <template x-for="role in mappingRoles" :key="role.value">
+                            <option :value="role.value" x-text="role.label"></option>
+                          </template>
+                        </select>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" x-model="mapping.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action">
+                        <button type="button" class="text-red-400 text-sm"
+                          @click="deleteEditorMapping(index)">Delete</button>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorMappings.length === 0"><td colspan="3" class="text-sm text-gray-400">
+                    No group mappings configured. Access is denied by default.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section x-show="editorCanProvision()" class="osw-idp-inline-section osw-card space-y-3" aria-label="User Provisioning – Allowed Signature Groups">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">User Provisioning – Allowed Signature Groups</h3>
+                <p class="osw-idp-help">Only members of the configured groups are eligible for signature provisioning.</p>
+                <p class="osw-idp-help">Independent of Web Interface roles. Group membership must be verifiable by this provider.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorProvisioningGroup()" :disabled="editorProvisioningGroups.length >= 128">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(group, index) in editorProvisioningGroups" :key="group.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="group.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Allowed Signature Group" placeholder="Exact external group" required>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" x-model="group.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action"><button type="button" class="text-red-400 text-sm"
+                        @click="deleteEditorProvisioningGroup(index)">Delete</button></td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorProvisioningGroups.length === 0"><td colspan="2" class="text-sm text-gray-400">
+                    No allowed signature groups configured.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </fieldset>
       </div>
-      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
+      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving || editorLoading || !!editorError" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
     </div>
   </div>
 </div>
@@ -443,7 +496,7 @@
         <div x-show="adminTab === 'signatures'" x-cloak data-rbac-readonly="{{ 'false' if can_write_signatures else 'true' }}" x-data="signatureManager" class="osw-admin-section">
             <div class="osw-section-header mb-6">
                 <h1 class="text-2xl font-semibold">Signature Catalog</h1>
-                <button type="button" @click="newSignature()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Signature</button>
+                {% if can_write_signatures %}<button type="button" @click="newSignature()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Signature</button>{% endif %}
             </div>
             <div class="flex flex-wrap items-end gap-3 mb-4">
                 <label class="text-sm text-gray-300 flex-1 min-w-0 sm:min-w-[240px]">Search signatures
@@ -473,13 +526,13 @@
                                 </td>
                                 <td class="px-6 py-4 tabular-nums" x-text="signature.versions" data-label="Versions"></td>
                                 <td class="px-6 py-4" data-label="Status">
-                                    <button type="button" class="osw-admin-status cursor-pointer" :aria-pressed="signature.is_active" :class="signature.is_active ? 'text-green-400' : 'text-gray-500'" x-text="signature.is_active ? 'Active' : 'Disabled'" :aria-label="signatureToggleLabel(signature)" @click="toggleSignatureStatus(signature)"></button>
+                                    {% if can_write_signatures %}<button type="button" class="osw-admin-status cursor-pointer" :aria-pressed="signature.is_active" :class="signature.is_active ? 'text-green-400' : 'text-gray-500'" x-text="signature.is_active ? 'Active' : 'Disabled'" :aria-label="signatureToggleLabel(signature)" @click="toggleSignatureStatus(signature)"></button>{% else %}<span class="osw-admin-status" :class="signature.is_active ? 'text-green-400' : 'text-gray-500'" x-text="signature.is_active ? 'Active' : 'Disabled'"></span>{% endif %}
                                 </td>
                                 <td class="px-6 py-4 text-right" data-label="Actions">
                                     <div class="osw-actions justify-end">
                                         <button type="button" @click="previewSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Preview</button>
-                                        <button type="button" @click="editSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Edit</button>
-                                        <button type="button" @click="deleteSignature(signature)" class="text-red-400 hover:text-red-300 text-sm font-medium">Delete</button>
+                                        {% if can_write_signatures %}<button type="button" @click="editSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Edit</button>
+                                        <button type="button" @click="deleteSignature(signature)" class="text-red-400 hover:text-red-300 text-sm font-medium">Delete</button>{% endif %}
                                     </div>
                                 </td>
                             </tr>
@@ -490,6 +543,7 @@
                 </table>
             </div>
 
+{% if can_write_signatures %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="editing" x-cloak role="dialog" aria-label="Signature editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-editor">
@@ -564,6 +618,7 @@
                     </div>
                 </div>
             </div>
+{% endif %}
         </div>
 
 
@@ -572,7 +627,7 @@
         <div x-show="adminTab === 'signature-groups'" x-cloak data-rbac-readonly="{{ 'false' if can_write_groups else 'true' }}" x-data="signatureGroupManager" class="osw-admin-section">
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Signature Groups</h2>
-                <div class="flex flex-wrap gap-2"><button @click="openMemberEditor()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded text-sm">+ Add Signature to Group</button><button @click="newGroup()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Group</button></div>
+                {% if can_write_groups %}<div class="flex flex-wrap gap-2"><button @click="openMemberEditor()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded text-sm">+ Add Signature to Group</button><button @click="newGroup()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Group</button></div>{% endif %}
             </div>
             <p class="mb-4 text-sm text-gray-400">Assign signatures to a group and adjust their rotation weights. Previews never advance rotation history. When several domains are eligible, Preview lets you choose one.</p>
             <div class="osw-table-scroll osw-table-scroll--wide osw-group-table-container">
@@ -590,13 +645,16 @@
                                         <template x-for="member in group.members" :key="member.signature_id">
                                             <div class="osw-group-member">
                                                 <span class="osw-group-member-name" x-text="signatureName(member.signature_id)" :title="signatureName(member.signature_id)" :aria-label="signatureName(member.signature_id)"></span>
-                                                <label class="osw-group-member-weight"><span class="osw-group-member-label">Weight</span>
+                                                {% if can_write_groups %}<label class="osw-group-member-weight"><span class="osw-group-member-label">Weight</span>
                                                     <input type="number" min="1" max="1000" class="rounded border border-gray-600 bg-gray-900 px-2 py-1" x-model.number="member.weight" @change="saveMember(group, member)" :aria-label="'Rotation weight for ' + signatureName(member.signature_id)">
                                                 </label>
                                                 <label class="osw-group-member-enabled">
                                                     <input type="checkbox" x-model="member.is_enabled" @change="saveMember(group, member)" class="osw-switch" role="switch" aria-label="Enabled"> <span class="osw-group-member-label">Enabled</span>
                                                 </label>
-                                                <button type="button" @click="removeMember(group, member)" class="osw-group-member-remove text-red-400 hover:text-red-300" aria-label="Remove"><span class="osw-group-member-remove-text">Remove</span><span class="osw-group-member-remove-icon" aria-hidden="true">&times;</span></button>
+                                                <button type="button" @click="removeMember(group, member)" class="osw-group-member-remove text-red-400 hover:text-red-300" aria-label="Remove"><span class="osw-group-member-remove-text">Remove</span><span class="osw-group-member-remove-icon" aria-hidden="true">&times;</span></button>{% else %}
+                                                <span class="text-xs text-gray-400">Weight: <span x-text="member.weight"></span></span>
+                                                <span class="text-xs text-gray-400" x-text="member.is_enabled ? 'Enabled' : 'Disabled'"></span>
+                                                {% endif %}
                                             </div>
                                         </template>
                                         <p x-show="group.members.length === 0" class="text-xs text-gray-400">No signatures assigned.</p>
@@ -605,8 +663,8 @@
                                 <td data-label="Status"><span class="osw-admin-status" :class="group.is_active ? 'text-green-400' : 'text-gray-500'" x-text="group.is_active ? 'Active' : 'Disabled'"></span></td>
                                 <td class="text-right" data-label="Actions"><div class="osw-group-actions">
                                     <button type="button" @click="openGroupPreview(group)" class="text-green-400 hover:text-green-300">Preview</button>
-                                    <button type="button" @click="editGroup(group)" class="text-blue-400 hover:text-blue-300">Edit</button>
-                                    <button type="button" @click="deleteGroup(group)" class="text-red-400 hover:text-red-300">Delete</button>
+                                    {% if can_write_groups %}<button type="button" @click="editGroup(group)" class="text-blue-400 hover:text-blue-300">Edit</button>
+                                    <button type="button" @click="deleteGroup(group)" class="text-red-400 hover:text-red-300">Delete</button>{% endif %}
                                 </div></td>
                             </tr>
                         </template>
@@ -614,6 +672,7 @@
                     </tbody>
                 </table>
             </div>
+{% if can_write_groups %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="editing" x-cloak role="dialog" aria-label="Signature Group editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-small">
@@ -648,6 +707,7 @@
                     </div>
                 </div>
             </div>
+{% endif %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="previewPickerOpen" x-cloak role="dialog" aria-modal="true" aria-labelledby="group-preview-picker-title" class="osw-modal-shell osw-modal-width-small osw-group-preview-dialog">
@@ -677,7 +737,7 @@
             </details>
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Signature Rules</h2>
-                <button @click="newRule()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Rule</button>
+                {% if can_write_rules %}<button @click="newRule()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Rule</button>{% endif %}
             </div>
             <div class="bg-gray-800 rounded-lg border border-gray-700 osw-table-scroll">
                 <table class="w-full text-left osw-data-table">
@@ -694,8 +754,8 @@
                                 <td class="px-4 py-3 text-xs text-gray-300" x-text="formatWindow(rule)" data-label="Time Window"></td>
                                 <td class="px-4 py-3" data-label="Status"><span class="osw-admin-status" :class="rule.is_enabled ? 'text-green-400' : 'text-gray-500'" x-text="rule.is_enabled ? 'Active' : 'Disabled'"></span></td>
                                 <td class="px-4 py-3 text-right whitespace-nowrap" data-label="Actions">
-                                    <button @click="editRule(rule)" class="text-blue-400 hover:text-blue-300 text-sm mr-3">Edit</button>
-                                    <button @click="deleteRule(rule)" class="text-red-400 hover:text-red-300 text-sm">Delete</button>
+                                    {% if can_write_rules %}<button @click="editRule(rule)" class="text-blue-400 hover:text-blue-300 text-sm mr-3">Edit</button>
+                                    <button @click="deleteRule(rule)" class="text-red-400 hover:text-red-300 text-sm">Delete</button>{% endif %}
                                 </td>
                             </tr>
                         </template>
@@ -704,6 +764,7 @@
                 </table>
             </div>
 
+{% if can_write_rules %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="editing" x-cloak role="dialog" aria-label="Signature Rule editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-medium">
@@ -764,6 +825,7 @@
                     </div>
                 </div>
             </div>
+{% endif %}
         </div>
         {% endif %}
         {% if 'branding' in allowed_admin_sections %}

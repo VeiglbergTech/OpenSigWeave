@@ -811,11 +811,11 @@ function domainManager() { return {
 } }
 function identityProviderManager() { return {
     providers: [], editing: false, editorSection: null, saving: false,
-    mappingProviderId: '', mappings: [], mappingRoles: [], editingMapping: false, mappingSaving: false,
-    mappingId: null, mappingForm: {group_value:'', role:'', is_enabled:true},
-    provisioningProviderId: '', provisioningGroups: [], editingProvisioningGroup: false,
-    provisioningGroupId: null, provisioningSaving: false,
-    provisioningForm: {group_value:'', is_enabled:true},
+    // The existing per-provider mapping tables are edited as local drafts. No
+    // separate roles registry or browser-side privilege source is introduced.
+    mappingRoles: [], editorMappings: [], editorProvisioningGroups: [],
+    storedMappings: [], storedProvisioningGroups: [],
+    editorLoading: false, editorError: '', editorGeneration: 0, editorRowSequence: 0,
     groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
     sessionSettings: {duration_seconds:3600, offer_remember_me:false}, sessionSaving: false,
     sessionDurations: [
@@ -871,28 +871,22 @@ function identityProviderManager() { return {
         if (!provider.is_enabled) return 'Disabled';
         return this.provisioningProviderReady(provider) ? 'Active' : 'Provisioning not configured';
     },
-    oidcLoginProviders() {
-        return this.webProviders().filter(provider =>
-            provider.provider_type === 'oidc' || provider.provider_type === 'authentik');
+    editorCanMap() {
+        return this.form.provider_type === 'oidc' || this.form.provider_type === 'ldap' ||
+            (this.form.provider_type === 'authentik' &&
+             !!(this.form.settings.OIDC_CLIENT_ID || this.form.settings.OIDC_DISCOVERY_URL));
     },
-    selectedOidcProvider() {
-        return this.oidcLoginProviders().find(provider => provider.id === this.mappingProviderId) || null;
+    editorCanProvision() {
+        return this.form.provider_type === 'ldap' || this.form.provider_type === 'authentik';
     },
     async fetchAll() {
-        const response=await fetch('/api/admin/identity-providers');
+        const response = await fetch('/api/admin/identity-providers');
         if (!response.ok) {
             notify('Could not load identity providers.', 'error');
             return false;
         }
-        this.providers=await response.json();
-        const available=this.webProviders();
-        if (!available.some(provider => provider.id === this.mappingProviderId))
-            this.mappingProviderId=available.length ? available[0].id : '';
-        const prov = this.provisioningProviders();
-        if (!prov.some(provider => provider.id === this.provisioningProviderId))
-            this.provisioningProviderId = prov.length ? prov[0].id : '';
-        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles(),
-            this.loadMappings(), this.loadProvisioningGroups()]);
+        this.providers = await response.json();
+        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles()]);
         return true;
     },
     async loadSessionSettings() {
@@ -920,148 +914,169 @@ function identityProviderManager() { return {
         } finally { this.sessionSaving=false; }
     },
     mappingRoleLabel(role) {
-        const match=this.mappingRoles.find(item => item.value===role);
+        const match = this.mappingRoles.find(item => item.value === role);
         return match ? match.label : role;
     },
     async loadMappingRoles() {
-        const response=await fetch('/api/admin/oidc-role-mappings/roles');
-        if (response.ok) this.mappingRoles=await response.json();
-        else { this.mappingRoles=[]; notify('Could not load supported roles.', 'error'); }
+        const response = await fetch('/api/admin/oidc-role-mappings/roles');
+        if (response.ok) this.mappingRoles = await response.json();
+        else { this.mappingRoles = []; notify('Could not load supported roles.', 'error'); }
     },
-    async selectMappingProvider() {
-        this.editingMapping=false;
-        await Promise.all([this.loadMappings(), this.loadGroupSuggestions()]);
+    markEditorDirty() {
+        // Input/change tracking alone does not detect Add/Delete buttons.
+        document.querySelectorAll('.osw-idp-dialog').forEach(dialog => {
+            if (dialog.getClientRects().length)
+                dialog.dispatchEvent(new CustomEvent('osw-dialog-dirty', {bubbles:true}));
+        });
     },
-    async loadMappings() {
-        if (!this.mappingProviderId) { this.mappings=[]; this.groupSuggestions=[]; return; }
-        const response=await fetch('/api/admin/oidc-role-mappings?provider_id='+encodeURIComponent(this.mappingProviderId));
-        if (response.ok) this.mappings=await response.json();
-        else { this.mappings=[]; notify('Could not load OIDC group mappings.', 'error'); }
+    resetEditorGroups() {
+        ++this.editorGeneration;
+        this.editorMappings = []; this.editorProvisioningGroups = [];
+        this.storedMappings = []; this.storedProvisioningGroups = [];
+        this.editorError = ''; this.editorLoading = false;
+        this.groupSuggestions = []; this.suggestionsAvailable = false;
+    },
+    async openProviderEditor(provider, section) {
+        this.editProvider(provider, section);
+        await this.loadEditorGroups();
+    },
+    async loadEditorGroups() {
+        const providerId = this.form.original_id;
+        const generation = ++this.editorGeneration;
+        if (!providerId) return;
+        this.editorLoading = true; this.editorError = '';
+        try {
+            const wantsMap = this.editorCanMap();
+            const wantsProvision = this.editorCanProvision();
+            const requests = [];
+            if (wantsMap) requests.push(fetch('/api/admin/oidc-role-mappings?provider_id='+
+                encodeURIComponent(providerId)));
+            if (wantsProvision) requests.push(fetch('/api/admin/idp-provisioning-groups?provider_id='+
+                encodeURIComponent(providerId)));
+            const responses = await Promise.all(requests);
+            if (responses.some(item => !item.ok)) throw new Error('HTTP '+responses.find(item => !item.ok).status);
+            const bodies = await Promise.all(responses.map(item => item.json()));
+            if (generation !== this.editorGeneration || this.form.original_id !== providerId) return;
+            let index = 0;
+            this.storedMappings = wantsMap ? bodies[index++].map(item => ({...item})) : [];
+            this.storedProvisioningGroups = wantsProvision ? bodies[index++].map(item => ({...item})) : [];
+            this.editorMappings = this.storedMappings.map(item => ({...item, draftKey:item.id}));
+            this.editorProvisioningGroups = this.storedProvisioningGroups.map(item => ({...item, draftKey:item.id}));
+        } catch (_error) {
+            if (generation === this.editorGeneration) {
+                this.editorError = 'Could not load this provider\'s group settings. No changes were made.';
+                notify(this.editorError, 'error');
+            }
+        } finally {
+            if (generation === this.editorGeneration) this.editorLoading = false;
+        }
     },
     async loadGroupSuggestions() {
-        this.groupSuggestions=[];
-        this.suggestionsAvailable=false;
-        this.suggestionNotice='Enter the exact groups claim value from a verified OIDC login.';
-        if (!this.mappingProviderId) return;
-        const provider=this.selectedOidcProvider();
-        if (!provider || provider.provider_type!=='authentik' || !provider.authentik_api_secret_configured) return;
+        // Optional provider API; manual exact entry never requires this lookup.
+        this.groupSuggestions = []; this.suggestionsAvailable = false;
+        const provider = this.providers.find(item => item.id === this.form.original_id);
+        if (!provider || provider.provider_type !== 'authentik' ||
+                !provider.authentik_api_secret_configured) return;
+        const id = this.form.original_id;
         try {
-            const response=await fetch('/api/admin/oidc-group-suggestions?provider_id='+encodeURIComponent(this.mappingProviderId));
-            if (!response.ok) throw new Error('API unavailable');
-            const result=await response.json();
-            this.suggestionsAvailable=result.available === true;
-            this.groupSuggestions=Array.isArray(result.groups) ? result.groups : [];
-            if (this.suggestionsAvailable) this.suggestionNotice=result.truncated
-                ? 'Only the first 500 Authentik groups are shown. Manual entry remains available.'
-                : 'Authentik group names are suggestions; the verified OIDC claim must match exactly.';
-        } catch (_error) {
-            this.suggestionNotice='Authentik groups could not be loaded. Enter the exact OIDC group claim manually.';
+            const response = await fetch('/api/admin/oidc-group-suggestions?provider_id='+encodeURIComponent(id));
+            if (!response.ok) return;
+            const data = await response.json();
+            if (this.form.original_id !== id) return;
+            this.suggestionsAvailable = data.available === true;
+            this.groupSuggestions = Array.isArray(data.groups) ? data.groups : [];
+        } catch (_error) { /* Exact manual entry remains available. */ }
+    },
+    addEditorMapping() {
+        if (this.editorLoading || this.editorMappings.length >= 640 || !this.editorCanMap()) return;
+        this.editorMappings.push({id:null, draftKey:'new-map-'+(++this.editorRowSequence),
+            group_value:'',role:'signature_user',is_enabled:true});
+        this.markEditorDirty();
+    },
+    deleteEditorMapping(index) {
+        if (this.editorLoading || this.saving) return;
+        this.editorMappings.splice(index, 1);
+        this.markEditorDirty();
+    },
+    addEditorProvisioningGroup() {
+        if (this.editorLoading || this.editorProvisioningGroups.length >= 128 ||
+                !this.editorCanProvision()) return;
+        this.editorProvisioningGroups.push({id:null, draftKey:'new-provision-'+(++this.editorRowSequence),
+            group_value:'',is_enabled:true});
+        this.markEditorDirty();
+    },
+    deleteEditorProvisioningGroup(index) {
+        if (this.editorLoading || this.saving) return;
+        this.editorProvisioningGroups.splice(index, 1);
+        this.markEditorDirty();
+    },
+    validExactGroup(value) {
+        return typeof value === 'string' && value.length > 0 && value.length <= 255 &&
+            !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+    },
+    validateEditorGroups() {
+        const roles = ['administrator','signature_administrator','auditor','signature_user',
+                       'backup_administrator'];
+        if (this.editorCanMap()) {
+            if (this.editorMappings.length > 640 ||
+                roles.some(role => !this.mappingRoles.some(item => item.value === role)))
+                return 'The five supported Web Interface roles could not be verified.';
+            const seen = new Set();
+            for (const row of this.editorMappings) {
+                if (!this.validExactGroup(row.group_value) || !roles.includes(row.role))
+                    return 'Web Interface – Group Map contains an invalid group or role.';
+                const key = row.group_value + '\u0000' + row.role;
+                if (seen.has(key)) return 'Duplicate Remote Group / Local Role mapping.';
+                seen.add(key);
+            }
         }
-    },
-    newMapping() {
-        if (!this.mappingProviderId || !this.mappingRoles.length) return;
-        this.mappingId=null;
-        this.mappingForm={group_value:'',role:this.mappingRoles[0].value,is_enabled:true};
-        this.editingMapping=true;
-        void this.loadGroupSuggestions();
-    },
-    editMapping(mapping) {
-        this.mappingId=mapping.id;
-        this.mappingForm={group_value:mapping.group_value,role:mapping.role,is_enabled:mapping.is_enabled};
-        this.editingMapping=true;
-        void this.loadGroupSuggestions();
-    },
-    async mappingError(response) {
-        try {
-            const payload=await response.json();
-            return typeof payload.detail === 'string' ? payload.detail : 'Request rejected (HTTP '+response.status+').';
-        } catch (_error) { return 'Request rejected (HTTP '+response.status+').'; }
-    },
-    async saveMapping() {
-        if (this.mappingSaving || !this.mappingProviderId || !this.mappingRoles.some(r=>r.value===this.mappingForm.role)) return;
-        if (!this.mappingForm.group_value || !this.mappingForm.group_value.trim()) {
-            notify('Enter the exact OIDC groups claim value.', 'error'); return;
+        if (this.editorCanProvision()) {
+            if (this.editorProvisioningGroups.length > 128)
+                return 'Too many provisioning groups (maximum 128).';
+            const seen = new Set();
+            for (const row of this.editorProvisioningGroups) {
+                if (!this.validExactGroup(row.group_value))
+                    return 'Allowed Signature Groups contains an invalid group.';
+                if (seen.has(row.group_value)) return 'Duplicate allowed signature group.';
+                seen.add(row.group_value);
+            }
         }
-        this.mappingSaving=true;
-        const payload={provider_id:this.mappingProviderId, group_value:this.mappingForm.group_value,
-            role:this.mappingForm.role, is_enabled:!!this.mappingForm.is_enabled};
-        const url=this.mappingId
-            ? '/api/admin/oidc-role-mappings/'+encodeURIComponent(this.mappingId)
-            : '/api/admin/oidc-role-mappings';
-        try {
-            const response=await fetch(url,{method:this.mappingId?'PUT':'POST',
-                headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-            if (!response.ok) throw new Error(await this.mappingError(response));
-            this.editingMapping=false;
-            await this.loadMappings();
-            notify('OIDC group mapping saved. Existing sessions are checked against the current mappings.');
-        } catch (error) {
-            notify(error.message || 'Could not save OIDC mapping.', 'error');
-        } finally { this.mappingSaving=false; }
+        return '';
     },
-    async toggleMapping(mapping) {
-        const payload={provider_id:mapping.provider_id,group_value:mapping.group_value,
-            role:mapping.role,is_enabled:!mapping.is_enabled};
-        const response=await fetch('/api/admin/oidc-role-mappings/'+encodeURIComponent(mapping.id),
-            {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-        if (!response.ok) notify(await this.mappingError(response), 'error');
-        else notify(payload.is_enabled ? 'Mapping activated.' : 'Mapping deactivated.');
-        await this.loadMappings();
+    async groupRequest(url, method, payload) {
+        const response = await fetch(url, {method, headers:{'Content-Type':'application/json'},
+            ...(payload ? {body:JSON.stringify(payload)} : {})});
+        if (!response.ok) {
+            let detail = 'HTTP '+response.status;
+            try {
+                const data = await response.json();
+                if (typeof data.detail === 'string') detail = data.detail;
+            } catch (_error) { /* Keep generic status. */ }
+            throw new Error(detail);
+        }
+        return method === 'DELETE' ? null : response.json();
     },
-    async deleteMapping(mapping) {
-        if (!await oswAskConfirmation({title:'Delete OIDC mapping?',
-            message:'Delete the exact mapping for '+mapping.group_value+'? Affected sessions lose access immediately.'})) return;
-        const response=await fetch('/api/admin/oidc-role-mappings/'+encodeURIComponent(mapping.id),{method:'DELETE'});
-        if (!response.ok) notify(await this.mappingError(response), 'error');
-        else { notify('OIDC mapping deleted.'); if (this.mappingId===mapping.id) this.editingMapping=false; }
-        await this.loadMappings();
-    },
-    async loadProvisioningGroups() {
-        this.editingProvisioningGroup = false;
-        if (!this.provisioningProviderId) { this.provisioningGroups=[]; return; }
-        const response = await fetch('/api/admin/idp-provisioning-groups?provider_id='+
-            encodeURIComponent(this.provisioningProviderId));
-        if (response.ok) this.provisioningGroups = await response.json();
-        else { this.provisioningGroups=[]; notify('Could not load provisioning groups.', 'error'); }
-    },
-    newProvisioningGroup() {
-        if (!this.provisioningProviderId) return;
-        this.provisioningGroupId=null;
-        this.provisioningForm={group_value:'',is_enabled:true};
-        this.editingProvisioningGroup=true;
-    },
-    editProvisioningGroup(group) {
-        this.provisioningGroupId=group.id;
-        this.provisioningForm={group_value:group.group_value,is_enabled:group.is_enabled};
-        this.editingProvisioningGroup=true;
-    },
-    async saveProvisioningGroup() {
-        if (!this.provisioningProviderId || this.provisioningSaving) return;
-        this.provisioningSaving=true;
-        const body={provider_id:this.provisioningProviderId,
-            group_value:this.provisioningForm.group_value,
-            is_enabled:!!this.provisioningForm.is_enabled};
-        const url=this.provisioningGroupId
-            ? '/api/admin/idp-provisioning-groups/'+encodeURIComponent(this.provisioningGroupId)
-            : '/api/admin/idp-provisioning-groups';
-        try {
-            const response=await fetch(url,{method:this.provisioningGroupId?'PUT':'POST',
-                headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-            if (!response.ok) throw new Error(await this.mappingError(response));
-            this.editingProvisioningGroup=false;
-            await this.loadProvisioningGroups();
-            notify('Mail provisioning group saved.');
-        } catch (error) {
-            notify(error.message || 'Could not save provisioning group.', 'error');
-        } finally { this.provisioningSaving=false; }
-    },
-    async deleteProvisioningGroup(group) {
-        if (!await oswAskConfirmation({title:'Delete provisioning group?',
-            message:'Revoke the mail signature provisioning allowance for '+group.group_value+'?'})) return;
-        const response=await fetch('/api/admin/idp-provisioning-groups/'+encodeURIComponent(group.id),{method:'DELETE'});
-        if (!response.ok) notify(await this.mappingError(response),'error');
-        else notify('Mail signature provisioning group deleted.');
-        await this.loadProvisioningGroups();
+    async syncEditorGroups(path, drafts, saved, providerId, mapping) {
+        // Deletions precede new grants. Successful steps update the snapshot so
+        // a retry after partial network failure never replays an old insert.
+        for (const old of [...saved]) {
+            if (drafts.some(row => row.id === old.id)) continue;
+            await this.groupRequest(path+'/'+encodeURIComponent(old.id), 'DELETE');
+            saved.splice(saved.findIndex(row => row.id === old.id), 1);
+        }
+        for (const row of drafts) {
+            const payload = {provider_id:providerId, group_value:row.group_value,
+                ...(mapping ? {role:row.role} : {}), is_enabled:!!row.is_enabled};
+            const original = row.id && saved.find(item => item.id === row.id);
+            if (original && original.group_value === payload.group_value &&
+                    (!mapping || original.role === payload.role) &&
+                    original.is_enabled === payload.is_enabled) continue;
+            const result = await this.groupRequest(
+                row.id ? path+'/'+encodeURIComponent(row.id) : path,
+                row.id ? 'PUT' : 'POST', payload);
+            if (original) Object.assign(original, result);
+            else { row.id = result.id; saved.push({...result}); }
+        }
     },
     defaultsForType(type) {
         if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
@@ -1082,6 +1097,7 @@ function identityProviderManager() { return {
         const type=section==='provisioning'?'ldap':'oidc';
         this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,
             settings:this.defaultsForType(type)};
+        this.resetEditorGroups();
         this.editing=true;
     },
     changeType(event) {
@@ -1090,6 +1106,7 @@ function identityProviderManager() { return {
         if (!allowed.includes(providerType)) return;
         this.form.provider_type=providerType;
         this.form.settings=this.defaultsForType(providerType);
+        this.resetEditorGroups();
     },
     editProvider(provider, section) {
         if (!provider || !['web','provisioning'].includes(section)) return;
@@ -1112,35 +1129,46 @@ function identityProviderManager() { return {
         this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,
             provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings};
         this.editorSection=section;
+        this.resetEditorGroups();
         this.editing=true;
     },
     async saveProvider() {
-        await this.$nextTick();
-        if (this.saving) return;
-        if(!this.form.id.trim() || !this.form.display_name.trim()) {
+        if (this.$nextTick) await this.$nextTick();
+        if (this.saving || this.editorLoading || this.editorError) return;
+        if (!this.form.id.trim() || !this.form.display_name.trim()) {
             notify('Provider ID and display name are required.', 'error'); return;
         }
-        const payload={id:this.form.id,display_name:this.form.display_name,
+        const validation = this.validateEditorGroups();
+        if (validation) { notify(validation, 'error'); return; }
+        const payload = {id:this.form.id,display_name:this.form.display_name,
             provider_type:this.form.provider_type,is_enabled:this.form.is_enabled,
-            // Include all existing *nonsecret* settings, even from the other
-            // section, so editing Authentik OIDC never erases its API config.
-            // Blank secret placeholders are restored securely server-side.
             settings:{...this.form.settings}};
-        const url=this.form.original_id ? '/api/admin/identity-providers/'+encodeURIComponent(this.form.original_id) : '/api/admin/identity-providers';
-        this.saving=true;
+        const url = this.form.original_id
+            ? '/api/admin/identity-providers/'+encodeURIComponent(this.form.original_id)
+            : '/api/admin/identity-providers';
+        this.saving = true;
         try {
-            const response=await fetch(url,{method:this.form.original_id?'PUT':'POST',
+            const response = await fetch(url,{method:this.form.original_id?'PUT':'POST',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-            if(!response.ok) throw new Error('HTTP '+response.status);
-            notify('Identity provider saved.');
-            this.editing=false;
+            if (!response.ok) throw new Error('Provider configuration HTTP '+response.status);
+            // The new provider exists even if a subsequent group operation fails.
+            this.form.original_id = this.form.id;
+            if (this.editorCanMap()) await this.syncEditorGroups(
+                '/api/admin/oidc-role-mappings',this.editorMappings,
+                this.storedMappings,this.form.id,true);
+            if (this.editorCanProvision()) await this.syncEditorGroups(
+                '/api/admin/idp-provisioning-groups',this.editorProvisioningGroups,
+                this.storedProvisioningGroups,this.form.id,false);
+            notify('Identity provider and group settings saved.');
+            this.editing = false;
             await this.fetchAll();
             window.dispatchEvent(new Event('domain-updated'));
-        } catch (_error) {
-            // Do not display API response bodies: validation errors may echo
-            // provider-controlled URLs or configuration fields.
-            notify('Could not save identity provider. Check the form and application logs.', 'error');
-        } finally { this.saving=false; }
+        } catch (error) {
+            // Previous successful row operations remain reflected in the local
+            // snapshot, and the dialog stays open for a safe retry.
+            notify('Could not complete provider save: '+error.message+
+                '. Some earlier operations may have succeeded; review before retrying.', 'error');
+        } finally { this.saving = false; }
     },
     async testProvider(provider) {
         const response=await fetch('/api/admin/identity-providers/'+encodeURIComponent(provider.id)+'/test',{method:'POST'});
@@ -3609,6 +3637,10 @@ function initOswDialogs() {
             }).then(ok => { if (ok && visible(dialog)) close(dialog); });
         } else close(dialog);
     };
+    document.addEventListener('osw-dialog-dirty', event => {
+        const dialog = event.target.closest && event.target.closest(selector);
+        if (states.has(dialog)) states.get(dialog).dirty = true;
+    }, true);
     document.addEventListener('osw-dialog-saved', event => {
         const dialog = event.target.closest && event.target.closest(selector);
         if (states.has(dialog)) states.get(dialog).dirty = false;

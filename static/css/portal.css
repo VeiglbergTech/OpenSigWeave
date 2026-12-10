@@ -1754,6 +1754,23 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
 .osw-idp-dialog .osw-modal-body { overflow-y: auto; overflow-x: hidden; min-height: 0; }
 .osw-idp-dialog .osw-modal-footer, .osw-idp-dialog .osw-modal-header { flex-shrink: 0; }
+/* Provider-local group tables share theme variables with the existing editor. */
+.osw-idp-dialog .osw-idp-inline-section {
+    min-width: 0; padding: 1rem; border: 1px solid var(--osw-border);
+    border-radius: .5rem; background: var(--osw-input-bg);
+}
+.osw-idp-dialog .osw-idp-inline-section .osw-section-header {
+    display: flex; flex-wrap: wrap; align-items: flex-start; gap: .75rem;
+}
+.osw-idp-dialog .osw-idp-inline-section .osw-table-scroll { max-width: 100%; }
+.osw-idp-dialog .osw-idp-inline-section table { min-width: 30rem; }
+.osw-idp-dialog .osw-idp-inline-section td { vertical-align: middle; }
+.osw-idp-dialog .osw-idp-inline-section fieldset:disabled { opacity: .7; }
+@media (max-width: 700px) {
+    .osw-idp-dialog .osw-idp-inline-section { padding: .75rem; }
+    .osw-idp-dialog .osw-idp-inline-section table { min-width: 28rem; }
+}
+
 
 /* Domain Management: override selection is independent of the paginated
    directory, remains accessible in both themes and never needs x-scrolling. */
