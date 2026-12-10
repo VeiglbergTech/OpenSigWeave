@@ -54,6 +54,11 @@ def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bo
         raise ValueError("Identity token already expired")
     user["session_expires_at"] = expires
     if isinstance(db, SQLAlchemySession):
+        # Prune expired records when new logins occur; this does not change
+        # active sessions and avoids unbounded session-table accumulation.
+        db.query(BrowserSessionDB).filter(
+            BrowserSessionDB.expires_at <= issued,
+        ).delete(synchronize_session=False)
         # Only the SHA-256 digest is stored; the unpredictable identifier never
         # appears in database dumps. A deleted record revokes even copied cookies.
         session_id = secrets.token_urlsafe(32)
