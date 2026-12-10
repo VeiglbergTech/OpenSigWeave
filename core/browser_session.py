@@ -14,6 +14,7 @@ import re
 import time
 from http.cookies import CookieError, SimpleCookie
 
+from sqlalchemy.orm import Session as SQLAlchemySession
 from itsdangerous import BadSignature
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -52,7 +53,7 @@ def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bo
     if expires <= issued:
         raise ValueError("Identity token already expired")
     user["session_expires_at"] = expires
-    if db is not None:
+    if isinstance(db, SQLAlchemySession):
         # Only the SHA-256 digest is stored; the unpredictable identifier never
         # appears in database dumps. A deleted record revokes even copied cookies.
         session_id = secrets.token_urlsafe(32)
