@@ -23,7 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 from typing import List, Optional, Literal
 
 from dotenv import load_dotenv
-from starlette.middleware.sessions import SessionMiddleware
+from core.browser_session import (
+    BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
+    read_browser_settings, finish_browser_login, browser_session_allowed,
+)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -46,7 +49,7 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB
+from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, BrowserSessionSettingsDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -609,6 +612,38 @@ def _managed_session_is_current(user: dict) -> bool:
         return managed_login_still_authorized(db, user)
 
 
+def _browser_policy_is_current(user: dict) -> bool:
+    with SessionLocal() as db:
+        return browser_session_allowed(user, read_browser_settings(db))
+
+
+class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
+    """Enforce the administrator's current limit on every new-style session.
+
+    Historic sessions retain their old one-hour ceiling, never the extended
+    duration. A temporary database error must not grant a longer session.
+    """
+    async def dispatch(self, request: Request, call_next):
+        user = request.session.get("user")
+        if isinstance(user, dict) and "session_expires_at" in user:
+            try:
+                with SessionLocal() as db:
+                    settings = read_browser_settings(db)
+                if not browser_session_allowed(user, settings):
+                    request.session.clear()
+                    if request.url.path == "/login":
+                        return await call_next(request)
+                    if request.url.path.startswith("/api/"):
+                        return JSONResponse({"detail": "Authentication required"}, status_code=401)
+                    return RedirectResponse("/login", status_code=303)
+                if not settings["offer_remember_me"]:
+                    request.session.pop("remember_me", None)
+            except SQLAlchemyError as exc:
+                logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
+                return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+        return await call_next(request)
+
+
 class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
     """Invalidate browser sessions after local domain/provider revocation.
 
@@ -663,14 +698,15 @@ app.add_middleware(
 )
 app.add_middleware(CSRFProtectionMiddleware)
 app.add_middleware(ManagedSessionGuardMiddleware)
+app.add_middleware(BrowserSessionPolicyGuardMiddleware)
 app.add_middleware(
-    SessionMiddleware,
+    BrowserSessionMiddleware,
     secret_key=session_secret,
     session_cookie=os.getenv("SESSION_COOKIE_NAME", "__Host-opensigweave-session"),
     path="/",
     same_site="lax",
     https_only=os.getenv("SESSION_COOKIE_SECURE", "true").strip().lower() not in {"0", "false", "no"},
-    max_age=3600,
+    max_age=MAX_SESSION_SECONDS,
 )
 # Validate explicit hostnames before accepting requests.
 extra_allowed_hosts = [
@@ -899,6 +935,7 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "csrf_token": csrf_token,
         "error": error,
         "oidc_providers": configured_login_providers(db),
+        "offer_remember_me": read_browser_settings(db)["offer_remember_me"],
         **brand,
     }, status_code=status_code)
 
@@ -1047,6 +1084,7 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
         "groups": ["signature-admins", "signature-users"],
         "attributes": {}, "auth_source": "local",
     }
+    finish_browser_login(request.session, read_browser_settings(db))
     request.session["csrf_token"] = secrets.token_urlsafe(32)
     return RedirectResponse(url="/admin/system", status_code=303)
 
@@ -1073,7 +1111,12 @@ async def managed_oidc_login(provider_id: str, request: Request, db: Session = D
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
     try:
         client, config = managed_oidc_client(provider_id)
-        request.session["pending_managed_login"] = {"provider_id": provider_id}
+        settings = read_browser_settings(db)
+        remember = (settings["offer_remember_me"]
+                    and request.query_params.get("remember_me") == "1")
+        request.session["pending_managed_login"] = {
+            "provider_id": provider_id, "remember_me": bool(remember),
+        }
         return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
     except Exception as exc:
         logger.warning("Managed OIDC sign-in could not start (%s)", type(exc).__name__)
@@ -1090,6 +1133,8 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     except (UnicodeDecodeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid login form")
     form = {key: values[0] for key, values in form_data.items() if values}
+    session_settings = read_browser_settings(db)
+    remember_requested = bool(session_settings["offer_remember_me"] and form.get("remember_me") == "on")
     expected_csrf = request.session.pop("login_csrf", None)
     supplied_csrf = form.get("csrf_token", "")
     if (
@@ -1125,6 +1170,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
+        finish_browser_login(request.session, session_settings, remember=remember_requested)
         request.session["csrf_token"] = secrets.token_urlsafe(32)
         return RedirectResponse(url="/", status_code=303)
 
@@ -1167,6 +1213,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "auth_provider_id": provider_id,
                 "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
+            finish_browser_login(request.session, session_settings, remember=remember_requested)
             request.session["csrf_token"] = secrets.token_urlsafe(32)
             return RedirectResponse(url="/", status_code=303)
         if provider_meta.provider_type in {"authentik", "oidc"}:
@@ -1175,6 +1222,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 request.session["pending_managed_login"] = {
                     "email": submitted_email,
                     "provider_id": provider_id,
+                    "remember_me": remember_requested,
                 }
                 return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
             except Exception as exc:
@@ -1209,8 +1257,8 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         mapped_role = resolve_oidc_role(db, provider_id, groups)
         if mapped_role is None:
             raise ValueError("OIDC account has no permitted group role mapping")
-        # Expiration supplied by the already validated OIDC token is a ceiling
-        # on the session; it must not be used to extend the server's one-hour TTL.
+        # OIDC proof lifetime is an independent ceiling. An absent provider
+        # token expiry does not grant a multi-day identity proof by default.
         issued_at = int(datetime.now(timezone.utc).timestamp())
         expires_at = issued_at + SESSION_TTL_SECONDS
         provider_expiry = token.get("expires_at")
@@ -1219,7 +1267,14 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
                     not isinstance(provider_expiry, (int, float)) or
                     not (issued_at < provider_expiry < float("inf"))):
                 raise ValueError("OIDC token expired or has invalid expiration")
-            expires_at = min(expires_at, int(provider_expiry))
+            expires_at = int(provider_expiry)
+        id_token_expiry = user.get("exp")
+        if id_token_expiry is not None:
+            if (isinstance(id_token_expiry, bool)
+                    or not isinstance(id_token_expiry, (int, float))
+                    or not (issued_at < id_token_expiry < float("inf"))):
+                raise ValueError("OIDC ID token has invalid expiration")
+            expires_at = min(expires_at, int(id_token_expiry))
         raw_attributes = user.get("attributes")
         if not isinstance(raw_attributes, dict):
             raw_attributes = {}
@@ -1284,6 +1339,11 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "issued_at": issued_at,
             "auth_expires_at": expires_at,
         }
+        finish_browser_login(
+            request.session, read_browser_settings(db),
+            remember=pending.get("remember_me") is True,
+        )
+        request.session["csrf_token"] = secrets.token_urlsafe(32)
     except Exception as exc:
         logger.warning(
             "Managed OIDC callback rejected for provider %s (reason=%s, type=%s)",
@@ -1736,6 +1796,41 @@ def _oidc_mapping_provider(db: Session, provider_id: str) -> None:
 def _oidc_mapping_record(row: OIDCGroupRoleMappingDB) -> dict:
     return {"id": row.id, "provider_id": row.provider_id,
             "group_value": row.group_value, "role": row.role, "is_enabled": row.is_enabled}
+
+
+class BrowserSessionSettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
+    offer_remember_me: bool
+
+
+@app.get("/api/admin/browser-session-settings")
+def get_browser_session_settings(request: Request, db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    return read_browser_settings(db)
+
+
+@app.put("/api/admin/browser-session-settings")
+def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
+                                 db: Session = Depends(get_db)):
+    _oidc_mapping_admin(request)
+    row = db.get(BrowserSessionSettingsDB, 1)
+    if row is None:
+        row = BrowserSessionSettingsDB(id=1)
+        db.add(row)
+    row.duration_seconds = payload.duration_seconds
+    row.offer_remember_me = payload.offer_remember_me
+    db.commit()
+    return read_browser_settings(db)
+
+
+@app.get("/api/admin/oidc-role-mappings/roles")
+def list_oidc_assignable_roles(request: Request):
+    _oidc_mapping_admin(request)
+    from core.oidc_role_mapping import ROLE_PRECEDENCE
+    return [{"value": role.value,
+             "label": "Administrator" if role == AccessRole.ADMINISTRATOR else "Signature user"}
+            for role in ROLE_PRECEDENCE]
 
 
 @app.get("/api/admin/oidc-role-mappings")
@@ -2313,7 +2408,9 @@ async def portal_realtime_socket(websocket: WebSocket):
         return
     try:
         user = require_signature_user(websocket)
-    except HTTPException:
+        if "session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user):
+            raise HTTPException(status_code=401, detail="Browser session expired")
+    except (HTTPException, SQLAlchemyError):
         await websocket.close(code=1008)
         return
     if user.get("auth_source") in {"ldap", "oidc"}:
@@ -2340,6 +2437,14 @@ async def portal_realtime_socket(websocket: WebSocket):
                     event = await asyncio.wait_for(queue.get(), timeout=20)
                 except asyncio.TimeoutError:
                     event = None
+                if "session_expires_at" in user:
+                    try:
+                        if not await to_thread.run_sync(_browser_policy_is_current, user):
+                            await websocket.close(code=1008)
+                            return
+                    except SQLAlchemyError:
+                        await websocket.close(code=1011)
+                        return
                 if user.get("auth_source") in {"ldap", "oidc"}:
                     try:
                         if not await to_thread.run_sync(_managed_session_is_current, user):
