@@ -872,12 +872,18 @@ function identityProviderManager() { return {
         return this.provisioningProviderReady(provider) ? 'Active' : 'Provisioning not configured';
     },
     editorCanMap() {
-        return this.form.provider_type === 'oidc' || this.form.provider_type === 'ldap' ||
-            (this.form.provider_type === 'authentik' &&
-             !!(this.form.settings.OIDC_CLIENT_ID || this.form.settings.OIDC_DISCOVERY_URL));
+        // Group roles belong to the Web Interface editor only, even when the
+        // same LDAP/Authentik provider also supports user provisioning.
+        return this.editorSection === 'web' &&
+            (this.form.provider_type === 'oidc' || this.form.provider_type === 'ldap' ||
+             (this.form.provider_type === 'authentik' &&
+              !!(this.form.settings.OIDC_CLIENT_ID || this.form.settings.OIDC_DISCOVERY_URL)));
     },
     editorCanProvision() {
-        return this.form.provider_type === 'ldap' || this.form.provider_type === 'authentik';
+        // Signature provisioning eligibility is independent of browser roles.
+        // Never show, fetch, validate or persist it from the Web Interface editor.
+        return this.editorSection === 'provisioning' &&
+            (this.form.provider_type === 'ldap' || this.form.provider_type === 'authentik');
     },
     async fetchAll() {
         const response = await fetch('/api/admin/identity-providers');
