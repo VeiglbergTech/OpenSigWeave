@@ -105,7 +105,7 @@ jobs:
                   components = line.removeprefix("Components:").split()
                   if "universe" not in components:
                       components.append("universe")
-                      lines[index] = "Components: " + " ".join(components) + "\\n"
+                      lines[index] = "Components: " + " ".join(components) + "\n"
           if not found:
               raise SystemExit("No Ubuntu Components entries found")
           path.write_text("".join(lines), encoding="utf-8")
