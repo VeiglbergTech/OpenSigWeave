@@ -67,15 +67,19 @@ class PortalSessionTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 303)
                 self.assertEqual(response.headers["location"], expected)
 
-        for path, groups, expected in (
-            ("/admin/signatures", ["signature-users"], 403),
-            ("/admin/unknown", ["signature-admins"], 404),
-        ):
-            with self.subTest(path=path):
-                with self.assertRaises(main.HTTPException) as error:
-                    asyncio.run(main.read_root(request(path, {}, groups), db=Mock(),
-                                               section=path.split("/")[-1]))
-                self.assertEqual(error.exception.status_code, expected)
+        # A local user without an administrator role receives a rendered 403
+        # error page. An unknown section for an administrator raises 404.
+        denied = asyncio.run(main.read_root(
+            request("/admin/signatures", {}, ["signature-users"]), db=Mock(),
+            section="signatures",
+        ))
+        self.assertEqual(denied.status_code, 403)
+        with self.assertRaises(main.HTTPException) as error:
+            asyncio.run(main.read_root(
+                request("/admin/unknown", {}, ["signature-admins"]), db=Mock(),
+                section="unknown",
+            ))
+        self.assertEqual(error.exception.status_code, 404)
 
     def test_websocket_origin_and_authentication_contract(self):
         def fake(origin, host="signature.example.test"):

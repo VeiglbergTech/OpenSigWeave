@@ -34,6 +34,7 @@ class PersonalEditorAssetTests(unittest.TestCase):
                               "auth_source": "oidc", "auth_provider_id": "test-idp",
                               "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}},
             headers={"content-type": "image/png"},
+            url=SimpleNamespace(path="/api/admin/signature-assets/import-url"), method="POST",
             body=AsyncMock(return_value=bytes.fromhex("89504e470d0a1a0a") + b"image"),
         )
         self.admin = SimpleNamespace(session={"user": {"email": "admin@example.org", "groups": ["signature-admins"], "auth_source": "local"}}, url=SimpleNamespace(path="/api/admin/signature-assets"), method="POST")
