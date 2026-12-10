@@ -179,7 +179,7 @@ class AuthentikAttributeProvider:
         url = f"{self.base_url}/api/v3/core/users/"
         try:
             async with httpx.AsyncClient(verify=True, timeout=httpx.Timeout(self.timeout)) as client:
-                response = await client.get(url, params={"search": email}, headers=headers)
+                response = await client.get(url, params={"email": email, "include_groups": "true"}, headers=headers)
             if response.status_code != 200:
                 raise IdentityProviderUnavailable(f"Authentik returned HTTP {response.status_code}")
             payload = response.json()
