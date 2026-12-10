@@ -63,7 +63,7 @@ Managed identity providers are configured in the administrator portal and assign
 
 For Authentik, the default `profile` scope mapping provides group membership. The custom `opensigweave` scope mapping must provide `email_verified` as a JSON boolean and an `attributes` object. Authentik 2025.10 and newer no longer assert email verification by default; see the README for the required mapping and user attribute configuration.
 
-The application recognizes these group names:
+These are **internal portal group labels** (and the existing LDAP-role convention); external OIDC groups must first pass explicit provider-scoped role mapping and cannot grant roles merely by matching these names:
 - `signature-users`: normal portal access and personal signature endpoints.
 - `signature-admins`: administrator access.
 
