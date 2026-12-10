@@ -18,7 +18,7 @@ const tabs = [
   ["Identity Providers", "identity-providers"], ["System", "system"]
 ];
 const apiPaths = [
-  "/api/my-signature/effective", "/api/admin/signatures",
+  "/api/admin/signatures",
   "/api/admin/signature-groups", "/api/admin/rules",
   "/api/admin/identity-providers", "/api/admin/branding",
   "/api/admin/system-status", "/api/admin/backups/history", "/domains/"
@@ -246,14 +246,21 @@ async function oneSample(browser, number) {
         network: networkSummary(watcher.requests, "repeat_" + section)
       };
     }
-    // Measure the first actual editor opening separately from normal tab navigation.
+    // Full administrators deliberately have no personal User role. Measure
+    // the real administrative signature editor rather than querying a
+    // forbidden My Signature tab. Do not grant the benchmark user extra roles.
     const editorAssets = ["/static/vendor/ckeditor5/49.1.0/ckeditor5.js",
       "/static/vendor/ckeditor5/49.1.0/ckeditor5.css", "/static/js/rich-editor.js"];
+    await nav.getByRole("button", {name:"Signatures", exact:true}).click();
+    await page.waitForFunction(() => location.pathname === "/admin/signatures");
+    const openEditor = async () => {
+      await page.getByRole("button", {name:"+ Add Signature", exact:true}).click();
+      await page.locator("#signature-template-editor .ck-editor__editable")
+        .waitFor({state:"visible", timeout:60000});
+    };
     watcher.setPhase("editor_first_open");
     let editorStart = performance.now();
-    await page.getByRole("button", {name:"My Signature", exact:true}).click();
-    await page.locator("#user-rich-editor .ck-editor__editable")
-      .waitFor({state:"visible", timeout:60000});
+    await openEditor();
     let editorVisibleMs = performance.now() - editorStart;
     await page.waitForTimeout(observeMs);
     await watcher.flush();
@@ -264,11 +271,13 @@ async function oneSample(browser, number) {
       asset_bytes: watcher.requests.filter(r => r.phase === "editor_first_open" && editorAssets.includes(r.path))
         .reduce((sum, r) => sum + (r.bytes || 0), 0)
     };
-    await page.getByRole("button", {name:"Admin", exact:true}).click();
+    // Closing a draft with no user changes is safe, and does not create data.
+    await page.getByRole("dialog", {name:"Signature editor"})
+      .getByRole("button", {name:"Cancel"}).click();
+    await page.getByRole("dialog", {name:"Signature editor"}).waitFor({state:"hidden"});
     watcher.setPhase("editor_repeat_open");
     editorStart = performance.now();
-    await page.getByRole("button", {name:"My Signature", exact:true}).click();
-    await page.locator("#user-rich-editor .ck-editor__editable").waitFor({state:"visible"});
+    await openEditor();
     editorVisibleMs = performance.now() - editorStart;
     await page.waitForTimeout(observeMs);
     await watcher.flush();
@@ -277,6 +286,9 @@ async function oneSample(browser, number) {
       network: networkSummary(watcher.requests, "editor_repeat_open"),
       asset_requests: watcher.requests.filter(r => r.phase === "editor_repeat_open" && editorAssets.includes(r.path)).length
     };
+    await page.getByRole("dialog", {name:"Signature editor"})
+      .getByRole("button", {name:"Cancel"}).click();
+    await page.getByRole("dialog", {name:"Signature editor"}).waitFor({state:"hidden"});
     for (const endpoint of apiPaths) {
       const times = [], status = [];
       for (let i=0; i<6; i++) {

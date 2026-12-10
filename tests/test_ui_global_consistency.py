@@ -44,8 +44,11 @@ class GlobalUIConsistencyTests(unittest.TestCase):
         self.assertIn("provider.is_enabled", portal_js)
         self.assertIn('webProviderStatus(provider)', html)
         self.assertIn('provisioningProviderStatus(provider)', html)
-        # Provisioning-group entries intentionally retain Enabled/Disabled.
-        self.assertIn("group.is_enabled ? 'Enabled' : 'Disabled'", html)
+        # The provider-local editor retains the persisted enabled/disabled
+        # state through its bound switch, not the retired global status table.
+        self.assertIn('x-model="group.is_enabled"', html)
+        self.assertIn('x-model="mapping.is_enabled"', html)
+        self.assertIn('role="switch" x-model="group.is_enabled"', html)
         self.assertGreaterEqual(html.count("? 'Active' : 'Disabled'"), 5)
         for binding in ('x-model="form.is_enabled"', 'x-model="ruleForm.enabled"',
                         'x-model="locationForm.enabled"'):
