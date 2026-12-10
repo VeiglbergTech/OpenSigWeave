@@ -2704,11 +2704,15 @@ async def portal_realtime_socket(websocket: WebSocket):
                         await websocket.close(code=1011)
                         return
                 if event and event.get("type") == "resource-changed":
-                    changed_path = event.get("path", "")
-                    if isinstance(changed_path, str) and changed_path.startswith("/api/admin/"):
-                        capability = required_admin_capability(changed_path, "GET")
-                        if has_permission(ws_roles, capability):
-                            await websocket.send_json(event)
+                    if AccessRole.ADMINISTRATOR in ws_roles:
+                        # Preserve the existing complete admin event stream.
+                        await websocket.send_json(event)
+                    else:
+                        changed_path = event.get("path", "")
+                        if isinstance(changed_path, str) and changed_path.startswith("/api/admin/"):
+                            capability = required_admin_capability(changed_path, "GET")
+                            if has_permission(ws_roles, capability):
+                                await websocket.send_json(event)
                 if backups_subscribed:
                     try:
                         revision = await asyncio.to_thread(_portal_backup_revision)

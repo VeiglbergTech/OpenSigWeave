@@ -295,7 +295,7 @@
       </div>
       <form x-show="editingProvisioningGroup" x-cloak @submit.prevent="saveProvisioningGroup()" class="rounded-lg border border-gray-700 p-4 space-y-3">
         <label class="osw-idp-field">Exact group value<input class="osw-idp-input" x-model="provisioningForm.group_value" required maxlength="255"></label>
-        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" x-model="provisioningForm.is_enabled"> Allow signature provisioning</label>
+        <label class="osw-idp-enabled"><input type="checkbox" class="osw-switch" role="switch" x-model="provisioningForm.is_enabled"> Allow signature provisioning</label>
         <div class="flex justify-end gap-3"><button type="button" @click="editingProvisioningGroup=false" class="rounded bg-gray-700 px-4 py-2">Cancel</button>
           <button type="submit" :disabled="provisioningSaving" class="rounded bg-blue-600 px-4 py-2">Save group</button></div>
       </form>

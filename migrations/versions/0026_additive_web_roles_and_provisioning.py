@@ -62,10 +62,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    # Perform every data-loss preflight before changing any schema. SQLite
+    # deployments cannot rely on transactional DDL to undo half a downgrade.
     if sa.inspect(bind).has_table("idp_provisioning_groups"):
-        op.drop_index("ix_idp_provisioning_groups_provider_id", table_name="idp_provisioning_groups")
-        op.drop_table("idp_provisioning_groups")
-
+        count = bind.execute(sa.text("SELECT count(*) FROM idp_provisioning_groups")).scalar()
+        if count:
+            raise RuntimeError("Cannot downgrade RBAC with configured provisioning groups")
     if sa.inspect(bind).has_table("oidc_group_role_mappings"):
         # Never silently discard newly assigned privileges during rollback.
         invalid = bind.execute(sa.text(
@@ -86,3 +88,6 @@ def downgrade() -> None:
                                            ["provider_id", "group_value"])
             batch.create_check_constraint("ck_oidc_mapping_supported_role",
                                           "role IN ('signature_user', 'administrator')")
+    if sa.inspect(bind).has_table("idp_provisioning_groups"):
+        op.drop_index("ix_idp_provisioning_groups_provider_id", table_name="idp_provisioning_groups")
+        op.drop_table("idp_provisioning_groups")

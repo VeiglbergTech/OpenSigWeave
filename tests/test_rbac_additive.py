@@ -69,6 +69,12 @@ class AdditiveRoleUnitTests(unittest.TestCase):
         self.assertTrue(has_permission(roles, Capability.PERSONAL_READ))
         self.assertTrue(has_permission(roles, Capability.BACKUP))
         self.assertFalse(has_permission(roles, Capability.ADMIN_WRITE))
+        # Exhaustively verify all 2^5 role sets, not just selected examples.
+        role_list = list(ROLE_MATRIX)
+        for mask in range(1 << len(role_list)):
+            roles = frozenset(role for i, role in enumerate(role_list) if mask & (1 << i))
+            expected = frozenset(capability for role in roles for capability in ROLE_MATRIX[role])
+            self.assertEqual(effective_permissions(roles), expected)
         self.assertEqual(browser_role_groups_for_roles({Role.ADMINISTRATOR}), ["signature-admins"])
         self.assertEqual(browser_role_groups_for_roles({Role.ADMINISTRATOR, Role.SIGNATURE_USER}),
                          ["signature-admins", "signature-users"])
@@ -178,6 +184,28 @@ class AdditiveRoleIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 provider_id="oidc-rbac", group_value="auditor"
             ).one().is_enabled = False
         self.assertEqual(self.client.get("/api/session/status").status_code, 401)
+
+    def test_all_negative_mutations_and_import_boundary(self):
+        for role in (Role.AUDITOR, Role.SIGNATURE_USER, Role.BACKUP_ADMINISTRATOR):
+            with self.subTest(role=role):
+                self.login_roles(role)
+                for path in ("/api/admin/signatures/missing",
+                             "/api/admin/signature-groups/missing",
+                             "/api/admin/rules/missing"):
+                    self.assertEqual(
+                        self.client.delete(path, headers={"X-CSRF-Token": "rbac-csrf"}).status_code,
+                        403)
+        self.login_roles(Role.SIGNATURE_ADMINISTRATOR)
+        self.assertEqual(self.client.get("/api/admin/signatures").status_code, 200)
+        self.assertEqual(self.client.get("/domains/").status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/overrides/example.org").status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/backups/history").status_code, 403)
+        self.login_roles(Role.BACKUP_ADMINISTRATOR)
+        self.assertEqual(
+            self.client.get("/api/admin/exports?components=identity_providers").status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/admin/exports?components=signatures,rules,groups").status_code,
+            200)
 
     def test_websocket_capability_isolated(self):
         self.login_roles(Role.AUDITOR)

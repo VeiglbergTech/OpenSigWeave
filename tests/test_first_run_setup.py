@@ -114,9 +114,9 @@ class BrowserBootstrapTests(unittest.TestCase):
             self.assertNotEqual(admin.password_hash, fields["password"])
         self.assertEqual(self.client.get("/setup").headers.get("location"), "/login")
 
-    def test_legacy_admin_keeps_personal_editor_on_first_login(self):
-        # A legacy deployment with no mail-server preferences must not
-        # unexpectedly hide its personal signature editor on login.
+    def test_local_admin_keeps_administration_without_personal_user_role(self):
+        # A local recovery administrator does not receive User automatically.
+        # Prior legacy admin landing-page expectations are intentionally retired.
         with patch.object(main, "LOCAL_ADMIN_CONFIGURED", True):
             login = self.client.get("/login")
             self.assertEqual(login.status_code, 200)
@@ -128,8 +128,9 @@ class BrowserBootstrapTests(unittest.TestCase):
             self.assertEqual(result.status_code, 303)
             redirect = self.client.get("/")
             self.assertEqual(redirect.status_code, 303)
-            self.assertEqual(redirect.headers["location"], "/user")
-            response = self.client.get("/user")
+            self.assertEqual(redirect.headers["location"], "/admin/system")
+            self.assertEqual(self.client.get("/user").status_code, 403)
+            response = self.client.get("/admin/system")
             self.assertEqual(response.status_code, 200)
             self.assertIn('data-mail-setup-required="false"', response.text)
 
@@ -323,7 +324,7 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertEqual(self.client.post("/setup", data=fields).status_code, 303)
         redirect = self.client.get("/")
         self.assertEqual(redirect.status_code, 303)
-        self.assertEqual(redirect.headers["location"], "/user")
+        self.assertEqual(redirect.headers["location"], "/admin/system")
         response = self.client.get("/admin/system")
         self.assertEqual(response.status_code, 200, response.text[:500])
         self.assertIn('data-mail-setup-required="true"', response.text)

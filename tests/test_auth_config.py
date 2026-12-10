@@ -153,12 +153,23 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
         def first(self):
             return self.result
 
+        def all(self):
+            return self.result if isinstance(self.result, list) else [self.result]
+
     class FakeDatabase:
         def __init__(self, domain, provider):
             self.domain = domain
             self.provider = provider
 
         def query(self, model):
+            if model is OIDCGroupRoleMappingDB:
+                # The actual service now requires an explicit provider-scoped
+                # grant instead of trusting an LDAP/browser group name.
+                return ManagedLoginRoutingTests.FakeQuery([
+                    SimpleNamespace(provider_id=self.domain.authentication_provider_id,
+                                    group_value="signature-users", role="signature_user",
+                                    is_enabled=True)
+                ])
             return ManagedLoginRoutingTests.FakeQuery(self.domain)
 
         def get(self, model, provider_id):
@@ -260,7 +271,7 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
         with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
-             patch.object(main, "resolve_oidc_role", return_value=main.AccessRole.SIGNATURE_USER):
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
 
         self.assertEqual(response.status_code, 303)
@@ -443,7 +454,7 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
         with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
-             patch.object(main, "resolve_oidc_role", return_value=main.AccessRole.SIGNATURE_USER):
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(request.session["user"]["email"], "alice@example.org")
@@ -544,7 +555,9 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
 
 class SessionAuthorizationTests(unittest.TestCase):
     def _request(self, user=None):
-        return SimpleNamespace(session={} if user is None else {"user": user})
+        return SimpleNamespace(session={} if user is None else {"user": user},
+                               headers={}, url=SimpleNamespace(path="/api/admin/system-status"),
+                               method="GET")
 
     def test_session_user_rejects_missing_or_malformed_identity(self):
         with self.assertRaises(main.HTTPException) as missing:
@@ -567,15 +580,28 @@ class SessionAuthorizationTests(unittest.TestCase):
                     }))
                 self.assertEqual(denied.exception.status_code, 403)
 
-    def test_signature_users_and_admins_can_access_portal(self):
-        for group in ("signature-users", "signature-admins"):
-            with self.subTest(group=group):
-                user = {"email": "alice@example.org", "groups": [group]}
-                self.assertIs(main.require_signature_user(self._request(user)), user)
+    def test_personal_editor_requires_user_role_not_admin_or_unverified_group(self):
+        for user in (
+            {"email": "alice@example.org", "groups": ["signature-users"]},
+            {"email": "admin@example.org", "groups": ["signature-admins"],
+             "auth_source": "local"},
+        ):
+            with self.subTest(user=user):
+                with self.assertRaises(main.HTTPException) as denied:
+                    main.require_signature_user(self._request(user))
+                self.assertEqual(denied.exception.status_code, 403)
+        import time
+        now = int(time.time())
+        user = {"email": "alice@example.org", "groups": ["signature-users"],
+                "auth_source": "oidc", "auth_provider_id": "idp-one",
+                "oidc_groups": ["Engineering"], "idp_roles": ["signature_user"],
+                "issued_at": now, "auth_expires_at": now + 1800}
+        self.assertIs(main.require_signature_user(self._request(user)), user)
 
     def test_admin_check_requires_exact_admin_group_membership(self):
         self.assertTrue(main.is_admin_user(self._request({
-            "email": "admin@example.org", "groups": ["signature-admins"]
+            "email": "admin@example.org", "groups": ["signature-admins"],
+            "auth_source": "local"
         })))
         for groups in ([], ["signature-users"], ["signature-admins-extra"], "signature-admins", None):
             with self.subTest(groups=groups):
