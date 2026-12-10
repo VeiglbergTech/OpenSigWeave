@@ -39,8 +39,14 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
         content = (ROOT / ".github" / "dependabot.yml").read_text(
             encoding="utf-8"
         )
+        ecosystems = re.findall(r"(?m)^  - package-ecosystem:\s+(\S+)", content)
         targets = re.findall(r"(?m)^\s+target-branch:\s+(\S+)", content)
-        self.assertEqual(targets, ["dev", "dev", "dev"])
+        # Keep coverage coupled to configured ecosystems, not a hardcoded
+        # count; new package managers must also target dev exclusively.
+        self.assertTrue(ecosystems, "Dependabot must track at least one ecosystem")
+        self.assertEqual(len(targets), len(ecosystems),
+                         "Every Dependabot ecosystem must declare its target branch")
+        self.assertEqual(targets, ["dev"] * len(ecosystems))
 
     def test_promotion_gate_has_no_automated_release(self):
         content = (WORKFLOWS / "promotion-policy.yml").read_text(
