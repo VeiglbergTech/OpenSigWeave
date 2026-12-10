@@ -67,6 +67,25 @@ The application recognizes these group names:
 - `signature-users`: normal portal access and personal signature endpoints.
 - `signature-admins`: administrator access.
 
+
+### Release 2 OIDC group mappings and browser sessions
+
+All of these endpoints require an authenticated administrator with a current server-validated session, or the separately configured management-machine credential where that API authentication is supported. Browser writes require `X-CSRF-Token`.
+
+- `GET /api/admin/oidc-role-mappings?provider_id=<id>` lists provider-scoped mappings; the provider filter is optional.
+- `GET /api/admin/oidc-role-mappings/roles` lists assignable internal roles.
+- `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.
+- `PUT /api/admin/oidc-role-mappings/{mapping_id}` updates a mapping using the same body; `DELETE` removes it and returns HTTP 204.
+- `GET /api/admin/oidc-group-suggestions?provider_id=<id>` optionally retrieves suggestions from configured Authentik API access. Suggestions are never authorization evidence.
+- `GET /api/admin/browser-session-settings` returns `duration_seconds` and `offer_remember_me`.
+- `PUT /api/admin/browser-session-settings` accepts a JSON object with `duration_seconds` (900, 1800, 3600, 28800, 86400, 604800, or 2592000) and boolean `offer_remember_me`. New installations default to 3600 seconds and false.
+- `GET /api/session/status` returns HTTP 204 for an authorized portal user, HTTP 401 for a revoked/expired session. It cannot confer a role.
+- `POST /logout` revokes the issuing browser's server-side session entry; other browsers keep their own independently registered sessions.
+
+An OIDC login is **denied unless a currently enabled, exact matching group claim-to-role mapping** exists for the configured provider and domain. Signed cookies alone never grant OIDC access after a mapping is disabled, changed or deleted. The database is the authority for registered, revocable new sessions. Current-session policy and OIDC role mapping checks also guard WebSocket access, subject to the WebSocket server's event-loop recheck interval. Changes made **at Authentik** to group memberships are not re-fetched until a new OIDC login: they are *not* instantaneously revoked by OpenSigWeave. Session expiry is absolute, can be shorter than the configured duration due to the provider token expiry and is not extended by refreshing the portal.
+
+Operational steps, upgrade compatibility and limitations: [OIDC groups and browser sessions](OIDC_GROUPS_AND_BROWSER_SESSIONS.md).
+
 ## Domain and personal override endpoints
 
 The following endpoints require an authenticated administrator unless noted otherwise:
