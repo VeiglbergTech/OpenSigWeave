@@ -119,6 +119,8 @@ jobs:
         run: python -m unittest discover -s tests -p test_release2_authorization.py -v
       - name: Fail-fast OIDC, browser session, bootstrap and upgrade regressions
         env:
+          DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
+          POSTGRES_PASSWORD: ci-password
           APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
           SESSION_COOKIE_NAME: __Host-opensigweave-session
           SESSION_COOKIE_SECURE: "true"
