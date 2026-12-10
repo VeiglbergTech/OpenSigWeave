@@ -3131,6 +3131,11 @@ async function main() {
       visualPage.setDefaultTimeout(15000);
       try {
         await visualPage.goto(baseURL + "/admin/domains");
+        // The layout reference uses actual populated Domain Management cells.
+        // Await the lazy domain fetch before navigating away; otherwise an
+        // asynchronous empty tbody yields getComputedStyle(null).
+        await visualPage.locator('[x-data="domainManager"] .osw-table-scroll tbody td')
+          .first().waitFor({ state: "attached" });
         await visualPage.evaluate(theme => {
           localStorage.setItem("opensigweave.theme.v1", theme);
           document.documentElement.dataset.theme = theme;
