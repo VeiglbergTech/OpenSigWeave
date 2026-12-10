@@ -20,7 +20,7 @@ The administrator configures **only** the absolute session lifetime and whether 
 * Authorization expires at the earliest of: the immutable issuance-time ceiling, the **currently configured** administrator duration, the provider token/ID-token expiry for OIDC, or a server-side session revocation. No idle timeout and no implicit refresh. Increasing the configured duration cannot extend an already issued cookie. Reducing the duration cuts short existing new-style sessions immediately.
 * OIDC authorization carries the Stay signed in choice through signed transient state and validates the fresh callback. An existing Authentik SSO cookie might allow a **new** login flow without another password prompt, subject to the provider's own authentication policies; that is not an extension of the old OpenSigWeave session. OIDC Access/Refresh tokens are not stored in cookies or refreshed by OpenSigWeave.
 * Compatibility: old signed browser sessions are never extended beyond their previous one-hour absolute lifespan. Legacy cookies without issuance metadata keep their original one-hour signed-timestamp limit. Existing sessions are not upgraded into persistent logins.
-* Stale server session rows are harmless after expiry; operators can prune `browser_sessions` entries with `expires_at` earlier than the current Unix timestamp.
+* Expired server-side session rows are pruned on subsequent successful logins. Operators may also prune `browser_sessions` entries with `expires_at` earlier than the current Unix timestamp.
 
 ## Migration and validation
 
