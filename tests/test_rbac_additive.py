@@ -61,6 +61,10 @@ class AdditiveRoleUnitTests(unittest.TestCase):
         self.assertFalse(has_permission({Role.ADMINISTRATOR}, Capability.PERSONAL_READ))
         self.assertFalse(has_permission({Role.AUDITOR}, Capability.SIGNATURE_WRITE))
         self.assertFalse(has_permission({Role.BACKUP_ADMINISTRATOR}, Capability.PROVIDER_CONFIG))
+        self.assertFalse(has_permission(["administrator"], Capability.ADMIN_READ))
+        self.assertEqual(effective_permissions(["administrator"]), frozenset())
+        with self.assertRaises(ValueError):
+            browser_role_groups_for_roles({"administrator"})
         self.assertEqual(effective_permissions(set()), set())
         roles = {Role.SIGNATURE_ADMINISTRATOR, Role.AUDITOR}
         self.assertEqual(effective_permissions(roles), ROLE_MATRIX[Role.SIGNATURE_ADMINISTRATOR] |

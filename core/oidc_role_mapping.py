@@ -62,7 +62,8 @@ def browser_role_groups_for_roles(roles: object) -> list[str]:
     if not isinstance(roles, (set, frozenset, list, tuple)):
         raise ValueError("Invalid browser roles")
     values = frozenset(roles)
-    if not values or not values.issubset(WEB_ROLES):
+    if (not values or any(not isinstance(role, Role) for role in values)
+            or not values.issubset(WEB_ROLES)):
         raise ValueError("Unsupported browser roles")
     markers = []
     if Role.ADMINISTRATOR in values:

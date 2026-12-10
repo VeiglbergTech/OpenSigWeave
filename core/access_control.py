@@ -86,7 +86,8 @@ def has_permission(roles: object, capability: Capability) -> bool:
 def effective_permissions(roles: object) -> frozenset[Capability]:
     if not isinstance(roles, (list, tuple, set, frozenset)):
         return frozenset()
-    return frozenset(capability for role in roles if role in WEB_ROLES
+    return frozenset(capability for role in roles
+                     if isinstance(role, Role) and role in WEB_ROLES
                      for capability in PERMISSIONS[role])
 
 

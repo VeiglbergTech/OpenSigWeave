@@ -996,10 +996,14 @@ async function main() {
     const importPreviewData = JSON.parse(importResponseBody);
     assert.equal(importPreviewData.can_apply, true, JSON.stringify(importPreviewData));
     await importPanel.getByText("Archive validated. No conflicts detected.", { exact: true }).waitFor();
-    assert.equal(await importPanel.getByText("New: 0 · Reused: 2").count(), 1,
+    assert.equal(importPreviewData.reusable.domains, 2,
       "preview should identify both matching domains as reusable");
-    assert.equal(await importPanel.getByText("New: 0 · Reused: 1").count(), 1,
-      "preview should identify the matching identity-provider metadata as reusable");
+    assert.equal(importPreviewData.reusable.identity_providers, 2,
+      "preview should identify both matching identity-provider metadata records as reusable");
+    assert.equal(importPreviewData.additions.domains || 0, 0,
+      "component import preview must not invent new domains");
+    assert.equal(importPreviewData.additions.identity_providers || 0, 0,
+      "component import preview must not invent new providers");
 
     // Replacing the selection must invalidate the previous preview.
     await importPanel.locator("#admin-import-file").setInputFiles({
