@@ -6,8 +6,10 @@ tokens to it. Policy changes can shorten sessions but can never prolong them.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
+import secrets
 import re
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -16,7 +18,7 @@ from itsdangerous import BadSignature
 from starlette.middleware.sessions import SessionMiddleware
 
 from core.access_control import SESSION_TTL_SECONDS, session_identity_is_active
-from models import BrowserSessionSettingsDB
+from models import BrowserSessionSettingsDB, BrowserSessionDB
 
 SESSION_DURATIONS = (900, 1800, 3600, 28800, 86400, 604800, 2592000)
 MAX_SESSION_SECONDS = max(SESSION_DURATIONS)
@@ -34,7 +36,7 @@ def read_browser_settings(db) -> dict:
     }
 
 
-def finish_browser_login(session: dict, settings: dict, *, remember: bool = False,
+def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bool = False,
                          now: int | None = None) -> None:
     """Stamp the absolute ceiling once; never refresh it on subsequent requests."""
     user = session["user"]
@@ -50,6 +52,16 @@ def finish_browser_login(session: dict, settings: dict, *, remember: bool = Fals
     if expires <= issued:
         raise ValueError("Identity token already expired")
     user["session_expires_at"] = expires
+    if db is not None:
+        # Only the SHA-256 digest is stored; the unpredictable identifier never
+        # appears in database dumps. A deleted record revokes even copied cookies.
+        session_id = secrets.token_urlsafe(32)
+        user["session_id"] = session_id
+        db.add(BrowserSessionDB(
+            session_hash=hashlib.sha256(session_id.encode("ascii")).hexdigest(),
+            expires_at=expires,
+        ))
+        db.commit()
     session["remember_me"] = bool(remember and settings["offer_remember_me"])
 
 
@@ -64,6 +76,37 @@ def browser_session_allowed(user: object, settings: dict, *, now: float | None =
         return True
     ttl = settings["duration_seconds"]
     return issued + ttl > instant
+
+
+def browser_session_record_valid(db, user: object, *, now: float | None = None) -> bool:
+    """New-style cookie sessions are valid only while registered server-side."""
+    if not isinstance(user, dict):
+        return False
+    if "session_expires_at" not in user:
+        return True  # Legacy (at most one-hour) signatures during migration.
+    session_id = user.get("session_id")
+    if (not isinstance(session_id, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", session_id)):
+        return False
+    digest = hashlib.sha256(session_id.encode("ascii")).hexdigest()
+    row = db.get(BrowserSessionDB, digest)
+    instant = time.time() if now is None else now
+    return (row is not None and row.expires_at > instant
+            and row.expires_at == user.get("session_expires_at"))
+
+
+def revoke_browser_session(db, user: object) -> None:
+    """Revoke one browser login without affecting other devices or SSO."""
+    if not isinstance(user, dict):
+        return
+    session_id = user.get("session_id")
+    if not isinstance(session_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", session_id):
+        return
+    digest = hashlib.sha256(session_id.encode("ascii")).hexdigest()
+    row = db.get(BrowserSessionDB, digest)
+    if row is not None:
+        db.delete(row)
+        db.commit()
 
 
 class BrowserSessionMiddleware(SessionMiddleware):
