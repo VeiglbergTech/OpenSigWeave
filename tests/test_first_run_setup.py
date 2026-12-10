@@ -45,6 +45,7 @@ class BrowserBootstrapTests(unittest.TestCase):
                                  follow_redirects=False)
         self.token = "local-web-setup-secret-token-" + "x" * 48
         self.patches = [
+            patch.object(main, "SessionLocal", self.Session),
             patch.object(main, "LOCAL_ADMIN_CONFIGURED", False),
             patch.object(main, "LOCAL_ADMIN_BOOTSTRAP_HASH",
                          hashlib.sha256(self.token.encode()).hexdigest()),
