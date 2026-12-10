@@ -216,5 +216,47 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("refresh_token", request.session)
 
 
+    def test_parallel_sessions_logout_revokes_only_one_and_copied_cookie(self):
+        # A logout is a server-side revocation, not merely a local cookie delete.
+        _, first = self.login()
+        self.assertEqual(first.status_code, 303, first.text)
+        stolen_cookie = self.client.cookies.get(self.COOKIE)
+        csrf = self._session_csrf()
+        self.assertTrue(stolen_cookie)
+
+        with TestClient(main.app, base_url="https://app.example.org") as second_client:
+            second_login = second_client.get("/login")
+            self.assertEqual(second_login.status_code, 200)
+            csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', second_login.text)
+            self.assertIsNotNone(csrf_match)
+            logged_in = second_client.post("/login", data={
+                "csrf_token": csrf_match.group(1),
+                "email": "admin@example.org",
+                "password": "a-test-password-123",
+            }, follow_redirects=False)
+            self.assertEqual(logged_in.status_code, 303, logged_in.text)
+            self.assertNotEqual(stolen_cookie, second_client.cookies.get(self.COOKIE))
+            self.assertEqual(second_client.get("/api/session/status").status_code, 204)
+
+            with TestClient(main.app, base_url="https://app.example.org") as replay_client:
+                replay_client.cookies.set(self.COOKIE, stolen_cookie)
+                self.assertEqual(replay_client.get("/api/session/status").status_code, 204)
+                revoked = self.client.post("/logout", headers={"X-CSRF-Token": csrf})
+                self.assertEqual(revoked.status_code, 200, revoked.text)
+                self.assertEqual(replay_client.get("/api/session/status").status_code, 401)
+
+            self.assertEqual(second_client.get("/api/session/status").status_code, 204)
+
+    def test_server_side_registry_outage_is_not_an_authorization_bypass(self):
+        _, result = self.login()
+        self.assertEqual(result.status_code, 303, result.text)
+        self.assertEqual(self.client.get("/api/session/status").status_code, 204)
+        from sqlalchemy.exc import SQLAlchemyError
+        with patch.object(main, "SessionLocal", side_effect=SQLAlchemyError("offline")):
+            unavailable = self.client.get("/api/session/status")
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertNotIn("offline", unavailable.text)
+
+
 if __name__ == "__main__":
     unittest.main()
