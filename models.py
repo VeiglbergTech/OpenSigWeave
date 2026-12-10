@@ -314,6 +314,20 @@ class IdentityProviderDB(Base):
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
+class BrowserSessionSettingsDB(Base):
+    """Single-row, administrator-configurable absolute browser-session policy."""
+    __tablename__ = "browser_session_settings"
+    id = Column(Integer, primary_key=True)
+    duration_seconds = Column(Integer, nullable=False, default=3600)
+    offer_remember_me = Column(Boolean, nullable=False, default=False)
+    __table_args__ = (
+        CheckConstraint(
+            "duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+            name="ck_browser_session_duration",
+        ),
+    )
+
+
 class OIDCGroupRoleMappingDB(Base):
     """Exact OIDC group claim -> internal browser role, scoped to one login provider."""
     __tablename__ = "oidc_group_role_mappings"
