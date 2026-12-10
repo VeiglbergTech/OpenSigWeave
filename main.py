@@ -631,7 +631,6 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
             try:
                 with SessionLocal() as db:
                     settings = read_browser_settings(db)
-                with SessionLocal() as db:
                     valid_record = browser_session_record_valid(db, user)
                 if not browser_session_allowed(user, settings) or not valid_record:
                     request.session.clear()
