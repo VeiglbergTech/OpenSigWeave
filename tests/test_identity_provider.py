@@ -22,7 +22,11 @@ class FakeResponse:
                         "phone": "+49 123",
                         "department": "Sales",
                     },
-                    "groups": ["sales", "signature-users"],
+                    "groups": ["group-uuid-sales", "group-uuid-signatures"],
+                    "groups_obj": [
+                        {"pk": "group-uuid-sales", "name": "sales"},
+                        {"pk": "group-uuid-signatures", "name": "signature-users"},
+                    ],
                 }
             ]
         }
@@ -105,6 +109,44 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception):
                     await provider.get_attributes("alice@example.org")
 
+    async def test_authentik_group_names_fail_closed_on_incomplete_api_data(self):
+        from identity.providers.base import IdentityProviderUnavailable
+
+        provider = AuthentikAttributeProvider(
+            base_url="https://auth.example.org", api_token="test-token")
+        base = {
+            "pk": "immutable-user", "email": "alice@example.org", "is_active": True,
+            "groups": ["uuid-mail"], "groups_obj": [
+                {"pk": "uuid-mail", "name": "MailEligible"}],
+        }
+        client = FakeClient()
+        response = FakeResponse()
+        with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
+            for changes in (
+                {"groups_obj": None},
+                {"groups_obj": []},
+                {"groups_obj": [{"pk": "different", "name": "MailEligible"}]},
+                {"groups_obj": [{"pk": "uuid-mail", "name": "MailEligible\n"}]},
+                {"groups_obj": [{"pk": "uuid-mail", "name": ""}]},
+                {"groups": "MailEligible"},
+                {"groups": ["uuid-mail", "uuid-mail"]},
+                {"groups": ["uuid-mail", "uuid-other"]},
+            ):
+                with self.subTest(changes=changes):
+                    response.json = lambda changes=changes: {
+                        "results": [{**base, **changes}]}
+                    with patch.object(client, "get", new=AsyncMock(return_value=response)):
+                        with self.assertRaises(IdentityProviderUnavailable):
+                            await provider.get_attributes("alice@example.org")
+
+        # An opaque group UUID is never an alternative to its exact name.
+        with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
+            response.json = lambda: {"results": [base]}
+            with patch.object(client, "get", new=AsyncMock(return_value=response)):
+                identity = await provider.get_attributes("alice@example.org")
+        self.assertEqual(identity.groups, frozenset({"MailEligible"}))
+        self.assertNotIn("uuid-mail", identity.groups)
+
     async def test_http_authentik_url_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "HTTPS URL"):
             AuthentikAttributeProvider(base_url="http://auth.example.org", api_token="test-token")
@@ -126,7 +168,7 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
         response = FakeResponse()
         response.json = lambda: {"results": [{
             "name": "", "pk": "user-empty-42", "email": "alice@example.org", "is_active": True,
-            "attributes": {}, "groups": [],
+            "attributes": {}, "groups": [], "groups_obj": [],
         }]}
         with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
             with patch.object(client, "get", new=AsyncMock(return_value=response)):
