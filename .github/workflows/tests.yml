@@ -117,6 +117,19 @@ jobs:
         run: alembic upgrade head
       - name: Test Release-2 identity, role and authorization isolation
         run: python -m unittest discover -s tests -p test_release2_authorization.py -v
+      - name: Fail-fast OIDC, browser session, bootstrap and upgrade regressions
+        env:
+          APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
+          SESSION_COOKIE_NAME: __Host-opensigweave-session
+          SESSION_COOKIE_SECURE: "true"
+        run: |
+          python -m unittest -v \
+            tests.test_auth_config \
+            tests.test_oidc_role_mapping \
+            tests.test_browser_session_settings \
+            tests.test_first_run_setup \
+            tests.test_toggle_switches \
+            tests.test_release2_migration_integrity
       - name: Test backup rules independently of Docker and SMB
         run: python -m unittest discover -s tests -p test_backup_rules.py -v
       - name: Install Playwright test client
