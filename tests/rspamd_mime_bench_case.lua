@@ -107,9 +107,25 @@ function task:get_newlines_type() return "crlf" end
 
 local status, reason, output_bytes, changed = "success", "none", 0, 0
 local function wrap(message)
-  local output, second = cid.wrap(task, message, {image})
+  local output, second
+  if mode == "cid_string" then
+    -- Keep the legacy materializing path as an in-run comparison control.
+    output, second = cid.wrap(task, message, {image})
+  else
+    output, second = cid.wrap_chunks(task, message, {image})
+  end
   if not output then status = "rejected"; reason = second; return end
-  output_bytes = #output
+  if type(output) == "table" then
+    for _, piece in ipairs(output) do
+      if type(piece) == "string" then
+        output_bytes = output_bytes + #piece
+      else
+        output_bytes = output_bytes + piece:len()
+      end
+    end
+  else
+    output_bytes = #output
+  end
 end
 if mode == "cid_chunks" then
   wrap({headers, body})

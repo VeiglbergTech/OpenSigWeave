@@ -698,7 +698,7 @@ local function inject_signature(task)
     local function set_checked_message(message)
         if INLINE_IMAGE_MODE == "cid" and inline_assets and #inline_assets > 0 then
             local ok_cid, wrapped, related_type = pcall(
-                cid_rewriter.wrap, task, message, inline_assets)
+                cid_rewriter.wrap_chunks, task, message, inline_assets)
             if not ok_cid or not wrapped then
                 -- The wrapper returns a safe, bounded reason when it rejects
                 -- malformed MIME. Do not log the message, base64 asset or
@@ -722,6 +722,8 @@ local function inject_signature(task)
                         ["invalid existing content ID"] = true,
                         ["existing content ID collision"] = true,
                         ["outgoing message exceeds MIME limit"] = true,
+                        ["outgoing MIME headers exceed limit"] = true,
+                        ["invalid outgoing MIME chunk"] = true,
                     }
                     detail = known[related_type] and related_type or "CID_WRAPPER_REJECTED"
                 end
