@@ -6,8 +6,9 @@ local target = tonumber(target_argument)
 assert(target and target == math.floor(target) and target >= 1024 and target <= 101 * 1048576,
   "target must be integer bytes between 1 KiB and 101 MiB")
 assert(mode == "mime" or mode == "cid_string" or mode == "cid_chunks"
-  or mode == "mime_cid" or mode == "mime_view" or mode == "mime_cid_view",
-  "invalid benchmark mode")
+  or mode == "mime_cid" or mode == "mime_view" or mode == "mime_cid_view"
+  or mode == "phase06_cid_chunks" or mode == "phase06_mime_view"
+  or mode == "phase06_mime_cid_view", "invalid benchmark mode")
 package.path = "rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function()
   return {
@@ -19,6 +20,10 @@ end
 
 local cid = require "opensigweave_cid"
 local mime = require "opensigweave_mime"
+local phase06_policy = mode:sub(1, 8) == "phase06_" and {
+  input_bytes = 100 * 1048576,
+  output_bytes = 120 * 1048576,
+} or nil
 local nl = "\r\n"
 local boundary = "oswbench"
 local digest = string.rep("a", 64)
@@ -91,6 +96,7 @@ local function mock_rspamd_text(source, first, last)
 end
 
 local view_mode = mode == "mime_view" or mode == "mime_cid_view"
+  or mode == "phase06_mime_view" or mode == "phase06_mime_cid_view"
 local raw_body_view = view_mode and mock_rspamd_text(body) or nil
 local attachment_view = view_mode and mock_rspamd_text(encoded_attachment) or nil
 
@@ -150,9 +156,9 @@ local function wrap(message)
   local output, second
   if mode == "cid_string" then
     -- Keep the legacy materializing path as an in-run comparison control.
-    output, second = cid.wrap(task, message, {image})
+    output, second = cid.wrap(task, message, {image}, phase06_policy)
   else
-    output, second = cid.wrap_chunks(task, message, {image})
+    output, second = cid.wrap_chunks(task, message, {image}, phase06_policy)
   end
   if not output then status = "rejected"; reason = second; return end
   if type(output) == "table" then
@@ -167,7 +173,7 @@ local function wrap(message)
     output_bytes = #output
   end
 end
-if mode == "cid_chunks" then
+if mode == "cid_chunks" or mode == "phase06_cid_chunks" then
   wrap({headers, body})
 elseif mode == "cid_string" then
   wrap(headers .. body)
@@ -175,10 +181,11 @@ else
   local chunks, number_or_reason = mime.rewrite(task, function(value, is_html)
     if is_html then return value .. "<span>OSW_SIGNATURE</span>" end
     return value .. nl .. "OSW_SIGNATURE"
-  end)
+  end, phase06_policy)
   if not chunks then
     status, reason = "rejected", number_or_reason
-  elseif mode == "mime_cid" or mode == "mime_cid_view" then
+  elseif mode == "mime_cid" or mode == "mime_cid_view"
+      or mode == "phase06_mime_cid_view" then
     changed = number_or_reason
     wrap(chunks)
   else

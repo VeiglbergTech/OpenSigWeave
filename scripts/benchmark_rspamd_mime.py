@@ -23,9 +23,12 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "tests" / "rspamd_mime_bench_case.lua"
 SIGNATURE_CASE = ROOT / "tests" / "rspamd_signature_bench_case.lua"
+VIRTUAL_CASE = ROOT / "tests" / "rspamd_phase06_virtual_case.lua"
+PHASE06_REAL_MODES = ("phase06_cid_chunks", "phase06_mime_view", "phase06_mime_cid_view")
+PHASE06_VIRTUAL_MODES = ("phase06_virtual_cid", "phase06_virtual_mime")
 MIME_MODES = ("mime", "cid_chunks", "cid_string", "mime_cid", "mime_view", "mime_cid_view")
 SIGNATURE_MODES = ("signature_plain", "signature_html", "signature_reply")
-MODES = MIME_MODES + SIGNATURE_MODES
+MODES = MIME_MODES + SIGNATURE_MODES + PHASE06_REAL_MODES + PHASE06_VIRTUAL_MODES
 FULL_SIZES = (1, 10, 15, 25, 50, 75, 95, 100)
 FULL_CONCURRENCY = (1, 2, 5, 10)
 MIB = 1024 * 1024
@@ -100,7 +103,8 @@ def run_batch(
            "LANG": "C", "LC_ALL": "C"}
     for index in range(workers):
         proc = subprocess.Popen(
-            [lua, str(SIGNATURE_CASE if case in SIGNATURE_MODES else CASE),
+            [lua, str(VIRTUAL_CASE if case in PHASE06_VIRTUAL_MODES else
+              SIGNATURE_CASE if case in SIGNATURE_MODES else CASE),
              case, str(size_mib * MIB)],
             cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, env=env, preexec_fn=limits, close_fds=True,
@@ -270,7 +274,9 @@ def main(argv: list[str] | None = None) -> int:
             "No real task:set_message, native MIME parse, Postfix, DKIM, SMTP or Milter",
             "RSS includes fixture allocations; no isolated adapter-only peak",
             "Sampled aggregate RSS can miss peaks; individual ru_maxrss is per process",
-            "100 MiB cases can reject at the current hardcoded 50 MiB limit",
+            "Legacy modes retain their 50 MiB ceiling; phase06 modes explicitly opt in to 100/120 MiB",
+            "Virtual 50/75/95/100-MiB cases test byte lengths and object identity but do NOT allocate or hash their claimed payload bytes",
+            "Memory budget skips are NOT passes; native Rspamd 4.2.3 and production concurrency are unmeasured",
             "Encoded attachment is synthetic repeated base64, not representative CPU entropy",
         ],
         "skipped": [],

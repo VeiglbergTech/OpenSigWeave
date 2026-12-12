@@ -26,6 +26,14 @@ class BenchSmokeTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 module.integers(bad, minimum=1, maximum=101)
 
+    def test_phase06_mode_registration_and_no_implicit_expansion(self):
+        module = load_module()
+        self.assertIn("phase06_mime_view", module.PHASE06_REAL_MODES)
+        self.assertIn("phase06_virtual_cid", module.PHASE06_VIRTUAL_MODES)
+        self.assertEqual(len(module.PHASE06_REAL_MODES), 3)
+        self.assertEqual(len(module.PHASE06_VIRTUAL_MODES), 2)
+        self.assertTrue(set(module.MIME_MODES).isdisjoint(module.PHASE06_REAL_MODES))
+
     def test_percentile_and_summary(self):
         module = load_module()
         self.assertEqual(module.percentile([1, 2, 3], 0.95), 2.9)
@@ -45,6 +53,17 @@ class BenchSmokeTests(unittest.TestCase):
                 self.assertEqual(outcome["status"], "success", outcome)
                 self.assertGreater(outcome["output_bytes"], 1048576)
                 self.assertGreater(outcome["peak_rss_kib"], 0)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("lua5.1"),
+                         "real Lua 5.1 required; existing GitHub CI installs it")
+    def test_phase06_virtual_mib_integrity(self):
+        module = load_module()
+        for case in module.PHASE06_VIRTUAL_MODES:
+            with self.subTest(case=case):
+                result = module.run_batch("lua5.1", case, 100, 1, 60.0, 512)
+                item = result["outcomes"][0]
+                self.assertEqual(item["status"], "success", item)
+                self.assertGreater(item["output_bytes"], 100 * module.MIB)
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("lua5.1"),
                          "real Lua 5.1 required; existing GitHub CI installs it")
