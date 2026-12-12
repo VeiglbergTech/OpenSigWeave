@@ -57,7 +57,7 @@ assert(invalid_chunk == nil and invalid_reason == 'invalid outgoing MIME chunk',
 local invalid_boolean, invalid_boolean_reason = cid.wrap(task, {original, true}, {asset})
 assert(invalid_boolean == nil and invalid_boolean_reason == 'invalid outgoing MIME chunk')
 local too_large, too_large_reason = cid.wrap(task,
-  {fake_rspamd_text(string.rep('x', 20 * 1024 * 1024 + 1))}, {asset})
+  {fake_rspamd_text(string.rep('x', 50 * 1024 * 1024 + 1))}, {asset})
 assert(not too_large and too_large_reason == 'outgoing message exceeds MIME limit')
 local duplicate, reason=cid.wrap(task,original,{asset,asset})
 assert(not duplicate and reason=='duplicate content ID')
