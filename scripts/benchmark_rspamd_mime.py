@@ -285,7 +285,12 @@ def main(argv: list[str] | None = None) -> int:
     for case in cases:
         for size in sizes:
             for concurrency in concurrencies:
-                predicted_mib = size * concurrency * 8
+                # A virtual task carries only integer byte lengths and a
+                # handful of opaque views; never treat its nominal 100 MiB
+                # as resident memory. Physical modes retain conservative 8x
+                # peak-RSS estimates and skip unsafe runner combinations.
+                predicted_mib = (32 if case in PHASE06_VIRTUAL_MODES
+                                 else size * 8) * concurrency
                 if predicted_mib > args.memory_budget_mib:
                     report["skipped"].append({
                         "case": case, "size_mib": size, "concurrency": concurrency,
@@ -298,6 +303,18 @@ def main(argv: list[str] | None = None) -> int:
                         args.lua, case, size, concurrency, args.timeout_seconds,
                         args.address_space_mib))
     report["summary"] = summarize(report["batches"])
+    report["coverage"] = {
+        "requested_cells": len(cases) * len(sizes) * len(concurrencies),
+        "executed_cells": len(report["summary"]),
+        "skipped_cells": len(report["skipped"]),
+        "virtual_cells": sum(row["case"] in PHASE06_VIRTUAL_MODES
+                             for row in report["summary"]),
+        "physical_cells": sum(row["case"] not in PHASE06_VIRTUAL_MODES
+                              for row in report["summary"]),
+    }
+    assert (report["coverage"]["executed_cells"]
+            + report["coverage"]["skipped_cells"]
+            == report["coverage"]["requested_cells"])
     result = json.dumps(report, indent=2, sort_keys=True) + "\n"
     if args.output is not None:
         # Never write benchmark artifacts inside the repository by default.
