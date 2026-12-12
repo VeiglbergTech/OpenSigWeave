@@ -746,6 +746,7 @@ assert(callback(bad_json) and bad_json_r.pre_result
   'non-object Engine payload must be a technical failure')
 response = valid_response
 
+do
 -- Exactly 50 MiB is allowed by the current preflight size guard. This
 -- mock exercises the boundary without allocating a large real message.
 local size_at_limit, size_at_limit_result = task_case(
@@ -755,6 +756,7 @@ local calls_before_limit = request_calls
 assert(callback(size_at_limit) == true and request_calls == calls_before_limit + 1
   and size_at_limit_result.modified and not size_at_limit_result.pre_result,
   'exactly 50 MiB must reach the Engine and be signed')
+end
 
 -- Prompt 09: a processing-limit violation is a technical failure, not the
 -- intentional policy skip used for cryptographically protected messages.
