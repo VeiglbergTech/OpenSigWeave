@@ -723,17 +723,33 @@ function M.rewrite(task, transform, policy)
         if first > 1 then preamble = bytes_view(raw, 1, first - 1) end
         epilogue = bytes_view(raw, after_close + 1, raw_len)
     end
-    local chunks = { tostring(header):gsub("[\r\n]+$", "") .. nl .. nl }
-    if bytes_length(preamble) > 0 then chunks[#chunks + 1] = preamble end
-    local function emit(content, add_nl)
+    -- Incremental output budget; never accumulate unbounded parts or
+    -- hand an oversized message to Rspamd's native message pool.
+    local chunks, written, overflow = {}, 0, false
+    local function add_chunk(content)
+        if overflow then return end
+        local len = bytes_length(content)
+        if not finite_integer(len, 0, output_limit)
+            or len > output_limit - written
+            or #chunks >= MAX_OUTPUT_CHUNKS then
+            overflow = true
+            return
+        end
         chunks[#chunks + 1] = content
-        if add_nl ~= false then chunks[#chunks + 1] = nl end
+        written = written + len
+    end
+    add_chunk(tostring(header):gsub("[\r\n]+$", "") .. nl .. nl)
+    if bytes_length(preamble) > 0 then add_chunk(preamble) end
+    if overflow then return nil, "rewritten MIME output exceeds limit" end
+    local function emit(content, add_nl)
+        add_chunk(content)
+        if add_nl ~= false then add_chunk(nl) end
     end
     local function emit_boundary(line)
         -- Check only the final 1-2 bytes of the last chunk. A full
         -- tostring(rspamd_text) here would copy a multi-MiB attachment.
         local last = chunks[#chunks] or ""
-        if not bytes_end_with(last, nl) then chunks[#chunks + 1] = nl end
+        if not bytes_end_with(last, nl) then add_chunk(nl) end
         emit(line)
     end
     local stack, active, changed = {}, nil, 0
@@ -803,6 +819,7 @@ function M.rewrite(task, transform, policy)
                 emit(part:get_raw_content(), false)
             end
         end
+        if overflow then return nil, "rewritten MIME output exceeds limit" end
     end
     while #stack > 0 do
         local closing = table.remove(stack)
@@ -810,9 +827,19 @@ function M.rewrite(task, transform, policy)
         if #stack == 0 and epilogue ~= nil then
             -- The final MIME closing delimiter is followed by the original
             -- epilogue, including its original newline sequence.
-            chunks[#chunks] = epilogue
+            local previous_size = bytes_length(chunks[#chunks]) or 0
+            local epilogue_size = bytes_length(epilogue)
+            if not finite_integer(epilogue_size, 0, output_limit)
+                or epilogue_size > output_limit - (written - previous_size) then
+                overflow = true
+            else
+                written = written - previous_size + epilogue_size
+                chunks[#chunks] = epilogue
+            end
         end
+        if overflow then return nil, "rewritten MIME output exceeds limit" end
     end
+    if overflow then return nil, "rewritten MIME output exceeds limit" end
     if changed == 0 then return nil, "no editable text was changed" end
     return chunks, changed
 end
