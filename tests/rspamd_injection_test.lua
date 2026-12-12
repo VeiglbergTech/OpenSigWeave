@@ -746,6 +746,16 @@ assert(callback(bad_json) and bad_json_r.pre_result
   'non-object Engine payload must be a technical failure')
 response = valid_response
 
+-- Exactly 50 MiB is allowed by the current preflight size guard. This
+-- mock exercises the boundary without allocating a large real message.
+local size_at_limit, size_at_limit_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+size_at_limit.get_size = function() return 50 * 1024 * 1024 end
+local calls_before_limit = request_calls
+assert(callback(size_at_limit) == true and request_calls == calls_before_limit + 1
+  and size_at_limit_result.modified and not size_at_limit_result.pre_result,
+  'exactly 50 MiB must reach the Engine and be signed')
+
 -- Prompt 09: a processing-limit violation is a technical failure, not the
 -- intentional policy skip used for cryptographically protected messages.
 local function assert_preflight_failure(label, mutate_task)
@@ -760,8 +770,9 @@ local function assert_preflight_failure(label, mutate_task)
     label .. ': Enabled must request a temporary failure')
   assert(signature_success_events == signed_before, label .. ': no success log')
 end
+-- At 50 MiB + 1 byte the input must fail before any Engine request.
 assert_preflight_failure('oversized MIME', function(t)
-  t.get_size = function() return 21 * 1024 * 1024 end
+  t.get_size = function() return 50 * 1024 * 1024 + 1 end
 end)
 assert_preflight_failure('too many MIME parts', function(t)
   local single = t:get_parts()[1]
@@ -1019,21 +1030,21 @@ assert(callback(persisted) and not persisted_result.pre_result and not persisted
 -- but verified Off permits an entirely unchanged technical-failure message.
 local optional_large, optional_large_r = task_case(
   'text/html; charset=utf-8','7bit','hello','hello',true)
-optional_large.get_size = function() return 21 * 1024 * 1024 end
+optional_large.get_size = function() return 50 * 1024 * 1024 + 1 end
 assert(callback(optional_large) == false and not optional_large_r.pre_result
   and not optional_large_r.modified,
   'verified Off with global Disabled must pass oversized unmodified mail')
 local required_large, required_large_r = task_case(
   'text/html; charset=utf-8','7bit','hello','hello',true)
 required_large.get_from = function() return {{addr='someone@required.test'}} end
-required_large.get_size = function() return 21 * 1024 * 1024 end
+required_large.get_size = function() return 50 * 1024 * 1024 + 1 end
 assert(callback(required_large) == false and required_large_r.pre_result
   and required_large_r.pre_result.action == 'soft reject',
   'required domain must reject unsafe MIME before Engine call')
 local unknown_large, unknown_large_r = task_case(
   'text/html; charset=utf-8','7bit','hello','hello',true)
 unknown_large.get_from = function() return {{addr='x@unknown.test'}} end
-unknown_large.get_size = function() return 21 * 1024 * 1024 end
+unknown_large.get_size = function() return 50 * 1024 * 1024 + 1 end
 assert(callback(unknown_large) == false and unknown_large_r.pre_result
   and unknown_large_r.pre_result.action == 'soft reject',
   'unknown domain must never inherit an Off exception')
