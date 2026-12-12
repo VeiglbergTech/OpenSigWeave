@@ -2,17 +2,17 @@
 
 Date: 2026-12-12  
 Repository: VeiglbergTech/OpenSigWeave, branch dev  
-Inspected base HEAD: \`ec2958810a8e6c751642bdf58f38d1a431b6e762\`  
+Inspected base HEAD: `ec2958810a8e6c751642bdf58f38d1a431b6e762`  
 Status: **source audit completed; initial native and production measurements NOT available**.  
 Scope: benchmark harness and documentation only; production adapters remain unchanged.
 
 ## 1. Current implementation and limits
 
-- \`rspamd/opensigweave.lua\`: select/inject locally, call engine for signature metadata and assets only, then pass finished message to \`task:set_message\`; standalone and multipart paths are separate. A complete email must never be sent to the engine.
-- \`rspamd/opensigweave_mime.lua\`: preflight and rewrite, 50 MiB input cap and 256 MIME parts; 65,536-byte individual part raw-header cap. Unchanged MIME body chunks can remain in their original representation; modified text is encoded anew.
-- \`rspamd/opensigweave_cid.lua\`: max six managed CID assets, 3 MiB base64 per image and 6 MiB aggregate, 50 MiB output cap; currently materializes mixed chunks with \`tostring\` and \`table.concat\`, then splits full message into headers/body, and finally concatenates the wrapped message again.
-- \`rspamd/opensigweave.lua\`: max 256 KiB top-level headers; CID API response size is separately bounded. Domain failure policy and the guard are intentionally not modified.
-- Existing fixture/compatibility checks: \`tests/rspamd_cid_test.lua\`, \`tests/rspamd_mime_matrix_test.lua\`, \`tests/rspamd_multipart_test.lua\`, \`tests/rspamd_injection_test.lua\`, \`tests/verify_rspamd_*.py\`, and \`.github/workflows/tests.yml\`. Python fixture parsing is not native Rspamd coverage.
+- `rspamd/opensigweave.lua`: select/inject locally, call engine for signature metadata and assets only, then pass finished message to `task:set_message`; standalone and multipart paths are separate. A complete email must never be sent to the engine.
+- `rspamd/opensigweave_mime.lua`: preflight and rewrite, 50 MiB input cap and 256 MIME parts; 65,536-byte individual part raw-header cap. Unchanged MIME body chunks can remain in their original representation; modified text is encoded anew.
+- `rspamd/opensigweave_cid.lua`: max six managed CID assets, 3 MiB base64 per image and 6 MiB aggregate, 50 MiB output cap; currently materializes mixed chunks with `tostring` and `table.concat`, then splits full message into headers/body, and finally concatenates the wrapped message again.
+- `rspamd/opensigweave.lua`: max 256 KiB top-level headers; CID API response size is separately bounded. Domain failure policy and the guard are intentionally not modified.
+- Existing fixture/compatibility checks: `tests/rspamd_cid_test.lua`, `tests/rspamd_mime_matrix_test.lua`, `tests/rspamd_multipart_test.lua`, `tests/rspamd_injection_test.lua`, `tests/verify_rspamd_*.py`, and `.github/workflows/tests.yml`. Python fixture parsing is not native Rspamd coverage.
 
 The first limit is measured on the entire received MIME wire message, not original file bytes. A 100-MiB input cannot be promised a <=100-MiB output after adding a signature/CID.
 
@@ -20,13 +20,13 @@ The first limit is measured on the entire received MIME wire message, not origin
 
 | Path | Observed operation | Implication |
 | --- | --- | --- |
-| \`opensigweave_cid.lua:40-65\` | \`tostring\` every opaque chunk, then \`table.concat\` | Potential large Lua copies before wrapping |
-| \`opensigweave_cid.lua:67-71\` | \`message:sub\` for header and whole body | Another potentially large body copy |
-| \`opensigweave_cid.lua:166-190\` | Re-emit CID headers/assets and \`table.concat(chunks)\` | Another fully materialized Lua message |
-| \`opensigweave_mime.lua:288-333\` | \`tostring(task:get_rawbody())\` and \`tostring(part:get_raw_content())\` to validate suspicious boundary prefixes | Source-proof safety path: **do not remove** unless an equivalent independent validation is proven |
-| \`opensigweave_mime.lua:613-630\` | \`tostring(task:get_rawbody())\` and scans for first/last root delimiters | Full-body materialization for preamble/epilogue |
-| \`opensigweave_mime.lua:632-715\` | Chunk table; raw unchanged content reused | Good baseline for partial copy avoidance |
-| \`opensigweave.lua:1076-1260\` | Separate flat/plain/HTML and multipart paths | Repeated materializations are candidates for targeted profiling |
+| `opensigweave_cid.lua:40-65` | `tostring` every opaque chunk, then `table.concat` | Potential large Lua copies before wrapping |
+| `opensigweave_cid.lua:67-71` | `message:sub` for header and whole body | Another potentially large body copy |
+| `opensigweave_cid.lua:166-190` | Re-emit CID headers/assets and `table.concat(chunks)` | Another fully materialized Lua message |
+| `opensigweave_mime.lua:288-333` | `tostring(task:get_rawbody())` and `tostring(part:get_raw_content())` to validate suspicious boundary prefixes | Source-proof safety path: **do not remove** unless an equivalent independent validation is proven |
+| `opensigweave_mime.lua:613-630` | `tostring(task:get_rawbody())` and scans for first/last root delimiters | Full-body materialization for preamble/epilogue |
+| `opensigweave_mime.lua:632-715` | Chunk table; raw unchanged content reused | Good baseline for partial copy avoidance |
+| `opensigweave.lua:1076-1260` | Separate flat/plain/HTML and multipart paths | Repeated materializations are candidates for targeted profiling |
 
 Distinct data sources can share storage; the number of explicit copies cannot be translated to peak RSS without measurement. Lua GC heap excludes Rspamd native message pools.
 
@@ -39,37 +39,37 @@ Documentation:
 - https://docs.rspamd.com/lua/rspamd_task/#method-taskset_messagemsg
 - https://docs.rspamd.com/lua/rspamd_text/
 
-The **4.2.3 native C implementation** of \`lua_task_set_message\` accepts a table containing Lua strings and \`rspamd_text\` objects. For table input it sums all chunk lengths, allocates a contiguous \`rspamd_mempool_alloc(task->task_pool, final_len)\` buffer and copies each chunk with \`memcpy\`; it then reparses the message. **This is not zero-copy.** The performance opportunity is to avoid additional *Lua* materializations before this unavoidable native copy.
+The **4.2.3 native C implementation** of `lua_task_set_message` accepts a table containing Lua strings and `rspamd_text` objects. For table input it sums all chunk lengths, allocates a contiguous `rspamd_mempool_alloc(task->task_pool, final_len)` buffer and copies each chunk with `memcpy`; it then reparses the message. **This is not zero-copy.** The performance opportunity is to avoid additional *Lua* materializations before this unavoidable native copy.
 
-In version 4.2.3 \`rspamd_text:sub\` and \`span\` create views with \`lua_new_text(..., FALSE)\`, requiring care about ownership/lifetime; \`rspamd_text:str\` / \`tostring\` creates a Lua string copy. \`rspamd_text.fromtable\` allocates and concatenates into a new owned text, not zero-copy.
+In version 4.2.3 `rspamd_text:sub` and `span` create views with `lua_new_text(..., FALSE)`, requiring care about ownership/lifetime; `rspamd_text:str` / `tostring` creates a Lua string copy. `rspamd_text.fromtable` allocates and concatenates into a new owned text, not zero-copy.
 
-**Compatibility limitation:** the published documentation can describe newer releases. All version-sensitive behavior above was checked against the exact upstream 4.2.3 tag, but local execution with the native version is still unverified. Rspamd 4.3.1 release notes report an unrelated bug fix to argument indexing in \`task:set_message\`; retest when updating Rspamd.
+**Compatibility limitation:** the published documentation can describe newer releases. All version-sensitive behavior above was checked against the exact upstream 4.2.3 tag, but local execution with the native version is still unverified. Rspamd 4.3.1 release notes report an unrelated bug fix to argument indexing in `task:set_message`; retest when updating Rspamd.
 
 ## 4. Reproducible *standalone Lua* harness
 
 Files:
-- \`tests/rspamd_mime_bench_case.lua\`: deterministic synthetic MIME input of **exact complete wire-message size**, with long encoded attachment and optional CID; exercises production CID/MIME Lua modules through mocks.
-- \`scripts/benchmark_rspamd_mime.py\`: Linux process RSS/CPU/wall-clock collector, repeats, bounded concurrency, JSON results and capacity skip.
-- \`tests/test_rspamd_mime_benchmark.py\`: argument, metrics, 1 MiB smoke and known 51 MiB limit behavior.
+- `tests/rspamd_mime_bench_case.lua`: deterministic synthetic MIME input of **exact complete wire-message size**, with long encoded attachment and optional CID; exercises production CID/MIME Lua modules through mocks.
+- `scripts/benchmark_rspamd_mime.py`: Linux process RSS/CPU/wall-clock collector, repeats, bounded concurrency, JSON results and capacity skip.
+- `tests/test_rspamd_mime_benchmark.py`: argument, metrics, 1 MiB smoke and known 51 MiB limit behavior.
 
 Requirements: Linux, Python 3, Lua 5.1. No Mailcow, Rspamd daemon, production credentials or network. Run from repository root:
 
-\`\`\`bash
+```bash
 python3 -m unittest tests.test_rspamd_mime_benchmark -v
 python3 scripts/benchmark_rspamd_mime.py --source-sha ec2958810a8e6c751642bdf58f38d1a431b6e762 --sizes-mib 1,10,15,25,50 --concurrency 1 --repeats 3 --memory-budget-mib 2048 --output /tmp/opensigweave-rspamd-baseline.json
-\`\`\`
+```
 
 On an **isolated disposable high-memory host only**, after checking available RAM and worker limits:
 
-\`\`\`bash
+```bash
 python3 scripts/benchmark_rspamd_mime.py --full-matrix --repeats 3 --memory-budget-mib 16384 --address-space-mib 2048 --output /tmp/opensigweave-rspamd-full-baseline.json
-\`\`\`
+```
 
-The conservative guard estimates eight times input size times concurrency and **skips** combinations above \`--memory-budget-mib\`. A process is also bounded by \`RLIMIT_AS\`, a per-child timeout and a maximum 10 worker concurrency. These limits are not a replacement for container/cgroup memory enforcement. Run only on an isolated host, with available memory and process scheduling checked separately.
+The conservative guard estimates eight times input size times concurrency and **skips** combinations above `--memory-budget-mib`. A process is also bounded by `RLIMIT_AS`, a per-child timeout and a maximum 10 worker concurrency. These limits are not a replacement for container/cgroup memory enforcement. Run only on an isolated host, with available memory and process scheduling checked separately.
 
-Modes: \`mime\` (MIME chunk assembly without native \`set_message\`), \`cid_string\` (CID from complete Lua string), \`cid_chunks\` (CID from Lua string chunks), \`mime_cid\` (MIME rewrite then CID wrapper). No fake userdata is called equivalent to real \`rspamd_text\`. Synthetic fixtures never enter the repository and JSON includes only measurements and finite error classes.
+Modes: `mime` (MIME chunk assembly without native `set_message`), `cid_string` (CID from complete Lua string), `cid_chunks` (CID from Lua string chunks), `mime_cid` (MIME rewrite then CID wrapper). No fake userdata is called equivalent to real `rspamd_text`. Synthetic fixtures never enter the repository and JSON includes only measurements and finite error classes.
 
-For comparison, always use the **same host, Rspamd/Lua version, fixture generator, CPU/RAM limits, process concurrency, repeat count, and source SHA**. \`ru_maxrss\` is process-wide peak RSS (KiB on Linux), including fixture preparation; it is **not adapter-only incremental memory**. GC is reported at end, not peak. Sampled concurrent RSS is approximate and can miss brief peaks.
+For comparison, always use the **same host, Rspamd/Lua version, fixture generator, CPU/RAM limits, process concurrency, repeat count, and source SHA**. `ru_maxrss` is process-wide peak RSS (KiB on Linux), including fixture preparation; it is **not adapter-only incremental memory**. GC is reported at end, not peak. Sampled concurrent RSS is approximate and can miss brief peaks.
 
 ## 5. Measurements, gaps and next phase
 
@@ -79,10 +79,12 @@ For comparison, always use the **same host, Rspamd/Lua version, fixture generato
 | Exact source inspection: 4.2.3 native contiguous copy | Confirmed |
 | Standalone Lua benchmark program | Implemented, still requires execution in a Lua 5.1 environment |
 | Baseline 1/10/15/25/50/75/95/100 MiB and concurrency 1/2/5/10 | Pending |
-| Real 4.2.3 \`rspamd_text\` lifecycle and memory measurements | Pending |
-| Native \`task:set_message\` allocation and full Milter transfer | Pending |
+| Real 4.2.3 `rspamd_text` lifecycle and memory measurements | Pending |
+| Native `task:set_message` allocation and full Milter transfer | Pending |
 | Mailcow/SOGo live verification and DKIM | Not part of phase 01; pending |
 
 Required before using phase 02 gains as evidence: archive JSON in an approved non-public CI artifact or operator-controlled test location; run the same inputs against current 4.2.3 native Rspamd in a disposable environment. Do **not** infer exact memory multiplier or safe concurrency from standalone mock output alone.
 
-Next phase candidate: CID wrapping without \`tostring\`/full-message \`table.concat\` in Lua; preserve unchanged \`rspamd_text\` chunks through the last call to \`task:set_message\`, while retaining the final native materialization. Exact MIME-integrity, CID collision, header validation and failure policy must remain unchanged.
+Next phase candidate: CID wrapping without `tostring`/full-message `table.concat` in Lua; preserve unchanged `rspamd_text` chunks through the last call to `task:set_message`, while retaining the final native materialization. Exact MIME-integrity, CID collision, header validation and failure policy must remain unchanged.
+
+The read-only advisory workflow `.github/workflows/rspamd-mime-baseline.yml` separately runs small standalone Lua measurements and uploads a seven-day JSON artifact on `dev`; this is not a native Rspamd CI integration or a release gate. The full 100 MiB/concurrency matrix remains operator-controlled and capacity-gated.

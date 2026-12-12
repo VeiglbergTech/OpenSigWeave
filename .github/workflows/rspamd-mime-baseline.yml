@@ -1,0 +1,75 @@
+name: Rspamd MIME standalone baseline (advisory)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "scripts/benchmark_rspamd_mime.py"
+      - "tests/rspamd_mime_bench_case.lua"
+      - "tests/test_rspamd_mime_benchmark.py"
+      - "docs/RSPAMD_MIME_PERFORMANCE_BASELINE.md"
+      - ".github/workflows/rspamd-mime-baseline.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rspamd-mime-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  standalone-baseline:
+    name: Standalone Lua 5.1 MIME benchmark (not native Rspamd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact source SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install standalone Lua 5.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.1
+          lua5.1 -v
+          luac5.1 -p tests/rspamd_mime_bench_case.lua
+
+      - name: Validate benchmark and adapter smoke cases
+        run: python3 -m unittest tests.test_rspamd_mime_benchmark -v
+
+      - name: Measure small synthetic MIME baseline
+        run: |
+          python3 scripts/benchmark_rspamd_mime.py \
+            --source-sha "$GITHUB_SHA" \
+            --sizes-mib 1,10,15,25 \
+            --concurrency 1,2 \
+            --repeats 2 \
+            --memory-budget-mib 2048 \
+            --address-space-mib 1536 \
+            --timeout-seconds 120 \
+            --output "$RUNNER_TEMP/opensigweave-rspamd-mime-baseline.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "opensigweave-rspamd-mime-baseline.json"
+          result = json.loads(path.read_text())
+          assert result["source_sha"] == os.environ["GITHUB_SHA"]
+          assert len(result["summary"]) == 4 * 4 * 2, "unexpected incomplete matrix"
+          assert not result["skipped"], "small baseline matrix must not be skipped"
+          for entry in result["summary"]:
+              assert entry["success"] == entry["concurrency"] * 2, entry
+              assert entry["failed"] == 0 and entry["rejected"] == 0, entry
+          print("standalone baseline samples verified:", len(result["batches"]))
+          print("native Rspamd/Milter measurement: NOT RUN")
+          PY
+
+      - name: Preserve synthetic benchmark measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rspamd-standalone-mime-${{ github.sha }}
+          path: ${{ runner.temp }}/opensigweave-rspamd-mime-baseline.json
+          if-no-files-found: warn
+          retention-days: 7
