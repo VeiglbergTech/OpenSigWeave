@@ -178,3 +178,54 @@ requires measurements on comparable hosts and source versions.
 
 Release rules: work is restricted to dev, with commit subjects marked
 [no-beta-promotion]. No changes to beta, main, WAL-TEST-01 or live Mailcow.
+
+
+## Phase 05 — configurable MIME input/output and resource safety (2026-12-12)
+
+New settings in the existing Rspamd opensigweave section:
+- max_message_size_mib: integer 1..100, DEFAULT 50; maximum original MIME wire
+  message (base64 attachments already counted; not file payload size).
+- max_output_size_mib: integer input..125, DEFAULT equal to input (50 on existing
+  installs). Signatures, HTML alternative generation, quoted-printable encoding
+  and CID wrapping may increase wire size. Example staged opt-in: input=100,
+  output=120 MiB. This is not a production recommendation without testing.
+- Invalid, fractional, negative, inconsistent or out-of-range options prevent
+  adapter startup with a bounded diagnostic. Monitor configuration health and
+  an independent enforcement guard: if Rspamd never loads this module, its
+  runtime failure_policy alone cannot enforce mandatory signatures.
+
+The per-instance policy is passed into MIME preflight/rewrite and CID wrapping;
+a final message size guard checks every flat, multipart and CID output before
+task:set_message. Mixed string/rspamd_text tables are validated without
+stringifying native attachments, including dense keys, integer finite lengths,
+byte budget and at most 4096 chunks. The multipart writer accumulates a bounded
+chunk size total and rejects over-budget decoded and QP-encoded MIME text parts.
+Input over policy, output over policy, malformed chunks and impossible limit
+settings are rejected with fixed internal failure codes, never MIME contents.
+
+The rare independent SOGo single-header source proof may require whole-body
+comparison. To avoid huge additional Lua allocations, this special proof is
+restricted to 64 MiB **before converting native text**. When the original MIME
+headers are ambiguous and message size exceeds this guard, the adapter must
+fail closed, rather than silently discarding the provenance check. Normal
+well-formed MIME multipart messages can use the configured 100-MiB input cap.
+
+Existing independent limits are unchanged: 256 MIME parts; 256 KiB top-level
+and 65,536 bytes per MIME leaf header; six CID images, each at most 3 MiB
+base64, 6 MiB aggregate; API response limits; authenticated sender gating and
+original fail-closed domain policy. Full mail content never leaves Mailcow for
+the signature Engine API; only signature metadata and bounded CID assets are
+retrieved from it.
+
+Tests use synthetic mock tasks and *virtual* 99-/125-MiB native-like userdata,
+not large real allocations, and verify default 50-MiB behavior, configured
+100-MiB eligibility, 100 MiB + 1 byte rejection, 120/125-MiB output ceilings,
+invalid configuration rejection and no accidental attachment tostring.
+Standalone Lua tests are not native Rspamd SMTP/DKIM/Mailcow acceptance.
+
+Raising these knobs DOES NOT change Postfix message_size_limit, Rspamd limits,
+container RSS, concurrency memory budgets, proxy limits or SMTP/DKIM behavior.
+Test all layers on an isolated environment before enabling nondefaults.
+The existing managed Mailcow installer/UI has not been validated for
+persisting custom nondefault values: do not hand-edit a managed live block.
+Do not promote to beta/main or deploy to WAL-TEST-01/live Mailcow under Prompt 05.
