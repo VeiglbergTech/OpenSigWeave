@@ -280,10 +280,57 @@ local function invalid_field_context(part, line, line_number, lines_total, raw_b
 end
 
 
+-- A single Content-Type in a text MIME part is legitimate, but an
+-- uncorroborated bare "--" is not. Never normalize it based on parsed
+-- headers alone: independently match the entire ORIGINAL source part,
+-- including the opening and subsequent parent boundaries and encoded body.
+-- This remains fail-closed for wire messages containing a real stray "--".
+local function source_proves_single_text_header(task, part, headers)
+    if not task or type(task.get_rawbody) ~= "function"
+        or type(part.get_raw_content) ~= "function" then return false end
+    local ok_body, body = pcall(task.get_rawbody, task)
+    local ok_content, content = pcall(part.get_raw_content, part)
+    if not ok_body or not ok_content or not body or not content then
+        return false
+    end
+    local parent = part:get_boundary()
+    if type(parent) ~= "string" or parent == "" or #parent > 70
+        or parent:find("[\r\n]") then return false end
+    local source, payload = tostring(body), tostring(content)
+    if #source > MAX_MESSAGE_BYTES or #payload == 0
+        or #payload > MAX_MESSAGE_BYTES or #headers > 65536 then
+        return false
+    end
+    local marker = "--" .. parent
+    for _, eol in ipairs({"\r\n", "\n"}) do
+        if headers:sub(-#eol) == eol then
+            local proof = marker .. eol .. headers .. eol .. payload
+            local at = source:find(proof, 1, true)
+            if at and not source:find(proof, at + 1, true)
+                and (at == 1 or source:sub(at - #eol, at - 1) == eol) then
+                local after = at + #proof
+                local next_boundary = after + #eol
+                if source:sub(after, next_boundary - 1) == eol
+                    and source:sub(next_boundary, next_boundary + #marker - 1)
+                        == marker then
+                    local suffix = source:sub(next_boundary + #marker)
+                    if suffix:sub(1, #eol) == eol
+                        or (suffix:sub(1, 2) == "--"
+                            and (suffix:sub(3, 2 + #eol) == eol
+                                or suffix:sub(3) == "")) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 -- The single "--" exposed by Rspamd may precede any MIME part.
 -- Validate the ENTIRE header block against the independently parsed list,
 -- including extension fields, before discarding that marker.
-local function safe_bare_header_block(part, raw)
+local function safe_bare_header_block(part, raw, task)
     if type(raw) ~= "string" or #raw > 65536 or raw:find("\0",1,true) then
         return false
     end
@@ -323,7 +370,10 @@ local function safe_bare_header_block(part, raw)
     if not seen["content-type"] or #names == 0 then return false end
     -- Preserve the existing fail-closed regression for an uncorroborated
     -- single-header text leaf. Containers/opaque parts can have just CT.
-    if #names == 1 and part:is_text() then return false end
+    if #names == 1 and part:is_text()
+        and not source_proves_single_text_header(task, part, raw) then
+        return false
+    end
     local major,minor=part:get_type()
     if type(major) ~= "string" or type(minor) ~= "string"
         or raw_major:lower() ~= major:lower()
@@ -347,7 +397,7 @@ local function safe_bare_header_block(part, raw)
     return true
 end
 
-local function validated_part_headers(part, nl)
+local function validated_part_headers(part, nl, task)
     if type(part.get_raw_headers) ~= "function" then
         return nil, "missing MIME part raw header accessor"
     end
@@ -382,7 +432,7 @@ local function validated_part_headers(part, nl)
                 and #parent <= 70 and not parent:find("[\r\n]")
                 and first_line == "--" .. parent
             local bare_text = first_line == "--" and not part:is_message()
-                and safe_bare_header_block(part, raw:sub(first_eol + 1))
+                and safe_bare_header_block(part, raw:sub(first_eol + 1), task)
             if first_line == "--" then
                 bare_guard = bare_text and "VALID_HEADERS" or "RAW_PAIR_INVALID"
             end
@@ -450,7 +500,7 @@ local function validated_part_headers(part, nl)
             return nil, "unsafe leading MIME boundary prefix"
         end
         if normalized_prefix == "bare" then
-            if not safe_bare_header_block(part, raw) then
+            if not safe_bare_header_block(part, raw, task) then
                 return nil, "unsafe leading MIME boundary prefix"
             end
         else
@@ -544,7 +594,7 @@ function M.rewrite(task, transform)
     -- is NOT a MIME header. Reject the entire rewrite before any mutation.
     local validated = {}
     for index = 2, #parts do
-        local info, err, detail = validated_part_headers(parts[index], nl)
+        local info, err, detail = validated_part_headers(parts[index], nl, task)
         if not info then return nil, err, index, detail end
         validated[index] = info
     end

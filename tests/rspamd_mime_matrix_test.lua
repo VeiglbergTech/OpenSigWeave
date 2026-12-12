@@ -827,3 +827,67 @@ local file2=assert(io.open(arg[1] .. '.sogo-bare-image.eml','wb'))
 file2:write(em2)
 file2:close()
 all={root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,attachment,calendar}
+
+
+-- A lone '--' in a text part with only Content-Type must not be trusted
+-- solely because Rspamd parsed the same single header. Allow normalization
+-- only when the original wire body uniquely corroborates the exact MIME part.
+local one_header = 'Content-Type: text/html\r\n'
+local one_payload = '<p>SOGo HTML</p>'
+local one_leaf = part('text','html','outer',nil,one_header,
+  one_payload,one_payload)
+function one_leaf:get_raw_headers() return '--\r\n' .. one_header end
+function one_leaf:get_headers() return headers(one_header) end
+local previous_rawbody = task.get_rawbody
+all = {root,one_leaf}
+function task:get_rawbody()
+  return '--outer\r\n' .. one_header .. '\r\n' .. one_payload
+    .. '\r\n--outer--\r\n'
+end
+local good_one, changed_one = mime.rewrite(task,function(v)
+  return v .. ' [SIGNATURE]'
+end)
+assert(good_one and changed_one == 1,
+  'source-verified single-header SOGo text must sign')
+local one_output=table.concat(good_one)
+assert(not one_output:find('--outer\r\n--\r\n',1,true),
+  'verified single-header source must have no stray boundary marker')
+local one_file=assert(io.open(arg[1] .. '.sogo-bare-single-verified.eml','wb'))
+one_file:write(one_output)
+one_file:close()
+
+-- Actual malformed on-wire delimiter: NEVER repair or sign it.
+function task:get_rawbody()
+  return '--outer\r\n--\r\n' .. one_header .. '\r\n' .. one_payload
+    .. '\r\n--outer--\r\n'
+end
+local bad_one, bad_reason, bad_index, bad_detail=mime.rewrite(task,function(v)
+  return v .. ' [SIGNATURE]'
+end)
+assert(not bad_one and bad_index == 2
+  and mime.diagnostic_code(bad_reason) == 'MIME_PART_HEADER_FIELD_INVALID'
+  and bad_detail and bad_detail.bare_guard == 'RAW_PAIR_INVALID',
+  'true on-wire bare marker must remain fail-closed')
+
+-- Reused matching source patterns are ambiguous and cannot authorize repair.
+function task:get_rawbody()
+  local candidate='--outer\r\n' .. one_header .. '\r\n' .. one_payload
+    .. '\r\n--outer\r\n'
+  return candidate .. candidate .. '--outer--\r\n'
+end
+local ambiguous = mime.rewrite(task,function(v) return v .. ' UNSAFE' end)
+assert(ambiguous == nil, 'ambiguous source/header mapping must fail closed')
+
+-- A disagreement with Rspamd's parsed list cannot be bypassed by source proof.
+function one_leaf:get_headers()
+  return {{name='Content-Type'}, {name='Content-Transfer-Encoding'}}
+end
+function task:get_rawbody()
+  return '--outer\r\n' .. one_header .. '\r\n' .. one_payload
+    .. '\r\n--outer--\r\n'
+end
+local mismatch = mime.rewrite(task,function(v) return v .. ' UNSAFE' end)
+assert(mismatch == nil, 'raw/parsed header disagreement must fail closed')
+task.get_rawbody=previous_rawbody
+all = {root,alternative1,plain1,related,html1,inline,alternative2,
+  plain2,html2,attachment,calendar}

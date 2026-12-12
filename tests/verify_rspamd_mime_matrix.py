@@ -203,3 +203,17 @@ for suffix,types in (
         # The one-header opaque part declares no transfer encoding: the
         # ASCII payload is intentionally passed through, not base64-decoded.
         assert pieces[2].get_payload(decode=True)==b"AAEC/w=="
+
+
+# Single-header text normalization is permitted only with unique original
+# wire-body corroboration; independently reject malformed serializer output.
+single = Path(sys.argv[1] + ".sogo-bare-single-verified.eml").read_bytes()
+single_msg = BytesParser(policy=policy.strict).parsebytes(single)
+single_parts = list(single_msg.walk())
+assert [p.get_content_type() for p in single_parts] == [
+    "multipart/mixed", "text/html",
+]
+assert not any(p.defects for p in single_parts)
+assert single.count(b"--outer\r\n") == 1
+assert b"--outer\r\n--\r\n" not in single
+assert single_parts[1].get_content().count("[SIGNATURE]") == 1
