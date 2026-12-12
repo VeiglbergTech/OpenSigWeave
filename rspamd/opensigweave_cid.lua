@@ -4,7 +4,7 @@ local rspamd_util = require "rspamd_util"
 local M = {}
 local MAX_IMAGES = 6
 local MAX_ENCODED_BYTES = 6 * 1024 * 1024
-local MAX_MESSAGE_BYTES = 20 * 1024 * 1024
+local MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 
 local function newline(task)
     local kind = task:get_newlines_type()
