@@ -88,3 +88,31 @@ Required before using phase 02 gains as evidence: archive JSON in an approved no
 Next phase candidate: CID wrapping without `tostring`/full-message `table.concat` in Lua; preserve unchanged `rspamd_text` chunks through the last call to `task:set_message`, while retaining the final native materialization. Exact MIME-integrity, CID collision, header validation and failure policy must remain unchanged.
 
 The read-only advisory workflow `.github/workflows/rspamd-mime-baseline.yml` separately runs small standalone Lua measurements and uploads a seven-day JSON artifact on `dev`; this is not a native Rspamd CI integration or a release gate. The full 100 MiB/concurrency matrix remains operator-controlled and capacity-gated.
+
+
+## Phase 02 — CID chunk preservation (2026-12-12)
+
+Implementation: `rspamd/opensigweave_cid.lua` now exposes `wrap_chunks(task, message, assets)`, which returns a mixed array of Lua strings and original `rspamd_text` views. The production injector `rspamd/opensigweave.lua` sends this array directly to `task:set_message`. The legacy `wrap` API deliberately continues to return one Lua string for compatibility tests/callers; **do not use it as the production performance path**.
+
+- Validate every outgoing chunk's type and byte length before examining its contents; reject sparse/associative sequences.
+- Only inspect a bounded (<=256 KiB) leading MIME header region, including terminators crossing chunks; never stringify the whole original MIME body.
+- Preserve attachment and unmodified body userdata by identity. If the boundary between headers and body cuts through a userdata object, use Rspamd 4.2.3's non-owned `rspamd_text:sub` view. Do not retain such views after the current Rspamd task finishes.
+- Examine at most two trailing newline bytes across userdata/chunk boundaries.
+- Keep existing asset validation, Content-ID collision checks, 256-part ceiling, base64 folding, and the 50-MiB input/output cap. An additional exact final serialized-length check protects `task:set_message`.
+- Tests compare legacy and chunk output **byte-for-byte**, exercise split CRLFCRLF terminators, and prove that a 5-MiB userdata attachment is forwarded without a full `tostring`. The previous Python email-parser fixtures still validate the legacy representation; the additional chunk equality checks guard their shared serializer. Native Rspamd is **not** instantiated in this Lua mock test.
+
+### Standalone memory measurements
+
+The independent GitHub Actions benchmark compared phase-01 and phase-02 commits, each with synthetic encoded attachments, Lua 5.1 and concurrency=1; two runs per sample. These are whole-process peak RSS values, including synthetic fixture allocations; **not native Rspamd/Rspamd task pool**.
+
+| Message | Legacy CID chunks: phase 01 | Chunked CID: phase 02 | Peak RSS reduction | Legacy MIME+CID: phase 01 | Chunked MIME+CID: phase 02 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 MiB | 71.8 MiB | 49.3 MiB | 31.3% | 80.9 MiB | 49.2 MiB |
+| 15 MiB | 102.3 MiB | 71.6 MiB | 30.0% | 115.3 MiB | 71.7 MiB |
+| 25 MiB | 174.7 MiB | 118.3 MiB | 32.3% | 185.5 MiB | 118.2 MiB |
+
+Phase-01: commit `e388ea26a52c1c002d88e1a223ef725644138d2c`, benchmark workflow run 49022878615.
+Phase-02 code: commit `c96a3e22c598697a78e7c8b5e022d7099efc34e6`, benchmark workflow run 49025007096.
+The legacy `cid_string` control remains materially unchanged, supporting attribution to the chunk-return path rather than runner-wide performance drift. Source versions, machines, concurrency, and fixture shape should still be independently matched for performance regression gates.
+
+Current blocking evidence: real Rspamd 4.2.3 native message pool RSS, DKIM behavior, Mailcow/SOGo live SMTP acceptance, full 50/75/95/100-MiB matrix and 5/10-way concurrency have **not** been measured. No production/beta deployment occurred. Do not interpret Lua mock measurements as safe 100-MiB operational capacity.
