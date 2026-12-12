@@ -1,0 +1,173 @@
+name: Rspamd Phase 06 capacity and integrity (advisory)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "rspamd/opensigweave.lua"
+      - "rspamd/opensigweave_mime.lua"
+      - "rspamd/opensigweave_cid.lua"
+      - "scripts/benchmark_rspamd_mime.py"
+      - "scripts/verify_rspamd_phase06_integrity.py"
+      - "tests/rspamd_mime_bench_case.lua"
+      - "tests/rspamd_phase06_virtual_case.lua"
+      - "tests/rspamd_phase06_integrity_case.lua"
+      - "tests/test_rspamd_mime_benchmark.py"
+      - ".github/workflows/rspamd-phase06.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rspamd-phase06-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  virtual:
+    name: 50-100 MiB virtual MIME/CID stress, 1/5/10 workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.1 and inspect fixture
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.1
+          luac5.1 -p tests/rspamd_phase06_virtual_case.lua
+          lua5.1 tests/rspamd_phase06_virtual_case.lua phase06_virtual_cid 104857600
+          lua5.1 tests/rspamd_phase06_virtual_case.lua phase06_virtual_mime 104857600
+      - name: Exercise all virtual 50/75/95/100-MiB cells
+        run: |
+          python3 scripts/benchmark_rspamd_mime.py \
+            --source-sha "$GITHUB_SHA" \
+            --cases phase06_virtual_cid,phase06_virtual_mime \
+            --sizes-mib 50,75,95,100 --concurrency 1,5,10 \
+            --repeats 2 --memory-budget-mib 1024 \
+            --address-space-mib 512 --timeout-seconds 45 \
+            --output "$RUNNER_TEMP/phase06-virtual.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          r = json.loads((Path(os.environ["RUNNER_TEMP"]) / "phase06-virtual.json").read_text())
+          assert r["source_sha"] == os.environ["GITHUB_SHA"]
+          assert r["coverage"] == {
+              "requested_cells":24, "executed_cells":24,
+              "skipped_cells":0, "virtual_cells":24, "physical_cells":0,
+          }, r["coverage"]
+          assert not r["skipped"]
+          for x in r["summary"]:
+              assert x["success"] == 2*x["concurrency"], x
+              assert x["failed"] == 0 and x["rejected"] == 0, x
+          print("PASS 24 virtual cells / 256 simulated task executions")
+          print("Virtual lengths do not prove physical 100-MiB memory capacity")
+          PY
+      - name: Save virtual evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase06-virtual-${{ github.sha }}
+          path: ${{ runner.temp }}/phase06-virtual.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  physical:
+    name: Materialized MIME/CID, bounded RAM and explicit skips
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.1
+          luac5.1 -p tests/rspamd_mime_bench_case.lua
+          lua5.1 tests/rspamd_mime_bench_case.lua phase06_mime_view 1048576
+      - name: Measure materialized 50/75/95/100-MiB load
+        run: |
+          python3 scripts/benchmark_rspamd_mime.py \
+            --source-sha "$GITHUB_SHA" \
+            --cases phase06_cid_chunks,phase06_mime_view,phase06_mime_cid_view \
+            --sizes-mib 50,75,95,100 --concurrency 1,5,10 \
+            --repeats 1 --memory-budget-mib 2400 \
+            --address-space-mib 1536 --timeout-seconds 180 \
+            --output "$RUNNER_TEMP/phase06-materialized.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          r = json.loads((Path(os.environ["RUNNER_TEMP"]) / "phase06-materialized.json").read_text())
+          assert r["source_sha"] == os.environ["GITHUB_SHA"]
+          c = r["coverage"]
+          assert c["requested_cells"] == 36
+          assert c["executed_cells"] + c["skipped_cells"] == 36
+          required = {(case, size, 1)
+                      for case in ("phase06_cid_chunks", "phase06_mime_view",
+                                   "phase06_mime_cid_view")
+                      for size in (50,75,95,100)}
+          seen = {(x["case"],x["size_mib"],x["concurrency"]) for x in r["summary"]}
+          assert required <= seen, required-seen
+          for x in r["summary"]:
+              assert x["success"] == x["concurrency"], x
+              assert x["failed"] == 0 and x["rejected"] == 0, x
+          assert all(x["reason"] == "estimated_peak_exceeds_budget"
+                     for x in r["skipped"])
+          print("PASS measured physical cells:", c["executed_cells"])
+          print("SKIPPED unsafe physical cells (NOT passes):", c["skipped_cells"])
+          print("Native Rspamd/Mailcow, live SMTP and DKIM not exercised")
+          PY
+      - name: Save physical RSS and skipped cells
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase06-materialized-${{ github.sha }}
+          path: ${{ runner.temp }}/phase06-materialized.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  integrity:
+    name: Synthetic MIME parser and streaming SHA-256 integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.1 and syntax check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y lua5.1
+          luac5.1 -p tests/rspamd_phase06_integrity_case.lua
+          python3 -m py_compile scripts/verify_rspamd_phase06_integrity.py
+      - name: Verify unchanged real attachment bytes, MIME and CID
+        run: |
+          python3 scripts/verify_rspamd_phase06_integrity.py \
+            --source-sha "$GITHUB_SHA" \
+            --sizes-mib 1,25,50,75,95,100 \
+            --output "$RUNNER_TEMP/phase06-integrity.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          r = json.loads((Path(os.environ["RUNNER_TEMP"]) / "phase06-integrity.json").read_text())
+          assert r["source_sha"] == os.environ["GITHUB_SHA"]
+          assert [x["size_mib"] for x in r["rows"]] == [1,25,50,75,95,100]
+          assert all(x["byte_identical_attachment"] and x["signatures"] == 2
+                     and x["managed_cids"] == 1 for x in r["rows"])
+          assert not r["dkim_verified"] and not r["smtp_verified"]
+          print("PASS streaming encoded+decoded attachment SHA256 in 6 sizes")
+          print("No native Rspamd SMTP or final-recipient DKIM claim")
+          PY
+      - name: Save hashes, never raw EML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase06-integrity-${{ github.sha }}
+          path: ${{ runner.temp }}/phase06-integrity.json
+          if-no-files-found: warn
+          retention-days: 14
