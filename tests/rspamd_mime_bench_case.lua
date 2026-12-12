@@ -136,7 +136,7 @@ local all_parts = {
   part("application", "octet-stream", attachment_headers, encoded_attachment, true),
 }
 if attachment_view then
-  function all_parts[3]:get_raw_content() return attachment_view end
+  all_parts[3].get_raw_content = function() return attachment_view end
 end
 local task = {}
 function task:get_parts() return all_parts end
