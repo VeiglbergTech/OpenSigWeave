@@ -408,7 +408,7 @@ assert(mime.rewrite(task, function(s) return s .. 'DANGER' end) == nil)
 all = {root, part('text','plain','outer',nil,'Content-Type: text/plain\r\n','',false)}
 assert(mime.rewrite(task, function(s) return s .. 'DANGER' end) == nil)
 all = before
-function task:get_size() return 21*1024*1024 end
+function task:get_size() return 51*1024*1024 end
 assert(mime.rewrite(task, function(s) return s .. 'DANGER' end) == nil)
 function task:get_size() return 4096 end
 local oversized = {root}
