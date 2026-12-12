@@ -1,7 +1,7 @@
 -- MIME-safe multipart rewrite: use Rspamd's parsed MIME parts, not body regex.
 local rspamd_util = require "rspamd_util"
 local M = {}
-local MAX_MESSAGE_BYTES = 20 * 1024 * 1024
+local MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 local MAX_MIME_PARTS = 256
 
 -- Only source-owned, finite diagnostic identifiers may cross into logs.
