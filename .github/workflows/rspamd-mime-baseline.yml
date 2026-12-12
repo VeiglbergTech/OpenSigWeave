@@ -36,6 +36,11 @@ jobs:
           lua5.1 -v
           luac5.1 -p tests/rspamd_mime_bench_case.lua
 
+      - name: Diagnose synthetic 1 MiB Lua fixture directly
+        run: |
+          lua5.1 tests/rspamd_mime_bench_case.lua cid_chunks 1048576
+          lua5.1 tests/rspamd_mime_bench_case.lua mime 1048576
+
       - name: Validate benchmark and adapter smoke cases
         run: python3 -m unittest tests.test_rspamd_mime_benchmark -v
 
