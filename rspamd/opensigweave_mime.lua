@@ -25,6 +25,7 @@ local DIAGNOSTIC_CODES = {
     ["multipart container without safe parsed boundary"] = "MIME_BOUNDARY_INVALID",
     ["missing message headers"] = "MIME_MESSAGE_HEADERS_MISSING",
     ["missing original multipart body"] = "MIME_MESSAGE_BODY_MISSING",
+    ["invalid original multipart body"] = "MIME_MESSAGE_BODY_INVALID",
     ["top-level MIME delimiters not found"] = "MIME_ROOT_DELIMITERS_MISSING",
     ["inconsistent multipart parent boundary"] = "MIME_PARENT_BOUNDARY_INCONSISTENT",
     ["inconsistent MIME boundary tree"] = "MIME_BOUNDARY_TREE_INCONSISTENT",
@@ -563,6 +564,44 @@ function M.preflight(task)
     return true
 end
 
+-- Rspamd 4.2.3 rspamd_text has native find(), len() and sub() methods.
+-- Its find() implementation returns offsets RELATIVE TO init, unlike Lua
+-- string.find() which returns absolute offsets. Normalize both here.
+-- Keep Rspamd task-owned text views alive only during the current rewrite.
+local function bytes_length(value)
+    if type(value) == "string" then return #value end
+    if type(value) == "userdata" then return value:len() end
+    return nil
+end
+
+local function find_literal(value, needle, start)
+    start = start or 1
+    local size = bytes_length(value)
+    if not size or start > size then return nil end
+    if type(value) == "string" then
+        return value:find(needle, start, true)
+    end
+    local a, b = value:find(needle, start)
+    if not a then return nil end
+    return a + start - 1, b + start - 1
+end
+
+local function bytes_view(value, first, last)
+    if first > last then return "" end
+    -- For userdata this returns a non-owning rspamd_text view, not a Lua
+    -- string copy. Its source is task-owned and remains valid in this call.
+    return value:sub(first, last)
+end
+
+local function bytes_end_with(value, nl)
+    local size = bytes_length(value)
+    if not size or size < #nl then return false end
+    local tail = bytes_view(value, size - #nl + 1, size)
+    -- At most 2 bytes are stringified; never stringify a full attachment.
+    if type(tail) ~= "string" then tail = tostring(tail) end
+    return tail == nl
+end
+
 local function close_boundaries(emit, stack, target)
     local found = false
     for _, boundary in ipairs(stack) do
@@ -607,40 +646,43 @@ function M.rewrite(task, transform)
     local header = task:get_raw_headers()
     if not header then return nil, "missing message headers" end
 
-    -- Preserve top-level preamble/epilogue; Rspamd's get_parts() walk only
-    -- exposes MIME parts. Discarding those bytes would change valid mail.
+    -- Preserve top-level preamble/epilogue as source-owned rspamd_text
+    -- views. Rspamd get_parts() omits both; copying task:get_rawbody() into
+    -- one Lua string duplicates even attachments which are never modified.
     local preamble, epilogue = "", nil
     if type(task.get_rawbody) == "function" then
-        local body = task:get_rawbody()
-        if not body then return nil, "missing original multipart body" end
-        local raw = tostring(body)
+        local raw = task:get_rawbody()
+        if raw == nil then return nil, "missing original multipart body" end
+        local raw_len = bytes_length(raw)
+        if not raw_len or raw_len > MAX_MESSAGE_BYTES then
+            return nil, "invalid original multipart body"
+        end
         local delimiter = "--" .. parts[1]:get_boundary()
-        local first = raw:find(delimiter, 1, true)
+        local first = find_literal(raw, delimiter, 1)
         local closer = delimiter .. "--"
         local last, after_close, start_at = nil, nil, 1
         while true do
-            local a, b = raw:find(closer, start_at, true)
+            local a, b = find_literal(raw, closer, start_at)
             if not a then break end
             last, after_close, start_at = a, b, b + 1
         end
         if not first or not last or last < first then
             return nil, "top-level MIME delimiters not found"
         end
-        preamble = raw:sub(1, first - 1)
-        epilogue = raw:sub(after_close + 1)
+        if first > 1 then preamble = bytes_view(raw, 1, first - 1) end
+        epilogue = bytes_view(raw, after_close + 1, raw_len)
     end
     local chunks = { tostring(header):gsub("[\r\n]+$", "") .. nl .. nl }
-    if preamble ~= "" then chunks[#chunks + 1] = preamble end
+    if bytes_length(preamble) > 0 then chunks[#chunks + 1] = preamble end
     local function emit(content, add_nl)
         chunks[#chunks + 1] = content
         if add_nl ~= false then chunks[#chunks + 1] = nl end
     end
     local function emit_boundary(line)
-        -- Boundary delimiters MUST start on a new line. Rspamd's raw
-        -- attachment payload need not end with CRLF; do not concatenate
-        -- a delimiter directly onto the final encoded byte.
-        local last = tostring(chunks[#chunks] or "")
-        if last:sub(-#nl) ~= nl then chunks[#chunks + 1] = nl end
+        -- Check only the final 1-2 bytes of the last chunk. A full
+        -- tostring(rspamd_text) here would copy a multi-MiB attachment.
+        local last = chunks[#chunks] or ""
+        if not bytes_end_with(last, nl) then chunks[#chunks + 1] = nl end
         emit(line)
     end
     local stack, active, changed = {}, nil, 0

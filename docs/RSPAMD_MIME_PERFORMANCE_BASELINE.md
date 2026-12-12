@@ -116,3 +116,16 @@ Phase-02 code: commit `c96a3e22c598697a78e7c8b5e022d7099efc34e6`, benchmark work
 The legacy `cid_string` control remains materially unchanged, supporting attribution to the chunk-return path rather than runner-wide performance drift. Source versions, machines, concurrency, and fixture shape should still be independently matched for performance regression gates.
 
 Current blocking evidence: real Rspamd 4.2.3 native message pool RSS, DKIM behavior, Mailcow/SOGo live SMTP acceptance, full 50/75/95/100-MiB matrix and 5/10-way concurrency have **not** been measured. No production/beta deployment occurred. Do not interpret Lua mock measurements as safe 100-MiB operational capacity.
+
+
+## Phase 03 — multipart MIME writer (2026-12-12)
+
+The multipart serializer now uses native Rspamd 4.2.3 `rspamd_text:find` and `:sub` views for the top-level preamble and epilogue. It never needs a complete Lua string representation of `task:get_rawbody()` in the normal serialization path. MIME delimiter search uses byte-exact literal matching, including repeated closing delimiters. **Upstream 4.2.3's `:find(needle, init)` returns offsets relative to `init`**, so the adapter explicitly translates those results to absolute offsets. Header/part validators, content transfer encoding, signed/encrypted skips and the special SOGo handling have not been relaxed.
+
+Boundary emission now reads at most two trailing bytes of `rspamd_text` attachments to decide whether to add CRLF; it never stringifies a full attachment. Raw multipart payloads are passed through as the original opaque objects. A missing/invalid/>50-MiB raw body fails closed, with an allowlisted diagnostic code and no contents in logs. The preceding `task:get_size()` 50-MiB limit remains intact.
+
+The **rare SOGo single-header source-proof fallback** intentionally still uses full source representation for independent wire-level provenance verification. It is not replaced by parser-only acceptance, heuristics or an unsafe shortcut. This means some rare ambiguous malformed-looking SOGo messages retain extra memory cost until a distinct proven-equivalent security review. This optimization does not imply zero-copy overall; native `task:set_message(table)` still allocates a contiguous pool buffer and reparses the message.
+
+New `tests/rspamd_mime_text_views_test.lua` checks (1) exact byte identity with the original string writer for preamble/epilogue, (2) multiple closer positions with 4.2.3-relative `find` offsets, (3) preserving a multi-MiB attachment userdata by identity and prohibiting full-body `tostring`, (4) bounded rejection before materialization, with no modification to existing SOGo negative regression fixtures. `mime_view` and `mime_cid_view` add advisory synthetic user-data-compatible benchmark cases in the isolated CI workflow.
+
+Measured improvements to memory or throughput for native Rspamd, Mailcow or 50-100 MiB production traffic require a separate disposable Rspamd environment and do not follow from these mocks.

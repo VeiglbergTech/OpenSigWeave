@@ -40,6 +40,8 @@ jobs:
         run: |
           lua5.1 tests/rspamd_mime_bench_case.lua cid_chunks 1048576
           lua5.1 tests/rspamd_mime_bench_case.lua mime 1048576
+          lua5.1 tests/rspamd_mime_bench_case.lua mime_view 1048576
+          lua5.1 tests/rspamd_mime_bench_case.lua mime_cid_view 1048576
 
       - name: Validate benchmark and adapter smoke cases
         run: python3 -m unittest tests.test_rspamd_mime_benchmark -v
@@ -61,7 +63,7 @@ jobs:
           path = Path(os.environ["RUNNER_TEMP"]) / "opensigweave-rspamd-mime-baseline.json"
           result = json.loads(path.read_text())
           assert result["source_sha"] == os.environ["GITHUB_SHA"]
-          assert len(result["summary"]) == 4 * 4 * 2, "unexpected incomplete matrix"
+          assert len(result["summary"]) == 6 * 4 * 2, "unexpected incomplete matrix"
           assert not result["skipped"], "small baseline matrix must not be skipped"
           for entry in result["summary"]:
               assert entry["success"] == entry["concurrency"] * 2, entry

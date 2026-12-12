@@ -6,7 +6,8 @@ local target = tonumber(target_argument)
 assert(target and target == math.floor(target) and target >= 1024 and target <= 101 * 1048576,
   "target must be integer bytes between 1 KiB and 101 MiB")
 assert(mode == "mime" or mode == "cid_string" or mode == "cid_chunks"
-  or mode == "mime_cid", "invalid benchmark mode")
+  or mode == "mime_cid" or mode == "mime_view" or mode == "mime_cid_view",
+  "invalid benchmark mode")
 package.path = "rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function()
   return {
@@ -57,6 +58,42 @@ local epilogue = string.rep("x", target - fixed - #encoded_attachment)
 local body = prefix .. encoded_attachment .. ending .. epilogue
 assert(#headers + #body == target, "synthetic input length mismatch")
 
+
+-- Native rspamd_text simulator: __tostring refuses whole attachment/body
+-- conversion; find() intentionally returns relative offsets as 4.2.3 does.
+local function mock_rspamd_text(source, first, last)
+  first, last = first or 1, last or #source
+  local length = last - first + 1
+  local value = newproxy(true)
+  local meta = getmetatable(value)
+  meta.__tostring = function()
+    assert(length <= 256 * 1024, "large rspamd_text converted to Lua string")
+    return source:sub(first, last)
+  end
+  meta.__index = {
+    len = function() return length end,
+    sub = function(_, start, stop)
+      start = start or 1
+      stop = stop or length
+      if start > stop then return "" end
+      assert(start > 0 and stop <= length, "invalid mock rspamd_text view")
+      return mock_rspamd_text(source, first + start - 1, first + stop - 1)
+    end,
+    find = function(_, needle, init)
+      init = init or 1
+      if init > length then return nil end
+      local a, b = source:find(needle, first + init - 1, true)
+      if not a or b > last then return nil end
+      return a - first - init + 2, b - first - init + 2
+    end,
+  }
+  return value
+end
+
+local view_mode = mode == "mime_view" or mode == "mime_cid_view"
+local raw_body_view = view_mode and mock_rspamd_text(body) or nil
+local attachment_view = view_mode and mock_rspamd_text(encoded_attachment) or nil
+
 local function parsed_headers(raw)
   local parsed, current = {}, nil
   for line_value in (raw .. "\n"):gmatch("(.-)\n") do
@@ -98,11 +135,14 @@ local all_parts = {
   part("text", "html", html_headers, html),
   part("application", "octet-stream", attachment_headers, encoded_attachment, true),
 }
+if attachment_view then
+  function all_parts[3]:get_raw_content() return attachment_view end
+end
 local task = {}
 function task:get_parts() return all_parts end
 function task:get_size() return target end
 function task:get_raw_headers() return headers end
-function task:get_rawbody() return body end
+function task:get_rawbody() return raw_body_view or body end
 function task:get_newlines_type() return "crlf" end
 
 local status, reason, output_bytes, changed = "success", "none", 0, 0
@@ -138,12 +178,14 @@ else
   end)
   if not chunks then
     status, reason = "rejected", number_or_reason
-  elseif mode == "mime_cid" then
+  elseif mode == "mime_cid" or mode == "mime_cid_view" then
     changed = number_or_reason
     wrap(chunks)
   else
     changed = number_or_reason
-    for _, chunk in ipairs(chunks) do output_bytes = output_bytes + #chunk end
+    for _, chunk in ipairs(chunks) do
+      output_bytes = output_bytes + (type(chunk) == "string" and #chunk or chunk:len())
+    end
   end
 end
 -- Never output synthetic message bodies or MIME headers to measurements.

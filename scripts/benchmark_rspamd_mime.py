@@ -22,7 +22,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "tests" / "rspamd_mime_bench_case.lua"
-MODES = ("mime", "cid_chunks", "cid_string", "mime_cid")
+MODES = ("mime", "cid_chunks", "cid_string", "mime_cid", "mime_view", "mime_cid_view")
 FULL_SIZES = (1, 10, 15, 25, 50, 75, 95, 100)
 FULL_CONCURRENCY = (1, 2, 5, 10)
 MIB = 1024 * 1024
@@ -262,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "caveats": [
             "Lua task and MIME parts are mocks, not Rspamd 4.2.3 userdata",
+            "mime_view mocks reproduce 4.2.3 find() relative offsets and enforce bounded tostring; this is not native userdata",
             "No real task:set_message, native MIME parse, Postfix, DKIM, SMTP or Milter",
             "RSS includes fixture allocations; no isolated adapter-only peak",
             "Sampled aggregate RSS can miss peaks; individual ru_maxrss is per process",
