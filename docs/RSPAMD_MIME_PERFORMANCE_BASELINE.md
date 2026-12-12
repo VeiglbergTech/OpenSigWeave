@@ -129,3 +129,52 @@ The **rare SOGo single-header source-proof fallback** intentionally still uses f
 New `tests/rspamd_mime_text_views_test.lua` checks (1) exact byte identity with the original string writer for preamble/epilogue, (2) multiple closer positions with 4.2.3-relative `find` offsets, (3) preserving a multi-MiB attachment userdata by identity and prohibiting full-body `tostring`, (4) bounded rejection before materialization, with no modification to existing SOGo negative regression fixtures. `mime_view` and `mime_cid_view` add advisory synthetic user-data-compatible benchmark cases in the isolated CI workflow.
 
 Measured improvements to memory or throughput for native Rspamd, Mailcow or 50-100 MiB production traffic require a separate disposable Rspamd environment and do not follow from these mocks.
+
+
+## Phase 04 — signature placement and flat-message assembly (2026-12-12)
+
+The production Rspamd adapter now memoizes independently validated SOGo
+forward/reply and pattern-based quote boundaries **within one decoded MIME
+part**, invalidating its cache whenever marker/footer cleanup changes the
+payload. The same content is no longer rescanned independently by the
+idempotency check and final quote-placement operation. Existing nested HTML
+context guards and reply chronology are preserved; merely seeing quoted
+historical signatures never suppresses a new signature.
+
+For the common case of an **absent selected signature**, a cheap literal
+search rules out duplicates before allocating the entire authored prefix.
+For HTML candidates, the original authored-prefix/comment removal checks
+remain mandatory so invisible comments cannot forge prior signature insertion.
+The last-authored-marker algorithm scans the original string and verifies
+that **both the marker start and its end** precede the quote boundary.
+Markers crossing into quoted history must not be used.
+
+A prior eager task:get_rawbody()/tostring() call in the injector had no
+consumers and allocated the whole raw MIME body unnecessarily. That call was
+removed. The separate multipart writer still reads the original MIME via
+bounded non-owning Rspamd 4.2.3 text views when required. For flat text/plain
+conversion and flat HTML, task:set_message() now receives an ordered **table
+of chunks**, avoiding construction of another full-size Lua output string.
+The phase-02 CID wrapper also accepts these same chunks. Rspamd itself still
+allocates a contiguous native message-pool buffer and reparses the message;
+**zero-copy operation is not claimed**.
+
+Regression evidence includes the pre-existing flat/HTML/multipart/SOGo/CID/
+reply/forward/selector/integrity fixtures plus explicit asserts for native
+chunk assembly, a single multipart rawbody read in error handling, and a
+1-MiB HTML comment-idempotency test using Quoted-Printable soft-line-break
+normalization. No validation, signature-selection or failure-policy rules
+were weakened.
+
+Advisory measurements: the separate Rspamd signature insertion standalone
+benchmark runs the **actual adapter callback** with synthetic flat plain,
+HTML and HTML-reply payloads of exactly 1/5/10 MiB. The runner records CPU,
+wall clock, per-process peak RSS and concurrency 1/2 with two repetitions,
+while retaining the original six-case MIME benchmark default. Its mocked
+network and quoted-printable encoder are **not native Rspamd or SMTP**.
+These metrics cannot establish safe production concurrency, SOGo/DKIM/Mailcow
+behavior, or a new message size ceiling. A meaningful before/after speedup
+requires measurements on comparable hosts and source versions.
+
+Release rules: work is restricted to dev, with commit subjects marked
+[no-beta-promotion]. No changes to beta, main, WAL-TEST-01 or live Mailcow.
