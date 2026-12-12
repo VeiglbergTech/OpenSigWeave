@@ -493,6 +493,12 @@ local plain_splitters = {
 }
 
 local function remove_deprecated_selector_markers(html)
+    -- Both patterns require fixed literal field names. Avoid reconstructing
+    -- an entire large HTML body through two gsubs when neither can match.
+    if not html:find("OpenSigWeave:MODE=", 1, true)
+        and not html:find("data-opensigweave-mode", 1, true) then
+        return html
+    end
     -- Remove only the control marker, never the containing element or its user content.
     html = html:gsub("<!%-%-%s*OpenSigWeave:MODE=[%a]+%s*%-%->", "")
     html = html:gsub("%s+data%-opensigweave%-mode%s*=%s*[\"'][%a]+[\"']", "")
@@ -857,7 +863,16 @@ local function inject_signature(task)
 
         local function clean_trailing_html(html)
             if not trim_whitespace then return html end
-            html = html:gsub("=\r?\n", "")
+            -- Only strip QP soft breaks if one is actually present. The
+            -- body is decoded UTF-8 here and often has no '=' sequences;
+            -- an unneeded gsub would allocate another full Lua string.
+            if html:find("=\r\n", 1, true) or html:find("=\n", 1, true) then
+                html = html:gsub("=\r?\n", "")
+            end
+            -- Every remaining transformation below is end-anchored. Its
+            -- suffix ends in whitespace, '=', '0', '>', or UTF-8 NBSP's
+            -- terminal byte 160. No matching suffix => no full-body passes.
+            if not html:sub(-1):match("[%s=>0\194\160]") then return html end
             local prev
             repeat
                 prev = html
@@ -888,7 +903,12 @@ local function inject_signature(task)
 
         local function clean_trailing_plain(plain)
             if not trim_whitespace then return plain end
-            plain = plain:gsub("=\r?\n", "")
+            if plain:find("=\r\n", 1, true) or plain:find("=\n", 1, true) then
+                plain = plain:gsub("=\r?\n", "")
+            end
+            -- Exactly the same suffix-preserving early exit as HTML, except
+            -- no tag-ending '>' is ever removed in the plain cleaner.
+            if not plain:sub(-1):match("[%s=0\194\160]") then return plain end
             local prev
             repeat
                 prev = plain
