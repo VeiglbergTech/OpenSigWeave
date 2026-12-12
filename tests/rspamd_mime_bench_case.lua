@@ -1,7 +1,8 @@
 -- Isolated benchmark of CURRENT adapter modules, not a real Rspamd/Milter benchmark.
 -- Usage: lua5.1 tests/rspamd_mime_bench_case.lua MODE EXACT_INPUT_BYTES
 local mode = assert(arg[1], "mode required")
-local target = tonumber(assert(arg[2], "target bytes required"))
+local target_argument = assert(arg[2], "target bytes required")
+local target = tonumber(target_argument)
 assert(target and target == math.floor(target) and target >= 1024 and target <= 101 * 1048576,
   "target must be integer bytes between 1 KiB and 101 MiB")
 assert(mode == "mime" or mode == "cid_string" or mode == "cid_chunks"
