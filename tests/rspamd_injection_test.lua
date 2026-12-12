@@ -188,7 +188,10 @@ do
   assert(callback(large_task) and large_result.modified
     and not large_result.pre_result and large_result.message_is_chunks,
     'large HTML must be signed as native chunks without reading rawbody')
-  local _, copies = large_result.modified:gsub('OpenSigWeave=20Footer', '')
+  -- Large quoted-printable bodies may fold the signature's text across
+  -- RFC 2045 soft line breaks; compare the unfolded wire representation.
+  local unfolded = large_result.modified:gsub('=\r\n', '')
+  local _, copies = unfolded:gsub('OpenSigWeave=20Footer', '')
   assert(copies == 2, 'HTML comment signature is invisible and must not suppress a new signature')
 end
 
