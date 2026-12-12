@@ -1,8 +1,41 @@
 -- MIME-safe multipart rewrite: use Rspamd's parsed MIME parts, not body regex.
 local rspamd_util = require "rspamd_util"
 local M = {}
-local MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 local MAX_MIME_PARTS = 256
+-- Standalone callers retain legacy 50/50-MiB defaults. The adapter passes
+-- one strictly validated per-instance input/output policy to every module.
+local DEFAULT_MESSAGE_BYTES = 50 * 1024 * 1024
+local MAX_INPUT_BYTES = 100 * 1024 * 1024
+local MAX_OUTPUT_BYTES = 125 * 1024 * 1024
+local MAX_SOURCE_PROOF_BYTES = 64 * 1024 * 1024
+local MAX_OUTPUT_CHUNKS = 4096
+
+local function finite_integer(n, low, high)
+    return type(n) == "number" and n == n
+        and n >= low and n <= high and n == math.floor(n)
+end
+
+local function runtime_limits(policy)
+    if policy == nil then return DEFAULT_MESSAGE_BYTES, DEFAULT_MESSAGE_BYTES end
+    if type(policy) ~= "table"
+        or not finite_integer(policy.input_bytes, 1024 * 1024, MAX_INPUT_BYTES)
+        or not finite_integer(policy.output_bytes,
+            policy.input_bytes or 0, MAX_OUTPUT_BYTES) then return nil end
+    return policy.input_bytes, policy.output_bytes
+end
+
+local function acceptable_input_size(task, maximum)
+    return finite_integer(task:get_size(), 0, maximum)
+end
+
+local function length_for_proof(value)
+    if type(value) == "string" then return #value end
+    if type(value) ~= "userdata" then return nil end
+    local ok, size = pcall(function() return value:len() end)
+    if ok and finite_integer(size, 0, MAX_SOURCE_PROOF_BYTES) then return size end
+    return nil
+end
+
 
 -- Only source-owned, finite diagnostic identifiers may cross into logs.
 -- Never log a MIME parser reason, header, payload or Lua exception verbatim.
@@ -21,6 +54,10 @@ local DIAGNOSTIC_CODES = {
     ["expected a multipart MIME root"] = "MIME_ROOT_UNSUPPORTED",
     ["too many MIME parts"] = "MIME_PARTS_LIMIT_EXCEEDED",
     ["message exceeds MIME rewrite limit"] = "MIME_MESSAGE_SIZE_EXCEEDED",
+    ["invalid configured MIME limits"] = "MIME_LIMIT_CONFIG_INVALID",
+    ["decoded MIME text exceeds limit"] = "MIME_DECODED_TEXT_SIZE_EXCEEDED",
+    ["encoded MIME text exceeds limit"] = "MIME_ENCODED_TEXT_SIZE_EXCEEDED",
+    ["rewritten MIME output exceeds limit"] = "MIME_OUTPUT_SIZE_EXCEEDED",
     ["signed, encrypted or embedded message"] = "MIME_PROTECTED_MESSAGE",
     ["multipart container without safe parsed boundary"] = "MIME_BOUNDARY_INVALID",
     ["missing message headers"] = "MIME_MESSAGE_HEADERS_MISSING",
@@ -297,11 +334,17 @@ local function source_proves_single_text_header(task, part, headers)
     local parent = part:get_boundary()
     if type(parent) ~= "string" or parent == "" or #parent > 70
         or parent:find("[\r\n]") then return false end
-    local source, payload = tostring(body), tostring(content)
-    if #source > MAX_MESSAGE_BYTES or #payload == 0
-        or #payload > MAX_MESSAGE_BYTES or #headers > 65536 then
+    -- Only the rare independent SOGo provenance proof needs full strings.
+    -- Cap BEFORE tostring(): default 50 MiB behavior remains unchanged;
+    -- ambiguous 65-100 MiB messages fail closed rather than overallocate.
+    local body_len = length_for_proof(body)
+    local payload_len = length_for_proof(content)
+    if not body_len or body_len > MAX_SOURCE_PROOF_BYTES
+        or not payload_len or payload_len == 0
+        or payload_len > MAX_SOURCE_PROOF_BYTES or #headers > 65536 then
         return false
     end
+    local source, payload = tostring(body), tostring(content)
     local marker = "--" .. parent
     for _, eol in ipairs({"\r\n", "\n"}) do
         if headers:sub(-#eol) == eol then
@@ -554,8 +597,12 @@ end
 
 -- Preflight before the engine HTTP request: signed/encrypted and encapsulated
 -- messages must not be touched, including their top-level headers.
-function M.preflight(task)
-    if task:get_size() > MAX_MESSAGE_BYTES then return false, "message exceeds MIME rewrite limit" end
+function M.preflight(task, policy)
+    local input_limit = runtime_limits(policy)
+    if not input_limit then return false, "invalid configured MIME limits" end
+    if not acceptable_input_size(task, input_limit) then
+        return false, "message exceeds MIME rewrite limit"
+    end
     local parts = task:get_parts() or {}
     if #parts > MAX_MIME_PARTS then return false, "too many MIME parts" end
     for _, part in ipairs(parts) do
@@ -616,13 +663,17 @@ end
 
 -- transform(decoded_utf8, is_html) returns rewritten UTF-8 content or nil.
 -- Returns a complete message as chunks for task:set_message, or nil + reason.
-function M.rewrite(task, transform)
+function M.rewrite(task, transform, policy)
+    local input_limit, output_limit = runtime_limits(policy)
+    if not input_limit then return nil, "invalid configured MIME limits" end
     local parts = task:get_parts() or {}
     if #parts == 0 or not parts[1]:is_multipart() then
         return nil, "expected a multipart MIME root"
     end
     if #parts > MAX_MIME_PARTS then return nil, "too many MIME parts" end
-    if task:get_size() > MAX_MESSAGE_BYTES then return nil, "message exceeds MIME rewrite limit" end
+    if not acceptable_input_size(task, input_limit) then
+        return nil, "message exceeds MIME rewrite limit"
+    end
     for _, part in ipairs(parts) do
         if is_protected(part) then return nil, "signed, encrypted or embedded message" end
         if part:is_multipart() then
@@ -654,7 +705,7 @@ function M.rewrite(task, transform)
         local raw = task:get_rawbody()
         if raw == nil then return nil, "missing original multipart body" end
         local raw_len = bytes_length(raw)
-        if not raw_len or raw_len > MAX_MESSAGE_BYTES then
+        if not raw_len or raw_len > input_limit then
             return nil, "invalid original multipart body"
         end
         local delimiter = "--" .. parts[1]:get_boundary()
@@ -723,13 +774,22 @@ function M.rewrite(task, transform)
                 local text_part = part:get_text()
                 local raw_utf = text_part and text_part:get_content("raw_utf")
                 if not raw_utf then return nil, "text part cannot be decoded safely" end
+                local decoded_size = bytes_length(raw_utf)
+                if not finite_integer(decoded_size, 0, output_limit) then
+                    return nil, "decoded MIME text exceeds limit"
+                end
                 local original = tostring(raw_utf)
                 local updated = transform(original, minor == "html")
                 if type(updated) ~= "string" then return nil, "text transform failed" end
+                if #updated > output_limit then return nil, "decoded MIME text exceeds limit" end
                 if updated ~= original then
                     local part_headers = rewritten_part_headers(validated[index], minor == "html", nl)
                     local encoded = rspamd_util.encode_qp(updated, 76, task:get_newlines_type())
                     if not encoded then return nil, "quoted-printable encoding failed" end
+                    local encoded_size = bytes_length(encoded)
+                    if not finite_integer(encoded_size, 0, output_limit) then
+                        return nil, "encoded MIME text exceeds limit"
+                    end
                     emit(part_headers)
                     emit(encoded)
                     emit("")
