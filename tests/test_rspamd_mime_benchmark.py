@@ -44,7 +44,10 @@ class BenchSmokeTests(unittest.TestCase):
                          "real Lua 5.1 required; existing GitHub CI installs it")
     def test_single_mib_current_modules(self):
         module = load_module()
-        for case in module.MODES:
+        # Virtual byte counters are checked separately: their synthetic
+        # input size is NOT a materialized MIME body.
+        cases = module.MIME_MODES + module.SIGNATURE_MODES + module.PHASE06_REAL_MODES
+        for case in cases:
             with self.subTest(case=case):
                 result = module.run_batch(
                     "lua5.1", case, 1, 1, 40.0, 512)
@@ -63,7 +66,12 @@ class BenchSmokeTests(unittest.TestCase):
                 result = module.run_batch("lua5.1", case, 100, 1, 60.0, 512)
                 item = result["outcomes"][0]
                 self.assertEqual(item["status"], "success", item)
-                self.assertGreater(item["output_bytes"], 100 * module.MIB)
+                # A virtual attachment retains its exact declared byte
+                # length; the skeleton intentionally omits up to 1 KiB of
+                # simulated framing, so never claim physical byte equality.
+                self.assertGreater(item["output_bytes"], 100 * module.MIB - 1024)
+                self.assertLessEqual(item["output_bytes"], 120 * module.MIB)
+                self.assertGreaterEqual(item["changed_parts"], 1)
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("lua5.1"),
                          "real Lua 5.1 required; existing GitHub CI installs it")
