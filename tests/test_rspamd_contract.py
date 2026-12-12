@@ -30,7 +30,9 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertRegex(SOURCE, r'local envfrom = task:get_from\(1\)')
         self.assertRegex(SOURCE, r'local uname = task:get_user\(\)')
         self.assertIn('type(envfrom[1].addr) ~= "string"', SOURCE)
-        self.assertIn('mime_rewriter.preflight(task)', SOURCE)
+        self.assertIn('mime_rewriter.preflight(task, SIZE_LIMITS)', SOURCE)
+        self.assertIn('checked_outgoing_size(message)', SOURCE)
+        self.assertIn('cid_rewriter.wrap_chunks, task, message, inline_assets, SIZE_LIMITS)', SOURCE)
         self.assertRegex(SOURCE, r'local sender_email = tostring\(envfrom\[1\]\.addr\):lower\(\)')
 
     def test_deprecated_mode_header_is_only_consumed(self):
