@@ -39,6 +39,14 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertNotIn("request_headers['X-OpenSigWeave-Mode']", SOURCE)
         self.assertNotIn("requested_mode", SOURCE)
 
+    def test_splice_uses_bounded_signature_probe_and_no_unused_rawbody(self):
+        # The injector itself must not convert the entire MIME payload:
+        # only parsed text parts and the MIME writer may access its bytes.
+        self.assertNotIn("local raw_body = raw_body_data and tostring(raw_body_data)", SOURCE)
+        self.assertIn("local candidate = spliced:find(probe, 1, true)", SOURCE)
+        self.assertIn("local function quote_context(payload)", SOURCE)
+        self.assertIn("local best_s, paragraph, structural_forward, structural_reply =", SOURCE)
+
     def test_authored_html_comments_do_not_forge_idempotency(self):
         # The source-level contract asserts comment filtering occurs BEFORE
         # comparing the selected signature against authored message bytes.

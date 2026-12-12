@@ -513,8 +513,10 @@ local function find_signature_text_marker(task, is_reply)
             local quote_start = #content + 1
             for _, pattern in ipairs(is_html and html_splitters or plain_splitters) do
                 local start_pos = string.find(content, pattern)
-                if start_pos and (not is_html or sogo_quote.valid_html_marker(content, start_pos))
-                    and start_pos < quote_start then quote_start = start_pos end
+                if start_pos and start_pos < quote_start
+                    and (not is_html or sogo_quote.valid_html_marker(content, start_pos)) then
+                    quote_start = start_pos
+                end
             end
             local sogo_forward = sogo_quote.find(content, is_html)
             local sogo_reply = sogo_quote.find_reply(content, is_html)
@@ -905,8 +907,10 @@ local function inject_signature(task)
             local is_html = splitters == html_splitters
             for _, pattern in ipairs(splitters) do
                 local position = string.find(payload, pattern)
-                if position and (not is_html or sogo_quote.valid_html_marker(payload, position))
-                    and (not earliest or position < earliest) then earliest = position end
+                if position and (not earliest or position < earliest)
+                    and (not is_html or sogo_quote.valid_html_marker(payload, position)) then
+                    earliest = position
+                end
             end
             local sogo_forward, sogo_paragraph = sogo_quote.find(payload, is_html)
             if sogo_forward and (not earliest or sogo_forward < earliest) then
@@ -916,29 +920,56 @@ local function inject_signature(task)
             if reply_start and (not earliest or reply_start < earliest) then
                 earliest, paragraph = reply_start, reply_paragraph
             end
-            return earliest, paragraph
+            -- Return the independent structural results as well, so callers
+            -- need not run SOGo source scans again on the identical payload.
+            return earliest, paragraph, sogo_forward ~= nil, reply_start ~= nil
         end
 
         local function splice_body_logic(decoded_payload, splitters, signature, is_html, quote_hint)
             local spliced = decoded_payload
             local success = false
 
+            -- Cache only within this single decoded part. The cache is keyed
+            -- by the exact payload: marker or device-footer removal changes
+            -- its value, automatically invalidating previous quote positions.
+            -- We retain the full SOGo parser/HTML-context validation.
+            local scanned_payload, scan_start, scan_paragraph, scan_forward, scan_reply
+            local function quote_context(payload)
+                if scanned_payload ~= payload then
+                    scanned_payload = payload
+                    scan_start, scan_paragraph, scan_forward, scan_reply =
+                        first_quote_boundary(payload, splitters)
+                end
+                return scan_start, scan_paragraph, scan_forward, scan_reply
+            end
+
             -- A reprocessed mail that already carries the actual selected
             -- signature in its newly authored portion must not get a second
             -- identical copy. Quoted history alone never suppresses insertion.
             local probe = signature:gsub("^%s+", ""):gsub("%s+$", "")
             if #probe >= 12 then
-                local authored_end = quote_hint or first_quote_boundary(spliced, splitters) or (#spliced + 1)
-                local authored = spliced:sub(1, authored_end - 1)
-                if is_html then
-                    -- HTML comments are invisible, user-controlled content.
-                    -- A copied signature inside one must never count as a
-                    -- visible, previously injected signature.
-                    authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")
-                end
-                if authored:find(probe, 1, true) then
-                    rspamd_logger.infox(task, "OpenSigWeave: selected signature already present in authored content")
-                    return decoded_payload, false
+                local authored_end = quote_hint or quote_context(spliced) or (#spliced + 1)
+                -- A literal candidate must appear in the authored prefix
+                -- before any slice/HTML comment filtering is required.
+                -- This avoids copying large bodies for the usual no-match case.
+                local candidate = spliced:find(probe, 1, true)
+                if candidate and candidate < authored_end then
+                    local authored
+                    if is_html then
+                        -- HTML comments are invisible, user-controlled content.
+                        -- A copied signature inside one must never count as a
+                        -- visible, previously injected signature.
+                        authored = spliced:sub(1, authored_end - 1)
+                        authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")
+                    else
+                        -- The candidate is already proven to be authored.
+                        -- No extra full-prefix copy is necessary for plain text.
+                        authored = spliced
+                    end
+                    if authored:find(probe, 1, true) then
+                        rspamd_logger.infox(task, "OpenSigWeave: selected signature already present in authored content")
+                        return decoded_payload, false
+                    end
                 end
             end
 
@@ -947,12 +978,16 @@ local function inject_signature(task)
             -- markers remain literal text. The engine validates the selected
             -- (HTML-preferred) marker's four-character checksum.
             if signature_marker and signature_marker.valid then
-                local authored_end = quote_hint or first_quote_boundary(spliced, splitters) or (#spliced + 1)
-                local authored = spliced:sub(1, authored_end - 1)
+                local authored_end = quote_hint or quote_context(spliced) or (#spliced + 1)
                 local last_start, last_after = nil, nil
                 local function consider(pattern)
-                    for start_pos, _, _, after_pos in authored:gmatch(pattern) do
-                        if not last_start or start_pos > last_start then
+                    -- Scan the existing string without allocating an authored
+                    -- prefix copy. A match must end before quoted history:
+                    -- a marker crossing that boundary remains untrusted.
+                    for start_pos, _, _, after_pos in spliced:gmatch(pattern) do
+                        if start_pos >= authored_end then break end
+                        if after_pos <= authored_end
+                            and (not last_start or start_pos > last_start) then
                             last_start, last_after = start_pos, after_pos
                         end
                     end
@@ -1013,10 +1048,9 @@ local function inject_signature(task)
 
             -- Do not rely on localized Subject prefixes (Fw:/WG:/etc).
             -- A validated structural SOGo forward/reply is sufficient proof.
-            local structural_forward = sogo_quote.find(spliced, is_html) ~= nil
-            local structural_reply = sogo_quote.find_reply(spliced, is_html) ~= nil
+            local best_s, paragraph, structural_forward, structural_reply =
+                quote_context(spliced)
             if has_quoted_history or structural_forward or structural_reply then
-                local best_s, paragraph = first_quote_boundary(spliced, splitters)
                 if quote_hint then best_s, paragraph = quote_hint, nil end
                 if is_html and paragraph == false then
                     error("Unsafe nested HTML at verified SOGo quote boundary")
@@ -1075,18 +1109,23 @@ local function inject_signature(task)
             return spliced, success
         end
 
-        local raw_body_data = task:get_rawbody()
-        local raw_body = raw_body_data and tostring(raw_body_data) or ""
-        
-        local raw_headers_data = task:get_raw_headers()
-        local raw_headers = raw_headers_data and tostring(raw_headers_data) or ""
-        
+        -- Do not fetch/stringify task:get_rawbody() here. Multipart MIME
+        -- serialization reads it through bounded rspamd_text views itself;
+        -- flat text/html is decoded via task:get_text_parts().
         local ct_raw = task:get_header_raw('Content-Type')
         local ct_header = ct_raw and tostring(ct_raw):lower() or ""
         
         local is_multipart = ct_header:match("^%s*multipart/") ~= nil
         local is_flat_plain = not is_multipart and (ct_header == "" or string.find(ct_header, "text/plain") ~= nil)
         local is_flat_html = not is_multipart and string.find(ct_header, "text/html", 1, true) ~= nil
+
+        -- Only flat text messages need an editable Lua header string.
+        -- Multipart messages retain opaque task-owned headers in the MIME writer.
+        local raw_headers = ""
+        if is_flat_plain or is_flat_html then
+            local raw_headers_data = task:get_raw_headers()
+            raw_headers = raw_headers_data and tostring(raw_headers_data) or ""
+        end
 
         if is_flat_plain then
             rspamd_logger.errx(task, "OpenSigWeave: Upgrading Flat text/plain to multipart/alternative.")

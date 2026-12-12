@@ -170,6 +170,24 @@ local html=run_and_save(dir..'/flat_html.eml',
 assert(html.modified:find('X-Custom: folded\r\n\tand intact',1,true),'folded unrelated header lost')
 assert(not html.modified:find('base64',1,true),'folded old CTE not removed')
 
+-- Large flat HTML: no extra rawbody conversion; comment-contained copies
+-- of the selected signature cannot forge idempotency. The real encoded output
+-- still contains one newly inserted visible signature outside the comment.
+do
+  local large_html = '<html><body>' .. string.rep('A', 1024 * 1024)
+    .. '<!--' .. response.html .. '--></body></html>'
+  local large_task, large_result = task_case(
+    'text/html; charset=utf-8', '7bit', large_html, large_html, true)
+  large_task.get_size = function() return #large_html end
+  large_task.get_rawbody = function()
+    error('flat text/html must use decoded Rspamd text, not rawbody')
+  end
+  assert(callback(large_task) and large_result.modified
+    and not large_result.pre_result, 'large HTML must be signed without reading rawbody')
+  local _, copies = large_result.modified:gsub('OpenSigWeave=20Footer', '')
+  assert(copies == 2, 'HTML comment signature is invisible and must not suppress a new signature')
+end
+
 -- Multiple markers: only the bottom one is replaced; all previous ones
 -- stay visible even when they name a different signature.
 local top_tag = '<---[Sales]--[a1b2]--->'
@@ -341,18 +359,18 @@ assert((function()
   crash_task.get_text_parts = function()
     return {plain_part:get_text(), html_part:get_text()}
   end
-  -- The injector reads the original body once before invoking the MIME
-  -- rewriter. Fail the second read to exercise the INNER rewrite pcall,
-  -- not the outer callback's ENGINE_CALLBACK_EXCEPTION safeguard.
+  -- The MIME rewriter, not the injector, is the ONLY reader of the
+  -- original multipart raw body. Fail that single read to exercise the
+  -- INNER rewrite pcall, not the outer ENGINE_CALLBACK_EXCEPTION guard.
   local raw_reads = 0
   crash_task.get_rawbody = function()
     raw_reads = raw_reads + 1
-    if raw_reads == 1 then return multipart_task:get_rawbody() end
     error('DO_NOT_LOG_THIS_EXCEPTION')
   end
   assert(callback(crash_task) and not crash_result.modified
     and crash_result.pre_result and crash_result.pre_result.action == 'soft reject',
     'MIME callback exceptions must be handled without body mutation')
+  assert(raw_reads == 1, 'the injector must not read multipart rawbody redundantly')
   local exception_log = assert(diagnostic_logs.mime[#diagnostic_logs.mime])
   assert(exception_log:find('mime_code=MIME_REWRITE_EXCEPTION',1,true),
     'exceptions must have a stable public diagnostic code: ' .. tostring(exception_log))
