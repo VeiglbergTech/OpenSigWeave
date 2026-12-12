@@ -869,6 +869,18 @@ assert(not bad_one and bad_index == 2
   and bad_detail and bad_detail.bare_guard == 'RAW_PAIR_INVALID',
   'true on-wire bare marker must remain fail-closed')
 
+-- A clean source fragment must not conceal a second, malformed sibling.
+-- Proving the single part is insufficient if that same parent also contains
+-- an actual delimiter followed by a lone "--".
+function task:get_rawbody()
+  return '--outer\r\n' .. one_header .. '\r\n' .. one_payload
+    .. '\r\n--outer\r\n--\r\nContent-Type: text/html\r\n\r\n'
+    .. 'not-a-safe-second-part\r\n--outer--\r\n'
+end
+local spoof = mime.rewrite(task,function(v) return v .. ' UNSAFE' end)
+assert(spoof == nil,
+  'a source with a real second bare marker must remain fail-closed')
+
 -- Reused matching source patterns are ambiguous and cannot authorize repair.
 function task:get_rawbody()
   local candidate='--outer\r\n' .. one_header .. '\r\n' .. one_payload

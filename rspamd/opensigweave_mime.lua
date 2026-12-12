@@ -304,6 +304,12 @@ local function source_proves_single_text_header(task, part, headers)
     local marker = "--" .. parent
     for _, eol in ipairs({"\r\n", "\n"}) do
         if headers:sub(-#eol) == eol then
+            -- A physical lone "--" after ANY delimiter of this parent
+            -- invalidates the source, even if a separate clean-looking
+            -- part could otherwise be used as a spoofed proof candidate.
+            if source:find(marker .. eol .. "--" .. eol, 1, true) then
+                return false
+            end
             local proof = marker .. eol .. headers .. eol .. payload
             local at = source:find(proof, 1, true)
             if at and not source:find(proof, at + 1, true)
