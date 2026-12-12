@@ -22,7 +22,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "tests" / "rspamd_mime_bench_case.lua"
-MODES = ("mime", "cid_chunks", "cid_string", "mime_cid", "mime_view", "mime_cid_view")
+SIGNATURE_CASE = ROOT / "tests" / "rspamd_signature_bench_case.lua"
+MIME_MODES = ("mime", "cid_chunks", "cid_string", "mime_cid", "mime_view", "mime_cid_view")
+SIGNATURE_MODES = ("signature_plain", "signature_html", "signature_reply")
+MODES = MIME_MODES + SIGNATURE_MODES
 FULL_SIZES = (1, 10, 15, 25, 50, 75, 95, 100)
 FULL_CONCURRENCY = (1, 2, 5, 10)
 MIB = 1024 * 1024
@@ -97,7 +100,8 @@ def run_batch(
            "LANG": "C", "LC_ALL": "C"}
     for index in range(workers):
         proc = subprocess.Popen(
-            [lua, str(CASE), case, str(size_mib * MIB)],
+            [lua, str(SIGNATURE_CASE if case in SIGNATURE_MODES else CASE),
+             case, str(size_mib * MIB)],
             cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, env=env, preexec_fn=limits, close_fds=True,
         )
@@ -207,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="sizes 1..100 MiB, 1/2/5/10 workers; resource guard remains active")
     parser.add_argument("--sizes-mib", default="1")
     parser.add_argument("--concurrency", default="1")
-    parser.add_argument("--cases", default=",".join(MODES))
+    parser.add_argument("--cases", default=",".join(MIME_MODES))
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--memory-budget-mib", type=int, default=512,
                         help="conservative 8x input estimate; skip unsafe combinations")
