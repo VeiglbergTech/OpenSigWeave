@@ -229,3 +229,12 @@ Test all layers on an isolated environment before enabling nondefaults.
 The existing managed Mailcow installer/UI has not been validated for
 persisting custom nondefault values: do not hand-edit a managed live block.
 Do not promote to beta/main or deploy to WAL-TEST-01/live Mailcow under Prompt 05.
+
+
+## Phase 06 — capacity and byte-integrity acceptance (2026-12-12)
+
+The isolated 50/75/95/100 MiB capacity matrix, 1/5/10-worker virtual
+scenarios, and 1/25/50/75/95/100 MiB synthetic MIME/CID SHA-256 checks
+are recorded in [Phase 06 acceptance](RSPAMD_PHASE06_ACCEPTANCE.md).
+No live Mailcow/Rspamd 4.2.3 SMTP load or final-recipient DKIM verification
+was performed; the 100-MiB production release gate remains BLOCKED.
