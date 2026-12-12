@@ -226,6 +226,67 @@ if INLINE_IMAGE_MODE ~= "external" and INLINE_IMAGE_MODE ~= "cid" then
     rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid inline_images option; adapter disabled")
     return
 end
+-- Wire-MIME limits (MiB), kept at 50/50 unless explicitly configured.
+-- Reject NaN, infinity, fractional/negative input and all values >100/125.
+local MIB = 1024 * 1024
+local function configured_mib(value, default, low, high)
+    if value == nil then return default end
+    if type(value) == "string" then
+        if not value:match("^[1-9][0-9]*$") then return nil end
+        value = tonumber(value)
+    end
+    if type(value) ~= "number" or value ~= value
+        or value < low or value > high or value ~= math.floor(value) then
+        return nil
+    end
+    return value
+end
+
+local input_mib = configured_mib(module_options.max_message_size_mib, 50, 1, 100)
+local output_mib = configured_mib(module_options.max_output_size_mib,
+    input_mib, input_mib or 1, 125)
+if not input_mib or not output_mib or output_mib < input_mib then
+    rspamd_logger.errx(rspamd_config,
+        "OpenSigWeave: invalid MIME size configuration; require integer max_message_size_mib=1..100 and max_output_size_mib=input..125")
+    return
+end
+local SIZE_LIMITS = {
+    input_bytes = input_mib * MIB,
+    output_bytes = output_mib * MIB,
+}
+-- The native Rspamd task:set_message(table) materializes all bytes in its
+-- own task pool; refuse excessive Lua tables and oversized outputs first.
+local MAX_OUTPUT_CHUNKS = 4096
+local function checked_outgoing_size(message)
+    if type(message) == "string" then
+        return #message <= SIZE_LIMITS.output_bytes and #message or nil
+    end
+    if type(message) ~= "table" then return nil end
+    local count = #message
+    if count < 1 or count > MAX_OUTPUT_CHUNKS then return nil end
+    for key in pairs(message) do
+        if type(key) ~= "number" or key < 1 or key > count
+            or key ~= math.floor(key) then return nil end
+    end
+    local size = 0
+    for i = 1, count do
+        local piece = message[i]
+        local len
+        if type(piece) == "string" then
+            len = #piece
+        elseif type(piece) == "userdata" then
+            local ok, value = pcall(function() return piece:len() end)
+            if ok then len = value end
+        end
+        if type(len) ~= "number" or len < 0 or len ~= math.floor(len)
+            or len > SIZE_LIMITS.output_bytes - size then
+            return nil
+        end
+        size = size + len
+    end
+    return size
+end
+
 local MAX_RESPONSE_SIZE = tonumber(module_options.max_response_size)
     or (INLINE_IMAGE_MODE == "cid" and 6291456 or 65536)
 -- Enabled rejects technical failures; disabled allows them. Historical
@@ -581,7 +642,7 @@ local function inject_signature(task)
         rspamd_logger.infox(task, "OpenSigWeave: system mail not signed (%s)", class_reason)
         return false
     end
-    local eligible, reason = mime_rewriter.preflight(task)
+    local eligible, reason = mime_rewriter.preflight(task, SIZE_LIMITS)
     if not eligible then
         -- Only protected signed/encrypted/embedded content is a deliberate
         -- policy skip. Processing limits indicate an unsafe technical path:
@@ -704,9 +765,14 @@ local function inject_signature(task)
     local inline_assets = nil
     local cid_related_type = nil
     local function set_checked_message(message)
+        -- Bound every output path before MIME wrapping or task mutation.
+        if not checked_outgoing_size(message) then
+            fail("MESSAGE_OUTPUT_RESOURCE_LIMIT")
+            return false
+        end
         if INLINE_IMAGE_MODE == "cid" and inline_assets and #inline_assets > 0 then
             local ok_cid, wrapped, related_type = pcall(
-                cid_rewriter.wrap_chunks, task, message, inline_assets)
+                cid_rewriter.wrap_chunks, task, message, inline_assets, SIZE_LIMITS)
             if not ok_cid or not wrapped then
                 -- The wrapper returns a safe, bounded reason when it rejects
                 -- malformed MIME. Do not log the message, base64 asset or
@@ -745,6 +811,10 @@ local function inject_signature(task)
             end
             message = wrapped
             cid_related_type = related_type
+        end
+        if not checked_outgoing_size(message) then
+            fail("MESSAGE_OUTPUT_RESOURCE_LIMIT")
+            return false
         end
         mutation_attempted = true
         local ok, applied = pcall(task.set_message, task, message)
@@ -1310,7 +1380,7 @@ local function inject_signature(task)
                     is_html and html_sig or plain_sig, is_html)
                 if not inserted and rewritten == decoded then already_present = true end
                 return rewritten
-            end)
+            end, SIZE_LIMITS)
             if not rewrite_ok then
                 -- A Lua exception can contain message data. Never print it.
                 fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")
