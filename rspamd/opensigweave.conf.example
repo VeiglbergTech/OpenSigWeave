@@ -4,6 +4,12 @@ opensigweave {
     api_url = "https://signature.example.org/api/v1/engine/signatures/";
     engine_api_key = "REPLACE_WITH_THE_SAME_RANDOM_ENGINE_API_KEY_AS_BACKEND";
     timeout = 5.0;
+    # MIME on-wire size limits. Defaults remain input=50 and output=50 MiB.
+    # Staging only, after isolated Rspamd/Mailcow capacity tests:
+    # max_message_size_mib = 100;
+    # max_output_size_mib = 120;
+    # Valid limits: integer input 1..100, output input..125 MiB.
+    # These settings do NOT adjust Postfix/Rspamd/host memory or SMTP limits.
     # CID engine responses include base64 inline images; 64 KiB is insufficient.
     max_response_size = 6291456;
     # Existing installations default to disabled; enabled requests 4xx on technical errors.

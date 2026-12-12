@@ -82,4 +82,25 @@ assert(mime.rewrite(task, function(s) return s .. 'INVALID' end) == nil, 'must s
 local embedded = part('message','rfc822','mix')
 function task:get_parts() return {root, embedded} end
 assert(mime.rewrite(task, function(s) return s .. 'INVALID' end) == nil, 'must skip embedded messages')
+-- Small fixtures exercise strict configured part and output budgets.
+do
+  local mib = 1024 * 1024
+  local config = {input_bytes = mib, output_bytes = mib}
+  function task:get_parts() return {root,alt,plain,html,attach} end
+  local out, reason = mime.rewrite(task, function()
+    return string.rep("X", 2 * mib)
+  end, config)
+  assert(not out and reason == "decoded MIME text exceeds limit",
+    "oversized decoded signature text must be rejected before encoding")
+
+  local old_get = attach.get_raw_content
+  attach.get_raw_content = function() return string.rep("Z", 2 * mib) end
+  local output, output_reason = mime.rewrite(task, function(v)
+    return v .. " SIGNATURE"
+  end, config)
+  attach.get_raw_content = old_get
+  assert(not output and output_reason == "rewritten MIME output exceeds limit",
+    "unchanged attachments must not exceed configured output budget")
+  assert(mime.diagnostic_code(output_reason) == "MIME_OUTPUT_SIZE_EXCEEDED")
+end
 io.write(message)
