@@ -53,12 +53,61 @@ main, section { min-width: 0; }
     --osw-text: #f4f4f5;
     --osw-heading: #fff;
     --osw-input: #121215;
-    --osw-link: #ffad87;
-    --osw-readable-accent: #ffad87;
+    --osw-link: #90d2ff;
+    --osw-readable-accent: #90d2ff;
     --osw-action-accent: #a63b1b;
     --osw-action-hover: #8f3016;
+    --osw-bg: var(--osw-black);
+    --osw-surface: var(--osw-panel);
+    --osw-surface-raised: var(--osw-panel-raised);
+    --osw-input-bg: var(--osw-input);
+    --osw-ui-accent: #e77843;
+    --osw-switch-off: #48433f;
+    --osw-toggle-outline: #84796f;
+    --osw-switch-thumb: #d3ccc4;
+    --osw-switch-thumb-on: #2a211e;
+    --osw-brand-chosen: var(--osw-accent);
+    --osw-brand-action: var(--osw-ui-accent);
+    --osw-brand-text: var(--osw-heading);
+    --osw-focus: var(--osw-ui-accent);
 }
-body { background: var(--osw-black) !important; color: #f4f4f5; }
+body { background: var(--osw-bg) !important; color: var(--osw-text); }
+/* Shared flow: attribution follows content without covering editors or overlays. */
+body.osw-application-page, body.osw-auth-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+/* Let administration grids and the shared CKEditor use available desktop width,
+   including large CSS viewports produced by 50% browser zoom. */
+.osw-app-content {
+    box-sizing: border-box;
+    flex: 1 0 auto;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding-inline: clamp(.875rem, 2vw, 2.5rem);
+    margin-inline: auto;
+}
+.osw-app-content > [x-show] { min-width: 0; max-width: 100%; }
+.osw-admin-section, .osw-personal-layout { min-width: 0; max-width: 100%; }
+.osw-admin-section > :not(.osw-modal-root),
+.osw-admin-section .grid > *,
+.osw-personal-layout > * { min-width: 0; }
+.osw-auth-page > .osw-auth-card { margin-block: auto; flex: 0 0 auto; }
+.osw-site-footer {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 100%;
+    padding: 1rem 1.5rem calc(1rem + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    font-size: .8125rem;
+    line-height: 1.5;
+    color: var(--osw-muted);
+}
+.osw-site-footer a { display: inline-block; padding: .25rem .5rem; }
 .bg-gray-900 { background-color: var(--osw-charcoal) !important; }
 .bg-gray-800 { background-color: var(--osw-panel) !important; }
 .bg-gray-700 { background-color: var(--osw-panel-raised) !important; }
@@ -104,11 +153,11 @@ body { background: var(--osw-black) !important; color: #f4f4f5; }
     white-space: normal; overflow-wrap: anywhere;
 }
 
-/* Table actions remain reachable even where the static Tailwind bundle has no
-   overflow-x-auto utility. Horizontal scroll is intentional on narrow screens. */
-.osw-table-scroll { box-sizing: border-box; max-width: 100%; overflow-x: auto; }
-.osw-table-scroll > table { min-width: 42rem; }
-.osw-table-scroll--wide > table { min-width: 54rem; }
+/* Every management table fits its container. Responsive cards replace horizontal
+   scrolling when columns no longer fit; no content is clipped off-screen. */
+.osw-table-scroll { box-sizing: border-box; width: 100%; max-width: 100%; overflow: clip; }
+.osw-table-scroll > table { min-width: 0; width: 100%; }
+.osw-table-scroll--wide > table { min-width: 0; }
 
 @media (max-width: 900px) {
     nav { flex-wrap: wrap; gap: .75rem; }
@@ -119,7 +168,13 @@ body { background: var(--osw-black) !important; color: #f4f4f5; }
 /* Shared form and responsive spacing rules for administrators and mobile clients. */
 .osw-domain-modal-header > div { min-width: 0; flex-wrap: wrap; }
 .osw-user-controls label { min-width: 0; max-width: 100%; }
-.osw-user-controls input, .osw-user-controls select { max-width: 100%; width: 100%; }
+.osw-user-controls input:not([type="checkbox"]):not([type="radio"]), .osw-user-controls select {
+    max-width: 100%; width: 100%; min-width: 0; box-sizing: border-box;
+}
+.osw-user-controls input[type="checkbox"], .osw-user-controls input[type="radio"] {
+    flex: 0 0 1.125rem; width: 1.125rem; min-width: 1.125rem;
+    max-width: 1.125rem; height: 1.125rem; margin: 0;
+}
 label > input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
 label > select, label > textarea { margin-top: .375rem; }
 .osw-actions > button { flex-shrink: 0; }
@@ -134,11 +189,8 @@ label > select, label > textarea { margin-top: .375rem; }
 }
 
 
-/* Keep portal and signature links clean; the sanitizer also inlines this for email. */
-a, a:hover, a:focus-visible,
-.ck-content a, .ck-content a:hover, .ck-content a:focus-visible {
-    text-decoration: none !important;
-}
+/* Portal links are underlined by the shared token rule below.
+   Do not reset CKEditor's email markup or suppress a visible link affordance. */
 
 /* Consistent air between separate administrator context cards and section blocks. */
 .osw-admin-section > :not(.osw-modal-root):not(.form-dialog) ~ :not(.osw-modal-root):not(.form-dialog) {
@@ -152,7 +204,14 @@ a, a:hover, a:focus-visible,
 /* All dialogs share one backdrop, viewport constraint, scroll region and action bar. */
 .osw-dialog-backdrop {
     position: fixed; inset: 0; z-index: 80;
-    background: rgba(3, 7, 18, .76); backdrop-filter: blur(3px);
+    background: rgba(3, 7, 18, .68);
+    -webkit-backdrop-filter: blur(3px);
+    backdrop-filter: blur(3px);
+}
+/* One shared backdrop for the whole dialog stack; nested dialogs must not
+   each add another dimming or blur layer. */
+:root[data-theme="light"] .osw-dialog-backdrop {
+    background: rgba(15, 23, 42, .42);
 }
 body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
 .osw-modal-root {
@@ -177,6 +236,15 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
     border: 1px solid var(--osw-border); border-radius: .875rem;
     box-shadow: 0 24px 60px rgba(0, 0, 0, .45); pointer-events: auto;
 }
+/* When dialogs stack, blur and gently dim only the covered dialog.
+   The page already uses one shared backdrop; adding a second page-wide
+   backdrop here would multiply its darkness unnecessarily. */
+.osw-modal-shell.osw-modal-underlay {
+    -webkit-filter: blur(3px);
+    filter: blur(3px);
+    opacity: .7;
+    pointer-events: none;
+}
 /* A form inside a modal must shrink; otherwise its auto min-height blocks
    the body's scrollbar and pushes the Save action below the viewport. */
 .osw-modal-form {
@@ -195,6 +263,10 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
 .osw-modal-width-small { --osw-dialog-width: 30rem; }
 .osw-modal-width-medium { --osw-dialog-width: 54rem; }
 .osw-modal-width-large { --osw-dialog-width: 64rem; }
+/* Signature dialogs must follow the viewport even at 50% / 25% page zoom.
+   Do not cap their width in rem: at low browser zoom those rem caps leave
+   large unused areas on every side of the window. */
+.osw-modal-width-editor { --osw-dialog-width: 96vw; width: 96vw; }
 .osw-modal-header {
     display: flex; align-items: center; justify-content: space-between;
     flex: 0 0 auto; gap: 1rem; min-width: 0; padding: 1rem 1.5rem;
@@ -260,8 +332,13 @@ body:not(.osw-overlay-open) .osw-dialog-backdrop { display: none; }
   --osw-text: #1e293b;
   --osw-heading: #111827;
   --osw-input: #ffffff;
-  --osw-link: #923b1d;
-  --osw-readable-accent: #923b1d;
+  --osw-ui-accent: #9c3d21;
+  --osw-switch-off: #e8e3dd;
+  --osw-toggle-outline: #82766c;
+  --osw-switch-thumb: #595047;
+  --osw-switch-thumb-on: #fff4ea;
+  --osw-link: #125c99;
+  --osw-readable-accent: #125c99;
   --osw-action-accent: #a63b1b;
   --osw-action-hover: #852d14;
   --osw-hover: #e4eaf2;
@@ -279,10 +356,10 @@ body { color: var(--osw-text) !important; }
 .hover\:bg-blue-500:hover, .hover\:bg-blue-700:hover { background-color: var(--osw-action-hover) !important; }
 .text-blue-300, .text-blue-400, .text-blue-500 { color: var(--osw-link) !important; }
 .hover\:text-blue-300:hover, .hover\:text-blue-400:hover { color: var(--osw-readable-accent) !important; }
-.border-blue-500, .border-blue-600, .border-green-600 { border-color: var(--osw-action-accent) !important; }
+.border-blue-500, .border-blue-600, .border-green-600 { border-color: var(--osw-ui-accent) !important; }
 .focus\:border-blue-500:focus, .focus\:ring-blue-500:focus {
-  --tw-ring-color: var(--osw-action-accent) !important;
-  border-color: var(--osw-action-accent) !important;
+  --tw-ring-color: var(--osw-ui-accent) !important;
+  border-color: var(--osw-ui-accent) !important;
 }
 .app-brand { color: var(--osw-readable-accent) !important; }
 
@@ -296,7 +373,7 @@ body select, body textarea {
 }
 body select option, body select optgroup { background-color: var(--osw-input); color: var(--osw-text); }
 body input::placeholder, body textarea::placeholder { color: var(--osw-muted); opacity: 1; }
-body :is(input, select, textarea, button):focus-visible { outline-color: var(--osw-action-accent); }
+body :is(input, select, textarea, button):focus-visible { outline-color: var(--osw-ui-accent); }
 #theme-toggle { white-space: nowrap; }
 
 /* Light surfaces: navigation, content cards, list headers, rows and dialogs.
@@ -370,14 +447,14 @@ html[data-theme="light"] .bg-blue-900\/30 { background-color: #eff6ff !important
 html[data-theme="light"] .border-amber-700 { border-color: #d7ac59 !important; }
 html[data-theme="light"] .border-green-700 { border-color: #86b89b !important; }
 html[data-theme="light"] :is(.border-blue-800, .border-blue-900) { border-color: #c5d7ec !important; }
-html[data-theme="light"] :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--osw-action-accent); }
+html[data-theme="light"] :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--osw-ui-accent); }
 html[data-theme="light"] :is(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--osw-action-accent);
+  outline: 2px solid var(--osw-ui-accent);
   outline-offset: 2px;
 }
 html[data-theme="light"] :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus {
-  border-color: var(--osw-action-accent) !important;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--osw-action-accent) 18%, transparent);
+  border-color: var(--osw-ui-accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--osw-ui-accent) 18%, transparent);
 }
 html[data-theme="light"] :is(button, input, textarea, select):disabled {
   cursor: not-allowed;
@@ -389,7 +466,7 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
 /* CKEditor chrome follows light tokens; the email editing canvas itself is
    intentionally kept white in both modes (see shared rule below). */
 html[data-theme="light"] .ck {
-  --ck-color-focus-border: var(--osw-action-accent);
+  --ck-color-focus-border: var(--osw-ui-accent);
   --ck-color-button-default-disabled-background: var(--osw-charcoal);
   --ck-color-toolbar-background: var(--osw-panel);
   --ck-color-toolbar-border: var(--osw-border);
@@ -445,9 +522,11 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
 .ck.ck-editor__editable_inline { background: #fff !important; color: #111827 !important; }
 .ck.ck-editor__main > .ck-editor__editable a { color: #1d4ed8; }
 
-/* Allow every CKEditor toolbar to wrap instead of cutting off controls. */
+/* Native multi-row CKEditor toolbar: keep all actions visible at narrow widths.
+   The editor is configured with shouldNotGroupWhenFull so controls wrap instead
+   of being clipped or requiring horizontal page scrolling. */
 .osw-rich-editor .ck-toolbar__items {
-    flex-wrap: wrap !important;
+    flex-wrap: wrap;
     max-width: 100%;
     min-width: 0;
 }
@@ -461,7 +540,7 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
     display: none;
 }
 #signature-template-editor .osw-editor-import-url-button:focus-visible {
-    outline: 2px solid var(--osw-action-accent);
+    outline: 2px solid var(--osw-ui-accent);
     outline-offset: 1px;
 }
 #signature-template-editor .osw-editor-import-url-button:disabled {
@@ -478,12 +557,8 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
     max-height: min(24rem, calc(100dvh - 8rem));
     overflow-y: auto;
 }
-@supports selector(:has(*)) {
-    .osw-modal-body:has(.osw-rich-editor .ck-dropdown__panel-visible),
-    .osw-modal-body:has(.osw-rich-editor .osw-font-listbox:not([hidden])) {
-        overflow: visible;
-    }
-}
+/* Keep the dialog body scrollable while CKEditor menus are open. Body-level
+   font menus and CKEditor balloons use their own viewport-constrained overlays. */
 
 /* Domain Management is the visual reference for all admin sections. Keep this
    in one place so future tables, status badges, and actions stay consistent. */
@@ -535,40 +610,72 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
     border-color: var(--osw-border);
     box-shadow: 0 2px 8px rgba(0, 0, 0, .06);
 }
-.osw-admin-status {
+/* Shared status primitive for provider, domain, signature, backup and mail
+   states. Gray = disabled/neutral, amber = pending/unverified, red = failure. */
+:root {
+    --osw-status-neutral-bg: #35353d;
+    --osw-status-neutral-fg: #e4e4e7;
+    --osw-status-success-bg: #14532d;
+    --osw-status-success-fg: #bbf7d0;
+    --osw-status-warning-bg: #78350f;
+    --osw-status-warning-fg: #fde68a;
+    --osw-status-error-bg: #7f1d1d;
+    --osw-status-error-fg: #fecaca;
+}
+:root[data-theme="light"] {
+    --osw-status-neutral-bg: #e9eef5;
+    --osw-status-neutral-fg: #334155;
+    --osw-status-success-bg: #dcfce7;
+    --osw-status-success-fg: #166534;
+    --osw-status-warning-bg: #fef3c7;
+    --osw-status-warning-fg: #92400e;
+    --osw-status-error-bg: #fee2e2;
+    --osw-status-error-fg: #991b1b;
+}
+.osw-admin-status, .osw-health-result {
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: .25rem .5rem;
+    gap: .375rem;
+    min-height: 1.75rem;
+    max-width: 100%;
+    padding: .25rem .625rem;
+    border: 1px solid transparent;
     border-radius: 9999px;
+    background: var(--osw-status-neutral-bg);
+    color: var(--osw-status-neutral-fg) !important;
     font-size: .75rem;
     font-weight: 600;
-    line-height: 1.25rem;
-    white-space: nowrap;
+    line-height: 1.35;
+    font-family: inherit;
+    text-align: center;
+    vertical-align: middle;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
-.osw-admin-status:is(.text-green-400, .text-green-300) {
-    background-color: #14532d;
-    color: #bbf7d0 !important;
+.osw-admin-status:is(.text-green-300,.text-green-400),
+.osw-health-result.text-green-300 {
+    background: var(--osw-status-success-bg);
+    color: var(--osw-status-success-fg) !important;
 }
-.osw-admin-status:is(.text-gray-500, .text-red-300, .text-red-400) {
-    background-color: #7f1d1d;
-    color: #fecaca !important;
+.osw-admin-status.text-amber-300,
+.osw-health-result.text-amber-300 {
+    background: var(--osw-status-warning-bg);
+    color: var(--osw-status-warning-fg) !important;
 }
-.osw-admin-status.text-amber-300 {
-    background-color: #78350f;
-    color: #fde68a !important;
+.osw-admin-status:is(.text-red-300,.text-red-400),
+.osw-health-result.text-red-300 {
+    background: var(--osw-status-error-bg);
+    color: var(--osw-status-error-fg) !important;
 }
-html[data-theme="light"] .osw-admin-status:is(.text-green-400, .text-green-300) {
-    background-color: #dcfce7;
-    color: #166534 !important;
+.osw-admin-status:is(.text-gray-400,.text-gray-500) {
+    background: var(--osw-status-neutral-bg);
+    color: var(--osw-status-neutral-fg) !important;
 }
-html[data-theme="light"] .osw-admin-status:is(.text-gray-500, .text-red-300, .text-red-400) {
-    background-color: #fee2e2;
-    color: #991b1b !important;
-}
-html[data-theme="light"] .osw-admin-status.text-amber-300 {
-    background-color: #fef3c7;
-    color: #92400e !important;
+button.osw-admin-status { cursor: pointer; }
+button.osw-admin-status:is(:hover,:focus-visible) {
+    border-color: currentColor;
 }
 @media (max-width: 640px) {
     .osw-admin-section .osw-table-scroll table > :is(thead, tbody) :is(th, td) {
@@ -588,8 +695,10 @@ html[data-theme="light"] .osw-admin-status.text-amber-300 {
 }
 
 /* Shared toggle control for binary settings and independent multi-selection.
-   Native checkbox inputs keep Alpine's checked/change bindings, labels and
-   keyboard semantics. Only binary controls use role="switch" in the template. */
+   Native checkbox inputs keep Alpine's checked/change bindings and keyboard
+   semantics; all checkbox inputs are rendered as switches in the portal.
+   A 44x24px track with 2px border/insets and a 16px thumb travels 20px:
+   equal 4px visual clearance on both sides in either state. */
 input[type="checkbox"].osw-switch {
     -webkit-appearance: none;
     appearance: none;
@@ -602,9 +711,10 @@ input[type="checkbox"].osw-switch {
     height: 1.5rem;
     margin: 0;
     vertical-align: middle;
-    border: 2px solid var(--osw-border);
+    border: 2px solid var(--osw-toggle-outline);
     border-radius: 9999px;
-    background-color: var(--osw-panel-raised);
+    background-color: var(--osw-switch-off);
+    box-shadow: none;
     cursor: pointer;
     transition: background-color .18s ease, border-color .18s ease;
 }
@@ -616,19 +726,20 @@ input[type="checkbox"].osw-switch::before {
     width: 1rem;
     height: 1rem;
     border-radius: 50%;
-    background-color: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
-    transition: transform .18s ease;
+    background-color: var(--osw-switch-thumb);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .22);
+    transition: transform .18s ease, background-color .18s ease;
 }
 input[type="checkbox"].osw-switch:checked {
-    background-color: var(--osw-action-accent);
-    border-color: var(--osw-action-accent);
+    background-color: var(--osw-ui-accent);
+    border-color: var(--osw-ui-accent);
 }
 input[type="checkbox"].osw-switch:checked::before {
-    transform: translateX(1.5rem);
+    background-color: var(--osw-switch-thumb-on);
+    transform: translateX(1.25rem);
 }
 input[type="checkbox"].osw-switch:focus-visible {
-    outline: 3px solid var(--osw-action-accent) !important;
+    outline: 3px solid var(--osw-ui-accent) !important;
     outline-offset: 3px;
 }
 input[type="checkbox"].osw-switch:disabled {
@@ -684,11 +795,11 @@ label:has(> input.osw-switch:disabled) { cursor: not-allowed; }
     opacity: 1;
 }
 .ck-toolbar .osw-ckeditor-font-input input.osw-font-text-field:focus {
-    border-color: var(--osw-action-accent) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--osw-action-accent) 20%, transparent);
+    border-color: var(--osw-ui-accent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--osw-ui-accent) 20%, transparent);
     outline: none;
 }
-.ck-toolbar .osw-font-listbox {
+.osw-font-listbox {
     position: absolute;
     z-index: 140;
     top: calc(100% + 4px);
@@ -709,8 +820,8 @@ label:has(> input.osw-switch:disabled) { cursor: not-allowed; }
     border-radius: 6px;
     box-shadow: 0 10px 24px rgb(0 0 0 / 18%);
 }
-.ck-toolbar .osw-font-listbox[hidden] { display: none !important; }
-.ck-toolbar .osw-font-option {
+.osw-font-listbox[hidden] { display: none !important; }
+.osw-font-option {
     display: block;
     width: 100%;
     padding: 7px 9px;
@@ -721,14 +832,1222 @@ label:has(> input.osw-switch:disabled) { cursor: not-allowed; }
     border-radius: 4px;
     cursor: pointer;
 }
-.ck-toolbar .osw-font-option:hover,
-.ck-toolbar .osw-font-option.osw-font-option-active,
-.ck-toolbar .osw-font-option:focus-visible {
+.osw-font-option:hover,
+.osw-font-option.osw-font-option-active,
+.osw-font-option:focus-visible {
     background: var(--osw-panel-raised);
-    outline: 1px solid var(--osw-action-accent);
+    outline: 1px solid var(--osw-ui-accent);
     outline-offset: -1px;
 }
-.ck-toolbar .osw-font-empty {
+.osw-font-empty {
     padding: 8px;
     color: var(--osw-muted);
+}
+
+
+/* UI_DESIGN_SYSTEM.md: unified controls and spacing in every personal/admin tab. */
+.osw-admin-section, .osw-personal-layout { --osw-control-height: 2.5rem; }
+.osw-section-header :is(h1,h2,h3) {
+    font-size: 1.5rem !important;
+    font-weight: 600 !important;
+    line-height: 2rem;
+    color: var(--osw-heading) !important;
+    margin: 0;
+}
+.osw-modal-header :is(h2,h3), .osw-personal-layout h2 {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.5rem;
+    color: var(--osw-heading);
+}
+.osw-admin-section > .grid, .osw-personal-layout { gap: 1.5rem; }
+.osw-personal-layout .bg-gray-800.rounded-lg,
+.osw-admin-section .bg-gray-800.rounded-lg {
+    border: 1px solid var(--osw-border);
+    border-radius: .5rem;
+}
+.osw-admin-section :is(button,input,select,textarea),
+.osw-personal-layout :is(button,input,select,textarea) { font-size: .875rem; }
+.osw-admin-section :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),select),
+.osw-personal-layout :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),select) {
+    min-height: 2.5rem; min-width: 0; max-width: 100%;
+    border-radius: .375rem;
+}
+.osw-admin-section button:not(.osw-admin-status):not(.ck-button):not(.osw-font-option),
+.osw-personal-layout button:not(.ck-button):not(.osw-font-option),
+.osw-modal-shell button:not(.ck-button):not(.osw-font-option) {
+    min-height: 2.5rem;
+    border-radius: .375rem;
+}
+.osw-tabs { align-items: center; gap: .5rem; }
+.osw-tabs button {
+    position: relative; font-weight: 500;
+    padding: .5rem 1rem; border: 1px solid transparent;
+    border-radius: .375rem; color: var(--osw-muted);
+}
+.osw-tabs button[aria-pressed="true"] {
+    background: var(--osw-panel-raised) !important;
+    color: var(--osw-heading) !important;
+    border-color: var(--osw-border);
+    font-weight: 600;
+}
+.osw-tabs button[aria-pressed="true"]::after {
+    content: ""; position: absolute; bottom: -.375rem;
+    left: .75rem; right: .75rem; height: 2px;
+    background: var(--osw-ui-accent);
+}
+.osw-tabs button:hover:not([aria-pressed="true"]) {
+    color: var(--osw-text); background: var(--osw-panel-raised);
+}
+.osw-button { display: inline-flex; align-items: center; justify-content: center;
+    min-height: 2.5rem; padding: .5rem 1rem; font-size: .875rem;
+    border-radius: .375rem; font-weight: 500; border: 1px solid transparent;
+}
+.osw-button--secondary { background: var(--osw-panel-raised);
+    color: var(--osw-text); border-color: var(--osw-border);
+}
+.osw-button--secondary:hover:not(:disabled) { background: var(--osw-charcoal); }
+.osw-button:disabled { opacity: .48; cursor: not-allowed; }
+/* Mail server health uses exactly the same badge geometry and palette. */
+
+/* A switch means a Boolean state. Multiple selections use square checkboxes. */
+input[type="checkbox"].osw-checkbox {
+    appearance: none; -webkit-appearance: none;
+    display: inline-grid; place-content: center;
+    flex: 0 0 1.125rem; width: 1.125rem; min-width: 1.125rem;
+    height: 1.125rem; margin: 0;
+    border: 2px solid var(--osw-border);
+    border-radius: .25rem;
+    background: var(--osw-input);
+    cursor: pointer; vertical-align: middle;
+}
+input[type="checkbox"].osw-checkbox:checked {
+    background: var(--osw-ui-accent);
+    border-color: var(--osw-ui-accent);
+}
+input[type="checkbox"].osw-checkbox:checked::after {
+    content: ""; width: .55rem; height: .32rem;
+    border-bottom: 2px solid white; border-left: 2px solid white;
+    transform: translateY(-1px) rotate(-45deg);
+}
+input[type="checkbox"].osw-checkbox:focus-visible,
+input[type="checkbox"].osw-switch:focus-visible {
+    outline: 2px solid var(--osw-focus) !important; outline-offset: 3px;
+}
+input[type="checkbox"].osw-checkbox:disabled {
+    opacity: .4; cursor: not-allowed;
+}
+.osw-switch { color-scheme: inherit; }
+.osw-modal-root { overflow: hidden; }
+.osw-modal-placement, .osw-modal-shell { min-height: 0; }
+.osw-modal-body { overflow-y: auto !important; overflow-x: hidden; min-height: 0; }
+.osw-modal-body .osw-rich-editor,
+.osw-modal-body .ck-editor,
+.osw-modal-body .ck-editor__main { min-height: 0; min-width: 0; max-width: 100%; }
+.osw-rich-editor { min-width: 0; max-width: 100%; }
+.osw-rich-editor .ck.ck-editor__main > .ck-editor__editable {
+    min-height: 12rem; max-height: min(27rem, 45dvh);
+    overflow-y: auto;
+}
+.osw-font-listbox-portal { z-index: 145; }
+.osw-font-listbox { scrollbar-width: thin; }
+/* Native CKEditor dropdowns remain within the visible scroll region; never
+   bypass the parent's scroll limits simply to reveal an editor panel. */
+.osw-modal-shell .ck.ck-dropdown__panel {
+    max-height: min(20rem, 42dvh);
+    overflow-y: auto;
+}
+@media (max-width: 640px) {
+    .osw-modal-root {
+        padding: calc(.5rem + env(safe-area-inset-top, 0px))
+            .5rem calc(.5rem + env(safe-area-inset-bottom, 0px));
+    }
+    .osw-modal-shell {
+        width: calc(100vw - 1rem); max-width: calc(100vw - 1rem);
+        max-height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px)
+            - env(safe-area-inset-bottom, 0px));
+    }
+    .osw-modal-body { padding: 1rem; }
+    .osw-modal-footer { gap: .5rem; }
+    .osw-modal-footer button { flex: 1 1 auto; }
+}
+@media (forced-colors: active) {
+    input[type="checkbox"].osw-checkbox { border-color: ButtonText; background: Canvas; }
+    input[type="checkbox"].osw-checkbox:checked { background: Highlight; border-color: Highlight; }
+    input[type="checkbox"].osw-checkbox:checked::after { border-color: HighlightText; }
+}
+
+
+/* Sign-in and first-run setup are part of the same theme/spacing system. */
+.osw-auth-page { background: var(--osw-bg); color: var(--osw-text); }
+.osw-auth-card {
+    background: var(--osw-surface) !important;
+    color: var(--osw-text); border: 1px solid var(--osw-border);
+    border-radius: .875rem;
+    box-shadow: 0 16px 42px rgba(0,0,0,.14);
+}
+.osw-auth-card h1 {
+    font-size: 1.5rem; font-weight: 600; line-height: 2rem;
+    color: var(--osw-heading);
+}
+.osw-auth-card label { display: block; font-size: .875rem; font-weight: 500; }
+.osw-auth-card input:not([type="hidden"]) {
+    width: 100%; min-width: 0; min-height: 2.75rem;
+    color: var(--osw-text) !important; background: var(--osw-input-bg) !important;
+    border: 1px solid var(--osw-border) !important; border-radius: .375rem;
+}
+.osw-auth-card :is(button[type="submit"], a) { border-radius: .375rem; }
+.osw-auth-card button[type="submit"] { min-height: 2.75rem; }
+.osw-auth-card :is(button,input,a):focus-visible {
+    outline: 2px solid var(--osw-focus); outline-offset: 3px;
+}
+@media (max-width: 640px) {
+    .osw-auth-page { padding: .75rem; }
+    .osw-auth-card { padding: 1.25rem !important; }
+}
+
+/* Consistent helper text under all branded form fields. */
+.osw-field-hint { display: block; margin-top: .375rem; font-size: .75rem;
+    line-height: 1.5; color: var(--osw-muted); }
+
+/* Unified portal primitives — brand color only applies to primary button fills. */
+:root { --osw-control-radius: .375rem; }
+body a[href]:not(.bg-blue-600):not(.bg-blue-700),
+body .ck-content a[href] {
+    color: var(--osw-link) !important;
+    text-decoration: underline !important;
+    text-decoration-thickness: 1.5px !important;
+    text-underline-offset: .18em;
+}
+body a[href]:not(.bg-blue-600):not(.bg-blue-700):hover,
+body .ck-content a[href]:hover {
+    color: var(--osw-readable-accent) !important;
+    text-decoration-thickness: 2px !important;
+}
+body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+/* Spacing belongs to portal links, not HTML email signatures inside CKEditor.
+   Sibling inline links must not touch; stacked sign-in links keep vertical space. */
+:where(.osw-admin-section, .osw-personal-layout, .osw-auth-card)
+  :not(.ck-content, .ck-content *) > a[href]:not(.block) + a[href]:not(.block) {
+    display: inline-block;
+    vertical-align: baseline;
+    margin-inline-start: .875rem;
+}
+.osw-auth-card .space-y-3 > a.block + a.block { margin-block-start: .75rem; }
+/* Preserve a readable inset between bordered cards and their text. The table
+   and email-editor shells manage their own internal padding separately. */
+:where(.osw-admin-section, .osw-personal-layout)
+  .bg-gray-800.rounded-lg:not(.osw-table-scroll):not(.osw-modal-shell):not(:has(.ck-editor)):not([class^="p-"]):not([class*=" p-"]):not([class^="px-"]):not([class*=" px-"]):not([class^="py-"]):not([class*=" py-"]) {
+    padding: 1.25rem;
+}
+.app-brand { color: var(--osw-heading) !important; }
+/* All sections use identical table structure, typography, spacing and row rhythm. */
+.osw-admin-section .osw-table-scroll > table { width: 100%; border-collapse: separate; border-spacing: 0; font-family: inherit !important;
+    font-size: .875rem !important; line-height: 1.5 !important; color: var(--osw-text); }
+.osw-admin-section .osw-table-scroll > table > thead { background: var(--osw-charcoal);
+    border-bottom: 1px solid var(--osw-border); color: var(--osw-muted); }
+.osw-admin-section .osw-table-scroll > table > thead th { padding: 1rem 1.25rem !important;
+    font-size: .75rem !important; font-weight: 600 !important; line-height: 1.4;
+    text-transform: uppercase; letter-spacing: .04em; vertical-align: middle; }
+.osw-admin-section .osw-table-scroll > table > tbody td { padding: 1rem 1.25rem !important;
+    font-size: .875rem !important; font-weight: 400; vertical-align: middle; }
+.osw-admin-section .osw-table-scroll > table > tbody td.font-medium { font-weight: 500 !important; }
+.osw-admin-section .osw-table-scroll > table > tbody tr { border-bottom: 1px solid var(--osw-border); }
+.osw-admin-section .osw-table-scroll > table > tbody tr:last-child { border-bottom: 0; }
+/* Switch track uses its own neutral off-outline and the same warm accent
+   for both the checked track and border; no pale halo on dark surfaces. */
+/* Modals take only the height they need and scroll internally only on overflow. */
+.osw-modal-shell { min-height: 0; overflow: hidden; max-height: calc(100dvh - 2rem); }
+.osw-modal-form { flex: 0 1 auto; max-height: 100%; overflow: hidden; }
+.osw-modal-body { flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.osw-modal-placement { min-height: 0; max-height: 100%; }
+.osw-modal-root { overflow: hidden; }
+/* Use more of the screen for the signature editor, never exceed the shared
+   viewport/safe-area cap. Keep the header and action footer outside scrolling. */
+/* Signature editing grows vertically; preview uses the same content width
+   but does not inherit the editor's large minimum dialog height. */
+/* The shell, including its fixed footer, stays inside the viewport.
+   Height caps in rem have the same low-zoom issue as width caps. */
+.osw-modal-shell.osw-modal-width-editor[aria-label="Signature editor"] {
+    height: 94dvh;
+    max-height: calc(100dvh - 2rem);
+}
+.osw-modal-width-email-preview { --osw-dialog-width: 96vw; width: 96vw; }
+.osw-modal-shell.osw-modal-width-editor > .osw-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+/* Make the CKEditor canvas taller too, not just its surrounding dialog. */
+.osw-modal-width-editor #signature-template-editor .ck.ck-editor__main > .ck-editor__editable {
+    min-height: 34dvh;
+    max-height: 48dvh;
+    overflow-y: auto;
+}
+@media (max-height: 700px) {
+    .osw-modal-width-editor #signature-template-editor .ck.ck-editor__main > .ck-editor__editable {
+        min-height: min(12rem, 28dvh);
+        max-height: 40dvh;
+    }
+}
+.osw-modal-shell .osw-editor-host { flex: 0 1 auto; min-height: 0; }
+.osw-editor-host .ck-editor__editable {
+    min-height: min(18rem, 40dvh) !important;
+    max-height: min(36rem, 60dvh) !important;
+    overflow-y: auto;
+}
+/* The email canvas follows the available editor/preview width.
+   Typography is compensated for page zoom separately from the outer UI. */
+.osw-email-preview-scrollport {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: #fff;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+}
+/* The editor's HTML-template section has its own 1rem inline padding.
+   Mirror that inset so the editable and preview content wrap at almost
+   exactly the same width when both dialogs use the wide layout. */
+.osw-modal-width-email-preview .osw-email-preview-scrollport {
+    width: calc(100% - 2rem);
+    margin-inline: auto;
+}
+.osw-signature-preview-frame {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 10rem;
+    height: min(25rem, 55dvh);
+    max-height: calc(100dvh - 11rem);
+    border: 0;
+    background: #fff;
+}
+@media (max-height: 580px) {
+    .osw-modal-root { padding: .5rem; }
+    .osw-modal-shell { max-height: calc(100dvh - 1rem); }
+    .osw-modal-header, .osw-modal-footer { padding: .5rem 1rem; }
+    .osw-modal-body { padding: .75rem 1rem; gap: .75rem; }
+    .osw-editor-host .ck-editor__editable { min-height: 7rem !important; max-height: 28dvh !important; }
+}
+
+/* Domain Management is the single visual specification for every admin data
+   table. Keep this scoped away from the real email HTML and CKEditor canvas. */
+.osw-admin-section .osw-table-scroll > table.osw-data-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-family: inherit !important;
+    font-size: .875rem !important;
+    font-weight: 400;
+    line-height: 1.5 !important;
+    color: var(--osw-text);
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead {
+    background: var(--osw-charcoal);
+    border-bottom: 1px solid var(--osw-border);
+    color: var(--osw-muted);
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead th {
+    padding: 1rem 1.25rem !important;
+    font-family: inherit !important;
+    font-size: .75rem !important;
+    line-height: 1.4 !important;
+    font-weight: 600 !important;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    vertical-align: middle;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td {
+    padding: 1rem 1.25rem !important;
+    font-family: inherit !important;
+    font-size: .875rem !important;
+    line-height: 1.5 !important;
+    font-weight: 400;
+    vertical-align: middle;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody tr > td:first-child {
+    font-weight: 500 !important;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td button:not(.osw-admin-status) {
+    font-family: inherit;
+    font-size: .875rem;
+    line-height: 1.5;
+    font-weight: 500;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody tr {
+    border-bottom: 1px solid var(--osw-border);
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody tr:last-child {
+    border-bottom: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody tr:hover {
+    background: var(--osw-panel-raised);
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table .osw-signature-marker {
+    font-family: inherit !important;
+    font-weight: 400;
+}
+/* Shared table edge geometry: preserve intended end-aligned action columns. */
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead th:not(.text-right),
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td:not(.text-right) {
+    text-align: left;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead > tr:first-child > th:first-child {
+    border-top-left-radius: calc(.5rem - 1px);
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead > tr:first-child > th:last-child {
+    border-top-right-radius: calc(.5rem - 1px);
+}
+/* Group members remain in one line when there is room; the group table uses
+   its own available width instead of the browser viewport for breakpoints. */
+.osw-group-table-container {
+    container-name: osw-groups;
+    container-type: inline-size;
+}
+.osw-backup-table-container {
+    container-name: osw-backup-rules;
+    container-type: inline-size;
+}
+/* Group members keep their four controls together on every viewport. */
+.osw-admin-section .osw-table-scroll > table.osw-groups-table { min-width: 0; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(2) {
+    min-width: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody td {
+    vertical-align: top;
+}
+.osw-group-member {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: .5rem;
+    min-width: 0;
+    padding: .75rem 1rem;
+    border: 1px solid var(--osw-border);
+    border-radius: .5rem;
+    background: var(--osw-panel-raised);
+}
+.osw-group-member-name {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--osw-heading);
+    font-size: .875rem;
+    font-weight: 600;
+    line-height: 1.5;
+}
+.osw-group-member :is(.osw-group-member-weight, .osw-group-member-enabled) {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    min-height: 2rem;
+    white-space: nowrap;
+    color: var(--osw-text);
+    font-size: .8125rem;
+    line-height: 1.5;
+}
+.osw-group-member-weight input[type="number"] {
+    box-sizing: border-box;
+    width: 4.5rem;
+    min-width: 4.5rem;
+    height: 2.25rem;
+    font-family: inherit;
+    font-size: .875rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+.osw-group-member-remove {
+    margin-inline-start: auto;
+    white-space: nowrap;
+    padding: .25rem 0;
+    font-size: .875rem;
+    font-weight: 500;
+}
+@media (max-width: 640px) {
+    .osw-admin-section .osw-table-scroll > table.osw-data-table > :is(thead,tbody) :is(th,td) {
+        padding: .75rem 1rem !important;
+    }
+    .osw-group-member { padding: .75rem; }
+}
+
+/* No horizontal scrolling: responsive cards preserve every field and action.
+   data-label values mirror the actual table headers and are only visible in card mode. */
+.osw-admin-section .osw-table-scroll {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: clip;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table {
+    table-layout: auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0 !important;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table :is(th,td) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td {
+    white-space: normal !important;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td :is(input, select) {
+    max-width: 100%;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td .osw-actions,
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td > .flex {
+    flex-wrap: wrap;
+}
+.osw-group-member-remove-icon { display: none; }
+/* Each signature group is exactly one table row, not an individual card.
+   Compact columns and proportional widths keep the full table inside the
+   viewport. On phones the same <tr> becomes a unified, border-separated row
+   with its details arranged inside it; there are no separate field cards. */
+.osw-admin-section .osw-table-scroll > table.osw-groups-table {
+    display: table;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0 !important;
+    table-layout: auto;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > thead {
+    display: table-header-group;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody {
+    display: table-row-group;
+    width: auto;
+    padding: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr {
+    display: table-row;
+    width: auto;
+    margin: 0;
+    border: 0;
+    border-bottom: 1px solid var(--osw-border);
+    border-radius: 0;
+    background: transparent;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr:last-child {
+    border-bottom: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td {
+    display: table-cell;
+    width: auto;
+    min-width: 0;
+    padding: .875rem .75rem !important;
+    border: 0;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > thead th {
+    padding: .875rem .75rem !important;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(1) { width: 1%; white-space: nowrap; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > thead th:first-child {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(2) { width: auto; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(3),
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(4) { width: 1%; white-space: nowrap; }
+.osw-groups-table .osw-group-title {
+    width: max-content;
+    max-width: clamp(8ch, 14cqi, 14rem);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td[data-label]::before {
+    content: none;
+    display: none;
+}
+.osw-group-member {
+    gap: .5rem;
+    padding: .375rem .5rem;
+}
+.osw-group-member :is(.osw-group-member-weight, .osw-group-member-enabled),
+.osw-group-member-remove {
+    flex: 0 0 auto;
+}
+.osw-groups-table .osw-group-member-name {
+    max-width: 100%;
+    flex: 1 1 11ch;
+}
+.osw-group-member + .osw-group-member { margin-top: .5rem; }
+.osw-group-member-weight input[type="number"] {
+    width: 4.25rem;
+    min-width: 4.25rem;
+    padding: .25rem;
+}
+.osw-group-member-enabled .osw-group-member-label { display: none; }
+.osw-group-member-remove { font-size: .75rem; }
+.osw-group-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: .625rem;
+    min-width: 0;
+    white-space: nowrap;
+}
+.osw-group-actions > button {
+    overflow-wrap: normal;
+    word-break: normal;
+}
+@media (max-width: 1150px) {
+    .osw-group-member-remove-text { display: none; }
+    .osw-group-member-remove-icon {
+        display: block;
+        font-size: 1.375rem;
+        line-height: 1;
+    }
+    .osw-group-member-remove {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1.75rem;
+        min-height: 1.75rem;
+        padding: 0;
+    }
+}
+@container osw-groups (max-width: 70rem) {
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table,
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody {
+        display: block;
+        width: 100%;
+        min-width: 0 !important;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > thead {
+        display: none;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr {
+        display: grid;
+        width: 100%;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: .25rem .75rem;
+        padding: .75rem .875rem;
+        margin: 0;
+        border: 0;
+        border-bottom: 1px solid var(--osw-border);
+        border-radius: 0;
+        background: transparent;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td {
+        display: block;
+        width: auto !important;
+        padding: .125rem 0 !important;
+        min-width: 0;
+        border: 0 !important;
+        text-align: start;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td:nth-child(1) {
+        grid-column: 1;
+        grid-row: 1;
+        align-self: center;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td:nth-child(2) {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        padding-block: .375rem !important;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td:nth-child(3) {
+        grid-column: 2;
+        grid-row: 1;
+        align-self: center;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td:nth-child(4) {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding-top: .375rem !important;
+    }
+    .osw-groups-table .osw-group-title { max-width: 100%; }
+    .osw-group-actions {
+        justify-content: flex-start;
+        gap: .625rem;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td[colspan] {
+        grid-column: 1 / -1;
+        grid-row: 1;
+        padding: .75rem !important;
+        text-align: center;
+    }
+}
+@media (max-width: 620px) {
+    .osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr {
+        padding: .625rem .75rem;
+    }
+    .osw-group-member {
+        gap: .375rem;
+        padding: .5rem;
+    }
+    .osw-group-member-enabled .osw-group-member-label, .osw-group-member-remove-text { display: none; }
+    .osw-group-member-remove-icon { display: block; font-size: 1.375rem; line-height: 1; }
+    .osw-group-member-remove { min-width: 1.75rem; min-height: 1.75rem; }
+}
+/* Only very narrow group containers need a two-line member layout.
+   At typical mobile/desktop widths the name, weight, switch and Remove
+   continue to occupy one horizontal line. */
+@container osw-groups (max-width: 19rem) {
+    .osw-group-member {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: .5rem .75rem;
+    }
+    .osw-group-member-name { grid-column: 1 / -1; }
+    .osw-group-member-weight { grid-column: 1; grid-row: 2; }
+    .osw-group-member-enabled { grid-column: 2; grid-row: 2; }
+    .osw-group-member-remove { grid-column: 2; grid-row: 3; justify-self: end; }
+}
+/* Other long multi-column lists turn into labelled cards at narrower widths.
+   This avoids forcing the user to pan sideways to reach action buttons. */
+@media (max-width: 1250px) {
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table),
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody {
+        display: block;
+        width: 100%;
+        min-width: 0 !important;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > thead {
+        display: none;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody {
+        padding: .5rem;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr {
+        display: block;
+        min-width: 0;
+        width: 100%;
+        margin: 0 0 .75rem;
+        border: 1px solid var(--osw-border);
+        border-radius: .5rem;
+        background: var(--osw-panel);
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr:last-child {
+        margin-bottom: 0;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td {
+        display: grid;
+        width: 100%;
+        grid-template-columns: minmax(8rem, 33%) minmax(0, 1fr);
+        gap: .75rem;
+        align-items: start;
+        min-width: 0;
+        padding: .75rem 1rem !important;
+        border-bottom: 1px solid var(--osw-border);
+        text-align: start;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td:last-child {
+        border-bottom: 0;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td[data-label]::before {
+        content: attr(data-label);
+        font-size: .75rem;
+        line-height: 1.5;
+        font-weight: 600;
+        letter-spacing: .03em;
+        text-transform: uppercase;
+        color: var(--osw-muted);
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td[colspan] {
+        display: block;
+        text-align: center;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td > :is(div, label, input, select) {
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+@media (max-width: 620px) {
+    .osw-admin-section .osw-table-scroll > table.osw-data-table > tbody > tr > td[data-label] {
+        grid-template-columns: minmax(0, 1fr);
+        gap: .375rem;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-data-table > tbody > tr > td {
+        padding: .625rem .75rem !important;
+    }
+    /* Group-specific compact controls are defined above with row layout. */
+}
+
+/* Width includes padding and borders; cards must not overflow by their insets. */
+.osw-admin-section .osw-table-scroll > table.osw-data-table,
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody,
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody > tr,
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody > tr > td,
+.osw-group-member {
+    box-sizing: border-box;
+    max-width: 100%;
+}
+
+/* Multi-line cell contents, such as a signature marker or provider ID,
+   stay grouped in the value column instead of falling under the label. */
+@media (max-width: 1250px) and (min-width: 621px) {
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td[data-label] > * {
+        grid-column: 2;
+    }
+}
+@media (max-width: 620px) {
+    .osw-admin-section .osw-table-scroll > table.osw-data-table:not(.osw-groups-table) > tbody > tr > td[data-label] > * {
+        grid-column: 1;
+    }
+}
+
+/* Backup Rules: actions are always a single ordered row. Unlike the
+   shared legacy .flex rule, they must never wrap between Run/Edit/Delete. */
+.osw-admin-section .osw-table-scroll > table.osw-backup-rules-table {
+    table-layout: auto;
+}
+.osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > :is(thead,tbody) > tr > :last-child {
+    width: 1%;
+    white-space: nowrap;
+}
+.osw-admin-section .osw-backup-rule-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: clamp(.375rem, .7vw, .75rem);
+    white-space: nowrap;
+    min-width: 0;
+}
+.osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody td .osw-backup-rule-actions {
+    flex-wrap: nowrap;
+}
+.osw-backup-rule-actions > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: .25rem .125rem;
+}
+
+/* Once the *table container* cannot fit seven labelled columns comfortably,
+   keep the Domain-table typography but display one labelled rule per row. */
+@container osw-backup-rules (max-width: 70rem) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table,
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody {
+        display: block;
+        width: 100%;
+        min-width: 0 !important;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > thead { display: none; }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody { padding: .5rem; }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr {
+        display: block;
+        width: 100%;
+        margin: 0 0 .75rem;
+        border: 1px solid var(--osw-border);
+        border-radius: .5rem;
+        background: var(--osw-panel);
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr:last-child { margin-bottom: 0; }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr > td {
+        display: grid;
+        width: 100%;
+        min-width: 0;
+        grid-template-columns: minmax(8rem, 33%) minmax(0, 1fr);
+        gap: .75rem;
+        align-items: center;
+        padding: .75rem 1rem !important;
+        border-bottom: 1px solid var(--osw-border);
+        text-align: start;
+        white-space: normal;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr > td:last-child {
+        width: 100%;
+        border-bottom: 0;
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr > td[data-label]::before {
+        content: attr(data-label);
+        font-size: .75rem;
+        font-weight: 600;
+        line-height: 1.5;
+        letter-spacing: .03em;
+        text-transform: uppercase;
+        color: var(--osw-muted);
+    }
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr > td[colspan] {
+        display: block;
+        text-align: center;
+    }
+}
+@container osw-backup-rules (max-width: 33rem) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-rules-table > tbody > tr > td {
+        grid-template-columns: minmax(0, 1fr);
+        gap: .375rem;
+    }
+    .osw-admin-section .osw-backup-rule-actions { justify-content: flex-start; }
+}
+
+
+/* Identity management: two capability-specific tables share the global design
+   system, but their forms have dedicated, comfortably padded fields. */
+/* Identity Provider cards need their own gap: do not rely on optional
+   Tailwind space-y utilities, which may be absent from the bundled CSS. */
+.osw-idp-sections {
+    display: grid;
+    gap: clamp(1.25rem, 2vw, 2rem);
+    align-content: start;
+}
+.osw-idp-section { min-width: 0; }
+.osw-idp-section .osw-section-header { gap: 1rem; }
+.osw-admin-section .osw-table-scroll > table.osw-idp-table { table-layout: auto; }
+.osw-idp-table th:first-child { width: 38%; }
+.osw-idp-table th:last-child { width: 1%; white-space: nowrap; }
+.osw-idp-actions {
+    display: flex; justify-content: flex-end; align-items: center;
+    flex-wrap: nowrap; gap: .75rem; min-width: 0;
+}
+.osw-idp-actions button { min-height: 2rem; white-space: nowrap; }
+@media (max-width: 1250px) {
+    .osw-idp-actions { flex-wrap: wrap; justify-content: flex-start; }
+    .osw-idp-table th:last-child { width: auto; }
+}
+.osw-idp-form-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem 1.25rem; min-width: 0;
+}
+.osw-idp-field {
+    display: flex; flex-direction: column; min-width: 0; gap: .5rem;
+    color: var(--osw-text); font-size: .875rem; line-height: 1.4;
+}
+.osw-idp-span-all { grid-column: 1 / -1; min-width: 0; }
+.osw-idp-dialog .osw-idp-input {
+    box-sizing: border-box; display: block; width: 100%; max-width: 100%;
+    min-height: 2.75rem; height: auto; line-height: 1.45;
+    padding: .65rem .875rem !important;
+    background: var(--osw-input-bg) !important;
+    border: 1px solid var(--osw-border) !important;
+    border-radius: .375rem;
+    color: var(--osw-text) !important;
+    text-overflow: ellipsis;
+}
+.osw-idp-dialog .osw-idp-input::placeholder { color: var(--osw-muted); opacity: 1; }
+.osw-idp-dialog .osw-idp-input:focus-visible {
+    outline: 2px solid var(--osw-focus); outline-offset: 1px;
+}
+.osw-idp-dialog .osw-idp-input:disabled { opacity: .65; cursor: not-allowed; }
+.osw-idp-enabled { display: flex; gap: .75rem; align-items: center; min-height: 2.75rem; align-self: end; font-size: .875rem; }
+.osw-idp-help { font-size: .8125rem; color: var(--osw-muted); line-height: 1.5; margin: 0; }
+.osw-idp-legacy-type {
+    display: flex; align-items: center; min-height: 2.75rem;
+    color: var(--osw-text); border: 1px solid var(--osw-border);
+    border-radius: .375rem; padding: .65rem .875rem;
+    background: var(--osw-input-bg); overflow-wrap: anywhere;
+}
+.osw-idp-verify { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
+.osw-idp-switch {
+    display: inline-flex; align-items: center; gap: .75rem; min-height: 2.75rem;
+    width: fit-content; color: var(--osw-text); font-size: .875rem; cursor: pointer;
+}
+.osw-idp-warning { color: #fbbf24; font-size: .8125rem; line-height: 1.45; margin: 0; }
+html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
+.osw-idp-dialog .osw-modal-body { overflow-y: auto; overflow-x: hidden; min-height: 0; }
+.osw-idp-dialog .osw-modal-footer, .osw-idp-dialog .osw-modal-header { flex-shrink: 0; }
+/* Provider-local group tables share theme variables with the existing editor. */
+.osw-idp-dialog .osw-idp-inline-section {
+    min-width: 0; padding: 1rem; border: 1px solid var(--osw-border);
+    border-radius: .5rem; background: var(--osw-input-bg);
+}
+.osw-idp-dialog .osw-idp-inline-section .osw-section-header {
+    display: flex; flex-wrap: wrap; align-items: flex-start; gap: .75rem;
+}
+.osw-idp-dialog .osw-idp-inline-section .osw-table-scroll { max-width: 100%; }
+.osw-idp-dialog .osw-idp-inline-section table { min-width: 30rem; }
+.osw-idp-dialog .osw-idp-inline-section td { vertical-align: middle; }
+.osw-idp-dialog .osw-idp-inline-section fieldset:disabled { opacity: .7; }
+@media (max-width: 700px) {
+    .osw-idp-dialog .osw-idp-inline-section { padding: .75rem; }
+    .osw-idp-dialog .osw-idp-inline-section table { min-width: 28rem; }
+}
+
+
+/* Domain Management: override selection is independent of the paginated
+   directory, remains accessible in both themes and never needs x-scrolling. */
+.osw-override-management { min-width: 0; }
+.osw-overrides-table { width: 100%; max-width: 100%; table-layout: fixed; }
+.osw-overrides-table th, .osw-overrides-table td {
+    padding: .75rem .875rem; font-size: .875rem; overflow-wrap: anywhere;
+    vertical-align: middle;
+}
+.osw-overrides-table th:nth-child(1) { width: 3.25rem; }
+.osw-overrides-table th:nth-child(2) { width: 49%; }
+.osw-overrides-table th:nth-child(3) { width: 19%; }
+.osw-override-checkbox {
+    width: 1.125rem; height: 1.125rem; accent-color: var(--osw-ui-accent);
+    cursor: pointer; flex: 0 0 auto;
+}
+.osw-override-checkbox:disabled { cursor: not-allowed; opacity: .45; }
+@media (max-width: 700px) {
+    .osw-idp-form-grid { grid-template-columns: minmax(0, 1fr); }
+    .osw-idp-span-all { grid-column: 1; }
+    .osw-overrides-table th:nth-child(2) { width: auto; }
+    .osw-overrides-table th:nth-child(3) { width: auto; }
+    .osw-overrides-table td { padding: .625rem .5rem; }
+    .osw-overrides-table .osw-idp-actions { gap: .35rem; }
+}
+
+/* Personal signatures and the catalog editor use the page width. Profile
+   details remain compact, with one label/value pair per row. */
+.osw-personal-layout { grid-template-columns: minmax(0, 1fr); }
+.osw-personal-info-column {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 1.5rem;
+    min-width: 0;
+}
+.osw-personal-info-column > :not([hidden]) ~ :not([hidden]) { margin-top: 0; }
+.osw-profile-fields { display: grid; gap: .75rem; min-width: 0; }
+.osw-profile-row { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: .75rem; min-width: 0; }
+.osw-profile-row dt { font-weight: 600; color: var(--osw-muted); }
+.osw-profile-row dd { min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--osw-text); }
+.osw-profile-row dd:focus-visible { white-space: normal; overflow-wrap: anywhere; outline: 2px solid var(--osw-focus); outline-offset: 2px; }
+@media (max-width: 800px) { .osw-personal-info-column { grid-template-columns: minmax(0, 1fr); } }
+/* The CKEditor toolbar can wrap at tablet/phone widths. */
+.osw-personal-layout > div,
+.osw-personal-editor-column,
+.osw-rich-editor,
+.osw-rich-editor .ck-editor,
+.osw-rich-editor .ck-editor__top,
+.osw-rich-editor .ck-toolbar {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+}
+.osw-rich-editor .ck-toolbar__items {
+    box-sizing: border-box;
+    width: 100%;
+}
+.osw-rich-editor .ck-editor__editable {
+    box-sizing: border-box;
+    max-width: 100%;
+    overflow-x: auto;
+}
+.ck-body-wrapper .ck.ck-balloon-panel {
+    max-width: calc(100vw - 1rem);
+}
+.osw-rich-editor .ck.ck-dropdown__panel {
+    max-width: calc(100vw - 1rem);
+}
+@media (min-width: 1024px) {
+    .osw-personal-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+    .osw-personal-editor-column .osw-editor-host,
+    .osw-modal-body .osw-rich-editor {
+        width: 100%;
+        min-width: 0;
+    }
+    .osw-rich-editor .ck-toolbar__items {
+        flex-wrap: wrap;
+    }
+}
+
+
+/* Release 2: Backup is the visual reference for management cards. Shared
+   primitives keep Identity Provider, Backup, and later tabs in sync. */
+.osw-card {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    padding: clamp(1rem, 1.5vw, 1.25rem);
+    color: var(--osw-text);
+    background: var(--osw-panel);
+    border: 1px solid var(--osw-border);
+    border-radius: .5rem;
+    box-shadow: var(--osw-card-shadow, 0 2px 8px rgba(0,0,0,.08));
+}
+.osw-card .osw-section-header { margin-bottom: 1rem; }
+.osw-card .osw-section-header :is(h2,h3) {
+    font-size: 1.125rem !important;
+    line-height: 1.5rem;
+    font-weight: 600 !important;
+}
+/* All column headings, including Actions, are left-aligned. Keep
+   right-aligned action contents intact where the table uses them. */
+.osw-admin-section .osw-table-scroll > table.osw-data-table > thead th {
+    text-align: left;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table > tbody td.text-right {
+    text-align: right;
+}
+.osw-admin-section .osw-table-scroll > table.osw-data-table
+    > tbody td.text-right > :is(.flex,.osw-actions) { justify-content: flex-end; }
+:where(.osw-admin-section, .osw-personal-layout)
+    :is(button:not(.ck-button):not(.osw-font-option),input,select,textarea):focus-visible {
+    outline: 2px solid var(--osw-focus);
+    outline-offset: 2px;
+}
+:where(.osw-admin-section, .osw-personal-layout)
+    :is(button,input,select,textarea):disabled {
+    opacity: .6;
+    cursor: not-allowed;
+}
+/* Top navigation must wrap independently of its inner tab row at high zoom. */
+.osw-application-page > nav {
+    box-sizing: border-box;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: .75rem 1.5rem;
+}
+.osw-application-page > nav > div { min-width: 0; flex-wrap: wrap; gap: .5rem 1rem; }
+.osw-application-page > nav .osw-tabs { flex-wrap: wrap; max-width: 100%; }
+/* Space utilities add margins that break flex wrapping; the shared gap owns spacing. */
+.osw-application-page > nav .osw-tabs > :not([hidden]) ~ :not([hidden]) { margin-inline-start: 0; }
+@media (max-width: 640px) {
+    .osw-app-content { padding-inline: .75rem; }
+    .osw-application-page > nav .h-6.w-px { display: none; }
+    .osw-idp-actions { gap: .5rem .75rem; }
+}
+
+
+/* Signature marker is the copy target itself, with no redundant icon column. */
+.osw-signature-marker-copy {
+    display: inline-block;
+    max-width: 100%;
+    padding: .2rem .25rem;
+    margin-inline: -.25rem;
+    text-align: start;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    border-radius: .25rem;
+    cursor: copy;
+    transition: color .15s, background-color .15s;
+}
+.osw-signature-marker-copy:hover {
+    color: var(--osw-heading);
+    background-color: var(--osw-panel-raised);
+}
+.osw-signature-marker-copy:focus-visible {
+    outline: 2px solid var(--osw-accent, #60a5fa);
+    outline-offset: 2px;
+}
+
+/* Group table: short labels have compact intrinsic columns, with the
+   signature/rotation column consuming the remaining flexible space. */
+.osw-groups-table .osw-group-member {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    justify-content: space-between;
+    align-items: center;
+}
+.osw-groups-table .osw-group-member :is(label, button) {
+    align-self: center;
+}
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody > tr > td {
+    vertical-align: middle;
+}
+.osw-groups-table .osw-group-actions {
+    align-items: center;
+    justify-content: flex-end;
+}
+@container osw-groups (max-width: 70rem) {
+    .osw-groups-table .osw-group-actions { justify-content: flex-start; }
+}
+
+/* Compact Status column must preserve the whole badge on one line.
+   This applies in both the desktop table and the responsive group grid. */
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > tbody td[data-label="Status"] {
+    white-space: nowrap !important;
+    overflow-wrap: normal;
+    min-width: max-content;
+}
+.osw-groups-table td[data-label="Status"] .osw-admin-status {
+    max-width: none;
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+/* Same CKEditor URL-import affordance for catalog and both override editors. */
+.osw-rich-editor .osw-editor-import-url-button {
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+.osw-rich-editor .osw-editor-import-url-button .ck-button__label { display: none; }
+.osw-editor-import-fallback {
+    display: none;
+    color: var(--osw-link);
+    text-decoration: underline;
+    text-underline-offset: .15em;
+}
+@media (max-width: 640px) {
+    .osw-editor-import-fallback { display: inline-flex; }
+    .osw-rich-editor:not(#signature-template-editor) .osw-editor-import-url-button {
+        display: none !important;
+    }
+}
+.osw-editor-import-fallback:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+/* CKEditor recovery must stay operable on desktop as well as mobile.
+   The image-import fallback above is intentionally mobile-only. */
+.osw-editor-retry-button {
+    display: inline-flex;
+    color: var(--osw-link);
+    text-decoration: underline;
+    text-underline-offset: .15em;
+    cursor: pointer;
+}
+.osw-editor-retry-button:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 3px; }
+.osw-editor-retry-button:disabled { cursor: progress; opacity: .7; }
+
+
+/* Backup Locations: preserve a single action row, using intrinsic column width
+   instead of a fixed fraction. Responsive card layouts remain intact. */
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table { table-layout: auto; }
+@media (min-width: 1251px) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > :is(thead,tbody) > tr > :last-child {
+        width: 1%;
+        white-space: nowrap;
+    }
+}
+.osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > tbody td > .osw-backup-location-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: clamp(.375rem, .7vw, .75rem);
+    width: max-content;
+    min-width: 0;
+    max-width: 100%;
+}
+.osw-backup-location-actions > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+@media (max-width: 1250px) {
+    .osw-admin-section .osw-table-scroll > table.osw-backup-locations-table > tbody td > .osw-backup-location-actions {
+        justify-content: flex-start;
+    }
+}
+/* Backup paths are real text nodes separated by <wbr>, never break-all strings. */
+.osw-backup-destination-path {
+    display: block; min-width: 0; max-width: 100%; overflow: hidden;
+    white-space: normal; word-break: normal; overflow-wrap: normal;
+}
+/* Native select controls must reserve space for their arrow and long values.
+   Restrict the rule to the Domain Management dialog to avoid editor overrides. */
+[x-data="domainSettingsModal"] select {
+    box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 2.5rem;
+    line-height: 1.4; padding-right: 2.25rem; text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.osw-user-controls label:has(> input[type="checkbox"]) {
+    display: inline-flex; flex: 0 0 auto; align-items: center; gap: .5rem;
+    white-space: nowrap;
+}
+@media (max-width: 640px) {
+    .osw-user-controls label:not(:has(> input[type="checkbox"])) {
+        flex: 1 1 100%;
+    }
 }

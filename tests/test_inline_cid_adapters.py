@@ -81,6 +81,68 @@ class CIDTransportTests(unittest.TestCase):
         image = next(p for p in parsed.walk() if p.get("Content-ID") == f'<{item["content_id"]}>')
         self.assertEqual(image.get_payload(decode=True), raw)
 
+    def test_plain_only_text_signature_does_not_create_orphan_cid(self):
+        item, _ = asset()
+        headers = [("Content-Type", "text/plain; charset=utf-8")]
+        result = rewrite_message(
+            headers, b"Hello",
+            f'<p>Contact support <img src="cid:{item["content_id"]}"></p>',
+            inject_on_replies=True, inline_assets=[item],
+        )
+        self.assertTrue(result.changed)
+        parsed = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: quoted-printable\r\n\r\n"
+            + result.body
+        )
+        self.assertIn("Contact support", parsed.get_content())
+        self.assertNotIn(b"Content-ID:", result.body)
+
+    def test_cid_metadata_in_html_comments_or_attributes_is_not_a_displayed_image(self):
+        item, _ = asset()
+        cases = (
+            f'<!-- <img src="cid:{item["content_id"]}"> --><p>Hello</p>',
+            f'<p title="cid:{item["content_id"]}">Hello</p>',
+            f'<p>cid:{item["content_id"]} is not an image</p>',
+            f'<img alt="cid:{item["content_id"]}" src="https://example.test/other.png">',
+        )
+        for html in cases:
+            with self.subTest(html=html):
+                message = BytesParser(policy=policy.default).parsebytes(
+                    ("Content-Type: text/html; charset=utf-8\r\n\r\n" + html).encode()
+                )
+                original = message.as_bytes()
+                with self.assertRaisesRegex(InlineImageError, "Unreferenced managed image"):
+                    attach_inline_images(message, [item])
+                self.assertEqual(message.as_bytes(), original)
+
+    def test_img_cid_casefold_and_selfclosing_are_allowed(self):
+        item, raw = asset()
+        original = (f'Content-Type: text/html; charset=utf-8\r\n\r\n'
+                    f'<IMG SRC="CID:{item["content_id"].upper()}" />')
+        message = BytesParser(policy=policy.default).parsebytes(original.encode())
+        self.assertTrue(attach_inline_images(message, [item]))
+        image = next(p for p in message.walk() if p.get("Content-ID") ==
+                     f'<{item["content_id"]}>')
+        self.assertEqual(image.get_payload(decode=True), raw)
+
+    def test_webp_container_must_have_webp_form_type(self):
+        crafted = b"RIFF" + (8).to_bytes(4, "little") + b"NOTW" + b"x" * 8
+        digest = hashlib.sha256(crafted).hexdigest()
+        cid = f"osw-{digest}@assets.opensigweave.invalid"
+        forged = {
+            "filename": digest + ".webp", "content_id": cid,
+            "content_type": "image/webp", "base64": base64.b64encode(crafted).decode()
+        }
+        message = BytesParser(policy=policy.default).parsebytes(
+            (f'Content-Type: text/html; charset=utf-8\r\n\r\n'
+             f'<img src="cid:{cid}">').encode()
+        )
+        before = message.as_bytes()
+        with self.assertRaisesRegex(InlineImageError, "integrity, media type"):
+            attach_inline_images(message, [forged])
+        self.assertEqual(message.as_bytes(), before)
+
     def test_rejects_tampering_and_collisions_before_mutation(self):
         item, data = asset()
         raw = BytesParser(policy=policy.default).parsebytes(

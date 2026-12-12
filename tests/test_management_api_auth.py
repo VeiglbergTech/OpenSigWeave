@@ -53,7 +53,7 @@ class ManagementKeyAuthorizationTests(unittest.TestCase):
 
     def authenticate(self, groups):
         payload = base64.b64encode(json.dumps({
-            "user": {"email": "admin@example.org", "groups": groups},
+            "user": {"email": "admin@example.org", "groups": groups, "auth_source": "local"},
             "csrf_token": "test-csrf-token",
         }, separators=(",", ":")).encode("utf-8"))
         signed = TimestampSigner(main.session_secret).sign(payload).decode("utf-8")
@@ -137,7 +137,10 @@ class ManagementKeyAuthorizationTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertIn("no-store", response.headers.get("cache-control", ""))
             # Credentials are strictly scoped: no automatic browser or personal identity.
-            self.assertEqual(self.client.get("/", headers=headers, follow_redirects=False).status_code, 307)
+            self.assertEqual(self.client.get("/", headers=headers, follow_redirects=False).status_code, 303)
+            browser = self.client.get("/admin/system", headers=headers, follow_redirects=False)
+            self.assertEqual(browser.status_code, 303)
+            self.assertEqual(browser.headers["location"], "/login")
             self.assertEqual(self.client.get("/api/my-signature", headers=headers).status_code, 401)
             self.assertEqual(self.client.get(
                 "/api/v1/engine/signatures/user@example.org", headers=headers

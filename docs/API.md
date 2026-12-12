@@ -35,6 +35,22 @@ details. The browser **System** tab shows the snapshot and a refresh control.
 Full encrypted backup/restore, deployment secrets and MTA diagnostics remain
 operator-only.
 
+## Portal routes and authenticated WebSocket
+
+The interactive portal uses deep-linkable paths instead of query-string state:
+
+- `GET /` redirects a signed-in user to `/user`; old `/?view=admin&section=...` and `/?view=personal` bookmarks redirect to the appropriate canonical path.
+- `GET /user` shows the personal signature workspace.
+- `GET /admin` opens the administrator portal at **System**.
+- `GET /admin/{tab}` opens a particular section: `system`, `identity-providers`, `domains`, `signatures`, `signature-groups`, `rules`, `branding`, `backups` or `import-export`. Unknown names return 404; non-admin users receive 403. Old `imports`/`exports` aliases redirect to `import-export`; old `scheduling` redirects to `rules`.
+- Browser Back/Forward works without a page reload; direct access and reload preserve the selected section.
+
+Authenticated browser sessions use `WS /ws/portal`, with the same signed session cookie and a required same-origin `Origin` header. Normal users receive only the connection handshake; administrator-only diagnostics and change events are role-gated. Machine management API keys are **not** accepted over WebSocket. The browser sends `subscribe-status`/`unsubscribe-status`, `refresh-status`, and `subscribe-backups`/`unsubscribe-backups` JSON messages. Server events include `ready`, `system-status`, `system-status-error`, and `resource-changed`.
+
+System diagnostics are sent as an initial snapshot, after relevant writes and monitor updates, or after a manual refresh. While subscribed, the backend samples dependencies every 20 seconds to detect external changes; it sends a frame only when meaningful status changes (excluding `checked_at`). Backups follow the same change-only stream for run-state transitions. **There is no browser-side status or backup polling and no periodic page reload.** Existing REST APIs remain available for CRUD and machine clients.
+
+The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime. A reverse proxy must support WebSocket upgrades; Caddy’s normal `reverse_proxy` does so automatically.
+
 ## Authentication and authorization
 
 - `GET /login`: renders the local administrator form, LDAP email/password login and buttons for configured managed OIDC providers.
@@ -47,9 +63,28 @@ Managed identity providers are configured in the administrator portal and assign
 
 For Authentik, the default `profile` scope mapping provides group membership. The custom `opensigweave` scope mapping must provide `email_verified` as a JSON boolean and an `attributes` object. Authentik 2025.10 and newer no longer assert email verification by default; see the README for the required mapping and user attribute configuration.
 
-The application recognizes these group names:
+These are **internal portal group labels** (and the existing LDAP-role convention); external OIDC groups must first pass explicit provider-scoped role mapping and cannot grant roles merely by matching these names:
 - `signature-users`: normal portal access and personal signature endpoints.
 - `signature-admins`: administrator access.
+
+
+### Release 2 OIDC group mappings and browser sessions
+
+All of these endpoints require an authenticated administrator with a current server-validated session, or the separately configured management-machine credential where that API authentication is supported. Browser writes require `X-CSRF-Token`.
+
+- `GET /api/admin/oidc-role-mappings?provider_id=<id>` lists provider-scoped mappings; the provider filter is optional.
+- `GET /api/admin/oidc-role-mappings/roles` lists assignable internal roles.
+- `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.
+- `PUT /api/admin/oidc-role-mappings/{mapping_id}` updates a mapping using the same body; `DELETE` removes it and returns HTTP 204.
+- `GET /api/admin/oidc-group-suggestions?provider_id=<id>` optionally retrieves suggestions from configured Authentik API access. Suggestions are never authorization evidence.
+- `GET /api/admin/browser-session-settings` returns `duration_seconds` and `offer_remember_me`.
+- `PUT /api/admin/browser-session-settings` accepts a JSON object with `duration_seconds` (900, 1800, 3600, 28800, 86400, 604800, or 2592000) and boolean `offer_remember_me`. New installations default to 3600 seconds and false.
+- `GET /api/session/status` returns HTTP 204 for an authorized portal user, HTTP 401 for a revoked/expired session. It cannot confer a role.
+- `POST /logout` revokes the issuing browser's server-side session entry; other browsers keep their own independently registered sessions.
+
+An OIDC login is **denied unless a currently enabled, exact matching group claim-to-role mapping** exists for the configured provider and domain. Signed cookies alone never grant OIDC access after a mapping is disabled, changed or deleted. The database is the authority for registered, revocable new sessions. Current-session policy and OIDC role mapping checks also guard WebSocket access, subject to the WebSocket server's event-loop recheck interval. Changes made **at Authentik** to group memberships are not re-fetched until a new OIDC login: they are *not* instantaneously revoked by OpenSigWeave. Session expiry is absolute, can be shorter than the configured duration due to the provider token expiry and is not extended by refreshing the portal.
+
+Operational steps, upgrade compatibility and limitations: [OIDC groups and browser sessions](OIDC_GROUPS_AND_BROWSER_SESSIONS.md).
 
 ## Domain and personal override endpoints
 
@@ -159,7 +194,7 @@ Comparisons are case-insensitive. Negative attribute/claim comparisons match onl
 
 ## Adapter-neutral engine endpoint
 
-`GET /api/v1/engine/signatures/{email}` is the versioned, mail-server-neutral engine contract. It accepts the same authentication and selection headers as the Rspamd integration below and returns the same rendered signature and policy fields. New adapters MUST use this versioned path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments.
+`GET /api/v1/engine/signatures/{email}` is the existing **internally versioned** mail-server-neutral Engine endpoint. This is not a public stability promise or guaranteed third-party adapter SDK in Release 2. Current adapters use this path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments. Typed internal version, trusted sender context, MIME capabilities and result states are described in [the internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md), without adding or changing HTTP response fields.
 
 The shared response shape is JSON:
 

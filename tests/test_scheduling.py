@@ -47,8 +47,8 @@ class SchedulingTests(unittest.TestCase):
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.Session()
-        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"]}})
-        self.viewer = SimpleNamespace(session={"user": {"groups": ["signature-users"]}})
+        self.admin = SimpleNamespace(session={"user": {"groups": ["signature-admins"], "auth_source": "local"}}, url=SimpleNamespace(path="/api/admin/schedules"), method="POST")
+        self.viewer = SimpleNamespace(session={"user": {"groups": ["signature-users"]}}, url=SimpleNamespace(path="/api/admin/schedules"), method="GET")
         self.domain = DomainDB(
             domain_name="example.org", is_active=True,
             allow_overrides=True, template_html="<p>Normal signature</p>",
@@ -220,6 +220,53 @@ class SchedulingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_active_schedule(self.db, self.domain.id, now=datetime(2026, 12, 1))
 
+    def test_stale_high_priority_schedule_yields_to_valid_lower_schedule(self):
+        target_other = self.add_signature("Other domain only")
+        target_local = self.add_signature("Current domain")
+        other_domain = DomainDB(domain_name="another.org", is_active=True)
+        self.db.add(other_domain)
+        self.db.flush()
+        self.db.add_all([
+            SignatureDomainDB(signature_id=target_other.id, domain_id=other_domain.id),
+            SignatureDomainDB(signature_id=target_local.id, domain_id=self.domain.id),
+        ])
+        self.db.commit()
+        self.insert_schedule(
+            name="Invalid-high", signature_id=target_other.id, priority=99,
+        )
+        lower = self.insert_schedule(
+            name="Valid-lower", signature_id=target_local.id, priority=3,
+        )
+        self.assertEqual(
+            load_active_schedule(self.db, self.domain.id, now=START).id,
+            lower.id,
+        )
+        target_local.is_active = False
+        self.db.commit()
+        # Deactivation removes the last eligible schedule. The Engine may
+        # now apply an ordinary personal override/rule, never the foreign file.
+        self.assertIsNone(load_active_schedule(self.db, self.domain.id, now=START))
+
+    def test_high_priority_empty_group_schedule_does_not_veto_direct_fallback(self):
+        target = self.add_signature("Fallback when group empty")
+        group = SignatureGroupDB(
+            id=uuid.uuid4().hex,
+            name="Empty schedule group",
+            slug="empty-schedule-group", is_active=True,
+        )
+        self.db.add(group)
+        self.db.commit()
+        self.insert_schedule(
+            name="High empty pool", priority=100, group_id=group.id,
+        )
+        available = self.insert_schedule(
+            name="Low direct target", priority=1, signature_id=target.id,
+        )
+        self.assertEqual(
+            load_active_schedule(self.db, self.domain.id, now=START).id,
+            available.id,
+        )
+
     def test_real_engine_rspamd_alias_uses_schedule_only_during_window(self):
         sig = self.add_signature("Christmas")
         self.insert_schedule(signature_id=sig.id, priority=10)
@@ -241,6 +288,8 @@ class SchedulingTests(unittest.TestCase):
             patch.object(main, "get_identity_attributes", new=AsyncMock(return_value=attributes)),
             patch.object(main, "signature_file_store", store),
             patch.object(main, "ENGINE_API_KEY", "valid-engine-key"),
+            # This regression verifies schedule selection, not directory provisioning.
+            patch.object(main, "_verify_signature_provisioning", new=AsyncMock(return_value=True)),
         ):
             for instant, expected in moments:
                 with self.subTest(instant=instant):

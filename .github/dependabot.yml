@@ -35,3 +35,17 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # Track the Vue/TypeScript experiment separately; production CKEditor
+  # bundles are pinned in Dockerfile and still require an explicit build review.
+  - package-ecosystem: npm
+    directory: /experiments/vue3-admin
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      vue-experiment:
+        patterns:
+          - "*"

@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 from models import (
     DomainDB,
     IdentityProviderDB,
+    OIDCGroupRoleMappingDB,
+    IdPProvisioningGroupDB,
     SignatureDB,
     SignatureDomainDB,
     SignatureGroupDB,
@@ -36,6 +38,7 @@ EXPORT_VERSION = 2
 MAX_EXPORT_BYTES = 20 * 1024 * 1024
 ALLOWED_COMPONENTS = frozenset({
     "signatures", "domains", "rules", "groups", "identity_providers",
+    "oidc_role_mappings", "idp_provisioning_groups",
 })
 
 
@@ -152,6 +155,7 @@ def build_admin_export(
                 "inject_on_replies": item.inject_on_replies,
                 "trim_whitespace": item.trim_whitespace,
                 "strip_device_signatures": item.strip_device_signatures,
+                "signature_required": item.signature_required,
                 "template_html": item.template_html_source if item.template_html_source is not None else item.template_html,
                 "identity_provider_id": item.identity_provider_id,
                 "authentication_provider_id": item.authentication_provider_id,
@@ -213,6 +217,30 @@ def build_admin_export(
                 "created_at": _timestamp(item.created_at),
                 "credentials_included": False,
             } for item in providers]
+
+        if "oidc_role_mappings" in selected:
+            mappings = db.query(OIDCGroupRoleMappingDB).order_by(
+                OIDCGroupRoleMappingDB.provider_id, OIDCGroupRoleMappingDB.group_value,
+                OIDCGroupRoleMappingDB.role
+            ).all()
+            manifest["data"]["oidc_role_mappings"] = [{
+                "id": item.id,
+                "provider_id": item.provider_id,
+                "group_value": item.group_value,
+                "role": item.role,
+                "is_enabled": item.is_enabled,
+            } for item in mappings]
+
+        if "idp_provisioning_groups" in selected:
+            provisioning_groups = db.query(IdPProvisioningGroupDB).order_by(
+                IdPProvisioningGroupDB.provider_id, IdPProvisioningGroupDB.group_value
+            ).all()
+            manifest["data"]["idp_provisioning_groups"] = [{
+                "id": item.id,
+                "provider_id": item.provider_id,
+                "group_value": item.group_value,
+                "is_enabled": item.is_enabled,
+            } for item in provisioning_groups]
 
         manifest_bytes = json.dumps(
             manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")

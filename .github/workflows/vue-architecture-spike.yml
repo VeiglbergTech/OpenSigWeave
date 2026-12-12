@@ -1,0 +1,149 @@
+name: Vue architecture spike (disposable)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/vue-architecture-spike.yml'
+      - 'experiments/vue3-admin/**'
+      - 'tests/benchmark_vue_spike.cjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vue-architecture-spike-dev
+  cancel-in-progress: true
+
+env:
+  COMPOSE_FILE: compose.yaml:compose.build.yaml
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout dev only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Validate benchmark JavaScript
+        run: node --check tests/benchmark_vue_spike.cjs
+      - name: Install Playwright test client
+        run: npm install --no-save --package-lock=false playwright@1.56.0
+      - name: Build isolated Vue production assets
+        run: |
+          cd experiments/vue3-admin
+          npm install --no-audit --fund=false
+          npm run build
+          find dist/assets -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+      - name: Install disposable local admin dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Start disposable backend and database
+        shell: bash
+        run: |
+          set -euo pipefail
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("vue-spike-disposable-only"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave_vue_spike
+          POSTGRES_USER=opensigweave_vue_spike
+          POSTGRES_PASSWORD=benchmark-disposable-only
+          SECRET_KEY=$session_key
+          ENGINE_API_KEY=$engine_key
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$admin_hash'
+          APP_ALLOWED_HOSTS=localhost,127.0.0.1
+          SESSION_COOKIE_NAME=vue-spike-session
+          SESSION_COOKIE_SECURE=false
+          APP_BIND_ADDRESS=127.0.0.1
+          UVICORN_WORKERS=1
+          DB_POOL_SIZE=5
+          DB_MAX_OVERFLOW=10
+          BACKUP_RULE_SCHEDULER_ENABLED=false
+          BENCHMARK_DISPOSABLE_DB=1
+          EOF
+          docker compose up -d --build --wait --wait-timeout 180
+          docker compose exec -T opensigweave python -m scripts.seed_admin_backend_benchmark --confirm-disposable
+      - name: Serve compiled Vue prototype locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix experiments/vue3-admin run preview > /tmp/opensigweave-vue-spike.log 2>&1 &
+          echo $! > /tmp/opensigweave-vue-spike.pid
+          attempts=0
+          until curl -fsS http://127.0.0.1:4173/ -o /dev/null; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -ge 30 ]; then
+              cat /tmp/opensigweave-vue-spike.log
+              exit 1
+            fi
+            sleep 1
+          done
+      - name: Record environment
+        run: |
+          mkdir -p benchmark-results
+          {
+            date -u
+            uname -a
+            node -v
+            docker compose ps
+          } > benchmark-results/vue-spike-host.txt
+      - name: Compare read-only signatures views in Chromium
+        timeout-minutes: 12
+        run: |
+          docker run --rm --init --ipc=host --network host \
+            -v "$PWD:/work" -w /work \
+            -e BENCHMARK_DISPOSABLE_DB=1 \
+            -e PERF_BASE_URL=http://127.0.0.1:8085 \
+            -e PERF_VUE_URL=http://127.0.0.1:4173 \
+            -e PERF_ADMIN_EMAIL=admin@example.test \
+            -e PERF_ADMIN_PASSWORD=vue-spike-disposable-only \
+            -e PERF_SAMPLES=5 \
+            -e PERF_OUTPUT=benchmark-results/vue-spike.json \
+            mcr.microsoft.com/playwright:v1.56.0-noble \
+            node tests/benchmark_vue_spike.cjs
+      - name: Summarize scope-limited comparison
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          file=Path('benchmark-results/vue-spike.json')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
+              report.write('## Experimental Vue read-only catalog vs full Alpine portal\n')
+              report.write('**Not feature-parity / not proof of speedup.** Local disposable PostgreSQL; compiled Vue preview vs complete Alpine portal.\n\n')
+              if file.exists():
+                  data=json.loads(file.read_text())
+                  report.write('| View | Cold P50 ms | Cold P95 ms | JS body bytes P50 | API GET P50 |\n|---|---:|---:|---:|---:|\n')
+                  for name, row in data['summary'].items():
+                      report.write(f"| {name} | {row['visible_p50_ms']} | {row['visible_p95_ms']} | {row['js_body_bytes_p50']} | {row['api_requests_p50']} |\n")
+              else:
+                  report.write('No valid benchmark output; see workflow logs.\n')
+          PY
+      - name: Upload experiment results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vue-architecture-spike
+          path: benchmark-results/vue-spike*
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Destroy disposable stack
+        if: always()
+        run: |
+          if [ -f /tmp/opensigweave-vue-spike.pid ]; then kill "$(cat /tmp/opensigweave-vue-spike.pid)" || true; fi
+          docker compose logs --tail=80 opensigweave postgres || true
+          docker compose down --volumes --remove-orphans || true
+          rm -f .env

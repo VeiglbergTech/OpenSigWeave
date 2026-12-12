@@ -2,6 +2,10 @@ const userData = JSON.parse(document.body.dataset.userData || "{}");
 const opensigweaveCsrfToken = document.body.dataset.csrfToken || "";
 const originalFetch = window.fetch.bind(window);
 let portalSessionRedirecting = false;
+let portalSessionCheckInFlight = null;
+let portalSessionLastCheckStartedAt = 0;
+let portalSessionForceAfterFlight = false;
+const portalSessionCheckIntervalMs = 15000;
 
 function redirectExpiredPortalSession() {
     if (portalSessionRedirecting) return;
@@ -10,20 +14,49 @@ function redirectExpiredPortalSession() {
     window.location.replace("/login");
 }
 
-async function checkPortalSession() {
-    if (portalSessionRedirecting) return false;
-    try {
-        const response = await originalFetch("/api/session/status", {
-            credentials: "same-origin",
-            cache: "no-store",
-            headers: { Accept: "application/json" }
-        });
-        if (response.status === 401) redirectExpiredPortalSession();
-        return response.ok;
-    } catch (_error) {
-        // A network outage is not proof of logout. Keep navigation blocked.
-        return false;
+// Portal HTML and every API are authorized by the server. A tab change only
+// switches already-rendered panels; session validation must never gate it.
+// Coalesce focus, navigation and API-error checks and limit repeated checks
+// while offline. A 401 is authoritative; a failed network request is not.
+function checkPortalSession(force = false) {
+    if (portalSessionRedirecting) return Promise.resolve(false);
+    if (portalSessionCheckInFlight) {
+        // A 401/403 received after a concurrent session read may be newer.
+        // Perform at most one trailing forced check instead of trusting it.
+        if (force) portalSessionForceAfterFlight = true;
+        return portalSessionCheckInFlight;
     }
+    if (!force && Date.now() - portalSessionLastCheckStartedAt < portalSessionCheckIntervalMs) {
+        return Promise.resolve(true);
+    }
+    portalSessionLastCheckStartedAt = Date.now();
+    const flight = originalFetch("/api/session/status", {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { Accept: "application/json" }
+    }).then(response => {
+        if (response.status === 401) redirectExpiredPortalSession();
+        else if (response.status === 403 && !portalSessionRedirecting) {
+            // Access to the entire portal was revoked, not merely one API.
+            // Re-render through the server's 403 guard rather than showing
+            // an out-of-date, previously authorized client-side panel.
+            portalSessionRedirecting = true;
+            window.location.reload();
+        }
+        return response.ok;
+    }).catch(_error => {
+        // Keep the already-rendered UI; protected operations still require
+        // server authorization. Revalidate on the next eligible trigger.
+        return false;
+    }).finally(() => {
+        portalSessionCheckInFlight = null;
+        if (portalSessionForceAfterFlight && !portalSessionRedirecting) {
+            portalSessionForceAfterFlight = false;
+            void checkPortalSession(true);
+        }
+    });
+    portalSessionCheckInFlight = flight;
+    return flight;
 }
 
 window.fetch = async (resource, options = {}) => {
@@ -38,16 +71,225 @@ window.fetch = async (resource, options = {}) => {
     // operations return legitimate 401/403 errors. Check the real session
     // before redirecting; never mistake a permission error for a logout.
     if (response.status === 401 || response.status === 403) {
-        void checkPortalSession();
+        void checkPortalSession(true);
     }
     return response;
 };
 
+// One authenticated WebSocket per portal page. CRUD remains REST; changes and
+// system health arrive as events rather than repeated browser HTTP polling.
+const portalRealtime = (() => {
+    let socket = null, reconnectTimer = null, reconnectDelay = 1000;
+    let statusWanted = false, backupWanted = false, intentionallyClosed = false;
+    const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+    const connectionState = state => emit("osw-realtime-connection", state);
+
+    function send(type) {
+        if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+        socket.send(JSON.stringify({ type }));
+        return true;
+    }
+    function connect() {
+        if (intentionallyClosed || !("WebSocket" in window)) {
+            connectionState("unavailable");
+            return;
+        }
+        if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
+        if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+        socket = new WebSocket(scheme + "//" + window.location.host + "/ws/portal");
+        connectionState("connecting");
+        socket.addEventListener("open", () => {
+            reconnectDelay = 1000;
+            connectionState("connected");
+            if (statusWanted) send("subscribe-status");
+            if (backupWanted) send("subscribe-backups");
+        });
+        socket.addEventListener("message", event => {
+            let message;
+            try { message = JSON.parse(event.data); } catch (_error) { return; }
+            if (!message || typeof message !== "object") return;
+            if (message.type === "system-status") emit("osw-realtime-status", message.data);
+            if (message.type === "system-status-error") emit("osw-realtime-status-error", message.message);
+            if (message.type === "resource-changed") {
+                const path = String(message.path || "");
+                emit("osw-realtime-change", path);
+                if (path.startsWith("/api/admin/signatures")) {
+                    emit("osw-live-signatures", path);
+                    emit("osw-live-groups", path);
+                } else if (path.startsWith("/api/admin/signature-groups")) {
+                    emit("osw-live-groups", path);
+                    emit("osw-live-rules", path);
+                } else if (path.startsWith("/api/admin/rules") || path.startsWith("/api/admin/schedules")) {
+                    emit("osw-live-rules", path);
+                } else if (path.startsWith("/domains/") || path.startsWith("/api/admin/domains")) {
+                    emit("osw-live-domains", path);
+                    emit("osw-live-signatures", path);
+                    emit("osw-live-groups", path);
+                } else if (path.startsWith("/api/admin/overrides")) {
+                    emit("osw-live-overrides", path);
+                } else if (path.startsWith("/api/admin/identity-providers")) {
+                    emit("osw-live-providers", path);
+                    emit("osw-live-domains", path);
+                } else if (path.startsWith("/api/admin/branding")) {
+                    emit("osw-live-branding", path);
+                } else if (path.startsWith("/api/admin/backups")) {
+                    emit("osw-live-backups", path);
+                }
+            }
+        });
+        socket.addEventListener("close", event => {
+            socket = null;
+            connectionState("disconnected");
+            if (intentionallyClosed) return;
+            // A rejected handshake (policy/auth) should not be retried forever.
+            if (event.code === 1008 || event.code === 4401 || event.code === 4403) {
+                connectionState("unavailable");
+                return;
+            }
+            reconnectTimer = setTimeout(connect, reconnectDelay);
+            reconnectDelay = Math.min(30000, reconnectDelay * 2);
+        });
+    }
+    return {
+        connect,
+        setStatusActive(active) {
+            const next = !!active;
+            if (next === statusWanted) return;
+            statusWanted = next;
+            send(next ? "subscribe-status" : "unsubscribe-status");
+        },
+        setBackupActive(active) {
+            const next = !!active;
+            if (next === backupWanted) return;
+            backupWanted = next;
+            send(next ? "subscribe-backups" : "unsubscribe-backups");
+        },
+        refreshStatus() {
+            if (!send("refresh-status")) {
+                connectionState("disconnected");
+                return false;
+            }
+            return true;
+        },
+        close() {
+            intentionallyClosed = true;
+            if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+            if (socket) socket.close();
+            socket = null;
+        }
+    };
+})();
+
+// Lazy per-tab snapshots. Hidden Alpine components register but never read
+// authenticated data until activated. Keep components mounted for draft state.
+const portalTabData = (() => {
+    const ttlMs = 60000, views = new Map();
+    const isActive = section => {
+        const path = window.location.pathname.replace(/\/+$/, "") || "/";
+        return path === "/admin/" + section || (section === "system" && path === "/admin");
+    };
+    function activate(section) {
+        const view = views.get(section);
+        if (!view || !isActive(section)) return;
+        if (view.inFlight) return view.inFlight;
+        if (!view.dirty && Date.now() - view.loadedAt < ttlMs) return;
+        if (view.loadedAt && (view.manager.editing || view.manager.memberEditor ||
+            view.manager.locationModal || view.manager.saving || view.manager.busy ||
+            view.draftDirty)) return;
+        return view.manager[view.method]();
+    }
+    const schedule = view => {
+        if (view.timer !== null) return;
+        view.timer = setTimeout(() => {
+            view.timer = null;
+            void activate(view.section);
+        }, 60);
+    };
+    function register(section, manager, method) {
+        const original = manager[method].bind(manager);
+        const view = { section, manager, method, loadedAt: 0, dirty: true,
+            generation: 0, inFlight: null, timer: null };
+        manager[method] = (...args) => {
+            if (view.inFlight) return view.inFlight;
+            const generation = view.generation;
+            const flight = Promise.resolve().then(() => original(...args)).then(ok => {
+                if (ok !== false) {
+                    view.loadedAt = Date.now();
+                    view.dirty = view.generation !== generation;
+                }
+                return ok;
+            }).catch(error => {
+                console.error("OpenSigWeave: could not refresh " + section, error);
+                return false;
+            }).finally(() => {
+                view.inFlight = null;
+                if (view.dirty && view.generation !== generation && isActive(section)) schedule(view);
+            });
+            view.inFlight = flight;
+            return flight;
+        };
+        views.set(section, view);
+        if (section === "branding") {
+            // Inline settings fields are a live form (not an editing modal).
+            // Preserve unsaved changes even after the snapshot TTL expires.
+            const root = document.querySelector('[x-data="brandingManager"]');
+            const dirty = () => { view.draftDirty = true; };
+            root?.addEventListener("input", dirty);
+            root?.addEventListener("change", dirty);
+        }
+        if (isActive(section)) queueMicrotask(() => { void activate(section); });
+    }
+    function invalidate(section) {
+        const view = views.get(section);
+        if (!view) return;
+        view.dirty = true;
+        view.generation += 1;
+        if (isActive(section)) schedule(view);
+    }
+    const dependencies = {
+        "osw-live-signatures": ["signatures", "signature-groups", "rules"],
+        "osw-live-groups": ["signature-groups", "rules"],
+        "osw-live-rules": ["rules"],
+        "osw-live-domains": ["domains", "signatures", "signature-groups", "rules"],
+        "osw-live-providers": ["identity-providers", "domains"],
+        "osw-live-branding": ["branding"],
+        "osw-live-backups": ["backups"],
+        "signature-catalog-updated": ["signatures", "signature-groups", "rules"],
+        "signature-groups-updated": ["signature-groups", "rules"],
+        "domain-updated": ["domains", "signatures", "signature-groups", "rules"]
+    };
+    for (const [event, sections] of Object.entries(dependencies))
+        window.addEventListener(event, () => {
+            for (const section of sections) invalidate(section);
+        });
+    return {
+        register, activate, invalidate,
+        markDraft(section) { const view = views.get(section); if (view) view.draftDirty = true; },
+        markClean(section) { const view = views.get(section); if (view) view.draftDirty = false; }
+    };
+})();
+
         var userRichEditor, adminRichEditor, signatureRichEditor;
+        let personalEffective = null;
+        async function reloadPersonalEffective() {
+            const raw = document.getElementById("raw-html-editor");
+            if (!raw) return null;
+            const response = await fetch("/api/my-signature/effective", {
+                credentials: "same-origin", cache: "no-store"
+            });
+            if (!response.ok) throw new Error("Could not load the effective signature (" + response.status + ").");
+            const data = await response.json();
+            personalEffective = data;
+            raw.value = data.html_content || "";
+            if (userRichEditor) userRichEditor.setData(raw.value);
+            checkAllLocks();
+            return data;
+        }
         const notify = (msg, type = 'success') => window.dispatchEvent(new CustomEvent('notify', { detail: { msg, type } }));
 
-        // The HTML source must remain editable if a CKEditor asset or plugin
-        // fails. A dead editor with no toolbar must never cause data loss.
+        // Keep HTML editing available even if a visual asset fails or times out.
+        // A retry upgrades the same host without losing typed raw HTML.
         function mountHtmlEditorFallback(host, raw, options, error) {
             console.error("OpenSigWeave: CKEditor unavailable; using HTML source editor.", error);
             const warning = document.createElement("p");
@@ -66,6 +308,7 @@ window.fetch = async (resource, options = {}) => {
             };
             textarea.addEventListener("input", changed);
             const adapter = {
+                isFallback: true,
                 getData: () => textarea.value,
                 setData(html) { textarea.value = typeof html === "string" ? html : ""; raw.value = textarea.value; },
                 setOnChange(callback) { onChange = typeof callback === "function" ? callback : null; },
@@ -88,12 +331,38 @@ window.fetch = async (resource, options = {}) => {
                 destroy() { host.replaceChildren(); }
             };
             adapter.setReadOnly(options.readOnly);
-            host.replaceChildren(warning, textarea);
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.className = "osw-editor-retry-button mt-2 text-sm";
+            retry.textContent = "Retry visual editor";
+            retry.addEventListener("click", async () => {
+                retry.disabled = true;
+                retry.textContent = "Loading visual editor…";
+                try { await mountRichEditor(host.id, raw.id, options); }
+                finally {
+                    retry.disabled = false;
+                    retry.textContent = "Retry visual editor";
+                }
+            });
+            host.replaceChildren(warning, textarea, retry);
             host.__openSigWeaveEditor = adapter;
-            if (!raw.dataset.richEditorSyncBound) {
-                raw.addEventListener("input", () => adapter.setData(raw.value));
-                raw.dataset.richEditorSyncBound = "true";
-            }
+            bindRawEditorSync(host, raw);
+            return adapter;
+        }
+
+        function bindRawEditorSync(host, raw) {
+            if (raw.dataset.richEditorSyncBound) return;
+            raw.addEventListener("input", () => {
+                if (host.__openSigWeaveEditor) host.__openSigWeaveEditor.setData(raw.value);
+                checkAllLocks();
+            });
+            raw.dataset.richEditorSyncBound = "true";
+        }
+
+        function registerRichEditor(hostId, adapter) {
+            if (hostId === "user-rich-editor") userRichEditor = adapter;
+            if (hostId === "admin-rich-editor") adminRichEditor = adapter;
+            if (hostId === "signature-template-editor") signatureRichEditor = adapter;
             return adapter;
         }
 
@@ -102,53 +371,80 @@ window.fetch = async (resource, options = {}) => {
             const raw = document.getElementById(rawId);
             if (!host || !raw) return null;
             host.classList.add("osw-rich-editor");
-            if (!window.OpenSigWeaveEditor) {
-                return mountHtmlEditorFallback(host, raw, options, new Error("CKEditor script not loaded."));
+            const onChange = html => {
+                raw.value = html;
+                if (typeof options.onChange === "function") options.onChange(html);
+                checkAllLocks();
+            };
+            const reuse = adapter => {
+                if (!adapter) return null;
+                adapter.setOnChange(onChange);
+                if (adapter.getData() !== raw.value) adapter.setData(raw.value);
+                adapter.setReadOnly(!!options.readOnly);
+                return registerRichEditor(hostId, adapter);
+            };
+
+            // Only one initialization per host; callers joining it receive the
+            // latest raw content rather than mounting a second CKEditor instance.
+            if (host.__openSigWeaveMountFlight) {
+                const adapter = await host.__openSigWeaveMountFlight;
+                return reuse(adapter);
             }
-            if (host.__openSigWeaveEditor) {
-                host.__openSigWeaveEditor.setOnChange(html => {
-                    raw.value = html;
-                    if (typeof options.onChange === "function") options.onChange(html);
-                    checkAllLocks();
-                });
-                host.__openSigWeaveEditor.setData(raw.value);
-                host.__openSigWeaveEditor.setReadOnly(!!options.readOnly);
-                return host.__openSigWeaveEditor;
+            if (host.__openSigWeaveEditor && !host.__openSigWeaveEditor.isFallback) {
+                return reuse(host.__openSigWeaveEditor);
             }
-            const target = host.querySelector("[data-editor-target]") || host;
-            let adapter;
-            try {
-                adapter = await window.OpenSigWeaveEditor.create(target, {
-                initialData: raw.value,
-                readOnly: !!options.readOnly,
-                imageUpload: !!options.imageUpload,
-                onImportImageFromUrl: options.onImportImageFromUrl,
-                uploadUrl: options.uploadUrl,
-                csrfToken: options.csrfToken,
-                onChange: html => {
-                    raw.value = html;
-                    if (typeof options.onChange === "function") options.onChange(html);
-                    checkAllLocks();
+
+            const existing = host.__openSigWeaveEditor;
+            if (!existing) {
+                const status = document.createElement("p");
+                status.setAttribute("role", "status");
+                status.className = "text-sm text-gray-400";
+                status.textContent = "Loading visual editor…";
+                host.replaceChildren(status);
+            }
+            const flight = (async () => {
+                try {
+                    if (!window.OpenSigWeaveEditorAssets) throw new Error("Visual editor asset loader unavailable.");
+                    await window.OpenSigWeaveEditorAssets.load();
+                    const initialHtml = raw.value;
+                    const target = document.createElement("div");
+                    target.setAttribute("data-editor-target", "");
+                    host.replaceChildren(target);
+                    const adapter = await window.OpenSigWeaveEditor.create(target, {
+                        initialData: initialHtml,
+                        readOnly: !!options.readOnly,
+                        imageUpload: !!options.imageUpload,
+                        onImportImageFromUrl: options.onImportImageFromUrl,
+                        uploadUrl: options.uploadUrl,
+                        csrfToken: options.csrfToken,
+                        onChange
+                    });
+                    // Raw HTML can change while a large bundle is downloading.
+                    if (raw.value !== initialHtml) adapter.setData(raw.value);
+                    host.__openSigWeaveEditor = adapter;
+                    bindRawEditorSync(host, raw);
+                    return adapter;
+                } catch (error) {
+                    return mountHtmlEditorFallback(host, raw, options, error);
                 }
-                });
-            } catch (error) {
-                return mountHtmlEditorFallback(host, raw, options, error);
+            })();
+            host.__openSigWeaveMountFlight = flight;
+            try {
+                return registerRichEditor(hostId, await flight);
+            } finally {
+                if (host.__openSigWeaveMountFlight === flight) {
+                    host.__openSigWeaveMountFlight = null;
+                }
             }
-            host.__openSigWeaveEditor = adapter;
-            if (!raw.dataset.richEditorSyncBound) {
-                raw.addEventListener("input", () => {
-                    if (host.__openSigWeaveEditor) host.__openSigWeaveEditor.setData(raw.value);
-                    checkAllLocks();
-                });
-                raw.dataset.richEditorSyncBound = "true";
-            }
-            return adapter;
         }
 
+        let signatureEditorRequestSerial = 0;
         async function initSignatureRichEditor(manager) {
+            const request = ++signatureEditorRequestSerial;
+            const signatureId = manager.form.id;
             const source = document.getElementById("signature-html-source");
             if (source) source.value = manager.form.html_content || "";
-            signatureRichEditor = await mountRichEditor("signature-template-editor", "signature-html-source", {
+            const adapter = await mountRichEditor("signature-template-editor", "signature-html-source", {
                 imageUpload: true,
                 onImportImageFromUrl: () => manager.openImageImportDialog(),
                 uploadUrl: "/api/admin/signature-assets",
@@ -156,9 +452,13 @@ window.fetch = async (resource, options = {}) => {
                 readOnly: manager.isViewingHistoricalVersion,
                 onChange: html => { manager.form.html_content = html; }
             });
-            // CKEditor may normalize stored HTML while loading. Treat its first
-            // rendered value as the baseline, not as a user edit.
-            manager.loadedEditorHtml = signatureRichEditor ? signatureRichEditor.getData() : manager.form.html_content;
+            // The dialog may have been closed or replaced while assets loaded.
+            if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
+            signatureRichEditor = adapter;
+            if (source && adapter && adapter.getData() !== source.value) adapter.setData(source.value);
+            // Preserve original source despite CKEditor's initial normalization.
+            manager.loadedEditorHtml = adapter ? adapter.getData() : manager.form.html_content;
+            manager.editorLoading = false;
         }
 
         // THE SMART LOCK ENGINE
@@ -166,9 +466,11 @@ window.fetch = async (resource, options = {}) => {
             const rawElement = document.getElementById(rawId);
             const lockEl = document.getElementById(lockId);
             if (!rawElement || !lockEl) return;
-            const rawVal = rawElement.value.toLowerCase();
-            if (rawVal.includes('<table')) lockEl.classList.remove('hidden');
-            else lockEl.classList.add('hidden');
+            // CKEditor supports normal HTML tables. Only block visual edits for
+            // Outlook-specific markup the editor cannot safely round-trip.
+            // Raw HTML remains available and untouched until an actual edit.
+            const hasUnsupportedOutlookMarkup = /<!--\s*\[if\s+mso\b|<\s*v:[a-z][\w-]*/i.test(rawElement.value);
+            lockEl.classList.toggle('hidden', !hasUnsupportedOutlookMarkup);
         }
         function checkOutlookMarkupWarnings() {
             const editors = [
@@ -190,19 +492,31 @@ window.fetch = async (resource, options = {}) => {
             checkOutlookMarkupWarnings();
         }
 
-        document.addEventListener('DOMContentLoaded', async function() {
-            const userRawEditor = document.getElementById('raw-html-editor');
-            if (!document.getElementById('user-rich-editor') || !userRawEditor) return;
-            userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
-                readOnly: document.body.dataset.canEdit !== "true"
+        let personalEditorFlight = null;
+        let personalEditorReady = false;
+        function ensurePersonalEditor() {
+            if (personalEditorFlight) return personalEditorFlight;
+            const raw = document.getElementById('raw-html-editor');
+            if (!document.getElementById('user-rich-editor') || !raw) return Promise.resolve();
+            personalEditorFlight = (async () => {
+                await reloadPersonalEffective();
+                userRichEditor = await mountRichEditor('user-rich-editor', 'raw-html-editor', {
+                    readOnly: document.body.dataset.canEdit !== "true",
+                    imageUpload: document.body.dataset.canEdit === "true",
+                    uploadUrl: "/api/signature-assets",
+                    csrfToken: opensigweaveCsrfToken,
+                    onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "personal" } }))
+                });
+                personalEditorReady = true; // HTML fallback is a valid, editable ready state.
+            })().catch(error => {
+                personalEditorReady = false;
+                personalEditorFlight = null;
+                notify(error.message, "error");
             });
-            const res = await fetch('/api/my-signature');
-            if (res.ok) {
-                const data = await res.json();
-                userRawEditor.value = data.html_content || "";
-                if (userRichEditor) userRichEditor.setData(userRawEditor.value);
-                checkAllLocks();
-            }
+            return personalEditorFlight;
+        }
+        document.addEventListener('DOMContentLoaded', () => {
+            if (window.location.pathname === "/user") void ensurePersonalEditor();
         });
 
         window.addEventListener('sanitize-html', (e) => {
@@ -227,102 +541,205 @@ window.fetch = async (resource, options = {}) => {
         });
 
         async function saveUserSignature() {
+            if (!personalEditorReady) {
+                notify('Wait until your signature has finished loading.', 'error');
+                return;
+            }
             const finalHtml = document.getElementById('raw-html-editor').value;
             const res = await fetch('/api/my-signature', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: finalHtml }) });
-            if(res.ok) notify("Signature saved."); else notify("Could not save signature.", "error");
+            if (res.ok) {
+                await reloadPersonalEffective();
+                notify("Signature saved.");
+            } else notify("Could not save signature.", "error");
+        }
+
+        // Shared import dialog for personal and administrator user overrides.
+        // Signature catalog retains its existing version-aware import workflow.
+        function overrideImageImporter() {
+            return {
+                show: false,
+                busy: false,
+                url: "",
+                target: "",
+                controller: null,
+                open(event) {
+                    const target = event.detail && event.detail.target;
+                    if (target !== "personal" && target !== "admin") return;
+                    if (target === "personal" && document.body.dataset.canEdit !== "true") return;
+                    if (target === "admin" && document.body.dataset.isAdmin !== "true") return;
+                    const editor = target === "personal" ? userRichEditor : adminRichEditor;
+                    if (!editor) return;
+                    editor.saveImageImportSelection();
+                    this.target = target;
+                    this.url = "";
+                    this.show = true;
+                },
+                close() {
+                    if (this.controller) this.controller.abort();
+                    if (this.target === "personal" && userRichEditor) userRichEditor.clearImageImportSelection();
+                    if (this.target === "admin" && adminRichEditor) adminRichEditor.clearImageImportSelection();
+                    this.controller = null;
+                    this.busy = false;
+                    this.url = "";
+                    this.target = "";
+                    this.show = false;
+                },
+                async importUrl() {
+                    if (!this.show || this.busy) return;
+                    const editor = this.target === "personal" ? userRichEditor : adminRichEditor;
+                    if (!editor) return;
+                    let source;
+                    try { source = new URL(this.url.trim()); }
+                    catch (_) { notify("Enter a valid HTTPS image URL.", "error"); return; }
+                    if (source.protocol !== "https:" || !source.hostname || source.username || source.password) {
+                        notify("Enter an HTTPS image URL without credentials.", "error");
+                        return;
+                    }
+                    const controller = new AbortController();
+                    this.controller = controller;
+                    this.busy = true;
+                    const target = this.target;
+                    try {
+                        const endpoint = target === "personal"
+                            ? "/api/signature-assets/import-url" : "/api/admin/signature-assets/import-url";
+                        const response = await fetch(endpoint, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ url: source.href }),
+                            signal: controller.signal
+                        });
+                        const result = await response.json();
+                        if (controller.signal.aborted || !this.show || this.target !== target) return;
+                        if (!response.ok || !result.url) throw new Error(result.detail || "Image import failed.");
+                        editor.insertImage(result.url);
+                        this.close();
+                        notify("Image added to the signature.");
+                    } catch (error) {
+                        if (!controller.signal.aborted)
+                            notify(error && error.message ? error.message : "Image import failed.", "error");
+                    } finally {
+                        if (this.controller === controller) {
+                            this.controller = null;
+                            this.busy = false;
+                        }
+                    }
+                }
+            };
         }
 
         function portalShell() {
     const stateKey = "opensigweave.portal-state.v1";
     const isAdmin = document.body.dataset.isAdmin === "true";
-    const allowedAdminTabs = new Set([
-        "identity-providers", "domains", "signatures", "signature-groups",
-        "rules", "scheduling", "branding", "backups", "import-export", "system"
-    ]);
+    const hasPersonal = document.body.dataset.isUser === "true";
+    let visibleAdminTabs = [];
+    try { visibleAdminTabs = JSON.parse(document.body.dataset.allowedAdminTabs || "[]"); } catch (_e) {}
+    const allowedAdminTabs = new Set(Array.isArray(visibleAdminTabs) ? visibleAdminTabs : []);
+    const firstAdminTab = visibleAdminTabs[0] || "system";
+    const normalizeAdminTab = section => ({
+        imports: "import-export", exports: "import-export", scheduling: "rules"
+    })[section] || section;
     let saved = {};
     try { saved = JSON.parse(sessionStorage.getItem(stateKey) || "{}"); } catch (_error) {}
-    // Keep existing bookmarked URLs and session state valid after merging the two tabs.
-    const normalizeAdminTab = section => (section === "imports" || section === "exports")
-        ? "import-export" : section;
-    const initialUrl = new URL(window.location.href);
-    const directSection = normalizeAdminTab(initialUrl.searchParams.get("section"));
-    const directView = initialUrl.searchParams.get("view");
-    const initialAdminTab = allowedAdminTabs.has(directSection) ? directSection
-        : (allowedAdminTabs.has(normalizeAdminTab(saved.adminTab)) ? normalizeAdminTab(saved.adminTab) : "identity-providers");
-    const initialView = isAdmin && (
-        directView === "admin" || (directView !== "personal" && !directView && (
-            allowedAdminTabs.has(directSection) || saved.tab === "admin" ||
-            document.body.dataset.idpSetupRequired === "true"
-        ))
-    ) ? "admin" : "personal";
+    const currentPath = () => window.location.pathname.replace(/\/+$/, "") || "/";
+    const tabFromPath = () => {
+        const path = currentPath();
+        if (isAdmin && (path === "/admin" || path.startsWith("/admin/"))) {
+            const section = normalizeAdminTab(path.split("/")[2] || firstAdminTab);
+            return { tab: "admin", adminTab: allowedAdminTabs.has(section) ? section : firstAdminTab };
+        }
+        return hasPersonal ? { tab: "personal", adminTab: "" }
+            : { tab: "admin", adminTab: firstAdminTab };
+    };
+    const route = tabFromPath();
+    const previousAdminTab = normalizeAdminTab(saved.adminTab);
+    const initialAdminTab = route.tab === "admin" ? route.adminTab
+        : allowedAdminTabs.has(previousAdminTab) ? previousAdminTab : firstAdminTab;
     return {
-        tab: initialView,
+        tab: route.tab,
         adminTab: initialAdminTab,
         saveNavigation(push = true) {
             try { sessionStorage.setItem(stateKey, JSON.stringify({tab: this.tab, adminTab: this.adminTab})); }
             catch (_error) { /* Session storage is optional. */ }
-            const url = new URL(window.location.href);
-            url.searchParams.set("view", this.tab);
-            if (this.tab === "admin") url.searchParams.set("section", this.adminTab);
-            else url.searchParams.delete("section");
-            const next = url.pathname + url.search + url.hash;
-            if (next !== window.location.pathname + window.location.search + window.location.hash) {
-                window.history[push ? "pushState" : "replaceState"]({}, "", next);
+            const next = this.tab === "admin" ? "/admin/" + this.adminTab : "/user";
+            if (next !== currentPath() || window.location.search) {
+                window.history[push ? "pushState" : "replaceState"]({}, "", next + window.location.hash);
             }
+            portalRealtime.setStatusActive(this.tab === "admin" && this.adminTab === "system"
+                && document.visibilityState === "visible");
+            portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
+                && document.visibilityState === "visible");
+            if (this.tab === "admin") void portalTabData.activate(this.adminTab);
+            else void ensurePersonalEditor();
         },
         init() {
-            this.saveNavigation(false);
+            portalRealtime.connect();
+            // The bare /admin entry point displays System, and keeps its URL
+            // until the user explicitly selects a tab.
+            if (currentPath() !== "/admin" || firstAdminTab !== "system") this.saveNavigation(false);
+            else {
+                portalRealtime.setStatusActive(document.visibilityState === "visible");
+                portalRealtime.setBackupActive(false);
+            }
             window.addEventListener("popstate", async () => {
-                if (!(await checkPortalSession())) {
-                    this.saveNavigation(false);
-                    return;
-                }
-                const url = new URL(window.location.href);
-                const view = url.searchParams.get("view");
-                const section = normalizeAdminTab(url.searchParams.get("section"));
-                this.adminTab = allowedAdminTabs.has(section) ? section : this.adminTab;
-                this.tab = isAdmin && (view === "admin" || (!view && allowedAdminTabs.has(section)))
-                    ? "admin" : "personal";
-                // Replace legacy URLs without creating an extra history entry.
-                this.saveNavigation(false);
-                if (this.tab === "admin" && this.adminTab === "system") {
-                    window.dispatchEvent(new Event("osw-system-tab-active"));
-                }
+                if (portalSessionRedirecting) return;
+                const restored = tabFromPath();
+                this.tab = restored.tab;
+                if (restored.adminTab) this.adminTab = restored.adminTab;
+                portalRealtime.setStatusActive(this.tab === "admin" && this.adminTab === "system"
+                    && document.visibilityState === "visible");
+                portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
+                    && document.visibilityState === "visible");
+                if (this.tab === "admin") void portalTabData.activate(this.adminTab);
+                else void ensurePersonalEditor();
+                void checkPortalSession();
             });
-            // Catch revoked sessions when returning from another tab or bfcache.
             window.addEventListener("pageshow", event => {
                 if (event.persisted) void checkPortalSession();
             });
             document.addEventListener("visibilitychange", () => {
                 if (!document.hidden) void checkPortalSession();
+                portalRealtime.setStatusActive(this.tab === "admin" && this.adminTab === "system"
+                    && !document.hidden);
+                portalRealtime.setBackupActive(this.tab === "admin" && this.adminTab === "backups"
+                    && !document.hidden);
             });
             window.addEventListener("focus", () => { void checkPortalSession(); });
         },
         async setAdminTab(section) {
-            if (!isAdmin || !allowedAdminTabs.has(section)) return;
-            if (!(await checkPortalSession())) return;
+            if (!isAdmin || !allowedAdminTabs.has(section) || portalSessionRedirecting) return;
             this.adminTab = section;
             this.tab = "admin";
             this.saveNavigation();
-            if (section === "system") window.dispatchEvent(new Event("osw-system-tab-active"));
+            void checkPortalSession();
         },
         async openPersonal() {
-            if (!(await checkPortalSession())) return;
+            if (!hasPersonal || portalSessionRedirecting) return;
             this.tab = "personal";
             this.saveNavigation();
+            void checkPortalSession();
         },
         async openAdmin() {
-            if (!isAdmin || !(await checkPortalSession())) return;
+            if (!isAdmin || portalSessionRedirecting) return;
             this.tab = "admin";
             this.saveNavigation();
-            if (this.adminTab === "system") window.dispatchEvent(new Event("osw-system-tab-active"));
+            void checkPortalSession();
         },
         emit(name, detail) { window.dispatchEvent(new CustomEvent(name, { detail })); },
         confirmClearUser() { this.emit("open-confirm", { action: "clear-user" }); },
         confirmDomainToggle(domain) { this.emit("open-confirm", { domain, action: "toggle" }); },
         confirmDomainDelete(domain) { this.emit("open-confirm", { domain, action: "delete" }); },
         confirmClearAdmin(targetId) { this.emit("open-confirm", { action: "clear-admin", targetId }); },
-        previewUserSignature() { this.emit("open-preview", { html: document.getElementById("raw-html-editor")?.value || "" }); },
+        async previewUserSignature() {
+            const raw = document.getElementById("raw-html-editor")?.value || "";
+            if (personalEffective && raw === (personalEffective.html_content || "")) {
+                try {
+                    const current = await reloadPersonalEffective();
+                    this.emit("open-preview", { html: current.preview_html, rendered: true });
+                } catch (error) { notify(error.message, "error"); }
+            } else {
+                this.emit("open-preview", { html: raw });
+            }
+        },
         previewAdminSignature(email) { this.emit("open-preview", { html: document.getElementById("admin-raw-html-editor")?.value || "", previewEmail: email }); }
     };
 }
@@ -338,7 +755,7 @@ function eligibleLoginProvider(provider) {
     return (provider.provider_type === 'authentik' || provider.provider_type === 'oidc') &&
         !!(provider.settings && provider.settings.OIDC_DISCOVERY_URL &&
            provider.settings.OIDC_CLIENT_ID && provider.settings.OIDC_REDIRECT_URI &&
-           provider.secret_configured);
+           (provider.provider_type === 'authentik' ? provider.oidc_secret_configured : provider.secret_configured));
 }
 function domainProviderLabel(providers, providerId, kind) {
     if (!providerId) return kind === 'profile' ? 'No provider' : 'Local Sign-in (No SSO)';
@@ -348,53 +765,416 @@ function domainProviderLabel(providers, providerId, kind) {
     return provider.display_name + (eligible ? '' : ' (Unavailable)');
 }
 function domainManager() { return {
-    domains: [], providers: [],
+    domains: [], providers: [], desiredPolicyVersion: null,
+    init() { portalTabData.register("domains", this, "fetchDomains"); },
     providerLabel(providerId, kind) { return domainProviderLabel(this.providers, providerId, kind); },
+    async downloadPolicy() {
+        try {
+            const response = await fetch('/api/v1/mail/domain-policy', { cache: 'no-store', credentials: 'same-origin' });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const policy = await response.json();
+            if (!/^[a-f0-9]{64}$/.test(policy.policy_version || '')) throw new Error('Invalid policy version');
+            this.desiredPolicyVersion = policy.policy_version;
+            const blob = new Blob([JSON.stringify(policy, null, 2) + '\n'], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'opensigweave-domain-policy.json';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
+            notify('Desired policy ' + this.desiredPolicyVersion + '. Confirm the matching version on every Mailcow host; downloading is not an acknowledgment.');
+        } catch (error) {
+            notify('Could not export domain policy: ' + error.message, 'error');
+        }
+    },
     async fetchDomains() {
-        const [domainsResponse, providersResponse] = await Promise.all([fetch('/domains/'), fetch('/api/admin/identity-providers')]);
+        const [domainsResponse, providersResponse, policyResponse] = await Promise.all([
+            fetch('/domains/'),
+            fetch('/api/admin/identity-providers'),
+            fetch('/api/v1/mail/domain-policy', { cache: 'no-store', credentials: 'same-origin' })
+        ]);
         if (domainsResponse.ok) this.domains = await domainsResponse.json();
         else notify('Could not load domains.', 'error');
         if (providersResponse.ok) this.providers = await providersResponse.json();
         else notify('Could not load identity providers.', 'error');
+        if (policyResponse.ok) {
+            const policy = await policyResponse.json().catch(() => null);
+            this.desiredPolicyVersion = /^[a-f0-9]{64}$/.test(policy?.policy_version || '')
+                ? policy.policy_version : null;
+        } else {
+            this.desiredPolicyVersion = null;
+        }
+        return domainsResponse.ok && providersResponse.ok && policyResponse.ok;
     }
 } }
 function identityProviderManager() { return {
-    providers: [], editing: false,
-    form: {id:'', original_id:null, display_name:'', provider_type:'authentik', is_enabled:true, settings:{}},
+    providers: [], editing: false, editorSection: null, saving: false,
+    // The existing per-provider mapping tables are edited as local drafts. No
+    // separate roles registry or browser-side privilege source is introduced.
+    mappingRoles: [], editorMappings: [], editorProvisioningGroups: [],
+    storedMappings: [], storedProvisioningGroups: [],
+    editorLoading: false, editorError: '', editorGeneration: 0, editorRowSequence: 0,
+    groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
+    sessionSettings: {duration_seconds:3600, offer_remember_me:false}, sessionSaving: false,
+    sessionDurations: [
+        {value:900,label:'15 minutes'}, {value:1800,label:'30 minutes'},
+        {value:3600,label:'1 hour'}, {value:28800,label:'8 hours'},
+        {value:86400,label:'24 hours'}, {value:604800,label:'7 days'},
+        {value:2592000,label:'30 days'}
+    ],
+    init() { portalTabData.register("identity-providers", this, "fetchAll"); },
+    form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
+    webProviders() {
+        // New Authentik API-only provisioning providers are not web logins.
+        // Keep previously configured combined Authentik OIDC logins visible
+        // for safe management and backward compatibility.
+        return this.providers.filter(item => {
+            if (item.provider_type === 'oidc' || item.provider_type === 'ldap') return true;
+            if (item.provider_type !== 'authentik') return false;
+            const settings = item.settings || {};
+            return !!(settings.OIDC_DISCOVERY_URL || settings.OIDC_CLIENT_ID ||
+                item.oidc_secret_configured);
+        });
+    },
+    provisioningProviders() {
+        return this.providers.filter(item => ['authentik', 'ldap'].includes(item.provider_type));
+    },
+    providerTypeLabel(provider, section) {
+        // Legacy combined Authentik entries already authenticate via OIDC.
+        // Present their actual login protocol in Web Interface while keeping
+        // the Authentik API provider and all stored references intact.
+        if (section === 'web' && provider.provider_type === 'authentik') return 'Generic OIDC';
+        return ({oidc:'Generic OIDC', authentik:'Authentik', ldap:'LDAP / Active Directory'})[provider.provider_type] || 'Unknown';
+    },
+    webProviderReady(provider) {
+        if (!provider.configured || !provider.is_enabled) return false;
+        if (provider.provider_type === 'ldap') return true;
+        const settings = provider.settings || {};
+        return !!(settings.OIDC_DISCOVERY_URL && settings.OIDC_CLIENT_ID &&
+            settings.OIDC_REDIRECT_URI && provider.oidc_secret_configured);
+    },
+    provisioningProviderReady(provider) {
+        if (!provider.configured || !provider.is_enabled) return false;
+        if (provider.provider_type === 'ldap') return true;
+        const settings = provider.settings || {};
+        return !!(settings.AUTHENTIK_URL && provider.authentik_api_secret_configured);
+    },
+    webProviderStatus(provider) {
+        if (!provider.configured) return 'Configuration missing';
+        if (!provider.is_enabled) return 'Disabled';
+        return this.webProviderReady(provider) ? 'Active' : 'Login not configured';
+    },
+    provisioningProviderStatus(provider) {
+        if (!provider.configured) return 'Configuration missing';
+        if (!provider.is_enabled) return 'Disabled';
+        return this.provisioningProviderReady(provider) ? 'Active' : 'Provisioning not configured';
+    },
+    editorCanMap() {
+        // Group roles belong to the Web Interface editor only, even when the
+        // same LDAP/Authentik provider also supports user provisioning.
+        return this.editorSection === 'web' &&
+            (this.form.provider_type === 'oidc' || this.form.provider_type === 'ldap' ||
+             (this.form.provider_type === 'authentik' &&
+              !!(this.form.settings.OIDC_CLIENT_ID || this.form.settings.OIDC_DISCOVERY_URL)));
+    },
+    editorCanProvision() {
+        // Signature provisioning eligibility is independent of browser roles.
+        // Never show, fetch, validate or persist it from the Web Interface editor.
+        return this.editorSection === 'provisioning' &&
+            (this.form.provider_type === 'ldap' || this.form.provider_type === 'authentik');
+    },
     async fetchAll() {
         const response = await fetch('/api/admin/identity-providers');
-        if (response.ok) { this.providers = await response.json(); }
-        else notify('Could not load identity providers.', 'error');
+        if (!response.ok) {
+            notify('Could not load identity providers.', 'error');
+            return false;
+        }
+        this.providers = await response.json();
+        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles()]);
+        return true;
     },
-    newProvider() { this.form={id:'',original_id:null,display_name:'',provider_type:'authentik',is_enabled:true,settings:{AUTHENTIK_TIMEOUT:'5'}}; this.editing=true; },
+    async loadSessionSettings() {
+        const response=await fetch('/api/admin/browser-session-settings');
+        if (response.ok) this.sessionSettings=await response.json();
+        else notify('Could not load browser session settings.', 'error');
+    },
+    async saveSessionSettings() {
+        if (this.sessionSaving) return;
+        this.sessionSaving=true;
+        try {
+            const response=await fetch('/api/admin/browser-session-settings', {
+                method:'PUT', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({
+                    duration_seconds:Number(this.sessionSettings.duration_seconds),
+                    offer_remember_me:!!this.sessionSettings.offer_remember_me
+                })
+            });
+            if (!response.ok) throw new Error('HTTP '+response.status);
+            this.sessionSettings=await response.json();
+            notify('Browser session settings saved.');
+        } catch (_error) {
+            notify('Could not save session settings.', 'error');
+            await this.loadSessionSettings();
+        } finally { this.sessionSaving=false; }
+    },
+    mappingRoleLabel(role) {
+        const match = this.mappingRoles.find(item => item.value === role);
+        return match ? match.label : role;
+    },
+    async loadMappingRoles() {
+        const response = await fetch('/api/admin/oidc-role-mappings/roles');
+        if (response.ok) this.mappingRoles = await response.json();
+        else { this.mappingRoles = []; notify('Could not load supported roles.', 'error'); }
+    },
+    markEditorDirty() {
+        // Input/change tracking alone does not detect Add/Delete buttons.
+        document.querySelectorAll('.osw-idp-dialog').forEach(dialog => {
+            if (dialog.getClientRects().length)
+                dialog.dispatchEvent(new CustomEvent('osw-dialog-dirty', {bubbles:true}));
+        });
+    },
+    resetEditorGroups() {
+        ++this.editorGeneration;
+        this.editorMappings = []; this.editorProvisioningGroups = [];
+        this.storedMappings = []; this.storedProvisioningGroups = [];
+        this.editorError = ''; this.editorLoading = false;
+        this.groupSuggestions = []; this.suggestionsAvailable = false;
+    },
+    async openProviderEditor(provider, section) {
+        this.editProvider(provider, section);
+        await this.loadEditorGroups();
+    },
+    async loadEditorGroups() {
+        const providerId = this.form.original_id;
+        const generation = ++this.editorGeneration;
+        if (!providerId) return;
+        this.editorLoading = true; this.editorError = '';
+        try {
+            const wantsMap = this.editorCanMap();
+            const wantsProvision = this.editorCanProvision();
+            const requests = [];
+            if (wantsMap) requests.push(fetch('/api/admin/oidc-role-mappings?provider_id='+
+                encodeURIComponent(providerId)));
+            if (wantsProvision) requests.push(fetch('/api/admin/idp-provisioning-groups?provider_id='+
+                encodeURIComponent(providerId)));
+            const responses = await Promise.all(requests);
+            if (responses.some(item => !item.ok)) throw new Error('HTTP '+responses.find(item => !item.ok).status);
+            const bodies = await Promise.all(responses.map(item => item.json()));
+            if (generation !== this.editorGeneration || this.form.original_id !== providerId) return;
+            let index = 0;
+            this.storedMappings = wantsMap ? bodies[index++].map(item => ({...item})) : [];
+            this.storedProvisioningGroups = wantsProvision ? bodies[index++].map(item => ({...item})) : [];
+            this.editorMappings = this.storedMappings.map(item => ({...item, draftKey:item.id}));
+            this.editorProvisioningGroups = this.storedProvisioningGroups.map(item => ({...item, draftKey:item.id}));
+        } catch (_error) {
+            if (generation === this.editorGeneration) {
+                this.editorError = 'Could not load this provider\'s group settings. No changes were made.';
+                notify(this.editorError, 'error');
+            }
+        } finally {
+            if (generation === this.editorGeneration) this.editorLoading = false;
+        }
+    },
+    async loadGroupSuggestions() {
+        // Optional provider API; manual exact entry never requires this lookup.
+        this.groupSuggestions = []; this.suggestionsAvailable = false;
+        const provider = this.providers.find(item => item.id === this.form.original_id);
+        if (!provider || provider.provider_type !== 'authentik' ||
+                !provider.authentik_api_secret_configured) return;
+        const id = this.form.original_id;
+        try {
+            const response = await fetch('/api/admin/oidc-group-suggestions?provider_id='+encodeURIComponent(id));
+            if (!response.ok) return;
+            const data = await response.json();
+            if (this.form.original_id !== id) return;
+            this.suggestionsAvailable = data.available === true;
+            this.groupSuggestions = Array.isArray(data.groups) ? data.groups : [];
+        } catch (_error) { /* Exact manual entry remains available. */ }
+    },
+    addEditorMapping() {
+        if (this.editorLoading || this.editorMappings.length >= 640 || !this.editorCanMap()) return;
+        this.editorMappings.push({id:null, draftKey:'new-map-'+(++this.editorRowSequence),
+            group_value:'',role:'signature_user',is_enabled:true});
+        this.markEditorDirty();
+    },
+    deleteEditorMapping(index) {
+        if (this.editorLoading || this.saving) return;
+        this.editorMappings.splice(index, 1);
+        this.markEditorDirty();
+    },
+    addEditorProvisioningGroup() {
+        if (this.editorLoading || this.editorProvisioningGroups.length >= 128 ||
+                !this.editorCanProvision()) return;
+        this.editorProvisioningGroups.push({id:null, draftKey:'new-provision-'+(++this.editorRowSequence),
+            group_value:'',is_enabled:true});
+        this.markEditorDirty();
+    },
+    deleteEditorProvisioningGroup(index) {
+        if (this.editorLoading || this.saving) return;
+        this.editorProvisioningGroups.splice(index, 1);
+        this.markEditorDirty();
+    },
+    validExactGroup(value) {
+        return typeof value === 'string' && value.length > 0 && value.length <= 255 &&
+            !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+    },
+    validateEditorGroups() {
+        const roles = ['administrator','signature_administrator','auditor','signature_user',
+                       'backup_administrator'];
+        if (this.editorCanMap()) {
+            if (this.editorMappings.length > 640 ||
+                roles.some(role => !this.mappingRoles.some(item => item.value === role)))
+                return 'The five supported Web Interface roles could not be verified.';
+            const seen = new Set();
+            for (const row of this.editorMappings) {
+                if (!this.validExactGroup(row.group_value) || !roles.includes(row.role))
+                    return 'Web Interface – Group Map contains an invalid group or role.';
+                const key = row.group_value + '\u0000' + row.role;
+                if (seen.has(key)) return 'Duplicate Remote Group / Local Role mapping.';
+                seen.add(key);
+            }
+        }
+        if (this.editorCanProvision()) {
+            if (this.editorProvisioningGroups.length > 128)
+                return 'Too many provisioning groups (maximum 128).';
+            const seen = new Set();
+            for (const row of this.editorProvisioningGroups) {
+                if (!this.validExactGroup(row.group_value))
+                    return 'Allowed Signature Groups contains an invalid group.';
+                if (seen.has(row.group_value)) return 'Duplicate allowed signature group.';
+                seen.add(row.group_value);
+            }
+        }
+        return '';
+    },
+    async groupRequest(url, method, payload) {
+        const response = await fetch(url, {method, headers:{'Content-Type':'application/json'},
+            ...(payload ? {body:JSON.stringify(payload)} : {})});
+        if (!response.ok) {
+            let detail = 'HTTP '+response.status;
+            try {
+                const data = await response.json();
+                if (typeof data.detail === 'string') detail = data.detail;
+            } catch (_error) { /* Keep generic status. */ }
+            throw new Error(detail);
+        }
+        return method === 'DELETE' ? null : response.json();
+    },
+    async syncEditorGroups(path, drafts, saved, providerId, mapping) {
+        // Deletions precede new grants. Successful steps update the snapshot so
+        // a retry after partial network failure never replays an old insert.
+        for (const old of [...saved]) {
+            if (drafts.some(row => row.id === old.id)) continue;
+            await this.groupRequest(path+'/'+encodeURIComponent(old.id), 'DELETE');
+            saved.splice(saved.findIndex(row => row.id === old.id), 1);
+        }
+        for (const row of drafts) {
+            const payload = {provider_id:providerId, group_value:row.group_value,
+                ...(mapping ? {role:row.role} : {}), is_enabled:!!row.is_enabled};
+            const original = row.id && saved.find(item => item.id === row.id);
+            if (original && original.group_value === payload.group_value &&
+                    (!mapping || original.role === payload.role) &&
+                    original.is_enabled === payload.is_enabled) continue;
+            const result = await this.groupRequest(
+                row.id ? path+'/'+encodeURIComponent(row.id) : path,
+                row.id ? 'PUT' : 'POST', payload);
+            if (original) Object.assign(original, result);
+            else { row.id = result.id; saved.push({...result}); }
+        }
+    },
+    defaultsForType(type) {
+        if(type==='ldap') return {LDAP_TIMEOUT:'5', LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))', LDAP_VERIFY_CERTIFICATE:true};
+        // All x-model keys must exist before Alpine CSP attaches the editor.
+        // Otherwise new OIDC providers may POST incomplete settings (422).
+        const oidc = {
+            OIDC_DISCOVERY_URL:'', OIDC_CLIENT_ID:'', OIDC_CLIENT_SECRET:'',
+            OIDC_SCOPES:'openid email profile groups',
+            OIDC_REDIRECT_URI:'', OIDC_POST_LOGOUT_REDIRECT_URI:''
+        };
+        if(type==='oidc') return oidc;
+        return {...oidc, AUTHENTIK_URL:'', AUTHENTIK_API_TOKEN:'', AUTHENTIK_TIMEOUT:'5'};
+    },
+    newWebProvider() { this.newProvider('web'); },
+    newProvisioningProvider() { this.newProvider('provisioning'); },
+    newProvider(section) {
+        this.editorSection=section;
+        const type=section==='provisioning'?'ldap':'oidc';
+        this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,
+            settings:this.defaultsForType(type)};
+        this.resetEditorGroups();
+        this.editing=true;
+    },
     changeType(event) {
         const providerType = event && event.target && event.target.value ? event.target.value : this.form.provider_type;
-        this.form.provider_type = providerType;
-        this.form.settings = providerType === 'ldap'
-            ? {LDAP_TIMEOUT:'5',LDAP_USER_FILTER:'(&(objectCategory=person)(objectClass=user)(mail={email}))'}
-            : (providerType === 'oidc' ? {OIDC_SCOPES:'openid email profile groups'} : {AUTHENTIK_TIMEOUT:'5'});
+        const allowed = this.editorSection==='web' ? ['oidc','ldap'] : ['authentik','ldap'];
+        if (!allowed.includes(providerType)) return;
+        this.form.provider_type=providerType;
+        this.form.settings=this.defaultsForType(providerType);
+        this.resetEditorGroups();
     },
-    editProvider(provider) {
-        // The table row is rendered from the latest API result and already contains
-        // all non-secret settings. Reusing it avoids a second async fetch and a
-        // visible/editable dialog with temporarily empty fields.
-        const item = provider;
-        if(!item) return;
-        const settings={...(item.settings||{})}; if(item.provider_type==='authentik') settings.AUTHENTIK_API_TOKEN=''; if(item.provider_type==='authentik'||item.provider_type==='oidc') settings.OIDC_CLIENT_SECRET=''; if(item.provider_type==='ldap') settings.LDAP_BIND_PASSWORD='';
-        this.form={id:item.id,original_id:item.id,display_name:item.display_name,provider_type:item.provider_type,is_enabled:item.is_enabled,settings};
+    editProvider(provider, section) {
+        if (!provider || !['web','provisioning'].includes(section)) return;
+        const settings={...(provider.settings||{})};
+        if(provider.provider_type==='authentik') {
+            settings.AUTHENTIK_API_TOKEN='';
+            settings.OIDC_CLIENT_SECRET='';
+        }
+        if(provider.provider_type==='oidc') settings.OIDC_CLIENT_SECRET='';
+        if(provider.provider_type==='ldap') {
+            settings.LDAP_BIND_PASSWORD='';
+            // Older configurations may have disabled certificate validation.
+            // Never reopen such a credentialed connection; require an explicit
+            // administrator save with verified CA trust before re-enabling.
+            // The editor always displays the mandatory CA-trust warning;
+            // it must not rely on an ambient notification function here.
+            settings.LDAP_VERIFY_CERTIFICATE = true;
+            delete settings.LDAP_CA_CERT_FILE;
+        }
+        this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,
+            provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings};
+        this.editorSection=section;
+        this.resetEditorGroups();
         this.editing=true;
     },
     async saveProvider() {
-        // Flush the most recent x-model input event before constructing the PUT/POST
-        // body. Otherwise a fast Save click can send the previous field value.
-        await this.$nextTick();
-        if(!this.form.id.trim() || !this.form.display_name.trim()) { notify('Provider ID and display name are required.','error'); return; }
-        const payload={id:this.form.id,display_name:this.form.display_name,provider_type:this.form.provider_type,is_enabled:this.form.is_enabled,settings:{...this.form.settings}};
-        const url=this.form.original_id ? '/api/admin/identity-providers/'+encodeURIComponent(this.form.original_id) : '/api/admin/identity-providers';
-        const response=await fetch(url,{method:this.form.original_id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-        if(!response.ok) { notify('Could not save identity provider: '+(await response.text()),'error'); return; }
-        notify('Identity provider saved.');
-        this.editing=false; await this.fetchAll(); window.dispatchEvent(new Event('domain-updated'));
+        if (this.$nextTick) await this.$nextTick();
+        if (this.saving || this.editorLoading || this.editorError) return;
+        if (!this.form.id.trim() || !this.form.display_name.trim()) {
+            notify('Provider ID and display name are required.', 'error'); return;
+        }
+        const validation = this.validateEditorGroups();
+        if (validation) { notify(validation, 'error'); return; }
+        const payload = {id:this.form.id,display_name:this.form.display_name,
+            provider_type:this.form.provider_type,is_enabled:this.form.is_enabled,
+            settings:{...this.form.settings}};
+        const url = this.form.original_id
+            ? '/api/admin/identity-providers/'+encodeURIComponent(this.form.original_id)
+            : '/api/admin/identity-providers';
+        this.saving = true;
+        try {
+            const response = await fetch(url,{method:this.form.original_id?'PUT':'POST',
+                headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+            if (!response.ok) throw new Error('Provider configuration HTTP '+response.status);
+            // The new provider exists even if a subsequent group operation fails.
+            this.form.original_id = this.form.id;
+            if (this.editorCanMap()) await this.syncEditorGroups(
+                '/api/admin/oidc-role-mappings',this.editorMappings,
+                this.storedMappings,this.form.id,true);
+            if (this.editorCanProvision()) await this.syncEditorGroups(
+                '/api/admin/idp-provisioning-groups',this.editorProvisioningGroups,
+                this.storedProvisioningGroups,this.form.id,false);
+            notify('Identity provider and group settings saved.');
+            this.editing = false;
+            await this.fetchAll();
+            window.dispatchEvent(new Event('domain-updated'));
+        } catch (error) {
+            // Previous successful row operations remain reflected in the local
+            // snapshot, and the dialog stays open for a safe retry.
+            notify('Could not complete provider save: '+error.message+
+                '. Some earlier operations may have succeeded; review before retrying.', 'error');
+        } finally { this.saving = false; }
     },
     async testProvider(provider) {
         const response=await fetch('/api/admin/identity-providers/'+encodeURIComponent(provider.id)+'/test',{method:'POST'});
@@ -402,15 +1182,21 @@ function identityProviderManager() { return {
         else notify('Connection test failed. Check the configuration and application logs.','error');
     },
     async deleteProvider(provider) {
-        if (!await oswAskConfirmation({ title: 'Delete identity provider?', message: 'Delete identity provider ' + provider.display_name + '? Unassign it from all domains first.' })) return;
+        if (!await oswAskConfirmation({
+            title:'Delete identity provider?',
+            message:'Delete '+provider.display_name+'? This removes the shared provider from BOTH sections. Unassign it from all domains first.'
+        })) return;
         const response=await fetch('/api/admin/identity-providers/'+encodeURIComponent(provider.id),{method:'DELETE'});
-        if(!response.ok) { notify('Could not delete identity provider: '+(await response.text()),'error'); return; }
-        notify('Identity provider deleted.'); await this.fetchAll(); window.dispatchEvent(new Event('domain-updated'));
+        if(!response.ok) { notify('Could not delete identity provider. Unassign it from all domains first.', 'error'); return; }
+        notify('Identity provider deleted.');
+        await this.fetchAll();
+        window.dispatchEvent(new Event('domain-updated'));
     }
 } }
         function signatureManager() {
             return {
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editing: false,
+                init() { portalTabData.register("signatures", this, "fetchAll"); },
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -458,18 +1244,80 @@ function identityProviderManager() { return {
                         notify('Could not update signature status: ' + error.message, 'error');
                     }
                 },
+                async copySignatureMarker(signature) {
+                    const marker = this.formatSignatureMarker(signature);
+                    try {
+                        if (!navigator.clipboard || !navigator.clipboard.writeText) {
+                            throw new Error('Clipboard unavailable');
+                        }
+                        await navigator.clipboard.writeText(marker);
+                        notify('Signature marker copied.');
+                    } catch (_error) {
+                        notify('Could not copy signature marker. Check clipboard permissions.', 'error');
+                    }
+                },
+                async deleteSignature(signature) {
+                    const url = '/api/admin/signatures/' + encodeURIComponent(signature.id);
+                    let impact;
+                    try {
+                        const response = await fetch(url + '/deletion-impact', { cache: 'no-store' });
+                        if (!response.ok) throw new Error('Could not check signature references.');
+                        impact = await response.json();
+                    } catch (_error) {
+                        notify('Could not inspect signature references. Deletion cancelled.', 'error');
+                        return;
+                    }
+                    const summarize = (items) => items.length
+                        ? items.slice(0, 3).map(item => item.name).join(', ')
+                            + (items.length > 3 ? ' and ' + (items.length - 3) + ' more' : '')
+                        : 'none';
+                    const consequences = [
+                        'Delete signature "' + impact.name + '" and all its HTML versions?',
+                        'Groups: ' + impact.groups.length + ' (' + summarize(impact.groups) + ').',
+                        'Affected rules: ' + impact.rules.length + ' (' + summarize(impact.rules) + ').',
+                        'Affected schedules: ' + impact.schedules.length + ' (' + summarize(impact.schedules) + ').',
+                        'Groups with no eligible signatures and affected rules will be disabled.',
+                        'Legacy schedules targeting this signature will be removed.',
+                        'Exact markers will be removed from ' + impact.personal_override_count + ' personal overrides.'
+                    ];
+                    if (impact.mandatory_domains.length) {
+                        consequences.push('WARNING: Signatures are mandatory for potentially affected domains: '
+                            + summarize(impact.mandatory_domains)
+                            + '. Verify their remaining rules before deletion.');
+                    }
+                    if (!await oswAskConfirmation({
+                        title: 'Delete signature?',
+                        message: consequences.join(' ')
+                    })) return;
+                    try {
+                        const response = await fetch(url, { method: 'DELETE' });
+                        if (!response.ok) {
+                            const problem = await response.json().catch(() => ({}));
+                            throw new Error(problem.detail || 'HTTP ' + response.status);
+                        }
+                        const result = await response.json();
+                        this.signatures = this.signatures.filter(item => item.id !== signature.id);
+                        notify(result.files_cleanup_pending
+                            ? 'Signature deleted. Residual files are queued for cleanup.'
+                            : 'Signature and its references deleted.');
+                        await this.fetchAll();
+                        window.dispatchEvent(new window.Event('signature-catalog-updated'));
+                        window.dispatchEvent(new window.Event('signature-groups-updated'));
+                        window.dispatchEvent(new window.Event('osw-live-rules'));
+                        window.dispatchEvent(new window.Event('osw-live-overrides'));
+                    } catch (error) {
+                        notify('Could not delete signature: ' + error.message, 'error');
+                    }
+                },
                 async previewSignature(signature) {
                     try {
-                        const baseUrl = '/api/admin/signatures/' + encodeURIComponent(signature.id) + '/versions';
-                        const versionsResponse = await fetch(baseUrl);
-                        if (!versionsResponse.ok) throw new Error(await versionsResponse.text());
-                        const versions = await versionsResponse.json();
-                        const version = versions.find(item => item.is_current) || versions[0];
-                        if (!version) throw new Error('No version is available for preview.');
-                        const versionResponse = await fetch(baseUrl + '/' + encodeURIComponent(version.id));
-                        if (!versionResponse.ok) throw new Error(await versionResponse.text());
-                        const selected = await versionResponse.json();
-                        window.dispatchEvent(new CustomEvent('open-preview', { detail: { html: selected.html_content || '' } }));
+                        const response = await fetch('/api/admin/signatures/' +
+                            encodeURIComponent(signature.id) + '/preview', { cache: 'no-store' });
+                        if (!response.ok) throw new Error(await response.text());
+                        const rendered = await response.json();
+                        window.dispatchEvent(new CustomEvent('open-preview', {
+                            detail: { html: rendered.html || '', rendered: true }
+                        }));
                     } catch (error) {
                         notify('Could not preview signature: ' + error.message, 'error');
                     }
@@ -555,13 +1403,14 @@ function identityProviderManager() { return {
                 async fetchAll() {
                     try {
                         const [signaturesResponse, domainsResponse] = await Promise.all([
-                            fetch('/api/admin/signatures'), fetch('/domains/')
+                            fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
                         if (!signaturesResponse.ok || !domainsResponse.ok) throw new Error('Could not load signature catalog');
                         [this.signatures, this.domains] = await Promise.all([
                             signaturesResponse.json(), domainsResponse.json()
                         ]);
-                    } catch (error) { notify(error.message, 'error'); }
+                        return true;
+                    } catch (error) { notify(error.message, 'error'); return false; }
                 },
                 newSignature() {
                     this.closeImageImportDialog();
@@ -571,6 +1420,7 @@ function identityProviderManager() { return {
                     this.loadedVersionHtml = '';
                     this.loadedEditorHtml = '';
                     ++this.versionRequestToken;
+                    this.editorLoading = true;
                     this.editing = true;
                     this.$nextTick(() => initSignatureRichEditor(this));
                 },
@@ -584,6 +1434,7 @@ function identityProviderManager() { return {
                     this.loadedVersionHtml = '';
                     this.loadedEditorHtml = '';
                     ++this.versionRequestToken;
+                    this.editorLoading = true;
                     this.editing = true;
                     await this.loadVersions(signature.id);
                     this.$nextTick(() => initSignatureRichEditor(this));
@@ -638,6 +1489,12 @@ function identityProviderManager() { return {
                     await this.fetchAll();
                 },
                 async saveSignature() {
+                    // An earlier editor instance must never overwrite a new form
+                    // while the requested signature is still loading.
+                    if (this.editorLoading) {
+                        notify('Wait until the signature editor has finished loading.', 'error');
+                        return;
+                    }
                     const editorHtml = signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content;
                     // Never turn a read-only historical preview or CKEditor's load-time
                     // HTML normalization into an accidental new current version.
@@ -671,17 +1528,19 @@ function identityProviderManager() { return {
 
         function signatureGroupManager() {
             return {
-                groups: [], signatures: [], domains: [], editing: false, memberEditor: false, advancedPreviewOpen: false, advancedPreviewGroup: null, advancedPreviewDomainId: '',
+                init() { portalTabData.register("signature-groups", this, "fetchAll"); },
+                groups: [], signatures: [], domains: [], editing: false, memberEditor: false, previewPickerOpen: false, previewPickerGroup: null, previewPickerDomainId: '',
                 form: { id: null, name: '', slug: '', domain_ids: [], is_active: true },
                 memberForm: { group_id: '', signature_id: '', weight: 1 },
                 async fetchAll() {
                     try {
                         const responses = await Promise.all([
-                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signatures'), fetch('/domains/')
+                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load signature group data');
                         [this.groups, this.signatures, this.domains] = await Promise.all(responses.map(response => response.json()));
-                    } catch (error) { notify(error.message, 'error'); }
+                        return true;
+                    } catch (error) { notify(error.message, 'error'); return false; }
                 },
                 signatureName(id) {
                     const item = this.signatures.find(signature => signature.id === id);
@@ -763,14 +1622,25 @@ function identityProviderManager() { return {
                         });
                     });
                 },
-                get advancedPreviewDomains() { return this.previewDomainsForGroup(this.advancedPreviewGroup); },
-                openAdvancedPreview(group) {
-                    this.advancedPreviewGroup = group;
-                    this.advancedPreviewDomainId = String(this.advancedPreviewDomains[0]?.id || '');
-                    this.advancedPreviewOpen = true;
+                get previewPickerDomains() { return this.previewDomainsForGroup(this.previewPickerGroup); },
+                openGroupPreview(group) {
+                    const eligible = this.previewDomainsForGroup(group);
+                    if (!eligible.length) {
+                        notify('No active domain has an eligible signature for this group.', 'error');
+                        return;
+                    }
+                    if (eligible.length === 1) {
+                        void this.previewGroup(group, eligible[0].id);
+                        return;
+                    }
+                    this.previewPickerGroup = group;
+                    this.previewPickerDomainId = String(eligible[0].id);
+                    this.previewPickerOpen = true;
                 },
-                async previewAdvancedGroup() {
-                    if (this.advancedPreviewGroup) await this.previewGroup(this.advancedPreviewGroup, this.advancedPreviewDomainId);
+                async previewSelectedGroup() {
+                    if (this.previewPickerGroup && this.previewPickerDomainId) {
+                        await this.previewGroup(this.previewPickerGroup, this.previewPickerDomainId);
+                    }
                 },
                 async previewGroup(group, domainId = null) {
                     const eligible = this.previewDomainsForGroup(group);
@@ -789,8 +1659,8 @@ function identityProviderManager() { return {
                         notify('Group preview did not confirm rotation safety.', 'error');
                         return false;
                     }
-                    this.advancedPreviewOpen = false;
-                    window.dispatchEvent(new CustomEvent('open-preview', { detail: { html: result.html } }));
+                    this.previewPickerOpen = false;
+                    window.dispatchEvent(new CustomEvent('open-preview', { detail: { html: result.html, rendered: true } }));
                     notify('Preview for ' + domain.domain_name + ' does not change rotation history.');
                     return true;
                 },
@@ -881,10 +1751,7 @@ function identityProviderManager() { return {
                     if (rule.action_mode === 'SIGNATURE' || rule.signature_id) return 'Signature';
                     return 'Legacy rotation';
                 },
-                init() {
-                    window.addEventListener('signature-groups-updated', () => this.fetchAll());
-                    this.fetchAll();
-                },
+                init() { portalTabData.register("rules", this, "fetchAll"); },
                 async fetchAll() {
                     // Several refreshes can overlap when a rule is saved, a section is
                     // reopened, or a signature group changes. A slow, older GET must not
@@ -893,14 +1760,16 @@ function identityProviderManager() { return {
                     try {
                         const responses = await Promise.all([
                             fetch('/api/admin/rules'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-groups'),
-                            fetch('/api/admin/schedules'), fetch('/domains/')
+                            fetch('/api/admin/schedules'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load rule data');
                         const data = await Promise.all(responses.map(response => response.json()));
                         if (sequence !== this.loadSequence) return;
                         [this.rules, this.signatures, this.groups, this.legacySchedules, this.domains] = data;
+                        return true;
                     } catch (error) {
                         if (sequence === this.loadSequence) notify(error.message, 'error');
+                        return false;
                     }
                 },
                 newRule() {
@@ -1015,7 +1884,7 @@ function identityProviderManager() { return {
                     try {
                         const responses = await Promise.all([
                             fetch('/api/admin/schedules'), fetch('/api/admin/signatures'),
-                            fetch('/api/admin/signature-groups'), fetch('/domains/')
+                            fetch('/api/admin/signature-groups'), fetch('/api/admin/signature-domains')
                         ]);
                         if (responses.some(response => !response.ok)) throw new Error('Could not load scheduling data');
                         [this.schedules, this.signatures, this.groups, this.domains] = await Promise.all(responses.map(response => response.json()));
@@ -1156,6 +2025,7 @@ function identityProviderManager() { return {
 
         function brandingManager() {
             return {
+                init() { portalTabData.register("branding", this, "fetchSettings"); },
                 settings: { app_name: 'OpenSigWeave', app_color: '#ff7043', logo_url: '/branding/logo.png', dark_logo_url: '/branding/logo-dark.png', has_custom_dark_logo: false, favicon_url: '/branding/favicon' },
                 logoDataUrl: null, darkLogoDataUrl: null, faviconDataUrl: null, logoFileName: '', darkLogoFileName: '', faviconFileName: '', resetLogo: false, resetDarkLogo: false, resetFavicon: false, cacheKey: Date.now(), saving: false,
                 async fetchSettings() {
@@ -1164,8 +2034,10 @@ function identityProviderManager() { return {
                         if (!response.ok) throw new Error('HTTP ' + response.status);
                         this.settings = await response.json();
                         this.cacheKey = Date.now();
+                        return true;
                     } catch (error) {
                         notify('Could not load branding settings: ' + error.message, 'error');
+                        return false;
                     }
                 },
                 logoPreview() {
@@ -1242,9 +2114,9 @@ function identityProviderManager() { return {
                     try { this.faviconDataUrl = await this.readFile(file, ico ? 'image/x-icon' : 'image/png'); this.faviconFileName = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB'; this.resetFavicon = false; }
                     catch (error) { notify(error.message, 'error'); event.target.value = ''; }
                 },
-                restoreLogo() { this.logoDataUrl = null; this.logoFileName = ''; this.resetLogo = true; },
-                restoreDarkLogo() { this.darkLogoDataUrl = null; this.darkLogoFileName = ''; this.resetDarkLogo = true; },
-                restoreFavicon() { this.faviconDataUrl = null; this.faviconFileName = ''; this.resetFavicon = true; },
+                restoreLogo() { portalTabData.markDraft("branding"); this.logoDataUrl = null; this.logoFileName = ''; this.resetLogo = true; },
+                restoreDarkLogo() { portalTabData.markDraft("branding"); this.darkLogoDataUrl = null; this.darkLogoFileName = ''; this.resetDarkLogo = true; },
+                restoreFavicon() { portalTabData.markDraft("branding"); this.faviconDataUrl = null; this.faviconFileName = ''; this.resetFavicon = true; },
                 async resetAll() {
                     if (this.saving) return;
                     const confirmed = await oswAskConfirmation({
@@ -1270,6 +2142,7 @@ function identityProviderManager() { return {
                         this.resetLogo = false;
                         this.resetDarkLogo = false;
                         this.resetFavicon = false;
+                        portalTabData.markClean("branding");
                         this.cacheKey = Date.now();
                         document.querySelectorAll('[x-data="brandingManager"] input[type="file"]').forEach(input => { input.value = ''; });
                         document.querySelectorAll('.app-brand').forEach(element => { element.textContent = defaults.app_name; });
@@ -1319,7 +2192,8 @@ function identityProviderManager() { return {
 
         function domainSettingsModal() {
             return {
-                show: false, domain: null, allowOverrides: true, injectOnReplies: false, trimWhitespace: true, stripDeviceSignatures: false, modalTab: 'settings', userOverrides: [], newOverrideEmail: '', editingUserEmail: '', editingUserDisabled: false,
+                show: false, domain: null, allowOverrides: true, injectOnReplies: false, trimWhitespace: true, stripDeviceSignatures: false, signatureRequired: false, modalTab: 'settings', userOverrides: [], newOverrideEmail: '', editingUserEmail: '', editingUserDisabled: false,
+                selectedOverrideIds: [], overrideQuery: '', overridePage: 1, overridesLoading: false, overridesError: '', deletingOverrides: false,
                 providers: [], identityProviderId: '', authenticationProviderId: '', providerLoading: false, providerError: '', providerRequestId: 0, saving: false,
                 fallbackValues: {},
                 users: [], userQuery: '', userSource: 'all', userPage: 1, userTotal: 0,
@@ -1358,6 +2232,7 @@ function identityProviderManager() { return {
                     this.injectOnReplies = domainData.inject_on_replies;
                     this.trimWhitespace = domainData.trim_whitespace;
                     this.stripDeviceSignatures = domainData.strip_device_signatures;
+                    this.signatureRequired = !!domainData.signature_required;
                     this.identityProviderId = domainData.identity_provider_id || '';
                     this.authenticationProviderId = domainData.authentication_provider_id || '';
                     this.fallbackValues = {
@@ -1369,6 +2244,9 @@ function identityProviderManager() { return {
                     this.saving = false;
                     this.modalTab = 'settings';
                     this.editingUserEmail = '';
+                    this.selectedOverrideIds = [];
+                    this.overrideQuery = '';
+                    this.overridePage = 1;
                     await this.$nextTick();
                     await this.fetchProviders();
                 },
@@ -1427,10 +2305,13 @@ function identityProviderManager() { return {
                         inject_on_replies: this.injectOnReplies,
                         trim_whitespace: this.trimWhitespace,
                         strip_device_signatures: this.stripDeviceSignatures,
+                        signature_required: this.signatureRequired,
                         fallback_values: { ...this.fallbackValues }
                     };
                     if (profileChanged) payload.identity_provider_id = this.identityProviderId || null;
                     if (loginChanged) payload.authentication_provider_id = this.authenticationProviderId || null;
+                    const requirementChanged = this.signatureRequired !== !!this.domain.signature_required;
+                    const becomingRequired = requirementChanged && this.signatureRequired;
                     this.saving = true;
                     try {
                         const response = await fetch('/domains/' + this.domain.id, {
@@ -1442,7 +2323,13 @@ function identityProviderManager() { return {
                             throw new Error(typeof error.detail === 'string' ? error.detail : 'HTTP ' + response.status);
                         }
                         this.show = false;
-                        notify('Domain settings saved.');
+                        if (becomingRequired) {
+                            notify('WARNING: Signature required is saved, but NOT yet enforced on Mailcow. Synchronize and acknowledge the policy version on every host.', 'error');
+                        } else if (requirementChanged) {
+                            notify('Domain saved. Offline-policy changes are pending until mailserver synchronization is acknowledged.');
+                        } else {
+                            notify('Domain settings saved.');
+                        }
                         window.dispatchEvent(new CustomEvent('domain-updated'));
                     } catch (error) {
                         notify('Could not save domain settings: ' + error.message, 'error');
@@ -1451,13 +2338,124 @@ function identityProviderManager() { return {
                     }
                 },
                 refreshDomainUsers() { this.fetchOverrides(); this.fetchUsers(); },
+                filteredOverrides() {
+                    const q=this.overrideQuery.trim().toLowerCase();
+                    return q ? this.userOverrides.filter(item=>(item.user_email || '').toLowerCase().includes(q))
+                        : this.userOverrides;
+                },
+                displayedOverrides() {
+                    return this.filteredOverrides().slice((this.overridePage - 1) * 20, this.overridePage * 20);
+                },
+                overridePageCount() { return Math.max(1, Math.ceil(this.filteredOverrides().length / 20)); },
+                selectedOverrideCount() { return this.selectedOverrideIds.length; },
+                allOverridesSelected() {
+                    const selected=new Set(this.selectedOverrideIds);
+                    return this.userOverrides.length > 0 && selected.size === this.userOverrides.length &&
+                        this.userOverrides.every(item=>selected.has(item.id));
+                },
+                toggleAllOverrides(checked) {
+                    // Select ALL domain overrides across every page and search,
+                    // not merely the 20 visible rows.
+                    this.selectedOverrideIds=checked ? this.userOverrides.map(item=>item.id) : [];
+                },
+                toggleOverrideSelected(id, checked) {
+                    if(!this.userOverrides.some(item=>item.id===id)) return;
+                    this.selectedOverrideIds=checked
+                        ? [...new Set([...this.selectedOverrideIds,id])]
+                        : this.selectedOverrideIds.filter(value=>value!==id);
+                },
+                previousOverridesPage() { if(this.overridePage>1) this.overridePage--; },
+                nextOverridesPage() { if(this.overridePage<this.overridePageCount()) this.overridePage++; },
                 async fetchOverrides() {
-                    const res = await fetch(`/api/admin/overrides/${this.domain.domain_name}`);
-                    if(res.ok) this.userOverrides = await res.json();
-                    else notify("Could not load user overrides.", "error");
+                    if(!this.domain) return;
+                    const domainName=this.domain.domain_name;
+                    this.overridesLoading=true;
+                    this.overridesError='';
+                    try {
+                        const res=await fetch('/api/admin/overrides/'+encodeURIComponent(domainName),{cache:'no-store'});
+                        if(!res.ok) throw new Error('HTTP '+res.status);
+                        const data=await res.json();
+                        if(!this.domain || this.domain.domain_name!==domainName) return;
+                        this.userOverrides=data;
+                        const validIds=new Set(data.map(item=>item.id));
+                        this.selectedOverrideIds=this.selectedOverrideIds.filter(id=>validIds.has(id));
+                        this.overridePage=Math.min(this.overridePage,this.overridePageCount());
+                    } catch (_error) {
+                        this.overridesError='Could not load user overrides. Retry before deleting.';
+                        notify(this.overridesError,'error');
+                    } finally { if(this.domain?.domain_name===domainName) this.overridesLoading=false; }
+                },
+                async deleteSingleOverride(id) { return this.removeOverrides([id]); },
+                async deleteSelectedOverrides() { return this.removeOverrides([...this.selectedOverrideIds]); },
+                async removeOverrides(ids) {
+                    if(!this.domain || this.deletingOverrides || this.overridesLoading || this.overridesError) return;
+                    const current=new Set(this.userOverrides.map(item=>item.id));
+                    const selected=[...new Set(ids)].filter(id=>current.has(id)).sort((a,b)=>a-b);
+                    if(!selected.length) return;
+                    const domainName=this.domain.domain_name;
+                    if(!await oswAskConfirmation({
+                        title: 'Remove '+selected.length+' user override(s)?',
+                        message: 'Remove exactly '+selected.length+' selected override(s) in '+domainName+
+                            '? Only the personal overrides will be deleted. User accounts and directory identities are preserved.'
+                    })) return;
+                    if(!this.domain || this.domain.domain_name!==domainName) return;
+                    this.deletingOverrides=true;
+                    const deleted=[], missing=[], outOfScope=[];
+                    let failedCount=0;
+                    try {
+                        // Each server request is bounded, but Select all still covers
+                        // every domain override even when there are >5,000 records.
+                        // A single confirmation covers the immutable snapshot.
+                        for(let offset=0;offset<selected.length;offset+=5000) {
+                            const batch=selected.slice(offset,offset+5000);
+                            try {
+                                const res=await fetch('/api/admin/overrides/bulk-delete',{
+                                    method:'POST',headers:{'Content-Type':'application/json'},
+                                    body:JSON.stringify({domain_name:domainName,ids:batch})
+                                });
+                                if(!res.ok) throw new Error('HTTP '+res.status);
+                                const outcome=await res.json();
+                                const done=Array.isArray(outcome.deleted_ids)?outcome.deleted_ids:[];
+                                const absent=Array.isArray(outcome.not_found_ids)?outcome.not_found_ids:[];
+                                const outside=Array.isArray(outcome.out_of_scope_ids)?outcome.out_of_scope_ids:[];
+                                // Never trust a response as evidence of deletion for
+                                // IDs absent from this explicit confirmed batch.
+                                const allowed=new Set(batch);
+                                deleted.push(...done.filter(id=>allowed.has(id)));
+                                missing.push(...absent.filter(id=>allowed.has(id)));
+                                outOfScope.push(...outside.filter(id=>allowed.has(id)));
+                                const accounted=new Set([...done,...absent,...outside]);
+                                failedCount+=batch.filter(id=>!accounted.has(id)).length;
+                            } catch (_error) {
+                                // Stop after an unknown result so we never retry a
+                                // possibly-completed transaction without refreshing.
+                                failedCount+=selected.length-offset;
+                                break;
+                            }
+                        }
+                        const handled=new Set([...deleted,...missing]);
+                        this.selectedOverrideIds=this.selectedOverrideIds.filter(id=>!handled.has(id));
+                        if(deleted.length) {
+                            notify(deleted.length+' user override(s) removed. Normal signature rules apply.');
+                            const deletedSet=new Set(deleted);
+                            const removedEmails=new Set(this.userOverrides.filter(item=>deletedSet.has(item.id))
+                                .map(item=>item.user_email));
+                            if(removedEmails.has(this.editingUserEmail)) this.editingUserEmail='';
+                        }
+                        if(missing.length || outOfScope.length || failedCount)
+                            notify('Not removed: '+missing.length+' missing, '+outOfScope.length+
+                                ' outside this domain, '+failedCount+' not verified. IDs: '+
+                                [...missing,...outOfScope].join(', '),'error');
+                    } finally {
+                        this.deletingOverrides=false;
+                        if(this.domain?.domain_name===domainName)
+                            await Promise.all([this.fetchOverrides(),this.fetchUsers()]);
+                    }
                 },
                 async loadAdminEditor(email, directHtml = null, isDisabled = false) {
                     if(!email || !email.includes('@')) { notify("Please enter a valid email address.", "error"); return; }
+                    const request = this.adminEditorLoadToken = (this.adminEditorLoadToken || 0) + 1;
+                    this.adminEditorLoading = true;
                     this.editingUserEmail = email; 
                     
                     if (directHtml !== null) { 
@@ -1466,17 +2464,41 @@ function identityProviderManager() { return {
                         this.editingUserDisabled = isDisabled;
                     } else {
                         const existingUser = this.userOverrides.find(u => u.user_email === email);
-                        const content = existingUser ? existingUser.html_content : '';
+                        let content = existingUser ? existingUser.html_content : '';
+                        if (!existingUser) {
+                            try {
+                                const res = await fetch('/api/admin/users/' +
+                                    encodeURIComponent(email) + '/effective-signature', { cache: 'no-store' });
+                                if (!res.ok) throw new Error('HTTP ' + res.status);
+                                content = (await res.json()).html_content || '';
+                            } catch (error) {
+                                notify('Could not load active rule for this user: ' + error.message, 'error');
+                            }
+                        }
+                        // A previous user's response must not overwrite a newer draft.
+                        if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                         document.getElementById('admin-raw-html-editor').value = content;
                         if (adminRichEditor) adminRichEditor.setData(content);
                         this.editingUserDisabled = existingUser ? existingUser.is_disabled : false;
                     }
+                    if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                     await this.$nextTick();
-                    adminRichEditor = await mountRichEditor('admin-rich-editor', 'admin-raw-html-editor');
+                    adminRichEditor = await mountRichEditor('admin-rich-editor', 'admin-raw-html-editor', {
+                        imageUpload: true,
+                        uploadUrl: "/api/admin/signature-assets",
+                        csrfToken: opensigweaveCsrfToken,
+                        onImportImageFromUrl: () => window.dispatchEvent(new CustomEvent("osw-open-override-image-import", { detail: { target: "admin" } }))
+                    });
+                    if (request !== this.adminEditorLoadToken || this.editingUserEmail !== email) return;
                     if (adminRichEditor) adminRichEditor.setData(document.getElementById('admin-raw-html-editor').value);
+                    this.adminEditorLoading = false;
                     checkAllLocks();
                 },
                 async saveAdminOverride() {
+                    if (this.adminEditorLoading) {
+                        notify('Wait until the user signature editor has finished loading.', 'error');
+                        return;
+                    }
                     const finalHtml = document.getElementById('admin-raw-html-editor').value;
                     const res = await fetch('/api/admin/overrides', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ user_email: this.editingUserEmail, html_content: finalHtml, is_disabled: this.editingUserDisabled }) });
                     if(res.ok) { notify(`User override saved for ${this.editingUserEmail}`); document.getElementById('admin-raw-html-editor').dispatchEvent(new CustomEvent('osw-dialog-saved', { bubbles: true })); this.editingUserEmail = ''; this.fetchOverrides(); this.fetchUsers(); }
@@ -1499,10 +2521,10 @@ function identityProviderManager() { return {
             } else if (action === 'clear-user') {
                 const res = await fetch('/api/my-signature', { method: 'DELETE' });
                 if(res.ok) {
-                    document.getElementById('raw-html-editor').value = '';
-                    if (userRichEditor) userRichEditor.setData(''); 
-                    checkAllLocks();
-                    notify("Signature cleared.");
+                    try {
+                        await reloadPersonalEffective();
+                        notify("Override cleared. The active rule is now shown.");
+                    } catch (error) { notify(error.message, "error"); }
                 } else { notify("Failed to clear signature.", "error"); }
             } else if (action === 'clear-admin') {
                 const res = await fetch(`/api/admin/overrides/${targetId}`, { method: 'DELETE' });
@@ -1542,34 +2564,98 @@ function sanitizerModal() {
     };
 }
 
+// One authoritative CSS file serves the editor and the sandboxed iframe.
+// The iframe has an opaque origin: loading the stylesheet from inside it
+// would violate our CORP same-origin policy. Fetch it on the parent origin,
+// then embed only that trusted static CSS into srcdoc. Never disable sandbox
+// or relax Content-Security-Policy / Cross-Origin-Resource-Policy headers.
+let signatureCanvasStylesPromise = null;
+function signatureCanvasStyles() {
+    if (!signatureCanvasStylesPromise) {
+        signatureCanvasStylesPromise = fetch(
+            "/static/css/email-canvas.css?v=fluid-zoom-20261129",
+            { credentials: "same-origin", cache: "force-cache" }
+        ).then(response => {
+            if (!response.ok) throw new Error("Email canvas stylesheet unavailable");
+            return response.text();
+        }).catch(error => {
+            signatureCanvasStylesPromise = null;
+            throw error;
+        });
+    }
+    return signatureCanvasStylesPromise;
+}
+// The stored HTML and SMTP output never include these screen-only styles.
+async function setSignaturePreviewHtml(frame, html, isCurrent) {
+    const styles = await signatureCanvasStyles();
+    if (!isCurrent()) return;
+    // The sandboxed srcdoc has no same-origin access to the parent document.
+    // Pass only a validated numeric ratio; never add scripts or widen sandbox.
+    const factor = window.OpenSigWeaveEmailZoom?.factor() || 1;
+    const prefix = '<!doctype html><html><head><meta charset="utf-8">'
+        + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        + '<meta name="color-scheme" content="light">'
+        + '<style>' + styles + '</style>'
+        + '</head><body class="osw-email-canvas" style="--osw-email-content-zoom:'
+        + factor + '">';
+    frame.srcdoc = prefix + String(html || "") + '</body></html>';
+}
+
 function previewModal() {
     return {
         show: false,
-        open(event) {
-            this.show = true;
-            const detail = event.detail || {};
-            const email = detail.previewEmail || userData.email;
-            const domain = detail.previewDomain || email.split('@')[1] || '';
-            let first = userData.first_name;
-            let last = userData.last_name;
-            let title = userData.title;
-            let phone = userData.phone;
-            if (detail.previewEmail) {
-                const nameParts = email.split('@')[0].split('.');
-                first = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : 'User';
-                last = nameParts[1] ? nameParts[1].charAt(0).toUpperCase() + nameParts[1].slice(1) : '';
-                title = 'Title (Preview)';
-                phone = 'Phone (Preview)';
-            }
-            const html = String(detail.html || '')
-                .replace(/\{\{\s*first_name\s*\}\}/g, first)
-                .replace(/\{\{\s*last_name\s*\}\}/g, last)
-                .replace(/\{\{\s*title\s*\}\}/g, title)
-                .replace(/\{\{\s*phone\s*\}\}/g, phone)
-                .replace(/\{\{\s*email\s*\}\}/g, email)
-                .replace(/\{\{\s*domain_name\s*\}\}/g, domain);
+        requestToken: 0,
+        lastHtml: null,
+        refreshZoom() {
+            if (!this.show || this.lastHtml === null) return;
+            const token = this.requestToken;
             const frame = document.getElementById('signature-preview-frame');
-            if (frame) frame.srcdoc = html;
+            if (!frame) return;
+            void setSignaturePreviewHtml(frame, this.lastHtml,
+                () => token === this.requestToken && this.show)
+                .catch(error => notify("Could not update signature preview size: " + error.message, "error"));
+        },
+        async open(event) {
+            this.show = true;
+            this.lastHtml = null;
+            const token = ++this.requestToken;
+            const detail = event.detail || {};
+            const frame = document.getElementById('signature-preview-frame');
+            if (!frame) return;
+            if (detail.rendered === true) {
+                try {
+                    this.lastHtml = String(detail.html || "");
+                    await setSignaturePreviewHtml(frame, this.lastHtml,
+                        () => token === this.requestToken && this.show);
+                } catch (error) {
+                    notify("Could not render signature preview: " + error.message, "error");
+                }
+                return;
+            }
+            // Render with the backend's identity, fallback and group logic.
+            // Never interpolate user-controlled HTML with regex in the browser.
+            frame.srcdoc = "";
+            try {
+                const isAdminPreview = Boolean(detail.previewEmail);
+                const endpoint = isAdminPreview
+                    ? "/api/admin/signature-preview" : "/api/my-signature/preview";
+                const body = isAdminPreview
+                    ? { user_email: detail.previewEmail, html_content: detail.html || "" }
+                    : { html_content: detail.html || "" };
+                const response = await fetch(endpoint, {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body)
+                });
+                if (!response.ok) throw new Error("HTTP " + response.status);
+                const data = await response.json();
+                if (token !== this.requestToken || !this.show) return;
+                this.lastHtml = String(data.html || "");
+                await setSignaturePreviewHtml(frame, this.lastHtml,
+                    () => token === this.requestToken && this.show);
+            } catch (error) {
+                notify("Could not render signature preview: " + error.message, "error");
+            }
         }
     };
 }
@@ -1648,7 +2734,10 @@ function confirmModal() {
 
 function adminExportManager() {
     return {
-        selected: ["signatures", "domains", "rules", "groups", "identity_providers"],
+        selected: document.body.dataset.canImportPrivileged === "true"
+            ? ["signatures", "domains", "rules", "groups", "identity_providers",
+               "oidc_role_mappings", "idp_provisioning_groups"]
+            : ["signatures", "rules", "groups"],
         busy: false,
         error: "",
         async download() {
@@ -1703,7 +2792,9 @@ function adminImportManager() {
             domains: "Domains",
             groups: "Signature groups",
             rules: "Rules",
-            identity_providers: "Identity providers"
+            identity_providers: "Identity providers",
+            oidc_role_mappings: "Web role group mappings",
+            idp_provisioning_groups: "Mail provisioning groups"
         },
         selectFile(event) {
             this.file = event.target.files && event.target.files[0] ? event.target.files[0] : null;
@@ -1781,6 +2872,18 @@ function backupManager() {
             if (item.type === "local") return item.local_path;
             const path = item.directory ? "\\" + item.directory.replaceAll("/", "\\") : "";
             return "\\\\" + item.server + "\\" + item.share + path;
+        },
+        renderDestination(element, item) {
+            // Text nodes keep the source path and clipboard value unchanged.
+            // <wbr> only introduces a visual break opportunity after a separator.
+            const path = this.locationDescription(item) || "—";
+            if (element.textContent === path) return;
+            const fragment = document.createDocumentFragment();
+            for (const part of path.match(/[^\\/]*[\\/]|[^\\/]+$/g) || []) {
+                fragment.appendChild(document.createTextNode(part));
+                if (/[\\/]$/.test(part)) fragment.appendChild(document.createElement("wbr"));
+            }
+            element.replaceChildren(fragment);
         },
         async fetchLocations() {
             try {
@@ -1880,14 +2983,12 @@ function backupManager() {
 
 
         rules: [], history: [], ruleModal: false, ruleEditingId: null, ruleSaving: false,
-        ruleFilter: "", historyStatus: "", historyRule: "", historyDetail: null,
+        ruleFilter: "", historyStatus: "", historyRule: "", historyOrder: "newest", historyDetail: null,
+        historyPage: 1, historyPageSize: 7, historyTotal: 0, historyRequestId: 0,
         ruleForm: { name: "", description: "", enabled: true, location_id: "", content: "full",
             schedule_kind: "daily", hour: 2, minute: 0, weekday: 0, monthday: 1,
             interval_minutes: 1440, timezone: "UTC", retention_count: 14, retention_days: null },
-        init() {
-            this.fetchAll();
-            this.startPolling();
-        },
+        init() { portalTabData.register("backups", this, "fetchAll"); },
         get hasEnabledLocations() {
             return this.locations.some(item => item.enabled);
         },
@@ -1909,8 +3010,20 @@ function backupManager() {
             return value ? this.formatDate(value) : "—";
         },
         detailDuration() {
-            return this.historyDetail && this.historyDetail.duration_seconds !== null ?
-                this.historyDetail.duration_seconds + " s" : "—";
+            const seconds = this.historyDetail?.duration_seconds;
+            return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+                ? seconds + " s" : "—";
+        },
+        detailVerification() {
+            const level = this.historyDetail?.verification_level;
+            if (level === "encrypted-archive-verified")
+                return "Encrypted archive verified (restore not proven)";
+            if (level === "not-verified") return "Not verified";
+            return "Unknown";
+        },
+        detailRestoreProof() {
+            const tested = this.historyDetail?.full_restore_tested;
+            return tested === true ? "Tested" : tested === false ? "Not tested" : "Unknown";
         },
         detailSize() {
             return this.formatSize(this.historyDetail && this.historyDetail.size_bytes);
@@ -1933,8 +3046,27 @@ function backupManager() {
             return limits.join(" · ") || "—";
         },
         get filteredHistory() {
-            return this.history.filter(item => (!this.historyStatus || item.status === this.historyStatus)
-                && (!this.historyRule || item.rule_id === this.historyRule));
+            // Filters and ordering are applied by the server before pagination.
+            return this.history;
+        },
+        get historyPageCount() {
+            return Math.max(1, Math.ceil(this.historyTotal / this.historyPageSize));
+        },
+        refreshHistoryFirstPage() {
+            this.historyPage = 1;
+            return this.fetchHistory();
+        },
+        previousHistoryPage() {
+            if (this.historyPage > 1) {
+                this.historyPage--;
+                return this.fetchHistory();
+            }
+        },
+        nextHistoryPage() {
+            if (this.historyPage < this.historyPageCount) {
+                this.historyPage++;
+                return this.fetchHistory();
+            }
         },
         async fetchRules() {
             try {
@@ -1947,13 +3079,33 @@ function backupManager() {
             }
         },
         async fetchHistory() {
+            const requestId = ++this.historyRequestId;
+            const params = new URLSearchParams({
+                page: String(this.historyPage),
+                page_size: String(this.historyPageSize),
+                order: this.historyOrder
+            });
+            if (this.historyStatus) params.set("status", this.historyStatus);
+            if (this.historyRule) params.set("rule_id", this.historyRule);
             try {
-                const response = await fetch(endpoint + "/history?limit=200", { credentials: "same-origin", cache: "no-store" });
+                const response = await fetch(endpoint + "/history?" + params, {
+                    credentials: "same-origin", cache: "no-store"
+                });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.detail || "Could not load backup history.");
-                this.history = Array.isArray(data) ? data : [];
+                if (requestId !== this.historyRequestId) return;
+                if (!Array.isArray(data.items) || !Number.isSafeInteger(data.total) || data.total < 0)
+                    throw new Error("Invalid backup history response.");
+                this.historyTotal = data.total;
+                const lastPage = this.historyPageCount;
+                if (this.historyPage > lastPage) {
+                    this.historyPage = lastPage;
+                    return await this.fetchHistory();
+                }
+                this.history = data.items;
             } catch (error) {
-                this.error = error.message || "Could not load backup history.";
+                if (requestId === this.historyRequestId)
+                    this.error = error.message || "Could not load backup history.";
             }
         },
         defaultRule() {
@@ -2044,17 +3196,8 @@ function backupManager() {
         openHistoryDetails(item) {
             this.historyDetail = item;
         },
-        startPolling() {
-            this.backupPoll = setInterval(() => {
-                if (!this.loading && !this.busy && !this.ruleModal && !this.locationModal) {
-                    this.fetchRules();
-                    this.fetchHistory();
-                }
-            }, 20000);
-        },
-        destroy() {
-            if (this.backupPoll) clearInterval(this.backupPoll);
-        },
+        // Backup status/history refreshes are driven by WebSocket invalidations.
+        destroy() {},
 
         async fetchAll() {
             if (this.loading) return;
@@ -2113,79 +3256,285 @@ function systemStatusManager() {
         assets: "Unknown", localAdmin: "Unknown", managementApi: "Unknown",
         alertStatus: "Not configured", alertPending: 0, alertActive: 0,
         alertLastUpdate: "—", alertIncidents: [],
+        engineEvidence: "Unknown", identityEvidence: "Unknown",
+        backupEvidence: "Not checked", policyDesiredVersion: "Unavailable",
+        policyHostState: "Unknown", policyHostAction: "",
+        policyHostLastSync: "Unknown", moduleEvidence: "Unknown",
+        moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
-        statusPoll: null, activationListener: null, visibilityListener: null,
-        isPanelVisible() {
-            const panel = document.getElementById("osw-system-status-panel");
-            return !!panel && panel.getClientRects().length > 0;
+        loadingAdapterSettings: false, savingAdapterSettings: false,
+        adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
+        mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
+        monitoringInterval: 300, controllerUrl: "", engineUrl: "",
+        lastAuthenticatedAt: null, lastMonitorStatus: "not_checked", lastMonitorAt: null,
+        statusClock: Date.now(), relativeClockTimer: null,
+        get mailServerDisplayName() {
+            return ({
+                mailcow_rspamd: "Mailcow / Rspamd", rspamd: "Rspamd",
+                stalwart: "Stalwart", other: "Other HTTP adapter",
+                unconfigured: "No mail server configured"
+            })[this.mailServer] || "Mail server";
         },
-        refreshIfVisible() {
-            if (document.visibilityState === "visible" && this.isPanelVisible()) this.refresh();
+        get mailServerStatus() {
+            const now = this.statusClock;
+            const checked = this.lastMonitorAt ? Date.parse(this.lastMonitorAt) : NaN;
+            if (this.monitoringEnabled && this.lastMonitorStatus === "missing"
+                    && Number.isFinite(checked) && now >= checked
+                    && now - checked <= (Number(this.monitoringInterval) * 2 + 15) * 1000) {
+                return "Error";
+            }
+            const connected = this.lastAuthenticatedAt ? Date.parse(this.lastAuthenticatedAt) : NaN;
+            if (!Number.isFinite(connected)) return "Unverified";
+            const elapsed = Math.max(0, (now - connected) / 1000);
+            if (elapsed <= 120) return "Active";
+            if (elapsed < 3600) return "Active " + Math.floor(elapsed / 60) + "m";
+            if (elapsed <= 28800) {
+                const hours = Math.floor(elapsed / 3600);
+                const minutes = Math.floor(elapsed % 3600 / 60);
+                return "Active " + hours + "h" + (minutes ? " " + minutes + "m" : "");
+            }
+            return "Unverified";
         },
+        get lastAuthenticatedDisplay() {
+            const value = this.lastAuthenticatedAt ? new Date(this.lastAuthenticatedAt) : null;
+            return value && Number.isFinite(value.getTime())
+                ? "Last authenticated: " + value.toLocaleString()
+                : "No authenticated adapter connection recorded";
+        },
+        adapterMonitorStatus: "Not checked", adapterMonitorDetail: "",
+        adapterMonitorCheckedAt: "—", adapterChecking: false,
+        adapterInstructions: {},
+        setAdapterMonitorState(adapter) {
+            if (!adapter || typeof adapter !== "object") return;
+            const firstVerified = !this.adapterSetupCompleted && !!adapter.setup_completed;
+            this.adapterSetupCompleted = !!adapter.setup_completed;
+            this.lastAuthenticatedAt = adapter.last_authenticated_at || null;
+            this.statusClock = Date.now();
+            this.lastMonitorStatus = adapter.last_monitor_status || "not_checked";
+            this.lastMonitorAt = adapter.last_monitored_at || null;
+            const module = adapter.evidence?.module || {};
+            this.moduleEvidence = ({
+                module_registered: "Registered symbol only (no SMTP proof)",
+                module_missing: "Required injector missing",
+                stale: "Outdated module check (not outage proof)",
+                disabled: "Optional monitoring disabled",
+                not_configured: "Not configured", not_supported: "Not supported",
+                unknown: "Unknown"
+            })[module.state] || "Unknown";
+            this.moduleAction = module.action || "";
+            if (adapter.diagnostic_probe) {
+                this.manualProbeId = adapter.diagnostic_probe.probe_id || "";
+                this.manualProbeCode = adapter.diagnostic_probe.code || "";
+            }
+            if (firstVerified) this.adapterReconfigureOpen = false;
+            const statuses = {
+                configured: "Registered (not a mail test)", missing: "Modules missing",
+                auth_required: "Authentication required", unknown: "Unknown",
+                unsupported: "Not supported", unconfigured: "Not configured",
+                not_checked: "Not checked"
+            };
+            const lastCheck = adapter.last_monitored_at ? new Date(adapter.last_monitored_at) : null;
+            const interval = Math.max(30, Number(adapter.monitoring_interval) || 300);
+            const stale = Boolean(adapter.monitoring_enabled && lastCheck &&
+                Date.now() - lastCheck.getTime() > (interval * 2 + 15) * 1000);
+            this.adapterMonitorStatus = stale ? "Outdated" :
+                (statuses[adapter.last_monitor_status] || "Not checked");
+            this.adapterMonitorDetail = stale ? "The latest adapter check is too old." :
+                (adapter.last_monitor_detail || "");
+            this.adapterMonitorCheckedAt = lastCheck && !Number.isNaN(lastCheck.getTime())
+                ? lastCheck.toLocaleString() : "Never";
+        },
+        connection: "Connecting", statusListener: null, statusErrorListener: null,
+        connectionListener: null,
+        init() { this.start(); },
         start() {
-            // The initial x-init runs even when Alpine x-show hides the system tab.
-            // Wait for the first render and only poll while it is actually visible.
-            this.activationListener = () => this.refresh();
-            this.visibilityListener = () => this.refreshIfVisible();
-            window.addEventListener("osw-system-tab-active", this.activationListener);
-            document.addEventListener("visibilitychange", this.visibilityListener);
-            this.statusPoll = window.setInterval(() => this.refreshIfVisible(), 10000);
-            requestAnimationFrame(() => this.refreshIfVisible());
+            portalTabData.register("system", this,
+                document.body.dataset.canManageSystem === "true"
+                    ? "loadAdapterSettings" : "readOnlySystemStatus");
+            // Update labels locally; no HTTP polling, full page refresh or extra service.
+            const updateRelativeLabels = () => {
+                this.statusClock = Date.now();
+                this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
+            };
+            this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
+            this.statusListener = event => this.applyStatus(event.detail);
+            this.statusErrorListener = event => {
+                this.loading = false;
+                this.error = String(event.detail || "System status unavailable");
+                this.state = "Unavailable";
+            };
+            this.connectionListener = event => {
+                const state = event.detail;
+                this.connection = ({
+                    connected: "Connected", connecting: "Connecting",
+                    disconnected: "Reconnecting", unavailable: "Unavailable"
+                })[state] || "Unavailable";
+                if (state === "disconnected" || state === "unavailable") this.loading = false;
+            };
+            window.addEventListener("osw-realtime-status", this.statusListener);
+            window.addEventListener("osw-realtime-status-error", this.statusErrorListener);
+            window.addEventListener("osw-realtime-connection", this.connectionListener);
         },
         destroy() {
-            if (this.statusPoll !== null) window.clearInterval(this.statusPoll);
-            if (this.activationListener) window.removeEventListener("osw-system-tab-active", this.activationListener);
-            if (this.visibilityListener) document.removeEventListener("visibilitychange", this.visibilityListener);
+            if (this.statusListener) window.removeEventListener("osw-realtime-status", this.statusListener);
+            if (this.statusErrorListener) window.removeEventListener("osw-realtime-status-error", this.statusErrorListener);
+            if (this.connectionListener) window.removeEventListener("osw-realtime-connection", this.connectionListener);
+            if (this.relativeClockTimer !== null) clearTimeout(this.relativeClockTimer);
+            this.relativeClockTimer = null;
         },
-        async refresh() {
-            if (this.loading) return;
-            this.loading = true;
-            this.error = "";
+        readOnlySystemStatus() {
+            portalRealtime.refreshStatus();
+            return true;
+        },
+        async loadAdapterSettings() {
+            if (this.loadingAdapterSettings) return;
+            this.loadingAdapterSettings = true;
             try {
-                const response = await fetch("/api/admin/system-status", {
+                const response = await fetch("/api/admin/mail-adapter-setup", {
                     headers: { Accept: "application/json" },
                     credentials: "same-origin", cache: "no-store"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Could not load system status.");
-                this.state = data.status === "healthy" ? "Healthy" : "Degraded";
-                this.checkedAt = data.checked_at ? new Date(data.checked_at).toLocaleString() : "Unknown";
-                this.database = data.database?.status === "ok" ? "OK" : "Unavailable";
-                this.storage = data.storage?.signature_files === true ? "Accessible" : "Unavailable";
-                this.assets = data.storage?.image_assets === true ? "Accessible" : "Unavailable";
-                this.localAdmin = data.configuration?.local_admin_enabled ? "Configured" : "Unavailable";
-                this.managementApi = data.configuration?.management_api_enabled ? "Enabled" : "Disabled";
-                const alerts = data.support_alerts || {};
-                this.alertStatus = ({
-                    ok: "Healthy", active: "Active failures", stale: "Status outdated",
-                    unavailable: "Status unavailable", not_configured: "Not configured"
-                })[alerts.status] || "Unknown";
-                this.alertPending = Number.isInteger(alerts.pending_count) ? alerts.pending_count : 0;
-                this.alertActive = Number.isInteger(alerts.active_count) ? alerts.active_count : 0;
-                this.alertLastUpdate = Number.isInteger(alerts.generated_at)
-                    ? new Date(alerts.generated_at * 1000).toLocaleString() : "—";
-                this.alertIncidents = Array.isArray(alerts.incidents) ? alerts.incidents : [];
-                this.records = Object.entries(data.counts || {}).filter(([key]) => key !== "versions").map(([key, count]) => ({
-                    key, label: labels[key] || key, count
-                }));
+                if (!response.ok) throw new Error(data.detail || "Failed to fetch adapter configuration");
+                this.mailServer = data.mail_server;
+                this.failurePolicy = data.failure_policy || "enabled";
+                this.engineUrl = data.engine_url || (window.location.protocol === "https:"
+                    ? window.location.origin + "/api/v1/engine/signatures/" : "");
+                this.monitoringEnabled = !!data.monitoring_enabled;
+                this.monitoringInterval = data.monitoring_interval;
+                this.controllerUrl = data.controller_url || "";
+                this.setAdapterMonitorState(data);
+                this.adapterInstructions = data.instructions || {};
+                this.adapterSettingsError = "";
+                return true;
             } catch (error) {
-                this.error = "Could not load system status: " + (error instanceof Error ? error.message : "Unknown error");
-                this.state = "Unavailable";
-                this.checkedAt = new Date().toLocaleString();
-                this.database = "Unknown";
-                this.storage = "Unknown";
-                this.assets = "Unknown";
-                this.localAdmin = "Unknown";
-                this.managementApi = "Unknown";
-                this.alertStatus = "Unavailable";
-                this.alertPending = 0;
-                this.alertActive = 0;
-                this.alertIncidents = [];
-                this.alertLastUpdate = "—";
-                this.records = [];
+                this.adapterSettingsError = error instanceof Error ? error.message : "Adapter settings unavailable";
+                return false;
             } finally {
-                this.loading = false;
+                this.loadingAdapterSettings = false;
             }
+        },
+        async saveAdapterSettings() {
+            if (this.savingAdapterSettings) return;
+            this.savingAdapterSettings = true;
+            try {
+                const response = await fetch("/api/admin/mail-adapter-setup", {
+                    method: "PUT", headers: { "Content-Type": "application/json" },
+                    credentials: "same-origin",
+                    body: JSON.stringify({
+                        mail_server: this.mailServer,
+                        failure_policy: this.failurePolicy,
+                        monitoring_enabled: this.monitoringEnabled,
+                        monitoring_interval: Number(this.monitoringInterval),
+                        controller_url: this.controllerUrl,
+                        engine_url: this.engineUrl
+                    })
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
+                this.engineUrl = data.engine_url || this.engineUrl;
+                this.failurePolicy = data.failure_policy || this.failurePolicy;
+                this.adapterInstructions = data.instructions || {};
+                this.setAdapterMonitorState(data);
+                this.adapterSettingsError = "";
+                notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
+            } catch (error) {
+                this.adapterSettingsError = error instanceof Error ? error.message : "Failed to save settings";
+                notify("Mail-server settings were not saved.", "error");
+            } finally {
+                this.savingAdapterSettings = false;
+            }
+        },
+        async checkAdapterNow() {
+            if (this.adapterChecking || this.savingAdapterSettings) return;
+            this.adapterChecking = true;
+            this.adapterSettingsError = "";
+            try {
+                const response = await fetch("/api/admin/mail-adapter-check", {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: { Accept: "application/json" }
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(typeof data.detail === "string" ?
+                    data.detail : "Adapter health check failed");
+                this.setAdapterMonitorState(data);
+                notify("Adapter check completed.");
+                void this.refresh();
+            } catch (error) {
+                this.adapterSettingsError = error instanceof Error ? error.message : "Adapter check failed";
+                notify("Adapter check failed.", "error");
+            } finally {
+                this.adapterChecking = false;
+            }
+        },
+        async copyAdapterConfig() {
+            if (!this.adapterInstructions.config) return;
+            try {
+                await navigator.clipboard.writeText(this.adapterInstructions.config);
+                notify("Rspamd configuration copied.");
+            } catch (_error) {
+                notify("Clipboard unavailable; select and copy the configuration manually.", "error");
+            }
+        },
+        async copyAdapterCommands() {
+            if (!this.adapterInstructions.commands) return;
+            try {
+                await navigator.clipboard.writeText(this.adapterInstructions.commands);
+                notify("Server instructions copied.");
+            } catch (_error) {
+                notify("Clipboard unavailable; select and copy the commands manually.", "error");
+            }
+        },
+        refresh() {
+            this.error = "";
+            this.loading = portalRealtime.refreshStatus();
+            if (!this.loading) this.error = "Live WebSocket connection unavailable; status is not refreshed.";
+        },
+        applyStatus(data) {
+            if (!data || typeof data !== "object") return;
+            this.loading = false;
+            this.error = "";
+            this.state = data.status === "healthy" ? "Healthy" : "Degraded";
+            this.checkedAt = data.checked_at ? new Date(data.checked_at).toLocaleString() : "Unknown";
+            this.database = data.database?.status === "ok" ? "OK" : "Unavailable";
+            this.storage = data.storage?.signature_files === true ? "Accessible" : "Unavailable";
+            this.assets = data.storage?.image_assets === true ? "Accessible" : "Unavailable";
+            this.localAdmin = data.configuration?.local_admin_enabled ? "Configured" : "Unavailable";
+            this.managementApi = data.configuration?.management_api_enabled ? "Enabled" : "Disabled";
+            this.engineEvidence = data.engine?.status === "application_responding"
+                ? "Application responding locally (SMTP not verified)" : "Unknown";
+            this.identityEvidence = ({
+                not_configured: "Not configured", not_probed: "Configured but not probed",
+                unknown: "Unknown"
+            })[data.identity_providers?.status] || "Unknown";
+            this.backupEvidence = data.backup?.status === "not_checked"
+                ? "Not checked (review backup history and restore tests)" : "Unknown";
+            const policy = data.policy_sync || {};
+            this.policyDesiredVersion = /^[a-f0-9]{64}$/.test(policy.desired_version || "")
+                ? policy.desired_version : "Unavailable";
+            this.policyHostState = policy.status === "host_unverified"
+                ? "Host-installed version not verified" : "Unknown";
+            this.policyHostAction = policy.action || "";
+            this.policyHostLastSync = policy.last_successful_sync_at || "Unknown (not reported by host)";
+            const alerts = data.support_alerts || {};
+            this.alertStatus = ({
+                ok: "Healthy", active: "Active failures", stale: "Status outdated",
+                unavailable: "Status unavailable", not_configured: "Not configured"
+            })[alerts.status] || "Unknown";
+            this.alertPending = Number.isInteger(alerts.pending_count) ? alerts.pending_count : 0;
+            this.alertActive = Number.isInteger(alerts.active_count) ? alerts.active_count : 0;
+            this.alertLastUpdate = Number.isInteger(alerts.generated_at)
+                ? new Date(alerts.generated_at * 1000).toLocaleString() : "—";
+            this.alertIncidents = Array.isArray(alerts.incidents) ? alerts.incidents : [];
+            const adapter = data.mail_adapter || {};
+            if (adapter.mail_server && this.mailServer !== adapter.mail_server) {
+                // A concurrent administrator changed the configuration.
+                void this.loadAdapterSettings();
+            }
+            this.setAdapterMonitorState(adapter);
+            this.records = Object.entries(data.counts || {}).filter(([key]) => key !== "versions").map(([key, count]) => ({
+                key, label: labels[key] || key, count
+            }));
         }
     };
 }
@@ -2207,6 +3556,7 @@ document.addEventListener("alpine:init", () => {
     Alpine.data("systemStatusManager", systemStatusManager);
     Alpine.data("toastManager", toastManager);
     Alpine.data("sanitizerModal", sanitizerModal);
+    Alpine.data("overrideImageImporter", overrideImageImporter);
     Alpine.data("previewModal", previewModal);
     Alpine.data("addDomainModal", addDomainModal);
     Alpine.data("confirmModal", confirmModal);
@@ -2232,6 +3582,11 @@ function initOswDialogs() {
     )].filter(el => visible(el) && !el.closest('[inert]'));
     const focus = dialog => {
         if (!visible(dialog) || top() !== dialog) return;
+        // A delayed initial-focus callback must never steal focus from an input
+        // the user or a browser automation already selected in this dialog.
+        // In particular, OIDC provider field updates re-render Alpine markup
+        // while Playwright fills adjacent inputs in quick succession.
+        if (dialog.contains(document.activeElement) && visible(document.activeElement)) return;
         const el = focusables(dialog).find(item => item.matches('input:not([type="hidden"]):not([type="checkbox"]), textarea, select')) || focusables(dialog)[0];
         if (el) el.focus({ preventScroll: true });
         else { dialog.tabIndex = -1; dialog.focus({ preventScroll: true }); }
@@ -2249,11 +3604,23 @@ function initOswDialogs() {
             const record = states.get(dialog);
             states.delete(dialog);
             stack = stack.filter(item => item !== dialog);
+            // Reset the covered state so reopening a dialog starts clean.
+            dialog.classList.remove('osw-modal-underlay');
+            dialog.inert = false;
             requestAnimationFrame(() => {
                 if (top()) focus(top());
                 else if (record?.trigger?.isConnected && visible(record.trigger))
                     record.trigger.focus({ preventScroll: true });
             });
+        }
+        // A confirmation or secondary dialog must obscure the previously open
+        // dialog too, not only the page behind the shared backdrop.
+        // Keep only the uppermost dialog focusable and interactive.
+        const foreground = top();
+        for (const dialog of stack) {
+            const obscured = dialog !== foreground;
+            dialog.classList.toggle('osw-modal-underlay', obscured);
+            dialog.inert = obscured;
         }
         document.body.classList.toggle('osw-overlay-open', stack.length > 0);
     };
@@ -2263,7 +3630,7 @@ function initOswDialogs() {
         if (dialog.closest('[x-data="confirmModal"]')) data.close();
         else if (dialog.getAttribute('x-show') === 'imageImportOpen') data.closeImageImportDialog();
         else if (dialog.getAttribute('x-show') === 'memberEditor') data.memberEditor = false;
-        else if (dialog.getAttribute('x-show') === 'advancedPreviewOpen') data.advancedPreviewOpen = false;
+        else if (dialog.getAttribute('x-show') === 'previewPickerOpen') data.previewPickerOpen = false;
         else if (dialog.classList.contains('form-dialog')) data.editing = false;
         else data.show = false;
     };
@@ -2276,6 +3643,10 @@ function initOswDialogs() {
             }).then(ok => { if (ok && visible(dialog)) close(dialog); });
         } else close(dialog);
     };
+    document.addEventListener('osw-dialog-dirty', event => {
+        const dialog = event.target.closest && event.target.closest(selector);
+        if (states.has(dialog)) states.get(dialog).dirty = true;
+    }, true);
     document.addEventListener('osw-dialog-saved', event => {
         const dialog = event.target.closest && event.target.closest(selector);
         if (states.has(dialog)) states.get(dialog).dirty = false;
@@ -2339,4 +3710,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const saveButton = document.getElementById("save-user-signature");
     if (saveButton) saveButton.addEventListener("click", saveUserSignature);
 
+});
+
+
+// A read-only view must not display mutating controls. The server independently
+// enforces every Capability on each request; UI hiding never grants permission.
+document.addEventListener('DOMContentLoaded', () => {
+    const intent = /(?:new|edit|delete|remove|save|toggleSignature|toggleSchedule|addMember|openMemberEditor|restore|upload|import|activate|deactivate|create|bulkDelete|clearOverride)/i;
+    for (const root of document.querySelectorAll('[data-rbac-readonly="true"]')) {
+        const enforce = () => {
+            for (const element of root.querySelectorAll('button,input,textarea,select')) {
+                const actions = Array.from(element.attributes)
+                    .filter(attribute => /(?:^@(?:click|change|submit)|^x-on:)/.test(attribute.name))
+                    .map(attribute => attribute.value).join(' ');
+                const isMutating = intent.test(actions) ||
+                    (element.matches('input[type="number"],input[type="checkbox"],input[type="file"],textarea')
+                     && !element.matches('input[type="search"]'));
+                if (!isMutating) continue;
+                if (element.tagName === 'BUTTON') element.hidden = true;
+                else element.disabled = true;
+            }
+        };
+        enforce();
+        new MutationObserver(enforce).observe(root, {childList:true,subtree:true});
+    }
 });

@@ -195,6 +195,11 @@ def create_application_backup(deliver: Callable[[Path, int, str], None]) -> tupl
                          "--no-acl", "--file", str(dump)], password=password)
                 if not dump.is_file() or dump.stat().st_size == 0:
                     raise BackupEngineError("PostgreSQL produced no database snapshot")
+                # pg_dump can return a non-empty but unreadable custom archive
+                # (disk full, truncated stream, incompatible client). This
+                # check must precede encrypted publication and retention.
+                _run_pg(["pg_restore", "--list", str(dump)],
+                        password=password, timeout=120)
                 _copy_private_tree(
                     Path(os.environ.get("SIGNATURE_STORAGE_PATH", "/data/signatures")),
                     staging / "data" / "signatures",

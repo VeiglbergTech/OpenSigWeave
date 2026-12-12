@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import stat
 
 from backup_encryption import BackupEncryptionError, decrypt_and_verify_archive
+from backup_restore_proof import (
+    RestoreProofError, archive_sha256, read_restore_proof,
+)
 
 
 class BackupRetentionError(Exception):
@@ -18,12 +22,15 @@ def prune_backups(
     keep: int = 7,
     apply: bool = False,
     age_binary: str = "age",
+    restore_proof: str | Path | None = None,
 ) -> dict[str, list[Path]]:
     """Plan or apply retention after verifying every candidate archive.
 
     Only direct, regular .age files are considered. The newest keep verified
-    archives are retained. Invalid archives abort before any deletion.
-    Without apply=True this function is strictly read-only.
+    archives AND the latest supplied proven fresh-restored archive are retained.
+    Invalid archives abort before any deletion. Applying deletions requires
+    evidence from a successful isolated full Compose restore. Without
+    apply=True this function is strictly read-only.
     """
     root = Path(directory).expanduser().absolute()
     identity = Path(identity_file).expanduser().absolute()
@@ -33,6 +40,8 @@ def prune_backups(
         raise BackupRetentionError("Backup directory must be an existing real directory")
     if identity.is_symlink() or not identity.is_file():
         raise BackupRetentionError("The age identity file is missing or unsafe")
+    if os.name == "posix" and stat.S_IMODE(identity.stat().st_mode) & 0o077:
+        raise BackupRetentionError("The age identity file must be private (0600)")
 
     candidates: list[tuple[Path, os.stat_result]] = []
     try:
@@ -63,9 +72,29 @@ def prune_backups(
         except BackupEncryptionError as exc:
             raise BackupRetentionError(f"Backup verification failed; nothing was deleted: {path.name}") from exc
 
+    protected: Path | None = None
+    if restore_proof is not None:
+        try:
+            proof = read_restore_proof(restore_proof)
+            for path, _ in verified:
+                if archive_sha256(path) == proof["encrypted_archive_sha256"]:
+                    protected = path
+                    break
+        except RestoreProofError as exc:
+            raise BackupRetentionError("Recovery proof is unsafe or invalid; nothing was deleted") from exc
+        if protected is None:
+            raise BackupRetentionError(
+                "Recovery proof does not match a retained encrypted archive; nothing was deleted"
+            )
     retained = [item[0] for item in verified[:keep]]
-    proposed = verified[keep:]
+    if protected is not None and protected not in retained:
+        retained.append(protected)
+    proposed = [(p, info) for p, info in verified[keep:] if p != protected]
     deleted: list[Path] = []
+    if apply and proposed and protected is None:
+        raise BackupRetentionError(
+            "Retention refused: no successful fresh-restore proof; no backups were deleted"
+        )
     if apply:
         for path, original_info in proposed:
             try:

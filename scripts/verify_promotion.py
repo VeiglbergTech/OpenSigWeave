@@ -2,7 +2,10 @@
 """Fail-closed, read-only verification of exact commit and tree provenance."""
 import os
 import sys
-from scripts.auto_promote_beta import api, expected_sha, requires_postfix, TESTS_WORKFLOW, SECURITY_WORKFLOW, POSTFIX_WORKFLOW
+from scripts.auto_promote_beta import (
+    api, expected_sha, TESTS_WORKFLOW, SECURITY_WORKFLOW, POSTFIX_WORKFLOW,
+    BACKEND_WORKFLOW,
+)
 
 def workflow_result(runs, workflow, sha):
     matching = [r for r in runs if r.get("path") == workflow and r.get("head_sha") == sha
@@ -26,18 +29,13 @@ def beta_dev_proof(repo, beta_sha):
 def source_ci_proof(repo, sha):
     resp = api("GET", f"repos/{repo}/actions/runs?branch=dev&head_sha={sha}&event=push&per_page=100")
     runs = resp.get("workflow_runs", [])
-    if len(runs) >= 100:
+    if not isinstance(runs, list) or len(runs) >= 100:
         raise ValueError("CI run list may be truncated")
-    commit = api("GET", f"repos/{repo}/commits/{sha}")
-    parents = commit.get("parents", [])
-    postfix = not parents
-    if parents:
-        previous = expected_sha(parents[0]["sha"])
-        files = api("GET", f"repos/{repo}/compare/{previous}...{sha}").get("files", [])
-        postfix = len(files) >= 300 or requires_postfix([f["filename"] for f in files])
-    paths = [TESTS_WORKFLOW, SECURITY_WORKFLOW]
-    if postfix or any(r.get("path") == POSTFIX_WORKFLOW for r in runs):
-        paths.append(POSTFIX_WORKFLOW)
+    # Since Prompt 19 both conditional workflows create a dev push run on
+    # every SHA (with fast cumulative scope jobs), require their provenance.
+    # This script runs from the protected MAIN branch only after an authorized
+    # manual PR and must not infer policy from a single parent diff.
+    paths = [TESTS_WORKFLOW, SECURITY_WORKFLOW, POSTFIX_WORKFLOW, BACKEND_WORKFLOW]
     states = {path: workflow_result(runs, path, sha) for path in paths}
     if any(s != "success" for s in states.values()):
         raise ValueError(f"Exact-source push CI is incomplete or unsuccessful: {states}")

@@ -4,14 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sign in · {{ app_name }}</title>
-    <link rel="stylesheet" href="/static/css/tailwind.css">
-    <link rel="stylesheet" href="/static/css/portal.css?v=light-mode-20261123">
+    <link rel="stylesheet" href="/static/css/tailwind.css?v={{ static_version() }}">
+    <link rel="stylesheet" href="/static/css/portal.css?v={{ static_version() }}">
     {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
-    <script src="/static/js/theme.js"></script>
-    <script defer src="/static/js/branding.js"></script>
+    <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/login-preferences.js?v={{ static_version() }}"></script>
 </head>
-<body class="min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-6" data-app-color="{{ app_color|e }}">
-    <main class="w-full max-w-md rounded-xl border border-gray-700 bg-gray-800 p-8 shadow-xl">
+<body class="osw-auth-page min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-6" data-app-color="{{ app_color|e }}">
+    <main class="osw-auth-card w-full max-w-md rounded-xl border border-gray-700 bg-gray-800 p-8 shadow-xl">
         {% if has_logo %}<img src="/branding/logo.png" data-osw-brand-logo alt="{{ app_name }} logo" class="max-h-32 max-w-full object-contain mx-auto mb-5">{% endif %}
         <div class="flex flex-wrap items-center justify-between gap-3 mb-6"><h1 class="text-2xl font-semibold app-brand">{{ app_name }}</h1><button id="theme-toggle" type="button" aria-pressed="false" aria-label="Switch to light mode" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">Light mode</button></div>
         {% if error %}
@@ -25,6 +26,12 @@
             <label class="block text-sm" for="password">Password
                 <input class="mt-1 w-full rounded border border-gray-600 bg-gray-900 p-3 text-white" id="password" name="password" type="password" autocomplete="current-password" maxlength="1024">
             </label>
+            {% if offer_remember_me %}
+            <label class="flex items-center gap-2 text-sm" for="remember-me">
+                <input id="remember-me" name="remember_me" value="on" type="checkbox" class="osw-switch" autocomplete="off">
+                Stay signed in
+            </label>
+            {% endif %}
             <button class="w-full rounded bg-blue-600 hover:bg-blue-500 p-3 font-medium" type="submit">Sign in</button>
         </form>
         {% if oidc_providers %}
@@ -35,12 +42,13 @@
         </div>
         <div class="space-y-3">
             {% for provider in oidc_providers %}
-            <a class="block w-full rounded-lg border border-gray-600 bg-gray-900 hover:bg-gray-700 p-4 text-center font-medium transition" href="/login/oidc/{{ provider.id }}">
+            <a class="block w-full rounded-lg border border-gray-600 bg-gray-900 hover:bg-gray-700 p-4 text-center font-medium transition" href="/login/oidc/{{ provider.id }}" data-oidc-login>
                 Sign in with {{ provider.display_name }}
             </a>
             {% endfor %}
         </div>
         {% endif %}
     </main>
+    <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
 </body>
 </html>

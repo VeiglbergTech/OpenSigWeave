@@ -35,6 +35,52 @@ class SignaturePlacementTests(unittest.TestCase):
         self.assertTrue(detected)
         self.assertLess(result.index("Signature"), result.index("<BLOCKQUOTE>"))
 
+    def test_html_comment_or_attribute_cannot_spoof_quoted_history(self):
+        templates = (
+            '<div>New content</div><!-- <blockquote>not a real quote</blockquote> -->',
+            '<div title=\'<div class="gmail_quote">fake\'>New content</div>',
+            '<div>New content</div><script>var x = "<blockquote>";</script>',
+        )
+        for body in templates:
+            with self.subTest(body=body):
+                self.assertIsNone(find_html_quote_boundary(body))
+                rewritten, detected = insert_signature(
+                    body, "<p>Signature</p>", html=True
+                )
+                self.assertFalse(detected)
+                self.assertEqual(rewritten.count("<p>Signature</p>"), 1)
+
+    def test_decorative_horizontal_rule_is_not_a_reply_boundary(self):
+        body = '<html><body><p>First line</p><hr><p>Still newly written text</p></body></html>'
+        rewritten, quoted = insert_signature(body, "<p>Signature</p>", html=True)
+        self.assertFalse(quoted)
+        self.assertGreater(rewritten.index("Signature"), rewritten.index("Still newly written"))
+        self.assertLess(rewritten.index("Signature"), rewritten.index("</body>"))
+
+    def test_html_wrapper_without_body_places_signature_inside_html(self):
+        body = '<html><div>Composer content</div></html>'
+        result, quoted = insert_signature(body, "<p>Signature</p>", html=True)
+        self.assertFalse(quoted)
+        self.assertLess(result.index("<p>Signature</p>"), result.index("</html>"))
+
+    def test_still_detects_real_mixed_case_and_multiple_client_quote_containers(self):
+        examples = (
+            '<DIV Class="gmail_quote"><p>Old</p></DIV>',
+            '<div CLASS="yahoo_quoted">Old</div>',
+            '<div id="divRplyFwdMsg">From: sender</div>',
+            '<blockquote type="cite">Thunderbird</blockquote>',
+            '<div class="moz-cite-prefix">On Monday wrote:</div>',
+            '<div class="reply-forward">Forwarded</div>',
+        )
+        for quote in examples:
+            with self.subTest(quote=quote):
+                body = "<div>New reply</div>" + quote
+                rewritten, detected = insert_signature(
+                    body, "<p>Signature</p>", html=True
+                )
+                self.assertTrue(detected)
+                self.assertLess(rewritten.index("Signature"), rewritten.index(quote))
+
     def test_unknown_format_uses_safe_append_fallback(self):
         body = "A new message without a recognised quote"
         result, detected = insert_signature(body, "Signature", html=False)

@@ -1,0 +1,218 @@
+name: Attach verified minimal installer to approved GitHub Release
+
+# This workflow cannot create or modify release tags, branches, Docker images or release records.
+# It verifies stable release provenance and the existing GHCR image with read-only
+# credentials before an environment-protected job can upload a new installer.
+# A maintainer can retry a published stable release from main if needed.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Exact already-published stable GitHub Release tag"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: opensigweave-release-installer-${{ github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify stable release using protected main
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      revision: ${{ steps.gate.outputs.revision }}
+    steps:
+      - name: Check out protected main release verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate published stable tag and its ancestry on main
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from scripts.release_bundle import TAG
+
+          version = os.environ["VERSION"]
+          if not TAG.fullmatch(version):
+              raise SystemExit("Only stable YYYY.MM releases may receive an installer")
+          row = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"],
+              text=True,
+          ))
+          if (row.get("draft") or row.get("prerelease") is not False or
+              row.get("tag_name") != version or not row.get("published_at")):
+              raise SystemExit("Only a published, non-prerelease stable release is eligible")
+          revision = subprocess.check_output(
+              ["git", "rev-parse", "--verify", f"refs/tags/{version}^{{}}"],
+              text=True,
+          ).strip()
+          if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+              raise SystemExit("Invalid release commit")
+          subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\nrevision={revision}\n")
+          PY
+
+      - name: Verify the already-published version-specific GHCR image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.gate.outputs.version }}
+          REVISION: ${{ steps.gate.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/veiglbergtech/opensigweave:$VERSION"
+          test -n "$REVISION"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Never publish an installer for a not-yet-built or unrelated image.
+          docker pull "$IMAGE"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$REVISION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$VERSION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
+
+  package:
+    name: Attach approved stable installer
+    needs: verify
+    if: github.repository == 'VeiglbergTech/OpenSigWeave' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: ghcr-release
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Check out the exact verified stable release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reconfirm approved tag, published release and main ancestry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse "refs/tags/$VERSION^{}")" = "$REVISION"
+          git merge-base --is-ancestor "$REVISION" origin/main
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          version = os.environ["VERSION"]
+          if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", version):
+              raise SystemExit("Invalid stable version")
+          row = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"],
+              text=True,
+          ))
+          if (row.get("draft") or row.get("prerelease") is not False or
+              row.get("tag_name") != version or not row.get("published_at")):
+              raise SystemExit("Release no longer eligible for installer publication")
+          PY
+      - name: Verify the already-published version-specific GHCR image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/veiglbergtech/opensigweave:$VERSION"
+          REVISION="$(git rev-parse HEAD)"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Never publish an installer for a not-yet-built or unrelated image.
+          docker pull "$IMAGE"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$REVISION"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE")" = "$VERSION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
+          docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
+      - name: Run offline release packaging regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p test_release_bundle.py -v
+          python3 -m unittest discover -s tests -p test_release_target.py -v
+      - name: Build deterministic minimal host-side package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ASSET="opensigweave-$VERSION-install.tar.gz"
+          python3 scripts/release_bundle.py --tag "$VERSION" --revision "$(git rev-parse HEAD)" --output "dist/$ASSET"
+          sha256sum "dist/$ASSET"
+          test "$(tar -tzf "dist/$ASSET" | wc -l)" -eq 13
+      - name: Attach verified asset without replacing existing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET="opensigweave-$VERSION-install.tar.gz"
+          if gh release view "$VERSION" --json assets --jq '.assets[].name' | grep -Fx "$ASSET"; then
+            echo "::error::Release installer asset already exists; refusing to overwrite"
+            exit 1
+          fi
+          LOCAL_DIGEST="$(sha256sum "dist/$ASSET" | cut -d' ' -f1)"
+          gh release upload "$VERSION" "dist/$ASSET" --repo "$GH_REPO"
+          # The asset was not present before this step. If GitHub cannot
+          # attest the expected digest, remove only this newly uploaded file;
+          # never leave an unverifiable installer attached to a release.
+          GITHUB_DIGEST=""
+          UPLOADED_ID=""
+          for attempt in 1 2 3 4 5; do
+            echo "Validating GitHub asset digest (attempt $attempt/5)"
+            GITHUB_DIGEST="$(gh api "repos/$GH_REPO/releases/tags/$VERSION" --jq '.assets[] | select(.name == "'"$ASSET"'") | .digest // empty')"
+            UPLOADED_ID="$(gh api "repos/$GH_REPO/releases/tags/$VERSION" --jq '.assets[] | select(.name == "'"$ASSET"'") | .id')"
+            if [[ "$GITHUB_DIGEST" == "sha256:$LOCAL_DIGEST" ]]; then
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$GITHUB_DIGEST" != "sha256:$LOCAL_DIGEST" ]]; then
+            echo "::error::Published asset digest mismatch; removing just-uploaded unverified asset"
+            if [[ "$UPLOADED_ID" =~ ^[0-9]+$ ]]; then
+              gh api -X DELETE "repos/$GH_REPO/releases/assets/$UPLOADED_ID"
+            fi
+            exit 1
+          fi
+          echo "Published verified installer $ASSET sha256:$LOCAL_DIGEST" >> "$GITHUB_STEP_SUMMARY"

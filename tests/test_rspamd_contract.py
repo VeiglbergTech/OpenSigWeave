@@ -39,10 +39,74 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertNotIn("request_headers['X-OpenSigWeave-Mode']", SOURCE)
         self.assertNotIn("requested_mode", SOURCE)
 
+    def test_authored_html_comments_do_not_forge_idempotency(self):
+        # The source-level contract asserts comment filtering occurs BEFORE
+        # comparing the selected signature against authored message bytes.
+        # It complements the real Lua smoke test, not a cryptographic proof
+        # that a user cannot paste an entire visible signature into an email.
+        splice = SOURCE.split("local function splice_body_logic(", 1)[1]
+        check = splice.split("-- Insert at the LAST authored marker", 1)[0]
+        self.assertIn('if is_html then', check)
+        self.assertIn('authored = authored:gsub("<!%-%-[%s%S]-%-%->", "")', check)
+        self.assertIn("if authored:find(probe, 1, true) then", check)
+        self.assertNotIn("spliced:sub(1, authored_end - 1):find(probe", check)
+        # Neither an arbitrary injected header nor a From header may act as
+        # a sender authentication or already-signed proof.
+        self.assertNotIn("task:get_header('X-OpenSigWeave-Injected')", SOURCE)
+        self.assertIn("task:get_from(1)", SOURCE)
+        self.assertIn("task:get_user()", SOURCE)
+
     def test_plaintext_signature_preserves_link_targets(self):
         self.assertIn("html_signature_to_plain", SOURCE)
         self.assertIn('lower_href:sub(1, 7) == "mailto:"', SOURCE)
         self.assertIn('return text .. " (" .. href .. ")"', SOURCE)
+
+    def test_optional_domain_policy_module_does_not_break_legacy_installations(self):
+        self.assertIn('if module_options.domain_policy_file ~= nil then', SOURCE)
+        self.assertIn('pcall(require, "opensigweave_domain_policy")', SOURCE)
+        self.assertIn('domain_policy_unavailable', SOURCE)
+        guard = (ROOT / "rspamd" / "opensigweave_guard.lua").read_text(encoding="utf-8")
+        self.assertIn('if adapter_options.domain_policy_file ~= nil then', guard)
+        self.assertIn('domain_policy_unavailable', guard)
+
+    def test_mime_errors_have_bounded_stable_diagnostics(self):
+        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(
+            encoding="utf-8"
+        )
+        returned = set(re.findall(r'return nil, "([^"]+)"', mime))
+        mapped = dict(re.findall(
+            r'\["([^"]+)"\]\s*=\s*"(MIME_[A-Z0-9_]+)"', mime
+        ))
+        self.assertEqual(returned - set(mapped), set(),
+                         "Every literal MIME failure requires an allowlisted code")
+        self.assertEqual(len(mapped.values()), len(set(mapped.values())),
+                         "Different failures must not share a diagnostic code")
+        self.assertIn("MIME_REWRITE_EXCEPTION", mapped)
+        self.assertIn('return DIAGNOSTIC_CODES[reason] or "MIME_REASON_UNKNOWN"', mime)
+        self.assertIn("if not have_ct and not default_plain then", mime)
+        self.assertIn("part:is_text()", mime)
+        self.assertIn("if line == \"\" then return nil", mime)
+        self.assertIn(
+            'fail("MULTIPART_REWRITE_FAILED", changed_or_reason, failing_part_index, failing_part_detail)',
+            SOURCE,
+        )
+        self.assertIn("return nil, err, index, detail", mime)
+        self.assertIn("invalid_field_context(part, line, line_number, lines_total, #raw, normalized_prefix and normalized_prefix:upper(), bare_guard, raw)", mime)
+        self.assertIn("SAFE_MIME_PREFIX_KINDS[mime_detail.prefix_kind]", SOURCE)
+        self.assertIn("SAFE_MIME_BARE_GUARDS[mime_detail.bare_guard]", SOURCE)
+        self.assertIn("mime_bare_guard=", SOURCE)
+        self.assertIn("SAFE_MIME_HEADER_NAME_CLASSES[mime_detail.bare_raw_a]", SOURCE)
+        self.assertIn("mime_bare_raw=%s_%s mime_bare_parsed=%s_%s mime_bare_framing=%s", SOURCE)
+        self.assertIn("mime_prefix_kind=%s mime_prefix_bytes=%d mime_parent_bytes=%d mime_prior_strip=%s", SOURCE)
+        self.assertIn("mime_subcode=%s mime_line=%d mime_lines=%d mime_raw_bytes=%d mime_parsed_fields=%d", SOURCE)
+        self.assertIn("SAFE_MIME_FIELD_SUBCODES[mime_detail.subcode]", SOURCE)
+        self.assertNotIn("rspamd_logger.errx(task, mime_detail", SOURCE)
+        self.assertIn("mime_part_index == math.floor(mime_part_index)", SOURCE)
+        self.assertIn("mime_part_index <= 256", SOURCE)
+        self.assertIn('fail("MULTIPART_REWRITE_EXCEPTION", "MIME_REWRITE_EXCEPTION")',
+                      SOURCE)
+        self.assertIn('fail("MIME_PREFLIGHT_UNSAFE", reason)', SOURCE)
+        self.assertNotIn("rspamd_logger.errx(task, changed_or_reason", SOURCE)
 
     def test_multipart_uses_rspamd_parsed_mime_tree(self):
         self.assertIn('require "opensigweave_mime"', SOURCE)

@@ -28,7 +28,7 @@ os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("correct hor
 
 import main
 from database import Base
-from models import IdentityCacheDB, IdentityProviderDB
+from models import IdentityCacheDB, IdentityProviderDB, OIDCGroupRoleMappingDB
 
 
 class AuthenticationConfigurationTests(unittest.TestCase):
@@ -153,15 +153,30 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
         def first(self):
             return self.result
 
+        def all(self):
+            return self.result if isinstance(self.result, list) else [self.result]
+
     class FakeDatabase:
         def __init__(self, domain, provider):
             self.domain = domain
             self.provider = provider
 
         def query(self, model):
+            if model is OIDCGroupRoleMappingDB:
+                # The actual service now requires an explicit provider-scoped
+                # grant instead of trusting an LDAP/browser group name.
+                return ManagedLoginRoutingTests.FakeQuery([
+                    SimpleNamespace(provider_id=self.domain.authentication_provider_id,
+                                    group_value="signature-users", role="signature_user",
+                                    is_enabled=True)
+                ])
             return ManagedLoginRoutingTests.FakeQuery(self.domain)
 
         def get(self, model, provider_id):
+            # Only identity-provider lookup returns the configured test
+            # provider. A fresh deployment has no browser-created admin.
+            if model is main.LocalAdminDB:
+                return None
             return self.provider
 
     def _request(self, email, password=""):
@@ -255,7 +270,8 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
 
         self.assertEqual(response.status_code, 303)
@@ -437,7 +453,8 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(request.session["user"]["email"], "alice@example.org")
@@ -461,7 +478,10 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
             identity_provider_id="oidc-main",
             authentication_provider_id="oidc-main",
         )
-        self.db.add_all([provider, domain])
+        self.db.add_all([provider, domain, OIDCGroupRoleMappingDB(
+            id="a" * 32, provider_id="oidc-main", group_value="engineering",
+            role="signature_user", is_enabled=True,
+        )])
         self.db.commit()
 
     def tearDown(self):
@@ -535,7 +555,9 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
 
 class SessionAuthorizationTests(unittest.TestCase):
     def _request(self, user=None):
-        return SimpleNamespace(session={} if user is None else {"user": user})
+        return SimpleNamespace(session={} if user is None else {"user": user},
+                               headers={}, url=SimpleNamespace(path="/api/admin/system-status"),
+                               method="GET")
 
     def test_session_user_rejects_missing_or_malformed_identity(self):
         with self.assertRaises(main.HTTPException) as missing:
@@ -558,15 +580,28 @@ class SessionAuthorizationTests(unittest.TestCase):
                     }))
                 self.assertEqual(denied.exception.status_code, 403)
 
-    def test_signature_users_and_admins_can_access_portal(self):
-        for group in ("signature-users", "signature-admins"):
-            with self.subTest(group=group):
-                user = {"email": "alice@example.org", "groups": [group]}
-                self.assertIs(main.require_signature_user(self._request(user)), user)
+    def test_personal_editor_requires_user_role_not_admin_or_unverified_group(self):
+        for user in (
+            {"email": "alice@example.org", "groups": ["signature-users"]},
+            {"email": "admin@example.org", "groups": ["signature-admins"],
+             "auth_source": "local"},
+        ):
+            with self.subTest(user=user):
+                with self.assertRaises(main.HTTPException) as denied:
+                    main.require_signature_user(self._request(user))
+                self.assertEqual(denied.exception.status_code, 403)
+        import time
+        now = int(time.time())
+        user = {"email": "alice@example.org", "groups": ["signature-users"],
+                "auth_source": "oidc", "auth_provider_id": "idp-one",
+                "oidc_groups": ["Engineering"], "idp_roles": ["signature_user"],
+                "issued_at": now, "auth_expires_at": now + 1800}
+        self.assertIs(main.require_signature_user(self._request(user)), user)
 
     def test_admin_check_requires_exact_admin_group_membership(self):
         self.assertTrue(main.is_admin_user(self._request({
-            "email": "admin@example.org", "groups": ["signature-admins"]
+            "email": "admin@example.org", "groups": ["signature-admins"],
+            "auth_source": "local"
         })))
         for groups in ([], ["signature-users"], ["signature-admins-extra"], "signature-admins", None):
             with self.subTest(groups=groups):

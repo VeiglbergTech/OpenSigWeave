@@ -61,6 +61,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
             ))
         self.assertEqual(response, {"action": "accept"})
 
+    def test_stalwart_hook_rejects_malformed_authenticated_principal_before_engine(self):
+        payload = {
+            "context": {"stage": "data", "sasl": {"login": "user\r\nInjected: yes"}},
+            "envelope": {"from": {"address": "sender@example.org"}},
+            "message": {
+                "headers": [["From", " forged@example.net\r\n"]],
+                "contents": "Hello",
+            },
+        }
+        request = SimpleNamespace(json=AsyncMock(return_value=payload))
+        with (
+            patch.dict(os.environ, {"STALWART_HOOK_TOKEN": "expected-token"}),
+            patch.object(main, "resolve_signature_engine", new=AsyncMock()) as engine,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(main.stalwart_mta_hook(
+                    request, "Bearer expected-token", self.db
+                ))
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertNotIn("Injected", str(raised.exception.detail))
+        engine.assert_not_awaited()
+
     def test_stalwart_hook_uses_authenticated_envelope_sender_and_shared_engine(self):
         payload = {
             "context": {"stage": "data", "sasl": {"login": "user@example.org"}},
@@ -257,7 +279,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
     def test_engine_route_normalizes_request_and_returns_shared_result_payload(self):
         response = Response()
         result = SignatureEngineResult(
-            "<p>Rendered</p>", True, False, True
+            "<p>Rendered</p>", True, False, True,
+            selected_signature_id="a" * 32,
+            selection_source="rule_signature",
         )
         with (
             patch.object(main, "ENGINE_API_KEY", "engine-secret"),
@@ -366,14 +390,25 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.previous_store = main.signature_file_store
         main.signature_file_store = SignatureFileStore(self.tempdir.name)
+        # Legacy signature-selection fixtures exercise rendering, not fresh IdP
+        # provisioning. Fail-closed authorization has separate focused tests.
+        self.provisioning_patch = patch.object(main, "_verify_signature_provisioning",
+                                               new=AsyncMock(return_value=True))
+        self.provisioning_patch.start()
         self.admin_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-admins"], "email": "admin@example.org"}}
+            session={"user": {"groups": ["signature-admins"], "email": "admin@example.org",
+                              "auth_source": "local"}}, headers={},
+            url=SimpleNamespace(path="/api/admin/signatures"), method="GET",
         )
         self.user_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "user@example.org"}}
+            url=SimpleNamespace(path="/api/admin/signatures"), method="GET",
+            session={"user": {"groups": ["signature-users"], "email": "user@example.org",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
 
     def tearDown(self):
+        self.provisioning_patch.stop()
         main.signature_file_store = self.previous_store
         self.db.close()
         self.engine.dispose()
@@ -840,7 +875,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
         ))
         self.db.commit()
         uppercase_request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "User@EXAMPLE.ORG"}}
+            session={"user": {"groups": ["signature-users"], "email": "User@EXAMPLE.ORG",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
         main.save_my_signature(
             main.OverrideUpdate(html_content="<p>Personal {{ first_name }}</p>"),
@@ -909,7 +946,9 @@ class SignatureCatalogApiTests(unittest.TestCase):
         ])
         self.db.commit()
         request = SimpleNamespace(
-            session={"user": {"groups": ["signature-users"], "email": "user_name@example.org"}}
+            session={"user": {"groups": ["signature-users"], "email": "user_name@example.org",
+                              "auth_source": "oidc", "auth_provider_id": "test-idp",
+                              "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}}
         )
         result = main.get_my_signature(request, self.db)
         self.assertEqual(result["html_content"], "<p>Exact account</p>")
@@ -933,7 +972,7 @@ class SignatureCatalogApiTests(unittest.TestCase):
     def test_canonical_host_is_accepted(self):
         client = TestClient(main.app, base_url="https://app.example.org", follow_redirects=False)
         response = client.get("/")
-        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["strict-transport-security"], "max-age=31536000")
         self.assertEqual(response.headers["x-permitted-cross-domain-policies"], "none")
 
@@ -1031,6 +1070,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.assertNotIn("<!--[if mso]", domain.template_html)
         self.assertNotIn("onmouseover", domain.template_html)
         self.assertNotIn("<script", domain.template_html)
+
+    def test_admin_delete_signature_endpoint_enforces_permissions_and_updates_storage(self):
+        signature = main.create_signature_endpoint(
+            main.SignatureCreateRequest(
+                name="To remove", html_content="<p>Delete me</p>",
+            ),
+            self.admin_request, self.db,
+        )
+        signature_id = signature["id"]
+        with self.assertRaises(HTTPException) as denied_preview:
+            main.get_signature_deletion_impact(signature_id, self.user_request, self.db)
+        self.assertEqual(denied_preview.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as denied_delete:
+            main.delete_signature_endpoint(signature_id, self.user_request, self.db)
+        self.assertEqual(denied_delete.exception.status_code, 403)
+        self.assertIsNotNone(self.db.get(main.SignatureDB, signature_id))
+        impact = main.get_signature_deletion_impact(signature_id, self.admin_request, self.db)
+        self.assertEqual(impact["name"], "To remove")
+        deleted = main.delete_signature_endpoint(signature_id, self.admin_request, self.db)
+        self.assertEqual(deleted["status"], "deleted")
+        self.assertIsNone(self.db.get(main.SignatureDB, signature_id))
+        self.assertFalse((Path(self.tempdir.name) / "signatur" / "To remove").exists())
 
     def test_non_admin_cannot_mutate_signature_catalog(self):
         payload = main.SignatureCreateRequest(
@@ -1364,6 +1425,8 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
 
         self.previous_override = main.app.dependency_overrides.get(main.get_db)
         main.app.dependency_overrides[main.get_db] = override_get_db
+        self.session_patch = patch.object(main, "SessionLocal", self.Session)
+        self.session_patch.start()
         self.client = TestClient(main.app, base_url="https://app.example.org")
 
     def tearDown(self):
@@ -1371,9 +1434,37 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
             main.app.dependency_overrides.pop(main.get_db, None)
         else:
             main.app.dependency_overrides[main.get_db] = self.previous_override
+        self.session_patch.stop()
         self.engine.dispose()
 
     def authenticate(self, user, csrf_token="csrf-test-token"):
+        user = user.copy()
+        if user.get("groups") == ["signature-admins"]:
+            user["auth_source"] = "local"
+        elif user.get("groups") == ["signature-users"]:
+            import time
+            from models import IdentityProviderDB, OIDCGroupRoleMappingDB
+            from sqlalchemy import func
+            now = int(time.time())
+            user.update(auth_source="oidc", auth_provider_id="test-idp",
+                        oidc_groups=["TestUsers"], idp_roles=["signature_user"],
+                        issued_at=now, auth_expires_at=now + 1800)
+            domain_name = user["email"].rsplit("@", 1)[-1]
+            with self.Session.begin() as db:
+                if db.get(IdentityProviderDB, "test-idp") is None:
+                    db.add(IdentityProviderDB(id="test-idp",
+                        display_name="Test verified OIDC group identity",
+                        provider_type="oidc", is_enabled=True))
+                    db.add(OIDCGroupRoleMappingDB(id="a"*32, provider_id="test-idp",
+                        group_value="TestUsers", role="signature_user",
+                        is_enabled=True))
+                domain = db.query(main.DomainDB).filter(
+                    func.lower(main.DomainDB.domain_name) == domain_name.casefold()).first()
+                if domain is None:
+                    db.add(main.DomainDB(domain_name=domain_name, is_active=True,
+                        authentication_provider_id="test-idp"))
+                else:
+                    domain.authentication_provider_id = "test-idp"
         payload = base64.b64encode(
             json.dumps(
                 {"user": user, "csrf_token": csrf_token},
@@ -1649,7 +1740,7 @@ class AuthorizationHttpRouteTests(unittest.TestCase):
         headers = {"Content-Type": "application/zip", "X-CSRF-Token": "csrf-test-token"}
         denied = self.client.post("/api/admin/imports/preview", content=b"not a zip", headers=headers)
         self.assertEqual(denied.status_code, 403)
-        self.assertEqual(denied.json(), {"detail": "Admins only"})
+        self.assertEqual(denied.json(), {"detail": "Permission denied"})
 
         self.authenticate({"email": "admin@example.org", "groups": ["signature-admins"]})
         missing_csrf = self.client.post(
@@ -1678,12 +1769,15 @@ class AuthorizationEndpointTests(unittest.TestCase):
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.db = self.Session()
         self.user_request = SimpleNamespace(session={
-            "user": {"email": "user@example.org", "groups": ["signature-users"]}
-        })
+            "user": {"email": "user@example.org", "groups": ["signature-users"],
+                     "auth_source": "oidc", "auth_provider_id": "test-idp",
+                     "oidc_groups": ["TestUsers"], "idp_roles": ["signature_user"]}
+        }, headers={}, url=SimpleNamespace(path="/api/my-signature"), method="GET")
         self.admin_request = SimpleNamespace(session={
-            "user": {"email": "admin@example.org", "groups": ["signature-admins"]}
-        })
-        self.anonymous_request = SimpleNamespace(session={})
+            "user": {"email": "admin@example.org", "groups": ["signature-admins"],
+                     "auth_source": "local"}
+        }, headers={}, url=SimpleNamespace(path="/api/admin/signatures"), method="GET")
+        self.anonymous_request = SimpleNamespace(session={}, headers={}, url=SimpleNamespace(path="/api/admin/signatures"), method="GET")
 
     def tearDown(self):
         self.db.close()

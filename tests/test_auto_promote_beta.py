@@ -1,18 +1,30 @@
 """Regression tests for the fail-closed dev -> beta promotion gate."""
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from scripts.auto_promote_beta import (
     POSTFIX_WORKFLOW,
+    BACKEND_WORKFLOW,
     api,
     SECURITY_WORKFLOW,
     TESTS_WORKFLOW,
     expected_sha,
+    changed_files,
+    verify_required_jobs,
     promote,
     requires_postfix,
+    requires_backend_benchmark,
+    wait_for_ci,
     workflow_state,
 )
+
+
+def ci_run(path, *, sha="a" * 40, conclusion="success", run_id=41):
+    return {"path": path, "head_sha": sha, "head_branch": "dev",
+            "event": "push", "status": "completed", "conclusion": conclusion,
+            "id": run_id}
 
 
 class AutoPromotionPolicyTests(unittest.TestCase):
@@ -47,6 +59,159 @@ class AutoPromotionPolicyTests(unittest.TestCase):
         self.assertTrue(requires_postfix(["adapters/postfix_milter.py"]))
         self.assertTrue(requires_postfix([".github/workflows/postfix-milter-compat.yml"]))
         self.assertFalse(requires_postfix(["templates/index.html", "README.md"]))
+
+    def test_backend_benchmark_gate_matches_workflow_paths(self):
+        for path in ("main.py", "database.py", "models.py",
+                     "core/group_selection_repository.py", "identity/cache.py",
+                     "scripts/benchmark_admin_backend.py",
+                     "scripts/auto_promote_beta.py", "tests/test_auto_promote_beta.py",
+                     "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW):
+            with self.subTest(path=path):
+                self.assertTrue(requires_backend_benchmark([path]))
+        self.assertFalse(requires_backend_benchmark(["README.md", "templates/index.html"]))
+
+    def test_backend_benchmark_failure_blocks_beta_promotion(self):
+        sha = "a" * 40
+        runs = [ci_run(TESTS_WORKFLOW), ci_run(SECURITY_WORKFLOW),
+                ci_run(BACKEND_WORKFLOW, conclusion="failure")]
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
+             patch("scripts.auto_promote_beta.api", return_value={"workflow_runs": runs}):
+            with self.assertRaisesRegex(RuntimeError, "CI failed"):
+                wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
+                            postfix_expected=False, backend_expected=True)
+
+    def test_backend_benchmark_success_enables_verified_promotion(self):
+        sha = "a" * 40
+        runs = [ci_run(path) for path in
+                (TESTS_WORKFLOW, SECURITY_WORKFLOW, BACKEND_WORKFLOW)]
+        def remote(method, endpoint, fields=None):
+            if "/jobs?" in endpoint:
+                return {"jobs": [{"name": "benchmark", "status": "completed",
+                                  "conclusion": "success"}], "total_count": 1}
+            return {"workflow_runs": runs}
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
+             patch("scripts.auto_promote_beta.api", side_effect=remote):
+            self.assertTrue(wait_for_ci("VeiglbergTech/OpenSigWeave", sha,
+                                        postfix_expected=False, backend_expected=True))
+
+    def test_cumulative_beta_diff_includes_earlier_unpromoted_identity_change(self):
+        old, sha = "b" * 40, "a" * 40
+        compared = {"status": "ahead", "behind_by": 0, "ahead_by": 3,
+                    "merge_base_commit": {"sha": old},
+                    "files": [{"filename": "identity/registry.py", "status": "modified"},
+                              {"filename": "docs/SECURITY.md", "status": "modified"}]}
+        with patch("scripts.auto_promote_beta.api", return_value=compared) as api:
+            paths = changed_files("VeiglbergTech/OpenSigWeave", old, sha)
+        self.assertTrue(requires_backend_benchmark(paths))
+        self.assertFalse(requires_postfix(paths))
+        api.assert_called_once_with("GET",
+                f"repos/VeiglbergTech/OpenSigWeave/compare/{old}...{sha}")
+
+    def test_cumulative_rename_of_relevant_postfix_source_triggers_tests(self):
+        old, sha = "b" * 40, "a" * 40
+        compared = {"status": "ahead", "behind_by": 0, "ahead_by": 2,
+                    "merge_base_commit": {"sha": old},
+                    "files": [{"filename": "docs/archive.md",
+                               "previous_filename": "adapters/postfix_milter.py",
+                               "status": "renamed"}]}
+        with patch("scripts.auto_promote_beta.api", return_value=compared):
+            paths = changed_files("VeiglbergTech/OpenSigWeave", old, sha)
+        self.assertTrue(requires_postfix(paths))
+
+    def test_diverged_truncated_or_malformed_cumulative_delta_blocks(self):
+        old, sha = "b" * 40, "a" * 40
+        valid = {"status": "ahead", "behind_by": 0, "ahead_by": 5,
+                 "merge_base_commit": {"sha": old},
+                 "files": [{"filename": "README.md", "status": "modified"}]}
+        for broken in (
+            {**valid, "behind_by": 1},
+            {**valid, "merge_base_commit": {"sha": sha}},
+            {**valid, "status": "diverged"},
+            {**valid, "ahead_by": 0},
+            {**valid, "files": None},
+            {**valid, "files": [{"filename": f"file-{i}.txt"} for i in range(300)]},
+            {**valid, "files": [{"filename": 4}]},
+            {**valid, "files": [{"filename": "new", "status": "renamed"}]},
+        ):
+            with self.subTest(broken=str(broken)[:70]), \
+                 patch("scripts.auto_promote_beta.api", return_value=broken), \
+                 self.assertRaises(RuntimeError):
+                changed_files("VeiglbergTech/OpenSigWeave", old, sha)
+
+    def test_exact_sha_and_push_provenance_required(self):
+        sha = "a" * 40
+        for wrong in (
+            {"head_sha": "b" * 40},
+            {"head_branch": "beta"},
+            {"event": "workflow_dispatch"},
+            {"head_branch": None},
+        ):
+            with self.subTest(wrong=wrong):
+                row = {**ci_run(TESTS_WORKFLOW), **wrong}
+                self.assertEqual(workflow_state([row], TESTS_WORKFLOW, sha), "pending")
+
+    def test_green_workflow_with_skipped_required_job_cannot_pass(self):
+        sha = "a" * 40
+        runs = [ci_run(path) for path in
+                (TESTS_WORKFLOW, SECURITY_WORKFLOW, BACKEND_WORKFLOW)]
+        def remote(method, endpoint, fields=None):
+            if "/jobs?" in endpoint:
+                return {"jobs": [{"name": "benchmark", "status": "completed",
+                                  "conclusion": "skipped"}], "total_count": 1}
+            return {"workflow_runs": runs}
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
+             patch("scripts.auto_promote_beta.api", side_effect=remote):
+            with self.assertRaisesRegex(RuntimeError, "missing, skipped or failed"):
+                wait_for_ci("VeiglbergTech/OpenSigWeave", sha, False, True)
+
+    def test_missing_postfix_job_blocks_even_when_workflow_successful(self):
+        sha = "a" * 40
+        with patch("scripts.auto_promote_beta.api", return_value={
+            "jobs": [{"name": "Verify real Postfix Milter protocol exchange",
+                      "status": "completed", "conclusion": "success"}],
+            "total_count": 1
+        }):
+            with self.assertRaisesRegex(RuntimeError, "Required real CI jobs"):
+                verify_required_jobs("VeiglbergTech/OpenSigWeave",
+                                     [ci_run(POSTFIX_WORKFLOW)], sha, POSTFIX_WORKFLOW,
+                                     frozenset({"End-to-end OpenSigWeave adapter delivery through Postfix"}))
+
+    def test_truncated_job_or_workflow_listing_blocks(self):
+        sha = "a" * 40
+        with patch("scripts.auto_promote_beta.api", return_value={
+            "jobs": [{"name": "benchmark", "status": "completed",
+                      "conclusion": "success"}], "total_count": 2
+        }):
+            with self.assertRaisesRegex(RuntimeError, "truncated"):
+                verify_required_jobs("VeiglbergTech/OpenSigWeave",
+                                     [ci_run(BACKEND_WORKFLOW)], sha,
+                                     BACKEND_WORKFLOW, frozenset({"benchmark"}))
+        with patch("scripts.auto_promote_beta.branch_sha", return_value=sha), \
+             patch("scripts.auto_promote_beta.api",
+                   return_value={"workflow_runs": [ci_run(TESTS_WORKFLOW)] * 100}):
+            with self.assertRaisesRegex(RuntimeError, "Incomplete exact-SHA"):
+                wait_for_ci("VeiglbergTech/OpenSigWeave", sha, False, False)
+
+    def test_beta_change_during_ci_invalidates_previous_cumulative_decision(self):
+        sha = "a" * 40
+        old, new = "b" * 40, "c" * 40
+        with patch("scripts.auto_promote_beta.branch_sha",
+                   side_effect=lambda repo, branch: sha if branch == "dev" else new), \
+             patch("scripts.auto_promote_beta.api") as api:
+            with self.assertRaisesRegex(RuntimeError, "beta advanced"):
+                wait_for_ci("VeiglbergTech/OpenSigWeave", sha, False, False,
+                            expected_beta=old)
+        api.assert_not_called()
+
+    def test_conditional_workflows_create_exact_sha_scope_runs_for_all_dev_pushes(self):
+        for name in (BACKEND_WORKFLOW, POSTFIX_WORKFLOW):
+            with self.subTest(name=name):
+                source = Path(name).read_text(encoding="utf-8")
+                push_block = source.split("  push:", 1)[1].split("  workflow_dispatch:", 1)[0] if name == BACKEND_WORKFLOW else source.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+                self.assertNotIn("    paths:", push_block)
+                self.assertIn("scripts.ci_scope", source)
+                self.assertIn("needs.scope.outputs.required == 'true'", source)
+
 
     def test_github_api_errors_are_actionable(self):
         denied = subprocess.CompletedProcess(

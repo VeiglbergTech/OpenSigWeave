@@ -118,8 +118,18 @@ grep -q "Dry run; no files were deleted." <<<"$retention_preview"
 [[ "$(grep -c '^Would delete:' <<<"$retention_preview")" == "2" ]]
 [[ "$(find "$RETENTION_DIR" -maxdepth 1 -name '*.age' -type f | wc -l)" == "3" ]]
 
+# A count-only retention request must not destroy the last previously
+# restored backup: the operator must supply actual fresh-restore evidence.
+if python "$ROOT/backup_cli.py" prune \
+    --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1 --apply; then
+  echo "Retention unexpectedly removed backups without restore evidence" >&2
+  exit 1
+fi
+[[ "$(find "$RETENTION_DIR" -maxdepth 1 -name '*.age' -type f | wc -l)" == "3" ]]
+
 python "$ROOT/backup_cli.py" prune \
-  --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1 --apply
+  --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1 \
+  --restore-proof "$RESTORE/.opensigweave-restore-proof.json" --apply
 [[ "$(find "$RETENTION_DIR" -maxdepth 1 -name '*.age' -type f | wc -l)" == "1" ]]
 [[ -f "$RETENTION_DIR/backup-newest.age" ]]
 

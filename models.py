@@ -80,6 +80,7 @@ class DomainDB(Base):
     inject_on_replies = Column(Boolean, default=False)
     trim_whitespace = Column(Boolean, default=True)
     strip_device_signatures = Column(Boolean, default=False)
+    signature_required = Column(Boolean, nullable=False, default=False, server_default="false")
     template_html = Column(Text, default="<p>Best Regards,</p><p><br></p><p><strong>{{ first_name }} {{ last_name }}</strong></p><p>{{ title }} | {{ domain_name }}</p>")
     template_html_source = Column(Text, nullable=True)
     identity_provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="SET NULL"), nullable=True, index=True)
@@ -228,6 +229,36 @@ class SignatureScheduleDB(Base):
     )
 
 
+
+class SystemSetupDB(Base):
+    """Administrator-managed mail adapter and monitoring settings."""
+    __tablename__ = "system_setup"
+    id = Column(Integer, primary_key=True)
+    mail_server = Column(String(32), nullable=False, default="unconfigured")
+    # Desired setting; mailserver-side configuration is applied separately.
+    failure_policy = Column(String(16), nullable=False, default="enabled", server_default="enabled")
+    monitoring_enabled = Column(Boolean, nullable=False, default=False)
+    monitoring_interval = Column(Integer, nullable=False, default=300)
+    controller_url = Column(String(255), nullable=False, default="")
+    setup_completed = Column(Boolean, nullable=False, default=False)
+    last_authenticated_at = Column(DateTime(timezone=True), nullable=True)
+    engine_url = Column(String(512), nullable=False, default="")
+    last_monitor_status = Column(String(32), nullable=False, default="not_checked")
+    last_monitor_detail = Column(String(255), nullable=False, default="")
+    last_monitored_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False,
+                        server_default=func.now(), onupdate=func.now())
+
+
+class LocalAdminDB(Base):
+    """Web-provisioned recovery administrator; one active account."""
+    __tablename__ = "local_admin"
+    id = Column(Integer, primary_key=True)
+    email = Column(String(254), nullable=False, unique=True)
+    password_hash = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class BrandingSettingsDB(Base):
     """Single-row administrator-managed application branding."""
     __tablename__ = "branding_settings"
@@ -282,3 +313,55 @@ class IdentityProviderDB(Base):
     provider_type = Column(String(32), nullable=False)
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+class BrowserSessionDB(Base):
+    """Server-side revocable record; only a hash of the random cookie session ID."""
+    __tablename__ = "browser_sessions"
+    session_hash = Column(String(64), primary_key=True)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
+class BrowserSessionSettingsDB(Base):
+    """Single-row, administrator-configurable absolute browser-session policy."""
+    __tablename__ = "browser_session_settings"
+    id = Column(Integer, primary_key=True)
+    duration_seconds = Column(Integer, nullable=False, default=3600)
+    offer_remember_me = Column(Boolean, nullable=False, default=False)
+    __table_args__ = (
+        CheckConstraint(
+            "duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+            name="ck_browser_session_duration",
+        ),
+    )
+
+
+class OIDCGroupRoleMappingDB(Base):
+    """Exact OIDC group claim -> internal browser role, scoped to one login provider."""
+    __tablename__ = "oidc_group_role_mappings"
+    id = Column(String(32), primary_key=True)
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"), nullable=False, index=True)
+    group_value = Column(String(255), nullable=False)
+    role = Column(String(32), nullable=False)
+    is_enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("provider_id", "group_value", "role", name="uq_oidc_mapping_provider_group_role"),
+        CheckConstraint("role IN ('signature_user', 'administrator', 'signature_administrator', 'auditor', 'backup_administrator')", name="ck_oidc_mapping_supported_role"),
+    )
+
+class IdPProvisioningGroupDB(Base):
+    """Independent, explicit IdP group allowlist for outgoing mail signatures.
+
+    NEVER infer provisioning from the five browser roles. Entries contain only
+    exact provider-scoped group identifiers, not credentials or cached claims.
+    """
+    __tablename__ = "idp_provisioning_groups"
+    id = Column(String(32), primary_key=True)
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"),
+                         nullable=False, index=True)
+    group_value = Column(String(255), nullable=False)
+    is_enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("provider_id", "group_value", name="uq_idp_provisioning_provider_group"),
+    )

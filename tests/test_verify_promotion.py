@@ -2,7 +2,9 @@
 import unittest
 from unittest.mock import patch
 from scripts.verify_promotion import workflow_result, beta_dev_proof, source_ci_proof, verify
-from scripts.auto_promote_beta import TESTS_WORKFLOW, SECURITY_WORKFLOW
+from scripts.auto_promote_beta import (
+    TESTS_WORKFLOW, SECURITY_WORKFLOW, POSTFIX_WORKFLOW, BACKEND_WORKFLOW,
+)
 
 D = "a" * 40
 B = "b" * 40
@@ -45,6 +47,20 @@ class PromotionProofTests(unittest.TestCase):
             {"parents": []})):
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 source_ci_proof("VeiglbergTech/OpenSigWeave", D)
+    def test_manual_beta_to_main_proof_requires_both_conditional_source_runs(self):
+        for omitted in (POSTFIX_WORKFLOW, BACKEND_WORKFLOW):
+            with self.subTest(omitted=omitted):
+                workflows = (TESTS_WORKFLOW, SECURITY_WORKFLOW,
+                             POSTFIX_WORKFLOW, BACKEND_WORKFLOW)
+                runs = [run(path) for path in workflows if path != omitted]
+                with patch("scripts.verify_promotion.api", return_value={"workflow_runs": runs}):
+                    with self.assertRaisesRegex(ValueError, "incomplete"):
+                        source_ci_proof("VeiglbergTech/OpenSigWeave", D)
+        workflows = (TESTS_WORKFLOW, SECURITY_WORKFLOW, POSTFIX_WORKFLOW, BACKEND_WORKFLOW)
+        with patch("scripts.verify_promotion.api",
+                   return_value={"workflow_runs": [run(path) for path in workflows]}):
+            self.assertEqual(len(source_ci_proof("VeiglbergTech/OpenSigWeave", D)), 4)
+
     def test_invalid_branches_and_forks_block(self):
         for target, source, org in (("main", "dev", "VeiglbergTech/OpenSigWeave"),
                                     ("beta", "dev", "VeiglbergTech/OpenSigWeave"),

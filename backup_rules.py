@@ -120,6 +120,7 @@ def public_rule(row: BackupRuleDB, location: BackupLocationDB | None = None) -> 
         "monthday": row.monthday, "interval_minutes": row.interval_minutes,
         "timezone": row.timezone, "retention_count": row.retention_count,
         "retention_days": row.retention_days,
+        "retention_state": "deferred-until-independent-restore-proof",
         "next_run_at": utc(row.next_run_at).isoformat() if row.next_run_at else None,
     }
 
@@ -135,7 +136,10 @@ def public_run(row: BackupRunDB) -> dict:
         "finished_at": finished.isoformat() if finished else None,
         "duration_seconds": round((finished - started).total_seconds(), 2) if started and finished else None,
         "size_bytes": row.size_bytes, "file_key": row.file_key,
-        "is_retained": bool(row.is_retained and row.status == "success"), "error_detail": row.error_detail,
+        "is_retained": bool(row.is_retained and row.status == "success"),
+        "verification_level": ("encrypted-archive-verified" if row.status == "success"
+                               else "not-verified"),
+        "full_restore_tested": False, "error_detail": row.error_detail,
     }
 
 
@@ -253,6 +257,13 @@ def _local_publish(location, key, blocks, size, sha):
                 os.fsync(writer.fileno())
             os.rename(temporary, key, src_dir_fd=fd, dst_dir_fd=fd)
             os.fsync(fd)
+            # Verify the durable final entry; successful write/rename alone
+            # is not proof of correct storage readback.
+            with os.fdopen(os.open(key, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as reader:
+                if not _verify_stream(reader, size, sha):
+                    os.unlink(key, dir_fd=fd)
+                    os.fsync(fd)
+                    raise BackupRuleError("Published encrypted archive failed readback")
         finally:
             try:
                 os.unlink(temporary, dir_fd=fd)
@@ -291,6 +302,10 @@ def _smb_publish(location, key, blocks, size, sha):
                 if not _verify_stream(reader, size, sha):
                     raise BackupRuleError("Remote encrypted archive integrity check failed")
             client.rename(temporary, final)
+            # Prove the final SMB filename remains readable after rename.
+            with client.open_file(final, mode="rb") as reader:
+                if not _verify_stream(reader, size, sha):
+                    raise BackupRuleError("Published SMB archive failed final readback")
         finally:
             try:
                 client.remove(temporary)
@@ -394,32 +409,25 @@ def _delete_archive(location: BackupLocationDB, key: str):
 
 
 def prune_rule(db, rule: BackupRuleDB, now: datetime | None = None):
-    """Delete only successful, DB-owned archives of THIS rule/location.
+    """Fail-safe retention pending independent application-profile restore proof.
 
-    Always retain the newest successful backup. History entries are preserved.
+    Successful age decryption and manifest checks are not a full database/
+    configuration recovery. Do not delete potential last-known-good archives
+    until proof that a separate, working deployment was recovered is tracked.
+    The full Docker/Compose CLI has receipt-protected pruning instead.
     """
-    now = utc(now)
-    location = db.get(BackupLocationDB, rule.location_id)
-    if location is None:
-        return
-    items = db.query(BackupRunDB).filter(
-        BackupRunDB.rule_id == rule.id, BackupRunDB.location_id == location.id,
-        BackupRunDB.status == "success", BackupRunDB.is_retained.is_(True),
-        BackupRunDB.file_key.is_not(None),
-    ).order_by(BackupRunDB.finished_at.desc()).all()
-    for position, item in enumerate(items):
-        if position == 0:
-            continue
-        by_count = rule.retention_count is not None and position >= rule.retention_count
-        by_age = rule.retention_days is not None and utc(item.finished_at) < now - timedelta(days=rule.retention_days)
-        if by_count or by_age:
-            # Identity-derived archive key prevents arbitrary deletes and
-            # ensures rule/file membership even if the DB is manipulated.
-            if item.file_key != _archive_key(item):
-                raise BackupRuleError("Archive ownership verification failed")
-            _delete_archive(location, item.file_key)
-            item.is_retained = False
-            db.commit()
+    candidates = db.query(BackupRunDB).filter(
+        BackupRunDB.rule_id == rule.id,
+        BackupRunDB.location_id == rule.location_id,
+        BackupRunDB.status == "success",
+        BackupRunDB.is_retained.is_(True),
+    ).count()
+    if candidates > 1:
+        LOG.warning(
+            "Backup Rule retention deferred for %s: %s encrypted archives preserved "
+            "until independently proven restorable; no archive was deleted",
+            rule.id, candidates,
+        )
 
 
 def reconcile_active(db, now: datetime | None = None):

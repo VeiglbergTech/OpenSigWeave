@@ -108,11 +108,19 @@ def main() -> int:
         if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
             raise RuntimeError("Unexpected repository")
         token = os.environ["GH_TOKEN"]
+        if os.environ.get("GITHUB_REF") != f"refs/tags/{version}":
+            raise RuntimeError("Release job must originate from the exact version tag")
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True, timeout=15
         ).strip()
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
-            raise RuntimeError("Checkout is not at an exact Git commit")
+            raise RuntimeError("Trusted main checkout is not an exact Git commit")
+        tag_revision = subprocess.check_output(
+            ["git", "rev-parse", "--verify", f"refs/tags/{version}^{{}}"],
+            text=True, timeout=15,
+        ).strip()
+        if tag_revision != revision:
+            raise RuntimeError("Release tag does not resolve to trusted main checkout")
         wait_for_main_gates(token, revision)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(f"version={version}\nalias={alias}\nrevision={revision}\n")

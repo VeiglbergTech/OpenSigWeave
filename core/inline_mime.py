@@ -7,6 +7,7 @@ import binascii
 import hashlib
 import re
 from email.message import EmailMessage
+from html.parser import HTMLParser
 
 MAX_IMAGES = 6
 MAX_SINGLE = 2 * 1024 * 1024
@@ -15,6 +16,51 @@ _NAME = re.compile(r"^([a-f0-9]{64})\.(png|jpg|webp|gif)$")
 _TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
 _MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",),
           "webp": (b"RIFF",), "gif": (b"GIF87a", b"GIF89a")}
+
+
+
+class _ImageCIDReferences(HTMLParser):
+    """Only real IMG src attributes can authorize an inline MIME attachment.
+
+    A naked `cid:` string in text, alt/title attributes, HTML comments or
+    script-like content is not a displayed image reference.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.sources: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "img":
+            return
+        sources = [value for name, value in attrs if name.lower() == "src"]
+        if len(sources) == 1 and isinstance(sources[0], str):
+            self.sources.add(sources[0].casefold())
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def _referenced_inline_cids(message: EmailMessage) -> tuple[set[str], bool]:
+    references: set[str] = set()
+    has_html = False
+    for part in message.walk():
+        if (part.get_content_type() != "text/html"
+                or part.get_content_disposition() == "attachment"
+                or part.get_filename()):
+            continue
+        try:
+            source = part.get_content()
+        except (LookupError, UnicodeError, TypeError) as exc:
+            raise InlineImageError("Cannot decode HTML representation") from exc
+        if not isinstance(source, str):
+            raise InlineImageError("Invalid HTML representation")
+        has_html = True
+        parser = _ImageCIDReferences()
+        parser.feed(source)
+        parser.close()
+        references.update(parser.sources)
+    return references, has_html
 
 
 class InlineImageError(ValueError):
@@ -35,17 +81,9 @@ def attach_inline_images(message: EmailMessage, assets: object) -> bool:
 
     existing = {str(p["Content-ID"]).strip().strip("<>").casefold()
                 for p in message.walk() if p["Content-ID"]}
-    html = []
-    for part in message.walk():
-        if (part.get_content_type() == "text/html" and
-                part.get_content_disposition() != "attachment" and not part.get_filename()):
-            try:
-                source = part.get_content()
-            except (LookupError, UnicodeError, TypeError) as exc:
-                raise InlineImageError("Cannot decode HTML representation") from exc
-            if not isinstance(source, str):
-                raise InlineImageError("Invalid HTML representation")
-            html.append(source.casefold())
+    # Resolve actual image src attributes before any MIME mutation, not
+    # a free-floating cid substring in comments, text or unrelated attributes.
+    image_refs, has_html = _referenced_inline_cids(message)
     prepared, seen, total = [], set(), 0
     for asset in assets:
         if not isinstance(asset, dict):
@@ -70,16 +108,23 @@ def attach_inline_images(message: EmailMessage, assets: object) -> bool:
         except (binascii.Error, ValueError) as exc:
             raise InlineImageError("Invalid image encoding") from exc
         total += len(data)
+        valid_magic = (
+            len(data) >= 12 and data.startswith(b"RIFF")
+            and data[8:12] == b"WEBP"
+        ) if suffix == "webp" else any(
+            data.startswith(magic) for magic in _MAGIC[suffix]
+        )
         if (not data or len(data) > MAX_SINGLE or total > MAX_TOTAL or
-                hashlib.sha256(data).hexdigest() != digest or
-                not any(data.startswith(magic) for magic in _MAGIC[suffix])):
+                hashlib.sha256(data).hexdigest() != digest or not valid_magic):
             raise InlineImageError("Image integrity, media type or size failed")
-        if html and not any(("cid:" + cid).casefold() in content for content in html):
+        if has_html and ("cid:" + cid).casefold() not in image_refs:
             raise InlineImageError("Unreferenced managed image")
         prepared.append((data, suffix, filename, cid))
     # A plain-text-only message may still receive a textual signature, but
     # should never acquire orphaned CID image attachments.
-    if not html:
+    if not has_html:
+        # A plain-text-only submission can carry a textual fallback without
+        # creating orphaned CID parts or failing solely for lack of HTML.
         return False
     # make_related() rejects existing multipart/mixed, multipart/related and
     # multipart/alternative roots. Preserve that complete original tree as

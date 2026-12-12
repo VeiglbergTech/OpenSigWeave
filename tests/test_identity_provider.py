@@ -22,7 +22,11 @@ class FakeResponse:
                         "phone": "+49 123",
                         "department": "Sales",
                     },
-                    "groups": ["sales", "signature-users"],
+                    "groups": ["group-uuid-sales", "group-uuid-signatures"],
+                    "groups_obj": [
+                        {"pk": "group-uuid-sales", "name": "sales"},
+                        {"pk": "group-uuid-signatures", "name": "signature-users"},
+                    ],
                 }
             ]
         }
@@ -71,7 +75,7 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
         )
-        self.assertEqual(client.request["params"], {"search": "alice@example.org"})
+        self.assertEqual(client.request["params"], {"email": "alice@example.org", "include_groups": "true"})
         self.assertEqual(client.request["url"], "https://auth.example.org/api/v3/core/users/")
 
 
@@ -105,6 +109,44 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception):
                     await provider.get_attributes("alice@example.org")
 
+    async def test_authentik_group_names_fail_closed_on_incomplete_api_data(self):
+        from identity.providers.base import IdentityProviderUnavailable
+
+        provider = AuthentikAttributeProvider(
+            base_url="https://auth.example.org", api_token="test-token")
+        base = {
+            "pk": "immutable-user", "email": "alice@example.org", "is_active": True,
+            "groups": ["uuid-mail"], "groups_obj": [
+                {"pk": "uuid-mail", "name": "MailEligible"}],
+        }
+        client = FakeClient()
+        response = FakeResponse()
+        with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
+            for changes in (
+                {"groups_obj": None},
+                {"groups_obj": []},
+                {"groups_obj": [{"pk": "different", "name": "MailEligible"}]},
+                {"groups_obj": [{"pk": "uuid-mail", "name": "MailEligible\n"}]},
+                {"groups_obj": [{"pk": "uuid-mail", "name": ""}]},
+                {"groups": "MailEligible"},
+                {"groups": ["uuid-mail", "uuid-mail"]},
+                {"groups": ["uuid-mail", "uuid-other"]},
+            ):
+                with self.subTest(changes=changes):
+                    response.json = lambda changes=changes: {
+                        "results": [{**base, **changes}]}
+                    with patch.object(client, "get", new=AsyncMock(return_value=response)):
+                        with self.assertRaises(IdentityProviderUnavailable):
+                            await provider.get_attributes("alice@example.org")
+
+        # An opaque group UUID is never an alternative to its exact name.
+        with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
+            response.json = lambda: {"results": [base]}
+            with patch.object(client, "get", new=AsyncMock(return_value=response)):
+                identity = await provider.get_attributes("alice@example.org")
+        self.assertEqual(identity.groups, frozenset({"MailEligible"}))
+        self.assertNotIn("uuid-mail", identity.groups)
+
     async def test_http_authentik_url_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "HTTPS URL"):
             AuthentikAttributeProvider(base_url="http://auth.example.org", api_token="test-token")
@@ -126,7 +168,7 @@ class AuthentikAttributeProviderTests(unittest.IsolatedAsyncioTestCase):
         response = FakeResponse()
         response.json = lambda: {"results": [{
             "name": "", "pk": "user-empty-42", "email": "alice@example.org", "is_active": True,
-            "attributes": {}, "groups": [],
+            "attributes": {}, "groups": [], "groups_obj": [],
         }]}
         with patch("identity.providers.authentik.httpx.AsyncClient", return_value=client):
             with patch.object(client, "get", new=AsyncMock(return_value=response)):
@@ -244,6 +286,124 @@ class IdentityProviderRegistryTests(unittest.TestCase):
             self.assertNotIn("LDAP_BIND_PASSWORD", safe["settings"])
             self.assertTrue(safe["secret_configured"])
             self.assertNotIn("very-secret", str(safe))
+
+
+    def test_ldap_certificate_switch_defaults_to_true_and_roundtrips(self):
+        import tempfile
+        from identity.registry import IdentityProviderRegistry, ProviderConfigError
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = IdentityProviderRegistry(tmp)
+            settings = {
+                "LDAP_URL": "ldaps://dc.example.org:636",
+                "LDAP_BASE_DN": "DC=example,DC=org",
+                "LDAP_BIND_DN": "CN=reader,DC=example,DC=org",
+                "LDAP_BIND_PASSWORD": "private-password",
+            }
+            registry.save("ad", "Directory", "ldap", settings)
+            self.assertTrue(registry.describe("ad")["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            self.assertTrue(registry.get("ad").verify_certificate)
+            with self.assertRaisesRegex(ProviderConfigError, "certificate verification is required"):
+                registry.save("ad", "Directory", "ldap", {
+                    **registry.describe("ad")["settings"], "LDAP_VERIFY_CERTIFICATE": False,
+                    "LDAP_BIND_PASSWORD": "",
+                })
+            # A rejected insecure update never modifies private credentials
+            # or disables verification in the existing provider.
+            self.assertTrue(registry.describe("ad")["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            self.assertTrue(registry.get("ad").verify_certificate)
+            self.assertEqual(registry.get_config("ad")["LDAP_BIND_PASSWORD"], "private-password")
+            registry.save("ad", "Directory", "ldap", {
+                **registry.describe("ad")["settings"],
+                "LDAP_VERIFY_CERTIFICATE": True, "LDAP_BIND_PASSWORD": "",
+            })
+            self.assertTrue(registry.get("ad").verify_certificate)
+            for invalid in ("invalid", "0", 0, None):
+                with self.subTest(value=invalid), self.assertRaises(ProviderConfigError):
+                    registry.save("ad", "Directory", "ldap", {
+                        **settings, "LDAP_VERIFY_CERTIFICATE": invalid,
+                    })
+
+    def test_legacy_ldap_custom_ca_is_not_exposed_or_lost(self):
+        import tempfile
+        from identity.registry import IdentityProviderRegistry
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = IdentityProviderRegistry(tmp)
+            settings = {
+                "LDAP_URL": "ldaps://dc.example.org",
+                "LDAP_BASE_DN": "DC=example,DC=org",
+                "LDAP_BIND_DN": "CN=reader,DC=example,DC=org",
+                "LDAP_BIND_PASSWORD": "password",
+                "LDAP_CA_CERT_FILE": "/etc/ssl/certs/legacy-directory.pem",
+            }
+            registry.save("legacy-ad", "Old Directory", "ldap", settings)
+            safe = registry.describe("legacy-ad")
+            self.assertNotIn("LDAP_CA_CERT_FILE", safe["settings"])
+            self.assertTrue(safe["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            registry.save("legacy-ad", "Old Directory", "ldap", {
+                **safe["settings"], "LDAP_BIND_PASSWORD": "",
+            })
+            self.assertEqual(registry.get_config("legacy-ad")["LDAP_CA_CERT_FILE"],
+                             "/etc/ssl/certs/legacy-directory.pem")
+            self.assertEqual(registry.get("legacy-ad").ca_cert_file,
+                             "/etc/ssl/certs/legacy-directory.pem")
+
+    def test_ldap_tls_switch_controls_lookup_login_and_directory_enumeration(self):
+        import ssl
+        from identity.providers.ldap import LDAPAttributeProvider
+        settings = ("ldaps://dc.example.org", "reader", "password", "DC=example,DC=org")
+        methods = [("_lookup", ("alice@example.org",)),
+                   ("_authenticate", ("alice@example.org", "password")),
+                   ("_list_users", ("example.org", 10))]
+        for bad in (False, None, "false", 0):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "certificate verification is required"):
+                LDAPAttributeProvider(*settings, verify_certificate=bad)
+        for method, args in methods:
+            with self.subTest(operation=method):
+                provider = LDAPAttributeProvider(
+                    *settings, ca_cert_file="/etc/ssl/certs/existing.pem",
+                    verify_certificate=True,
+                )
+                with patch("identity.providers.ldap.ldap3.Tls") as tls, patch(
+                    "identity.providers.ldap.ldap3.Server",
+                    side_effect=RuntimeError("stop before connecting"),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "stop before connecting"):
+                        getattr(provider, method)(*args)
+                    tls.assert_called_once_with(
+                        validate=ssl.CERT_REQUIRED,
+                        ca_certs_file="/etc/ssl/certs/existing.pem",
+                    )
+
+    def test_legacy_insecure_ldap_provider_fails_closed_until_reconfigured(self):
+        import tempfile
+        from pathlib import Path
+        from identity.registry import IdentityProviderRegistry, ProviderConfigError
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = IdentityProviderRegistry(tmp)
+            settings = {
+                "LDAP_URL": "ldaps://dc.example.org:636",
+                "LDAP_BASE_DN": "DC=example,DC=org",
+                "LDAP_BIND_DN": "CN=reader,DC=example,DC=org",
+                "LDAP_BIND_PASSWORD": "private-password",
+            }
+            registry.save("legacy", "Old LDAP", "ldap", settings)
+            config = Path(tmp) / "legacy" / ".env"
+            existing = config.read_text(encoding="utf-8")
+            self.assertIn('LDAP_VERIFY_CERTIFICATE="true"', existing)
+            config.write_text(existing.replace('LDAP_VERIFY_CERTIFICATE="true"',
+                                               'LDAP_VERIFY_CERTIFICATE="false"'), encoding="utf-8")
+            registry._providers.clear()
+            registry._configs.clear()
+            self.assertFalse(registry.describe("legacy")["settings"]["LDAP_VERIFY_CERTIFICATE"])
+            with self.assertRaisesRegex(ProviderConfigError, "certificate verification is required"):
+                registry.get("legacy")
+            self.assertEqual(registry._read_values("legacy")["LDAP_BIND_PASSWORD"], "private-password")
+            registry.save("legacy", "Old LDAP", "ldap", {
+                **registry.describe("legacy")["settings"],
+                "LDAP_VERIFY_CERTIFICATE": True, "LDAP_BIND_PASSWORD": "",
+            })
+            self.assertTrue(registry.get("legacy").verify_certificate)
+            self.assertEqual(registry.get_config("legacy")["LDAP_BIND_PASSWORD"], "private-password")
 
     def test_blank_secret_on_update_preserves_existing_secret(self):
         import tempfile

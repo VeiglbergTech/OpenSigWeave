@@ -22,7 +22,7 @@ CONFIG_KEYS = (
     "SIGNATURE_STORAGE_PATH", "APP_BIND_ADDRESS", "APP_PORT",
     "SECRET_KEY", "ENGINE_API_KEY", "MANAGEMENT_API_KEY",
     "STALWART_HOOK_TOKEN", "APP_ALLOWED_HOSTS", "LOCAL_ADMIN_EMAIL",
-    "LOCAL_ADMIN_PASSWORD_HASH", "LOGIN_RATE_LIMIT",
+    "LOCAL_ADMIN_PASSWORD_HASH", "LOCAL_ADMIN_BOOTSTRAP_HASH", "LOGIN_RATE_LIMIT",
     "AUTH_CALLBACK_RATE_LIMIT", "ENGINE_RATE_LIMIT", "TRUSTED_PROXY_CIDRS",
 )
 VERSION_RE = re.compile(r"\d+")
@@ -71,40 +71,81 @@ def docker(*args: str, timeout: int = 600) -> str:
 
 
 def compose(*args: str, timeout: int = 600) -> str:
-    # A source CI may explicitly set COMPOSE_FILE to include the build overlay.
+    # CI can supply an explicit complete Compose configuration.
     if os.environ.get("COMPOSE_FILE"):
         return docker("compose", *args, timeout=timeout)
-    # On dev and beta the unreleased source can still be built for staging.
-    # Main releases use ONLY the published image and never build locally.
+    files = ["-f", "compose.yaml"]
+    env_path = ROOT / ".env"
+    if env_path.is_file() and not env_path.is_symlink():
+        settings = parse_env(env_path)
+        if settings.get("APP_WEB_MODE") == "native":
+            files.extend(["-f", "compose.native-https.yaml"])
+    # On dev/beta unreleased source is built only by an explicit overlay.
     if current_channel() in ("dev", "beta"):
-        return docker("compose", "-f", "compose.yaml", "-f",
-                      "compose.build.yaml", *args, timeout=timeout)
-    return docker("compose", *args, timeout=timeout)
+        files.extend(["-f", "compose.build.yaml"])
+    return docker("compose", *files, *args, timeout=timeout)
 
 
 GHCR_REPO = "ghcr.io/veiglbergtech/opensigweave"
 
 
 def release_image_ref(env: dict[str, str]) -> str:
-    tag = env.get("OSW_IMAGE_TAG", "alpha") or "alpha"
+    configured = env.get("OSW_IMAGE_TAG")
+    if bundle_mode():
+        try:
+            from release_bundle import TAG
+        except ModuleNotFoundError:
+            from scripts.release_bundle import TAG
+        if not isinstance(configured, str) or not TAG.fullmatch(configured):
+            raise DeploymentError("A verified stable release requires an explicit stable OSW_IMAGE_TAG", 4)
+    tag = configured or "alpha"  # Legacy Git checkout default; never used by bundle mode.
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
         raise DeploymentError("Invalid OSW_IMAGE_TAG; use a published release tag", 4)
     return f"{GHCR_REPO}:{tag}"
 
 
 def verify_release_image(env: dict[str, str], revision: str) -> None:
-    """Refuse a GHCR tag pointing at any revision other than the approved main SHA."""
+    """Require release-specific tag, OCI revision/version and build-time identity.
+
+    This proves the locally pulled image matches the selected release metadata;
+    it is NOT the separately required GHCR registry manifest-digest gate (#36).
+    """
+    from release_target import TAG
+    tag = env.get("OSW_IMAGE_TAG", "")
+    if not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in ("alpha", "beta"):
+        raise DeploymentError("Main requires an exact published version tag, not a mutable channel alias", 4)
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise DeploymentError("Invalid approved release revision", 4)
     image = release_image_ref(env)
-    actual = docker(
-        "image", "inspect", "--format",
-        '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-        image,
-    )
-    if actual.strip() != revision:
+    actual = docker("image", "inspect", "--format",
+                    '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+                    image).strip()
+    version = docker("image", "inspect", "--format",
+                     '{{ index .Config.Labels "org.opencontainers.image.version" }}',
+                     image).strip()
+    environment = docker("image", "inspect", "--format",
+                         '{{range .Config.Env}}{{println .}}{{end}}', image).splitlines()
+    if (actual != revision or version != tag or
+            "OSW_RELEASE_SHA=" + revision not in environment or
+            "OSW_RELEASE_TAG=" + tag not in environment):
         raise DeploymentError(
-            f"GHCR image {image} does not match approved source SHA. "
-            "Check the published image/tag before starting or migrating.", 4
+            "Published GHCR image metadata differs from approved release tag/revision; "
+            "refusing to start or migrate.", 4
         )
+
+
+def verify_running_release_container(env: dict[str, str]) -> None:
+    """The actual Compose container must use the exact locally verified image ID."""
+    image = release_image_ref(env)
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", image).strip()
+    cid = compose("ps", "-q", "opensigweave").strip()
+    if not cid or not re.fullmatch(r"[0-9a-f]{12,64}", cid):
+        raise DeploymentError("Cannot identify the running OpenSigWeave container", 6)
+    running_id = docker("container", "inspect", "--format", "{{.Image}}", cid).strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        raise DeploymentError("Cannot verify the exact pulled image ID", 6)
+    if running_id != image_id:
+        raise DeploymentError("Running container does not use the verified GHCR image", 6)
 
 
 def parse_env(path: Path) -> dict[str, str]:
@@ -135,7 +176,25 @@ def dotenv_quote(value: str) -> str:
     return '"' + value + '"'
 
 
+def bundle_mode() -> bool:
+    """A verified minimal main installer has no Git checkout."""
+    return (ROOT / ".opensigweave-release.json").exists()
+
+
+def _bundle_manifest() -> dict:
+    try:
+        from release_bundle import read_manifest
+    except ModuleNotFoundError:
+        from scripts.release_bundle import read_manifest
+    try:
+        return read_manifest(ROOT)
+    except (ValueError, OSError, KeyError) as exc:
+        raise DeploymentError("Unverified or damaged minimal release package", 4) from exc
+
+
 def current_channel() -> str:
+    if bundle_mode():
+        return "main"
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
     if branch not in CHANNELS:
         raise DeploymentError(f"Unsupported checkout channel: {branch}", 4)
@@ -143,10 +202,15 @@ def current_channel() -> str:
 
 
 def current_sha() -> str:
+    if bundle_mode():
+        return _bundle_manifest()["revision"]
     return git("rev-parse", "--verify", "HEAD")
 
 
 def pristine() -> None:
+    if bundle_mode():
+        _bundle_manifest()
+        return
     if git("status", "--porcelain", "--untracked-files=no"):
         raise DeploymentError("Tracked Git changes exist; commit or move them before updating", 4)
     if git("rev-parse", "--is-shallow-repository") == "true":
@@ -173,7 +237,10 @@ def remote_sha(channel: str) -> str:
 def system_checks() -> None:
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
         raise DeploymentError("A supported Linux x86_64/aarch64 host is required", 4)
-    for program in ("git", "python3", "docker"):
+    if bundle_mode() and platform.machine() != "x86_64":
+        raise DeploymentError("Published OpenSigWeave image is currently built for x86_64 only", 4)
+    required_programs = ("python3", "docker") if bundle_mode() else ("git", "python3", "docker")
+    for program in required_programs:
         if not shutil.which(program):
             raise DeploymentError(f"Missing dependency: {program}", 4)
     for label, command, minimum in (
@@ -196,7 +263,75 @@ def system_checks() -> None:
                 break
     if memory_kib < 2 * 1024**2:
         raise DeploymentError("At least 2 GiB RAM required", 4)
-    ok("Linux, Docker, Compose, Git, Python, permissions, memory and disk checks passed")
+    ok("Linux, Docker, Compose, Python, permissions, memory and disk checks passed"
+       + (" (Git-free verified release package)" if bundle_mode() else " (Git source checkout)"))
+
+
+MIN_UPDATE_FREE_BYTES = 6 * 1024**3
+
+
+def verify_upgrade_storage_and_project(*, env: dict[str, str],
+                                       app_id: str, db_id: str,
+                                       mounts: list[dict],
+                                       db_mounts: list[dict]) -> None:
+    """Pre-migration read-only check of actual Compose ownership and disk space.
+
+    Docker may keep named volumes on a different filesystem from the
+    application checkout. Never infer that sufficient checkout space means
+    PostgreSQL or signature volumes have enough room.
+    """
+    raw = compose("config", "--format", "json")
+    try:
+        project = json.loads(raw)["name"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise DeploymentError("Cannot verify effective Docker Compose project name", 6) from exc
+    if not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        raise DeploymentError("Invalid effective Docker Compose project name", 6)
+    if env.get("COMPOSE_PROJECT_NAME") and env["COMPOSE_PROJECT_NAME"] != project:
+        raise DeploymentError("Effective Compose project differs from protected .env", 6)
+    for cid in (app_id, db_id):
+        raw_labels = docker("inspect", "--format", "{{json .Config.Labels}}", cid)
+        try:
+            labels = json.loads(raw_labels)
+        except (ValueError, TypeError) as exc:
+            raise DeploymentError("Cannot verify Docker Compose container ownership", 6) from exc
+        if not isinstance(labels, dict) or labels.get("com.docker.compose.project") != project:
+            raise DeploymentError("Running container belongs to a different Compose project", 6)
+    root = docker("info", "--format", "{{.DockerRootDir}}").strip()
+    candidates = [Path(root)]
+    for mount in (*mounts, *db_mounts):
+        if mount.get("Type") != "volume":
+            continue
+        name, source = mount.get("Name"), mount.get("Source")
+        if not isinstance(name, str) or not name.startswith(project + "_"):
+            raise DeploymentError("Unexpected or foreign Docker named volume", 6)
+        if not isinstance(source, str):
+            raise DeploymentError("Docker volume source cannot be verified", 6)
+        candidates.append(Path(source))
+    docker_root = Path(root)
+    if not docker_root.is_absolute() or docker_root.is_symlink() or not docker_root.is_dir():
+        raise DeploymentError("Docker storage root is unavailable on the updater host", 6)
+    for location in candidates:
+        if not location.is_absolute() or location.is_symlink():
+            raise DeploymentError("Docker volume source path is unsafe", 6)
+        # Standard Docker named volumes live below DockerRootDir. The host
+        # operator may have Docker socket permissions but not root-only search
+        # permission in /var/lib/docker/volumes. The daemon-owned root and
+        # Compose ownership are independently verified above.
+        if location != docker_root and location.is_relative_to(docker_root):
+            continue
+        if not location.is_dir():
+            raise DeploymentError("External Docker volume source is unavailable", 6)
+        try:
+            free = shutil.disk_usage(location).free
+        except OSError as exc:
+            raise DeploymentError("Cannot measure Docker volume storage capacity", 6) from exc
+        if free < MIN_UPDATE_FREE_BYTES:
+            raise DeploymentError(
+                "Insufficient free disk on Docker/volume filesystem (6 GiB minimum); "
+                "no files, containers or database were changed", 6
+            )
+    ok("Effective Compose project, owned data volumes and Docker storage headroom verified")
 
 
 def validate_config(env: dict[str, str]) -> None:
@@ -241,13 +376,37 @@ def validate_config(env: dict[str, str]) -> None:
         port = int(env.get("APP_PORT", "8085"))
     except ValueError as exc:
         raise DeploymentError("Invalid bind IP or application port", 4) from exc
-    if not 1024 <= port <= 65535:
+    mode = env.get("APP_WEB_MODE", "proxy")
+    if mode not in ("proxy", "native"):
+        raise DeploymentError("APP_WEB_MODE must be proxy or native", 4)
+    if mode == "native":
+        try:
+            http = int(env["APP_HTTP_PORT"])
+            https = int(env["APP_HTTPS_PORT"])
+        except (ValueError, KeyError) as exc:
+            raise DeploymentError("Native HTTPS requires numeric APP_HTTP_PORT and APP_HTTPS_PORT", 4) from exc
+        if not (1 <= http <= 65535 and 1 <= https <= 65535) or http == https or http != port:
+            raise DeploymentError("Native HTTPS ports must be different and APP_PORT must match HTTP", 4)
+        if env.get("APP_DOCKER_BIND_ADDRESS") != (f"[{bind}]" if ":" in bind else bind):
+            raise DeploymentError("Native HTTPS Docker bind address does not match APP_BIND_ADDRESS", 4)
+        if env.get("COMPOSE_FILE") != "compose.yaml:compose.native-https.yaml":
+            raise DeploymentError("Native HTTPS must include the verified Compose overlay", 4)
+        if env.get("SESSION_COOKIE_SECURE", "true").lower() in ("false", "0", "no"):
+            raise DeploymentError("Native HTTPS cannot disable secure session cookies", 4)
+    elif not 1024 <= port <= 65535:
         raise DeploymentError("Application port must be between 1024 and 65535", 4)
 
 
 @contextmanager
 def exclusive_lock():
-    lock_path = ROOT / ".git" / "opensigweave-deployment.lock"
+    lock_directory = ROOT / (".opensigweave" if bundle_mode() else ".git")
+    if bundle_mode():
+        if lock_directory.is_symlink():
+            raise DeploymentError("Unsafe release state directory", 5)
+        lock_directory.mkdir(mode=0o700, exist_ok=True)
+        if lock_directory.stat().st_mode & 0o077:
+            raise DeploymentError("Release state directory must have permissions 0700", 5)
+    lock_path = lock_directory / "opensigweave-deployment.lock"
     if lock_path.is_symlink():
         raise DeploymentError("Unsafe deployment lock path", 4)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -291,13 +450,32 @@ def healthcheck(env: dict[str, str]) -> None:
     parsed = ipaddress.ip_address(bind)
     address = ("::1" if parsed.version == 6 else "127.0.0.1") if parsed.is_unspecified else bind
     port = int(env.get("APP_PORT", "8085"))
-    # HTTPConnection only supports HTTP; no URL scheme or redirect may be injected.
+    if env.get("APP_WEB_MODE") == "native":
+        # Verify the HTTPS readiness endpoint from inside its container against
+        # the persisted self-signed certificate. Never disable TLS verification.
+        probe = (
+            "import os,ssl,urllib.request;"
+            "context=ssl.create_default_context(cafile='/app/tls/server.crt');"
+            "host=os.environ['APP_ALLOWED_HOSTS'].split(',')[0].strip();"
+            "req=urllib.request.Request('https://127.0.0.1:8443/readyz',headers={'Host':host});"
+            "response=urllib.request.urlopen(req,timeout=10,context=context);"
+            "assert response.status==200;response.close()"
+        )
+        compose("exec", "-T", "opensigweave", "python", "-c", probe)
+        compose("exec", "-T", "opensigweave", "test", "-d", "/data/signatures")
+        compose("exec", "-T", "opensigweave", "test", "-d", "/app/.idp")
+        ok("Native HTTPS, PostgreSQL, Alembic and storage checks passed")
+        return
+    # Legacy external reverse-proxy mode retains its original HTTP readiness probe.
     connection = HTTPConnection(address, port, timeout=10)
     try:
-        connection.request("GET", "/login", headers={"Host": env["APP_ALLOWED_HOSTS"].split(",")[0]})
+        # /login redirects to /setup before the first administrator exists;
+        # use the dependency-readiness endpoint for both first installs and
+        # subsequent updates instead of treating a valid redirect as failure.
+        connection.request("GET", "/readyz", headers={"Host": env["APP_ALLOWED_HOSTS"].split(",")[0]})
         response = connection.getresponse()
         if response.status != 200:
-            raise DeploymentError("Application login endpoint is not healthy", 6)
+            raise DeploymentError("Application readiness endpoint is not healthy", 6)
         response.read(512)
     except (OSError, ValueError) as exc:
         raise DeploymentError("Cannot reach the application login endpoint", 6) from exc

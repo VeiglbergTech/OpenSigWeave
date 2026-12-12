@@ -6,17 +6,18 @@
     <title>{% if app_name %}{{ app_name }} Admin{% else %}Signature Admin{% endif %}</title>
     {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
     
-    <link href="/static/css/tailwind.css" rel="stylesheet">
-    <link href="/static/vendor/ckeditor5/49.1.0/ckeditor5.css" rel="stylesheet">
-    <script src="/static/vendor/ckeditor5/49.1.0/ckeditor5.js?v=font-fields-20261124b"></script>
-    <script src="/static/js/rich-editor.js?v=font-fields-20261124b"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.17.5/dist/cdn.min.js" integrity="sha384-Q4UOujiwqAb/jTt3ki4pdkETk4I3rIFQX8h271PLI41okj/YIKY7IQQFMw73wkrX" crossorigin="anonymous"></script>
+    <link href="/static/css/tailwind.css?v={{ static_version() }}" rel="stylesheet">
+    <!-- Ordered deferred helpers do not block HTML parsing. Alpine still runs after both. -->
+    <script defer src="/static/js/email-zoom.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/editor-assets.js?v={{ static_version() }}"></script>
+    <script defer src="/static/vendor/alpine/3.17.5/cdn.min.js?v={{ static_version() }}"></script>
 
-    <link href="/static/css/portal.css?v=font-fields-20261124b" rel="stylesheet">
-    <script src="/static/js/theme.js?v=branding-reset-20261122"></script>
-    <script defer src="/static/js/branding.js?v=branding-reset-20261122"></script>
+    <link href="/static/css/portal.css?v={{ static_version() }}" rel="stylesheet">
+    <link href="/static/css/email-canvas.css?v={{ static_version() }}" rel="stylesheet">
+    <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+    <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
 </head>
-<body class="bg-gray-900 text-gray-100 font-sans antialiased" x-data="portalShell" data-user-data="{{ {"first_name": first_name, "last_name": last_name, "email": user.email, "title": title, "phone": phone}|tojson|forceescape }}" data-csrf-token="{{ csrf_token }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-is-admin="{{ 'true' if is_admin else 'false' }}" data-idp-setup-required="{{ 'true' if idp_setup_required else 'false' }}" data-app-color="{{ app_color|e }}">
+<body class="osw-application-page bg-gray-900 text-gray-100 font-sans antialiased" x-data="portalShell" data-user-data="{{ {"first_name": first_name, "last_name": last_name, "email": user.email, "title": title, "phone": phone}|tojson|forceescape }}" data-csrf-token="{{ csrf_token }}" data-can-edit="{{ 'true' if can_edit else 'false' }}" data-is-admin="{{ 'true' if is_admin else 'false' }}" data-is-user="{{ 'true' if is_user else 'false' }}" data-allowed-admin-tabs="{{ allowed_admin_sections|tojson|forceescape }}" data-can-write-signatures="{{ 'true' if can_write_signatures else 'false' }}" data-can-write-groups="{{ 'true' if can_write_groups else 'false' }}" data-can-write-rules="{{ 'true' if can_write_rules else 'false' }}" data-can-import-privileged="{{ 'true' if can_import_privileged else 'false' }}" data-can-manage-system="{{ 'true' if can_manage_system else 'false' }}" data-idp-setup-required="{{ 'true' if idp_setup_required else 'false' }}" data-mail-setup-required="{{ 'true' if mail_setup_required else 'false' }}" data-app-color="{{ app_color|e }}" data-static-version="{{ static_version() }}">
     <div id="osw-modal-backdrop" class="osw-dialog-backdrop" aria-hidden="true"></div>
 
     <div x-data="toastManager" @notify.window="add($event)" class="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
@@ -33,9 +34,9 @@
             {% if app_name %}<div class="text-xl font-bold tracking-wider app-brand">{{ app_name }}</div>{% endif %}
         </div>
         <div class="flex items-center space-x-6">
-            <div class="flex space-x-2 bg-gray-900 rounded-lg p-1">
-                <button @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>
-                {% if is_admin %}<button @click="openAdmin()" :class="tab === 'admin' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2">Admin</button>{% endif %}
+            <div class="osw-tabs flex space-x-2 bg-gray-900 rounded-lg p-1" role="navigation" aria-label="Main application sections">
+                {% if is_user %}<button :aria-pressed="tab === 'personal'" @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>{% endif %}
+                {% if is_admin %}<button :aria-pressed="tab === 'admin'" @click="openAdmin()" :class="tab === 'admin' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2">Admin</button>{% endif %}
             </div>
             <button id="theme-toggle" type="button" aria-label="Switch to light mode" aria-pressed="false" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">Light mode</button>
             <div class="h-6 w-px bg-gray-600"></div>
@@ -43,15 +44,20 @@
         </div>
     </nav>
 
-    <div class="max-w-7xl mx-auto p-6 mt-4">
+    <div class="osw-app-content mx-auto mt-4">
 
-        <div x-show="tab === 'personal'" x-cloak class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div class="space-y-6">
+        {% if is_user %}
+        <div x-show="tab === 'personal'" x-cloak class="osw-personal-layout grid grid-cols-1 gap-6">
+            <div class="osw-personal-info-column">
                 <div class="bg-gray-800 rounded-lg p-5 shadow border border-gray-700">
                     <h2 class="text-lg font-semibold text-white mb-4">Your Profile</h2>
-                    <div class="space-y-3 text-sm text-gray-300 mb-6">
-                        <p><span class="font-medium text-gray-400 w-16 inline-block">Name:</span> {{ user.name }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Email:</span> {{ user.email }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Title:</span> {{ title }}</p><p><span class="font-medium text-gray-400 w-16 inline-block">Phone:</span> {{ phone }}</p>
-                    </div></div>
+                    <dl class="osw-profile-fields text-sm">
+                        <div class="osw-profile-row"><dt>Name</dt><dd tabindex="0" title="{{ user.name }}">{{ user.name }}</dd></div>
+                        <div class="osw-profile-row"><dt>Email</dt><dd tabindex="0" title="{{ user.email }}">{{ user.email }}</dd></div>
+                        <div class="osw-profile-row"><dt>Title</dt><dd tabindex="0" title="{{ title }}">{{ title }}</dd></div>
+                        <div class="osw-profile-row"><dt>Phone</dt><dd tabindex="0" title="{{ phone }}">{{ phone }}</dd></div>
+                    </dl>
+                </div>
                 <div class="bg-gray-800 rounded-lg p-5 shadow border border-gray-700">
                     <h2 class="text-lg font-semibold text-white mb-4">Available Variables</h2>
                     <ul class="space-y-2 text-sm font-mono text-blue-300 bg-gray-900 p-3 rounded border border-gray-700">
@@ -60,7 +66,7 @@
                 </div>
             </div>
 
-            <div class="lg:col-span-2 space-y-6">
+            <div class="osw-personal-editor-column space-y-6">
                 <div class="relative bg-gray-800 rounded-lg shadow border border-gray-700 flex flex-col overflow-hidden">
                     {% if not can_edit %}
                     <div class="absolute inset-0 z-10 bg-gray-900/80 backdrop-blur-sm flex flex-col items-center justify-center p-8 text-center rounded-lg">
@@ -81,10 +87,14 @@
                         <div id="user-rich-editor-lock" class="hidden absolute inset-4 z-20 bg-gray-900/95 backdrop-blur flex flex-col items-center justify-center text-center rounded shadow-lg border border-gray-700">
                             <svg class="w-10 h-10 text-yellow-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
                             <h3 class="text-lg font-bold text-white">Advanced Layout Detected</h3>
-                            <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains tables or advanced HTML. Visual editing is locked to prevent data loss.</p>
+                            <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains Outlook-specific markup that cannot be safely edited visually.</p>
                             <p class="text-xs text-gray-500 mt-4">Use the Advanced HTML editor below to make changes.</p>
                         </div>
-                        <div id="user-rich-editor" class="h-[300px]"><div data-editor-target></div></div>
+                        <div id="user-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
+                        {% if can_edit %}
+                        <button type="button" class="osw-editor-import-fallback mt-2 text-sm" @click="$dispatch('osw-open-override-image-import', {target: 'personal'})">Import image from URL</button>
+                        <p class="mt-2 text-xs text-gray-400">Paste or drop PNG, JPEG, WebP or GIF images (6 MiB by default; up to 12 MiB if enabled in Branding).</p>
+                        {% endif %}
                     </div>
                     
                     <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700">
@@ -105,102 +115,301 @@
                 </div>
         </div>
 
+        {% endif %}
         {% if is_admin %}
         <div x-show="tab === 'admin'" x-cloak>
-            <div class="flex flex-wrap gap-2 mb-6 border-b border-gray-700 pb-4">
-                <button @click="setAdminTab('system')" :class="adminTab === 'system' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">System</button>
-                <button @click="setAdminTab('identity-providers')"  :class="adminTab === 'identity-providers' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Identity Providers</button>
-                <button @click="setAdminTab('domains')" :class="adminTab === 'domains' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Domains</button>
-                <button @click="setAdminTab('signatures')" :class="adminTab === 'signatures' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signatures</button>
-                <button @click="setAdminTab('signature-groups')" :class="adminTab === 'signature-groups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signature Groups</button>
-                <button @click="setAdminTab('rules')" :class="adminTab === 'rules' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Rules</button>
-                <button @click="setAdminTab('branding')" :class="adminTab === 'branding' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Branding</button>
-                <button @click="setAdminTab('backups')" :class="adminTab === 'backups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Backup</button>
-                <button @click="setAdminTab('import-export')" :class="adminTab === 'import-export' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Import / Export</button>
+            <div class="osw-tabs flex flex-wrap gap-2 mb-6 border-b border-gray-700 pb-4" role="navigation" aria-label="Administration sections">
+{% if 'system' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'system'" @click="setAdminTab('system')" :class="adminTab === 'system' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">System</button>
+{% endif %}
+{% if 'identity-providers' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'identity-providers'" @click="setAdminTab('identity-providers')"  :class="adminTab === 'identity-providers' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Identity Providers</button>
+{% endif %}
+{% if 'domains' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'domains'" @click="setAdminTab('domains')" :class="adminTab === 'domains' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Domains</button>
+{% endif %}
+{% if 'signatures' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'signatures'" @click="setAdminTab('signatures')" :class="adminTab === 'signatures' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signatures</button>
+{% endif %}
+{% if 'signature-groups' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'signature-groups'" @click="setAdminTab('signature-groups')" :class="adminTab === 'signature-groups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Signature Groups</button>
+{% endif %}
+{% if 'rules' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'rules'" @click="setAdminTab('rules')" :class="adminTab === 'rules' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Rules</button>
+{% endif %}
+{% if 'branding' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'branding'" @click="setAdminTab('branding')" :class="adminTab === 'branding' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Branding</button>
+{% endif %}
+{% if 'backups' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'backups'" @click="setAdminTab('backups')" :class="adminTab === 'backups' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Backup</button>
+{% endif %}
+{% if 'import-export' in allowed_admin_sections %}
+                <button :aria-pressed="adminTab === 'import-export'" @click="setAdminTab('import-export')" :class="adminTab === 'import-export' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-2 rounded text-sm">Import / Export</button>
+{% endif %}
             </div>
-        <div x-show="adminTab === 'identity-providers'" x-cloak x-data="identityProviderManager" x-init="fetchAll()" class="osw-admin-section">
-            <div class="osw-section-header mb-6">
-                <h1 class="text-2xl font-semibold">Identity Providers</h1>
-                <button @click="newProvider()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Identity Provider</button>
-            </div>
-            <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll mb-6">
-                <table class="w-full text-left"><thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr></thead>
-                    <tbody class="divide-y divide-gray-700"><template x-for="provider in providers" :key="provider.id"><tr>
-                        <td class="px-4 py-3"><div class="font-medium" x-text="provider.display_name"></div><div class="text-xs text-gray-500" x-text="provider.id"></div></td>
-                        <td class="px-4 py-3 text-sm" x-text="provider.provider_type === 'ldap' ? 'LDAP / Active Directory' : (provider.provider_type === 'oidc' ? 'OpenID Connect' : 'Authentik')"></td>
-                        <td class="px-4 py-3 text-sm"><span class="osw-admin-status" :class="provider.configured && provider.is_enabled ? 'text-green-400' : 'text-gray-500'" x-text="!provider.configured ? 'Configuration missing' : (provider.is_enabled ? 'Enabled' : 'Disabled')"></span></td>
-                        <td class="px-4 py-3 text-right space-x-3"><button @click="testProvider(provider)" class="text-green-400 text-sm">Test Connection</button><button @click="editProvider(provider)" class="text-blue-400 text-sm">Edit</button><button @click="deleteProvider(provider)" class="text-red-400 text-sm">Delete</button></td>
-                    </tr></template><tr x-show="providers.length === 0"><td colspan="4" class="px-4 py-6 text-center text-gray-500">No identity providers configured.</td></tr></tbody>
-                </table>
-            </div>
-            <div class="osw-modal-root">
-                <div class="osw-modal-placement">
-                    <div x-show="editing" x-cloak role="dialog" aria-label="Identity Provider editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-medium">
-                        <div class="osw-modal-header"><h2 class="text-lg font-bold" x-text="form.original_id ? 'Edit Identity Provider' : 'Add Identity Provider'"></h2><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
-                        <div class="osw-modal-body">
-                        <div class="grid md:grid-cols-2 gap-4">
-                            <label class="text-sm">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="samba-ad" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Display Name<input x-model="form.display_name" placeholder="Company Active Directory" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Provider Type<select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"><option value="authentik">Authentik</option><option value="oidc">OpenID Connect (generic)</option><option value="ldap">LDAP / Active Directory</option></select></label>
-                            <label class="text-sm flex items-center gap-2 mt-6"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
-                        </div>
-                        <div x-show="form.provider_type === 'authentik'" class="grid md:grid-cols-2 gap-4">
-                            <label class="text-sm">Authentik URL<input x-model="form.settings.AUTHENTIK_URL" placeholder="https://auth.example.org" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">API Token<input type="password" autocomplete="new-password" x-model="form.settings.AUTHENTIK_API_TOKEN" placeholder="Leave empty to keep existing token" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <div class="md:col-span-2 border-t border-gray-700 pt-3 mt-2">
-                                <p class="text-sm font-semibold text-gray-200 mb-2">OIDC Sign-in (Optional)</p>
-                                <div class="grid md:grid-cols-2 gap-3">
-                                    <label class="text-sm">OIDC Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://auth.example.org/application/o/app/.well-known/openid-configuration" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                    <label class="text-sm">OIDC Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                    <label class="text-sm">OIDC Client Secret<input type="password" autocomplete="new-password" x-model="form.settings.OIDC_CLIENT_SECRET" placeholder="Leave empty to keep existing secret" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                    <label class="text-sm">OIDC Scopes<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                    <label class="text-sm md:col-span-2">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/auth-main" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                    <label class="text-sm md:col-span-2">OIDC Post-logout Redirect URI (Optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                                </div>
-                            </div>
-                            <label class="text-sm">Timeout<input type="number" min="1" max="60" x-model="form.settings.AUTHENTIK_TIMEOUT" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                        </div>
-                        <div x-show="form.provider_type === 'oidc'" class="grid md:grid-cols-2 gap-4">
-                            <p class="md:col-span-2 text-xs text-gray-400">For profile attributes, select this provider as both the domain login and profile provider.</p>
-                            <label class="text-sm">OIDC Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example/.well-known/openid-configuration" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">OIDC Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">OIDC Client Secret<input type="password" autocomplete="new-password" x-model="form.settings.OIDC_CLIENT_SECRET" placeholder="Leave empty to keep existing secret" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">OIDC Scopes<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm md:col-span-2">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/oidc-main" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm md:col-span-2">OIDC Post-logout Redirect URI (Optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                        </div>
-                        <div x-show="form.provider_type === 'ldap'" class="grid md:grid-cols-2 gap-4">
-                            <label class="text-sm">LDAPS URL<input x-model="form.settings.LDAP_URL" placeholder="ldaps://dc.example.org:636" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Bind Password<input type="password" autocomplete="new-password" x-model="form.settings.LDAP_BIND_PASSWORD" placeholder="Leave empty to keep existing password" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">CA Certificate File<input x-model="form.settings.LDAP_CA_CERT_FILE" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                            <label class="text-sm">Timeout<input type="number" min="1" max="60" x-model="form.settings.LDAP_TIMEOUT" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded p-2"></label>
-                        </div>
-                        </div>
-                        <div class="osw-modal-footer"><button data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button @click="saveProvider()" class="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded text-sm">Save</button></div>
-                    </div>
-                </div>
-            </div>
-        </div>
+        {% if 'identity-providers' in allowed_admin_sections %}
+        <div x-show="adminTab === 'identity-providers'" x-cloak x-data="identityProviderManager" class="osw-admin-section">
+  <div class="osw-section-header mb-6"><h1 class="text-2xl font-semibold">Identity Providers</h1></div>
+  <div class="osw-idp-sections">
+    <section class="osw-idp-section osw-card" aria-label="Web Interface">
+  <div class="osw-section-header mb-3">
+    <div><h2 class="text-xl font-semibold">Web Interface</h2><p class="mt-1 text-sm text-gray-400">Configure Generic OIDC login or LDAP / Active Directory sign-in.</p></div>
+    <button type="button" @click="newWebProvider()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Login Provider</button>
+  </div>
+  <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
+    <table class="w-full text-left osw-data-table osw-idp-table">
+      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="">Actions</th></tr></thead>
+      <tbody class="divide-y divide-gray-700">
+        <template x-for="provider in webProviders()" :key="provider.id">
+          <tr>
+            <td data-label="Name"><span class="font-medium" x-text="provider.display_name"></span></td>
+            <td data-label="Type" x-text="providerTypeLabel(provider, 'web')"></td>
+            <td data-label="Status"><span class="osw-admin-status" :class="webProviderReady(provider) ? 'text-green-400' : (!provider.is_enabled ? 'text-gray-500' : 'text-amber-300')" x-text="webProviderStatus(provider)"></span></td>
+            <td data-label="Actions" class="text-right"><div class="osw-idp-actions">
+              <button type="button" @click="testProvider(provider)" class="text-green-400 text-sm">Test Connection</button>
+              <button type="button" @click="openProviderEditor(provider, 'web')" class="text-blue-400 text-sm">Edit</button>
+              <button type="button" @click="deleteProvider(provider)" class="text-red-400 text-sm">Delete</button>
+            </div></td>
+          </tr>
+        </template>
+        <tr x-show="webProviders().length === 0"><td colspan="4" class="text-center text-gray-400">No web login providers configured.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+    <section class="osw-idp-section osw-card" aria-label="User Provisioning">
+  <div class="osw-section-header mb-3">
+    <div><h2 class="text-xl font-semibold">User Provisioning</h2><p class="mt-1 text-sm text-gray-400">Directory attributes and provisioning. Existing Authentik API providers remain supported.</p></div>
+    <button type="button" @click="newProvisioningProvider()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Provisioning Provider</button>
+  </div>
+  <div class="bg-gray-800 border border-gray-700 rounded-lg osw-table-scroll">
+    <table class="w-full text-left osw-data-table osw-idp-table">
+      <thead><tr class="bg-gray-900 text-gray-400 text-xs uppercase"><th>Name</th><th>Type</th><th>Status</th><th class="">Actions</th></tr></thead>
+      <tbody class="divide-y divide-gray-700">
+        <template x-for="provider in provisioningProviders()" :key="provider.id">
+          <tr>
+            <td data-label="Name"><span class="font-medium" x-text="provider.display_name"></span></td>
+            <td data-label="Type" x-text="providerTypeLabel(provider, 'provisioning')"></td>
+            <td data-label="Status"><span class="osw-admin-status" :class="provisioningProviderReady(provider) ? 'text-green-400' : (!provider.is_enabled ? 'text-gray-500' : 'text-amber-300')" x-text="provisioningProviderStatus(provider)"></span></td>
+            <td data-label="Actions" class="text-right"><div class="osw-idp-actions">
+              <button type="button" @click="testProvider(provider)" class="text-green-400 text-sm">Test Connection</button>
+              <button type="button" @click="openProviderEditor(provider, 'provisioning')" class="text-blue-400 text-sm">Edit</button>
+              <button type="button" @click="deleteProvider(provider)" class="text-red-400 text-sm">Delete</button>
+            </div></td>
+          </tr>
+        </template>
+        <tr x-show="provisioningProviders().length === 0"><td colspan="4" class="text-center text-gray-400">No provisioning providers configured.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
+      <div>
+        <h2 id="osw-session-title" class="text-xl font-semibold">Session management</h2>
+        <p class="mt-1 text-sm text-gray-400">Absolute browser-session lifetime. This is not an inactivity timeout. An OIDC token or identity provider may impose an earlier expiry.</p>
+      </div>
+      <label class="osw-idp-field" for="osw-session-duration">Session lifetime
+        <select id="osw-session-duration" class="osw-idp-input" x-model="sessionSettings.duration_seconds">
+          <template x-for="duration in sessionDurations" :key="duration.value">
+            <option :value="duration.value" x-text="duration.label"></option>
+          </template>
+        </select>
+      </label>
+      <label class="osw-idp-enabled" for="osw-session-remember">
+        <input id="osw-session-remember" type="checkbox" role="switch" x-model="sessionSettings.offer_remember_me" class="osw-switch">
+        Offer “Stay signed in” on the login page
+      </label>
+      <div class="flex justify-end">
+        <button type="button" @click="saveSessionSettings()" :disabled="sessionSaving" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="sessionSaving ? 'Saving…' : 'Save session settings'"></button>
+      </div>
+    </section>
+  </div>
+  <div class="osw-modal-root">
+  <div class="osw-modal-placement">
+    <div x-show="editing && editorSection === 'web'" x-cloak role="dialog" aria-modal="true" aria-label="Web Interface provider editor" class="form-dialog osw-modal-shell osw-modal-width-medium osw-idp-dialog">
+      <div class="osw-modal-header"><h2 class="text-lg font-semibold" x-text="(form.original_id ? 'Edit' : 'Add') + ' Web Login Provider'"></h2><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
+      <div class="osw-modal-body">
+        
+  <div class="osw-idp-form-grid">
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider Type
+      <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
+        <option value="oidc">Generic OIDC</option><option value="ldap">LDAP / Active Directory</option>
+      </select>
+      <span x-show="form.original_id && form.provider_type === 'authentik'" x-cloak class="osw-idp-legacy-type">Generic OIDC</span>
+    </label>
+    <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
+  </div>
+        <p class="osw-idp-help">LDAP can also be assigned for directory provisioning. Existing Authentik providers retain their API settings.</p>
+  <div x-show="form.provider_type === 'oidc' || form.provider_type === 'authentik'" class="osw-idp-form-grid">
+    <label class="osw-idp-field">Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example.org/.well-known/openid-configuration" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Scope<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="osw-idp-input"></label>
+    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label></div>
+    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Post-logout Redirect URI (optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="osw-idp-input"></label></div>
+  </div>
+  <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">
+    <label class="osw-idp-field">LDAPS URL<input x-model="form.settings.LDAP_URL" placeholder="ldaps://dc.example.org:636" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
+    <div class="osw-idp-span-all osw-idp-verify">
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch" disabled><span>Verify Certificate</span></label>
+      <p class="osw-idp-warning">Required for LDAPS. Configure a trusted server certificate or private CA; insecure connections are rejected.</p>
+    </div>
+    <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
+  </div>
 
-        <div x-show="adminTab === 'domains'" x-cloak x-data="domainManager" x-init="fetchDomains()" @domain-updated.window="fetchDomains()" class="osw-admin-section">
+        <div x-show="editorLoading" role="status" class="osw-idp-help">Loading this provider's existing group settings…</div>
+        <div x-show="editorError" role="alert" class="osw-idp-warning" x-text="editorError"></div>
+        <fieldset :disabled="saving || editorLoading || !!editorError" class="space-y-5">
+          <section x-show="editorCanMap()" class="osw-idp-inline-section osw-card space-y-3" aria-label="Web Interface – Group Map">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">Web Interface – Group Map</h3>
+                <p class="osw-idp-help">Remote groups are matched exactly, including case. Multiple roles are additive. No match means no Web Interface access.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorMapping()" :disabled="editorMappings.length >= 640">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Local Role</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(mapping, index) in editorMappings" :key="mapping.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="mapping.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Remote Group" placeholder="Exact external group" required>
+                      </td>
+                      <td data-label="Local Role">
+                        <select class="osw-idp-input" x-model="mapping.role" aria-label="Local Role">
+                          <template x-for="role in mappingRoles" :key="role.value">
+                            <option :value="role.value" x-text="role.label"></option>
+                          </template>
+                        </select>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" role="switch" x-model="mapping.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action">
+                        <button type="button" class="text-red-400 text-sm"
+                          @click="deleteEditorMapping(index)">Delete</button>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorMappings.length === 0"><td colspan="3" class="text-sm text-gray-400">
+                    No group mappings configured. Access is denied by default.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </fieldset>
+      </div>
+      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving || editorLoading || !!editorError" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
+    </div>
+  </div>
+</div>
+  <div class="osw-modal-root">
+  <div class="osw-modal-placement">
+    <div x-show="editing && editorSection === 'provisioning'" x-cloak role="dialog" aria-modal="true" aria-label="User Provisioning provider editor" class="form-dialog osw-modal-shell osw-modal-width-medium osw-idp-dialog">
+      <div class="osw-modal-header"><h2 class="text-lg font-semibold" x-text="(form.original_id ? 'Edit' : 'Add') + ' Provisioning Provider'"></h2><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
+      <div class="osw-modal-body">
+        
+  <div class="osw-idp-form-grid">
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider Type
+      <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
+        <option value="ldap">LDAP / Active Directory</option><option value="authentik">Authentik</option>
+      </select>
+    </label>
+    <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
+  </div>
+        <p class="osw-idp-help">LDAP connections can also serve web password sign-in.</p>
+        <div x-show="form.provider_type === 'authentik'" class="osw-idp-form-grid">
+          <label class="osw-idp-field">Authentik URL<input x-model="form.settings.AUTHENTIK_URL" placeholder="https://auth.example.org" class="osw-idp-input"></label>
+          <label class="osw-idp-field">API Token<input x-model="form.settings.AUTHENTIK_API_TOKEN" type="password" placeholder="Leave empty to keep the existing token" autocomplete="new-password" class="osw-idp-input"></label>
+          <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.AUTHENTIK_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
+        </div>
+  <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">
+    <label class="osw-idp-field">LDAPS URL<input x-model="form.settings.LDAP_URL" placeholder="ldaps://dc.example.org:636" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Base DN<input x-model="form.settings.LDAP_BASE_DN" placeholder="DC=example,DC=org" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Bind DN<input x-model="form.settings.LDAP_BIND_DN" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Bind Password<input x-model="form.settings.LDAP_BIND_PASSWORD" type="password" placeholder="Leave empty to keep the existing password" autocomplete="new-password" class="osw-idp-input"></label>
+    <div class="osw-idp-span-all osw-idp-verify">
+      <label class="osw-idp-switch"><input type="checkbox" x-model="form.settings.LDAP_VERIFY_CERTIFICATE" class="osw-switch" role="switch" disabled><span>Verify Certificate</span></label>
+      <p class="osw-idp-warning">Required for LDAPS. Configure a trusted server certificate or private CA; insecure connections are rejected.</p>
+    </div>
+    <label class="osw-idp-field">User Filter<input x-model="form.settings.LDAP_USER_FILTER" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Timeout (seconds)<input x-model="form.settings.LDAP_TIMEOUT" type="number" min="1" max="60" class="osw-idp-input"></label>
+  </div>
+
+        <div x-show="editorLoading" role="status" class="osw-idp-help">Loading this provider's existing group settings…</div>
+        <div x-show="editorError" role="alert" class="osw-idp-warning" x-text="editorError"></div>
+        <fieldset :disabled="saving || editorLoading || !!editorError" class="space-y-5">
+          <section x-show="editorCanProvision()" class="osw-idp-inline-section osw-card space-y-3" aria-label="User Provisioning – Allowed Signature Groups">
+            <div class="osw-section-header">
+              <div><h3 class="font-semibold">User Provisioning – Allowed Signature Groups</h3>
+                <p class="osw-idp-help">Only members of the configured groups are eligible for signature provisioning.</p>
+                <p class="osw-idp-help">Independent of Web Interface roles. Group membership must be verifiable by this provider.</p></div>
+              <button type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm disabled:opacity-40"
+                @click="addEditorProvisioningGroup()" :disabled="editorProvisioningGroups.length >= 128">Add</button>
+            </div>
+            <div class="osw-table-scroll">
+              <table class="w-full text-left osw-data-table osw-idp-table">
+                <thead><tr><th>Remote Group</th><th>Action</th></tr></thead>
+                <tbody>
+                  <template x-for="(group, index) in editorProvisioningGroups" :key="group.draftKey">
+                    <tr>
+                      <td data-label="Remote Group">
+                        <input class="osw-idp-input" x-model="group.group_value" maxlength="255"
+                          autocomplete="off" aria-label="Allowed Signature Group" placeholder="Exact external group" required>
+                        <label class="osw-idp-enabled text-xs mt-1">
+                          <input type="checkbox" class="osw-switch" role="switch" x-model="group.is_enabled"> Enabled
+                        </label>
+                      </td>
+                      <td data-label="Action"><button type="button" class="text-red-400 text-sm"
+                        @click="deleteEditorProvisioningGroup(index)">Delete</button></td>
+                    </tr>
+                  </template>
+                  <tr x-show="editorProvisioningGroups.length === 0"><td colspan="2" class="text-sm text-gray-400">
+                    No allowed signature groups configured.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </fieldset>
+      </div>
+      <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button><button type="button" @click="saveProvider()" :disabled="saving || editorLoading || !!editorError" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 px-4 py-2 rounded text-sm" x-text="saving ? 'Saving…' : 'Save Provider'"></button></div>
+    </div>
+  </div>
+</div>
+</div>
+
+        {% endif %}
+        {% if 'domains' in allowed_admin_sections %}
+        <div x-show="adminTab === 'domains'" x-cloak x-data="domainManager" class="osw-admin-section">
             <div class="osw-section-header mb-6">
                 <h1 class="text-2xl font-semibold">Managed Domains</h1>
-                <button @click="$dispatch('open-add-domain')" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Domain</button>
+                <div class="flex flex-wrap gap-2"><button @click="downloadPolicy()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded shadow transition text-sm">Download mailserver policy</button><button @click="$dispatch('open-add-domain')" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Domain</button></div>
             </div>
+            <p class="mb-3 text-xs text-gray-400">
+                Desired offline policy version: <code class="break-all" x-text="desiredPolicyVersion || 'Unavailable'"></code>.
+                This is not a mailserver acknowledgment. A stricter change is pending until every Mailcow host confirms the same version.
+            </p>
             <div class="bg-gray-800 rounded-lg shadow osw-table-scroll border border-gray-700">
-                <table class="w-full text-left border-collapse">
-                    <thead><tr class="bg-gray-900 text-gray-400 text-sm uppercase tracking-wider border-b border-gray-700"><th class="px-6 py-4 font-medium">Domain Name</th><th class="px-6 py-4 font-medium">Status</th><th class="px-6 py-4 font-medium">Profile Provider</th><th class="px-6 py-4 font-medium">Login Provider</th><th class="px-6 py-4 font-medium text-right">Actions</th></tr></thead>
+                <table class="w-full text-left border-collapse osw-data-table">
+                    <thead><tr class="bg-gray-900 text-gray-400 text-sm uppercase tracking-wider border-b border-gray-700"><th class="px-6 py-4 font-medium">Domain Name</th><th class="px-6 py-4 font-medium">Status</th><th class="px-6 py-4 font-medium">Profile Provider</th><th class="px-6 py-4 font-medium">Login Provider</th><th class="px-6 py-4 font-medium">Actions</th></tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="domain in domains" :key="domain.id">
                             <tr class="hover:bg-gray-750 transition duration-150">
-                                <td class="px-6 py-4 font-medium text-white" x-text="domain.domain_name"></td>
-                                <td class="px-6 py-4"><span class="px-2 py-1 text-xs font-semibold rounded-full cursor-pointer" @click="confirmDomainToggle(domain)" :class="domain.is_active ? 'bg-green-900 text-green-300' : 'bg-red-900 text-red-300'" x-text="domain.is_active ? 'Active' : 'Disabled'"></span></td>
-                                <td class="px-6 py-4 text-sm"><span class="osw-admin-status" x-text="providerLabel(domain.identity_provider_id, 'profile')"></span></td>
-                                <td class="px-6 py-4 text-sm"><span class="osw-admin-status" x-text="providerLabel(domain.authentication_provider_id, 'login')"></span></td>
-                                <td class="px-6 py-4 text-right space-x-3">
+                                <td class="px-6 py-4 font-medium text-white" x-text="domain.domain_name" data-label="Domain Name"></td>
+                                <td class="px-6 py-4" data-label="Status"><button type="button" class="osw-admin-status cursor-pointer" :aria-pressed="domain.is_active" :aria-label="(domain.is_active ? 'Disable domain ' : 'Enable domain ') + domain.domain_name" @click="confirmDomainToggle(domain)" :class="domain.is_active ? 'text-green-400' : 'text-gray-500'" x-text="domain.is_active ? 'Active' : 'Disabled'"></button></td>
+                                <td class="px-6 py-4 text-sm" data-label="Profile Provider"><span class="osw-admin-status" x-text="providerLabel(domain.identity_provider_id, 'profile')"></span></td>
+                                <td class="px-6 py-4 text-sm" data-label="Login Provider"><span class="osw-admin-status" x-text="providerLabel(domain.authentication_provider_id, 'login')"></span></td>
+                                <td class="px-6 py-4 text-right space-x-3" data-label="Actions">
                                     <button @click="$dispatch('open-domain-settings', domain)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Manage Domain</button>
                                     <button @click="confirmDomainDelete(domain)" class="text-red-400 hover:text-red-300 text-sm font-medium">Delete</button>
                                 </td>
@@ -212,81 +421,68 @@
             </div>
         </div>
 
-        <div x-show="adminTab === 'signatures'" x-cloak x-data="signatureManager" x-init="fetchAll()" class="osw-admin-section">
+        {% endif %}
+        {% if 'signatures' in allowed_admin_sections %}
+        <div x-show="adminTab === 'signatures'" x-cloak data-rbac-readonly="{{ 'false' if can_write_signatures else 'true' }}" x-data="signatureManager" class="osw-admin-section">
             <div class="osw-section-header mb-6">
                 <h1 class="text-2xl font-semibold">Signature Catalog</h1>
-                <button type="button" @click="newSignature()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Signature</button>
+                {% if can_write_signatures %}<button type="button" @click="newSignature()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded shadow transition text-sm">+ Add Signature</button>{% endif %}
             </div>
             <div class="flex flex-wrap items-end gap-3 mb-4">
                 <label class="text-sm text-gray-300 flex-1 min-w-0 sm:min-w-[240px]">Search signatures
-                    <input type="search" x-model="searchQuery" placeholder="Name, domain or marker" class="block mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white" autocomplete="off">
+                    <input type="search" x-model="searchQuery" placeholder="Name or marker" class="block mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white" autocomplete="off">
                 </label>
                 <label class="text-sm text-gray-300 flex-1 min-w-0 sm:min-w-[150px]">Signature status
                     <select x-model="statusFilter" class="block mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white">
-                        <option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Disabled</option>
-                    </select>
-                </label>
-                <label class="text-sm text-gray-300 flex-1 min-w-0 sm:min-w-[170px]">Domain scope
-                    <select x-model="domainFilter" class="block mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white">
-                        <option value="all">All domains</option><option value="global">Global only</option>
-                        <template x-for="domain in domains" :key="domain.id"><option :value="'domain:' + domain.id" x-text="domain.domain_name"></option></template>
+                        <option value="all">Any</option><option value="active">Active</option><option value="inactive">Disabled</option>
                     </select>
                 </label>
             </div>
             <p class="text-xs text-gray-400 mb-3" role="status" x-text="signatureResultLabel"></p>
             <div class="bg-gray-800 rounded-lg shadow osw-table-scroll border border-gray-700">
-                <table class="w-full text-left border-collapse">
+                <table class="w-full text-left border-collapse osw-data-table">
                     <thead><tr class="bg-gray-900 text-gray-400 text-sm uppercase tracking-wider border-b border-gray-700">
                         <th class="px-6 py-4 font-medium">Name &amp; Marker</th>
-                        <th class="px-6 py-4 font-medium">Scope</th>
                         <th class="px-6 py-4 font-medium">Versions</th>
                         <th class="px-6 py-4 font-medium">Status</th>
-                        <th class="px-6 py-4 font-medium text-right">Actions</th>
+                        <th class="px-6 py-4 font-medium">Actions</th>
                     </tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="signature in filteredSignatures" :key="signature.id">
                             <tr class="hover:bg-gray-750 transition duration-150">
-                                <td class="px-6 py-4 font-medium text-white">
+                                <td class="px-6 py-4 font-medium text-white" data-label="Name & Marker">
                                     <div x-text="signature.name"></div>
-                                    <div class="osw-signature-marker mt-1 text-xs text-gray-400 font-mono" x-text="formatSignatureMarker(signature)"></div>
+                                    <button type="button" class="osw-signature-marker osw-signature-marker-copy mt-1 text-xs text-gray-400 font-mono" x-text="formatSignatureMarker(signature)" @click.stop="copySignatureMarker(signature)" :title="'Copy signature marker: ' + formatSignatureMarker(signature)" :aria-label="'Copy signature marker for ' + signature.name"></button>
                                 </td>
-                                <td class="px-6 py-4 text-sm" x-text="domainNames(signature)"></td>
-                                <td class="px-6 py-4 tabular-nums" x-text="signature.versions"></td>
-                                <td class="px-6 py-4">
-                                    <button type="button" class="osw-admin-status cursor-pointer" :class="signature.is_active ? 'text-green-400' : 'text-red-400'" x-text="signature.is_active ? 'Active' : 'Disabled'" :aria-label="signatureToggleLabel(signature)" @click="toggleSignatureStatus(signature)"></button>
+                                <td class="px-6 py-4 tabular-nums" x-text="signature.versions" data-label="Versions"></td>
+                                <td class="px-6 py-4" data-label="Status">
+                                    {% if can_write_signatures %}<button type="button" class="osw-admin-status cursor-pointer" :aria-pressed="signature.is_active" :class="signature.is_active ? 'text-green-400' : 'text-gray-500'" x-text="signature.is_active ? 'Active' : 'Disabled'" :aria-label="signatureToggleLabel(signature)" @click="toggleSignatureStatus(signature)"></button>{% else %}<span class="osw-admin-status" :class="signature.is_active ? 'text-green-400' : 'text-gray-500'" x-text="signature.is_active ? 'Active' : 'Disabled'"></span>{% endif %}
                                 </td>
-                                <td class="px-6 py-4">
+                                <td class="px-6 py-4 text-right" data-label="Actions">
                                     <div class="osw-actions justify-end">
                                         <button type="button" @click="previewSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Preview</button>
-                                        <button type="button" @click="editSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Edit</button>
+                                        {% if can_write_signatures %}<button type="button" @click="editSignature(signature)" class="text-blue-400 hover:text-blue-300 text-sm font-medium">Edit</button>
+                                        <button type="button" @click="deleteSignature(signature)" class="text-red-400 hover:text-red-300 text-sm font-medium">Delete</button>{% endif %}
                                     </div>
                                 </td>
                             </tr>
                         </template>
-                        <tr x-show="signatures.length === 0"><td colspan="5" class="px-6 py-8 text-center text-gray-500">No signatures configured.</td></tr>
-                        <tr x-show="signatures.length > 0 && filteredSignatures.length === 0"><td colspan="5" class="px-6 py-8 text-center text-gray-500">No signatures match the selected filters.</td></tr>
+                        <tr x-show="signatures.length === 0"><td colspan="4" class="px-6 py-8 text-center text-gray-500">No signatures configured.</td></tr>
+                        <tr x-show="signatures.length > 0 && filteredSignatures.length === 0"><td colspan="4" class="px-6 py-8 text-center text-gray-500">No signatures match the selected filters.</td></tr>
                     </tbody>
                 </table>
             </div>
 
+{% if can_write_signatures %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
-                    <div x-show="editing" x-cloak role="dialog" aria-label="Signature editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-large">
+                    <div x-show="editing" x-cloak role="dialog" aria-label="Signature editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-editor">
                         <div class="osw-modal-header osw-domain-modal-header"><div><h3 class="text-lg font-bold text-white" x-text="form.id ? 'Edit Signature' : 'Create Signature'"></h3><p x-show="form.id" class="text-sm text-blue-400" x-text="form.name"></p></div><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
                         <div class="osw-modal-body">
                         <section class="bg-gray-900 p-4 rounded-lg border border-gray-700">
                             <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">General Settings</h4>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <label class="text-sm text-gray-300">Name<input x-model="form.name" maxlength="255" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white"></label>
-                            <div class="text-sm text-gray-300 md:col-span-2">
-                                <div class="mb-2">Assigned domains <span class="text-gray-500">(select none for a global signature)</span></div>
-                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 bg-gray-900 border border-gray-600 rounded p-3">
-                                    <template x-for="domain in domains" :key="domain.id">
-                                        <label class="flex items-center gap-2"><input type="checkbox" :checked="form.domain_ids.includes(domain.id)" @change="toggleDomain(domain.id, $event.target.checked)" class="osw-switch osw-switch--multi"><span x-text="domain.domain_name"></span></label>
-                                    </template>
-                                    <p x-show="domains.length === 0" class="text-gray-500">No domains configured.</p>
-                                </div>
-                            </div>
                             <label class="flex items-center gap-3 cursor-pointer text-sm text-gray-300 md:col-span-2">
                                 <input type="checkbox" x-model="form.is_active" class="osw-switch" role="switch">
                                 Active signature
@@ -294,7 +490,10 @@
                         </div>
                         </section>
                         <section class="bg-gray-900 p-4 rounded-lg border border-gray-700">
-                            <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">HTML Template &amp; Versions</h4>
+                            <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+                                <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">HTML Template &amp; Versions</h4>
+                                <button type="button" data-osw-email-zoom-calibrate class="osw-email-zoom-calibrate rounded border border-gray-600 bg-gray-800 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-700" title="Set the browser zoom to 100%, then click once to keep the signature size stable while zooming.">Set 100% size reference</button>
+                            </div>
                         <div class="block text-sm text-gray-300">
                             <div x-show="form.id" x-cloak class="mt-2 rounded border border-gray-700 bg-gray-900/60 p-3">
                                 <div class="flex flex-wrap items-end gap-2">
@@ -349,56 +548,61 @@
                     </div>
                 </div>
             </div>
+{% endif %}
         </div>
 
 
-        <div x-show="adminTab === 'signature-groups'" x-cloak x-data="signatureGroupManager" x-init="fetchAll()" class="osw-admin-section">
+        {% endif %}
+        {% if 'signature-groups' in allowed_admin_sections %}
+        <div x-show="adminTab === 'signature-groups'" x-cloak data-rbac-readonly="{{ 'false' if can_write_groups else 'true' }}" x-data="signatureGroupManager" class="osw-admin-section">
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Signature Groups</h2>
-                <div class="flex flex-wrap gap-2"><button @click="openMemberEditor()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded text-sm">+ Add Signature to Group</button><button @click="newGroup()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Group</button></div>
+                {% if can_write_groups %}<div class="flex flex-wrap gap-2"><button @click="openMemberEditor()" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded text-sm">+ Add Signature to Group</button><button @click="newGroup()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Group</button></div>{% endif %}
             </div>
-            <p class="mb-4 text-xs text-gray-400">Group previews use an eligible domain and never advance rotation history. Use Advanced Preview to choose a specific domain.</p>
-            <div class="osw-table-scroll">
-                <table class="w-full min-w-[54rem] text-left text-sm">
-                    <thead><tr><th>Name</th><th>Domain scope</th><th>Signatures and rotation</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+            <p class="mb-4 text-sm text-gray-400">Assign signatures to a group and adjust their rotation weights. Previews never advance rotation history. When several domains are eligible, Preview lets you choose one.</p>
+            <div class="osw-table-scroll osw-table-scroll--wide osw-group-table-container">
+                <table class="w-full text-left text-sm osw-data-table osw-groups-table">
+                    <thead><tr><th>Name</th><th>Signatures and rotation</th><th>Status</th><th class="">Actions</th></tr></thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="group in groups" :key="group.id">
-                            <tr>
-                                <td class="align-top">
-                                    <h3 class="font-medium" x-text="group.name"></h3>
+                            <tr class="osw-group-row">
+                                <td data-label="Name">
+                                    <h3 class="osw-group-title font-medium" x-text="group.name" :title="group.name"></h3>
                                     
                                 </td>
-                                <td class="align-top text-gray-300" x-text="group.domain_ids.length ? group.domain_ids.length + ' assigned domain(s)' : 'All domains'"></td>
-                                <td class="align-top">
+                                <td data-label="Signatures and Rotation">
                                     <div class="space-y-2">
                                         <template x-for="member in group.members" :key="member.signature_id">
-                                            <div class="flex flex-wrap items-center gap-3 rounded border border-gray-700 p-2">
-                                                <span class="min-w-[7rem] flex-1 break-words" x-text="signatureName(member.signature_id)"></span>
-                                                <label class="flex items-center gap-2 text-xs text-gray-300">Weight
-                                                    <input type="number" min="1" max="1000" class="w-20 rounded border border-gray-600 bg-gray-900 px-2 py-1" x-model.number="member.weight" @change="saveMember(group, member)">
+                                            <div class="osw-group-member">
+                                                <span class="osw-group-member-name" x-text="signatureName(member.signature_id)" :title="signatureName(member.signature_id)" :aria-label="signatureName(member.signature_id)"></span>
+                                                {% if can_write_groups %}<label class="osw-group-member-weight"><span class="osw-group-member-label">Weight</span>
+                                                    <input type="number" min="1" max="1000" class="rounded border border-gray-600 bg-gray-900 px-2 py-1" x-model.number="member.weight" @change="saveMember(group, member)" :aria-label="'Rotation weight for ' + signatureName(member.signature_id)">
                                                 </label>
-                                                <label class="flex items-center gap-2 text-xs text-gray-300">
-                                                    <input type="checkbox" x-model="member.is_enabled" @change="saveMember(group, member)" class="osw-switch" role="switch"> Enabled
+                                                <label class="osw-group-member-enabled">
+                                                    <input type="checkbox" x-model="member.is_enabled" @change="saveMember(group, member)" class="osw-switch" role="switch" aria-label="Enabled"> <span class="osw-group-member-label">Enabled</span>
                                                 </label>
-                                                <button type="button" @click="removeMember(group, member)" class="text-xs text-red-400 hover:text-red-300">Remove</button>
+                                                <button type="button" @click="removeMember(group, member)" class="osw-group-member-remove text-red-400 hover:text-red-300" aria-label="Remove"><span class="osw-group-member-remove-text">Remove</span><span class="osw-group-member-remove-icon" aria-hidden="true">&times;</span></button>{% else %}
+                                                <span class="text-xs text-gray-400">Weight: <span x-text="member.weight"></span></span>
+                                                <span class="text-xs text-gray-400" x-text="member.is_enabled ? 'Enabled' : 'Disabled'"></span>
+                                                {% endif %}
                                             </div>
                                         </template>
                                         <p x-show="group.members.length === 0" class="text-xs text-gray-400">No signatures assigned.</p>
                                     </div>
                                 </td>
-                                <td class="align-top"><span class="osw-admin-status" :class="group.is_active ? 'text-green-400' : 'text-gray-500'" x-text="group.is_active ? 'Enabled' : 'Disabled'"></span></td>
-                                <td class="align-top"><div class="flex flex-wrap justify-end gap-3">
-                                    <button type="button" @click="previewGroup(group)" class="text-green-400 hover:text-green-300">Preview</button>
-                                    <button type="button" @click="openAdvancedPreview(group)" class="text-green-400 hover:text-green-300">Advanced Preview</button>
-                                    <button type="button" @click="editGroup(group)" class="text-blue-400 hover:text-blue-300">Edit</button>
-                                    <button type="button" @click="deleteGroup(group)" class="text-red-400 hover:text-red-300">Delete</button>
+                                <td data-label="Status"><span class="osw-admin-status" :class="group.is_active ? 'text-green-400' : 'text-gray-500'" x-text="group.is_active ? 'Active' : 'Disabled'"></span></td>
+                                <td class="text-right" data-label="Actions"><div class="osw-group-actions">
+                                    <button type="button" @click="openGroupPreview(group)" class="text-green-400 hover:text-green-300">Preview</button>
+                                    {% if can_write_groups %}<button type="button" @click="editGroup(group)" class="text-blue-400 hover:text-blue-300">Edit</button>
+                                    <button type="button" @click="deleteGroup(group)" class="text-red-400 hover:text-red-300">Delete</button>{% endif %}
                                 </div></td>
                             </tr>
                         </template>
-                        <tr x-show="groups.length === 0"><td colspan="5" class="text-center text-gray-400">No signature groups configured.</td></tr>
+                        <tr x-show="groups.length === 0"><td colspan="4" class="text-center text-gray-400">No signature groups configured.</td></tr>
                     </tbody>
                 </table>
             </div>
+{% if can_write_groups %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="editing" x-cloak role="dialog" aria-label="Signature Group editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-small">
@@ -409,7 +613,6 @@
                             <label class="text-sm">Slug<input x-model="form.slug" placeholder="Generated from name" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded px-3 py-2"></label>
                         </div>
                         <label class="flex gap-2 items-center text-sm"><input type="checkbox" x-model="form.is_active" class="osw-switch" role="switch">Group enabled</label>
-                        <div><p class="text-sm mb-2">Domain scope (none means all domains)</p><div class="flex flex-wrap gap-3"><template x-for="domain in domains" :key="domain.id"><label class="text-sm flex gap-2 items-center"><input type="checkbox" :checked="form.domain_ids.includes(domain.id)" @change="toggleDomain(domain.id, $event.target.checked)" class="osw-switch osw-switch--multi"><span x-text="domain.domain_name"></span></label></template></div></div>
                         </div>
                         <div class="osw-modal-footer"><button data-osw-dialog-close class="px-3 py-2 bg-gray-700 rounded text-sm">Cancel</button><button @click="saveGroup()" class="px-3 py-2 bg-blue-600 rounded text-sm">Save Group</button></div>
                     </div>
@@ -434,52 +637,55 @@
                     </div>
                 </div>
             </div>
+{% endif %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
-                    <div x-show="advancedPreviewOpen" x-cloak role="dialog" aria-modal="true" aria-labelledby="group-advanced-preview-title" class="osw-modal-shell osw-modal-width-small osw-group-preview-dialog">
-                        <div class="osw-modal-header"><h3 id="group-advanced-preview-title" class="text-lg font-bold">Advanced Group Preview</h3><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
+                    <div x-show="previewPickerOpen" x-cloak role="dialog" aria-modal="true" aria-labelledby="group-preview-picker-title" class="osw-modal-shell osw-modal-width-small osw-group-preview-dialog">
+                        <div class="osw-modal-header"><h3 id="group-preview-picker-title" class="text-lg font-bold">Group Preview</h3><button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button></div>
                         <div class="osw-modal-body">
-                            <p class="text-sm text-gray-300" x-text="advancedPreviewGroup ? advancedPreviewGroup.name : ''"></p>
-                            <label for="group-advanced-preview-domain" class="block text-sm text-gray-300">Preview domain
-                                <select id="group-advanced-preview-domain" x-model="advancedPreviewDomainId" class="mt-1 block w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white">
-                                    <template x-for="domain in advancedPreviewDomains" :key="domain.id"><option :value="domain.id" x-text="domain.domain_name"></option></template>
+                            <p class="text-sm text-gray-300" x-text="previewPickerGroup ? previewPickerGroup.name : ''"></p>
+                            <label for="group-preview-domain" class="block text-sm text-gray-300">Preview domain
+                                <select id="group-preview-domain" x-model="previewPickerDomainId" class="mt-1 block w-full rounded border border-gray-600 bg-gray-900 px-3 py-2 text-white">
+                                    <template x-for="domain in previewPickerDomains" :key="domain.id"><option :value="domain.id" x-text="domain.domain_name"></option></template>
                                 </select>
                             </label>
-                            <p x-show="!advancedPreviewDomains.length" class="text-sm text-amber-300">No active domain has an eligible signature for this group.</p>
+                            <p x-show="!previewPickerDomains.length" class="text-sm text-amber-300">No active domain has an eligible signature for this group.</p>
                             <p class="text-xs text-gray-400">Preview is deterministic and does not advance rotation history.</p>
                         </div>
-                        <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="px-3 py-2 rounded bg-gray-700 text-gray-200">Cancel</button><button type="button" @click="previewAdvancedGroup()" :disabled="!advancedPreviewDomainId" class="px-3 py-2 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white">Preview</button></div>
+                        <div class="osw-modal-footer"><button type="button" data-osw-dialog-close class="px-3 py-2 rounded bg-gray-700 text-gray-200">Cancel</button><button type="button" @click="previewSelectedGroup()" :disabled="!previewPickerDomainId" class="px-3 py-2 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white">Preview</button></div>
                     </div>
                 </div>
             </div>
         </div>
 
-        <div x-show="adminTab === 'rules'" x-cloak x-data="ruleManager" x-init="init()" class="osw-admin-section">
+        {% endif %}
+        {% if 'rules' in allowed_admin_sections %}
+        <div x-show="adminTab === 'rules'" x-cloak data-rbac-readonly="{{ 'false' if can_write_rules else 'true' }}" x-data="ruleManager" class="osw-admin-section">
             <details class="rounded border border-gray-700 bg-gray-800 p-3 text-sm text-gray-300 mb-4">
                 <summary class="cursor-pointer">Scheduling priority</summary>
                 <p class="mt-2 text-xs text-gray-400">Active time-bound rules override always-on rules, regardless of normal priority. Higher priority wins within the same category. Older schedules remain active and are converted to rules when edited and saved.</p>
             </details>
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Signature Rules</h2>
-                <button @click="newRule()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Rule</button>
+                {% if can_write_rules %}<button @click="newRule()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm">+ Add Rule</button>{% endif %}
             </div>
             <div class="bg-gray-800 rounded-lg border border-gray-700 osw-table-scroll">
-                <table class="w-full text-left">
+                <table class="w-full text-left osw-data-table">
                     <thead class="bg-gray-900 text-gray-400 text-xs uppercase">
-                        <tr><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Priority</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Conditions</th><th class="px-4 py-3">Time window</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                        <tr><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Priority</th><th class="px-4 py-3">Action</th><th class="px-4 py-3">Conditions</th><th class="px-4 py-3">Time window</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                     </thead>
                     <tbody class="divide-y divide-gray-700">
                         <template x-for="rule in combinedRules" :key="rule.source + ':' + rule.id">
                             <tr>
-                                <td class="px-4 py-3 font-medium" x-text="rule.name"></td>
-                                <td class="px-4 py-3 tabular-nums" x-text="rule.priority"></td>
-                                <td class="px-4 py-3 text-sm" x-text="ruleActionLabel(rule)"></td>
-                                <td class="px-4 py-3 text-xs text-gray-400" x-text="formatConditions(rule)"></td>
-                                <td class="px-4 py-3 text-xs text-gray-300" x-text="formatWindow(rule)"></td>
-                                <td class="px-4 py-3"><span class="osw-admin-status" :class="rule.is_enabled ? 'text-green-400' : 'text-gray-500'" x-text="rule.is_enabled ? 'Enabled' : 'Disabled'"></span></td>
-                                <td class="px-4 py-3 text-right whitespace-nowrap">
-                                    <button @click="editRule(rule)" class="text-blue-400 hover:text-blue-300 text-sm mr-3">Edit</button>
-                                    <button @click="deleteRule(rule)" class="text-red-400 hover:text-red-300 text-sm">Delete</button>
+                                <td class="px-4 py-3 font-medium" x-text="rule.name" data-label="Rule"></td>
+                                <td class="px-4 py-3 tabular-nums" x-text="rule.priority" data-label="Priority"></td>
+                                <td class="px-4 py-3 text-sm" x-text="ruleActionLabel(rule)" data-label="Action"></td>
+                                <td class="px-4 py-3 text-xs text-gray-400" x-text="formatConditions(rule)" data-label="Conditions"></td>
+                                <td class="px-4 py-3 text-xs text-gray-300" x-text="formatWindow(rule)" data-label="Time Window"></td>
+                                <td class="px-4 py-3" data-label="Status"><span class="osw-admin-status" :class="rule.is_enabled ? 'text-green-400' : 'text-gray-500'" x-text="rule.is_enabled ? 'Active' : 'Disabled'"></span></td>
+                                <td class="px-4 py-3 text-right whitespace-nowrap" data-label="Actions">
+                                    {% if can_write_rules %}<button @click="editRule(rule)" class="text-blue-400 hover:text-blue-300 text-sm mr-3">Edit</button>
+                                    <button @click="deleteRule(rule)" class="text-red-400 hover:text-red-300 text-sm">Delete</button>{% endif %}
                                 </td>
                             </tr>
                         </template>
@@ -488,6 +694,7 @@
                 </table>
             </div>
 
+{% if can_write_rules %}
             <div class="osw-modal-root">
                 <div class="osw-modal-placement">
                     <div x-show="editing" x-cloak role="dialog" aria-label="Signature Rule editor" aria-modal="true" class="form-dialog osw-modal-shell osw-modal-width-medium">
@@ -548,14 +755,17 @@
                     </div>
                 </div>
             </div>
+{% endif %}
         </div>
-        <div x-show="adminTab === 'branding'" x-cloak x-data="brandingManager" x-init="fetchSettings()" class="osw-admin-section space-y-5">
+        {% endif %}
+        {% if 'branding' in allowed_admin_sections %}
+        <div x-show="adminTab === 'branding'" x-cloak x-data="brandingManager" class="osw-admin-section space-y-5">
             <div class="osw-section-header"><h2 class="text-2xl font-semibold">Branding</h2></div>
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
                 <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4">
                     <h3 class="font-semibold">Application identity</h3>
                     <label class="block text-sm text-gray-300">Application name<input x-model="settings.app_name" maxlength="120" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white"></label>
-                    <label class="block text-sm text-gray-300">Accent color<div class="mt-1 flex gap-3 items-center"><input type="color" x-model="settings.app_color" class="h-10 w-16 rounded bg-gray-900 border border-gray-600 p-1"><input x-model="settings.app_color" maxlength="7" class="flex-1 osw-branding-color-input bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white font-mono" placeholder="#ff7043"></div></label>
+                    <label class="block text-sm text-gray-300">Button color<div class="mt-1 flex gap-3 items-center"><input type="color" x-model="settings.app_color" class="h-10 w-16 rounded bg-gray-900 border border-gray-600 p-1"><input x-model="settings.app_color" maxlength="7" class="flex-1 osw-branding-color-input bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white font-mono" placeholder="#ff7043"></div><span class="osw-field-hint">The selected swatch is saved exactly. Buttons and links may use a contrast-adjusted shade for accessibility.</span></label>
                     <label class="flex items-center gap-3 text-sm text-gray-300"><input type="checkbox" x-model="settings.large_image_uploads" class="osw-switch" role="switch"> Allow large images (12 MiB instead of 6 MiB)</label>
                     <p class="text-xs text-gray-400">This setting applies to signature images, web interface logos and favicons. Existing uploaded images are unaffected if disabled later.</p>
                     </div>
@@ -583,6 +793,8 @@
             </div>
         </div>
 
+        {% endif %}
+        {% if 'import-export' in allowed_admin_sections %}
         <div x-show="adminTab === 'import-export'" x-cloak class="osw-admin-section space-y-5">
             <div class="osw-section-header"><h2 class="text-2xl font-semibold">Import / Export</h2></div>
 <section x-data="adminImportManager" aria-labelledby="osw-import-section" class="space-y-4">
@@ -603,7 +815,7 @@
             </div>
             <div x-show="hasPreview" x-cloak class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4">
                 <h3 class="font-semibold text-white">Import preview</h3>
-                <p class="text-sm" :class="preview.can_apply ? 'text-green-300' : 'text-red-300'" x-text="preview.can_apply ? 'Archive validated. No conflicts detected.' : 'Import blocked until conflicts are resolved.'"></p>
+                <p class="text-sm" :class="preview.can_apply ? 'text-green-300' : 'text-gray-500'" x-text="preview.can_apply ? 'Archive validated. No conflicts detected.' : 'Import blocked until conflicts are resolved.'"></p>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                     <template x-for="component in preview ? preview.components : []" :key="component">
                         <div class="rounded bg-gray-900 p-3">
@@ -629,11 +841,15 @@
             <h3 id="osw-export-section" class="text-lg font-semibold text-white">Export</h3>
             <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-                    <label class="flex items-center gap-2"><input type="checkbox" value="signatures" x-model="selected" class="osw-switch osw-switch--multi"> Signatures and all HTML versions</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" value="domains" x-model="selected" class="osw-switch osw-switch--multi"> Domains and original templates</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" value="groups" x-model="selected" class="osw-switch osw-switch--multi"> Signature groups and memberships</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" value="rules" x-model="selected" class="osw-switch osw-switch--multi"> Rules and conditions</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" value="identity_providers" x-model="selected" class="osw-switch osw-switch--multi"> Identity-provider metadata</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="signatures" x-model="selected" class="osw-switch" role="switch"> Signatures and all HTML versions</label>
+                    {% if can_import_privileged %}<label class="flex items-center gap-2"><input type="checkbox" value="domains" x-model="selected" class="osw-switch" role="switch"> Domains and original templates</label>{% endif %}
+                    <label class="flex items-center gap-2"><input type="checkbox" value="groups" x-model="selected" class="osw-switch" role="switch"> Signature groups and memberships</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="rules" x-model="selected" class="osw-switch" role="switch"> Rules and conditions</label>
+                    {% if can_import_privileged %}
+                    <label class="flex items-center gap-2"><input type="checkbox" value="identity_providers" x-model="selected" class="osw-switch" role="switch"> Identity-provider metadata</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="oidc_role_mappings" x-model="selected" class="osw-switch" role="switch"> Web role group mappings</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" value="idp_provisioning_groups" x-model="selected" class="osw-switch" role="switch"> Mail provisioning groups</label>
+                    {% endif %}
                 </div>
                 <div class="rounded border border-amber-700 bg-amber-950/30 p-3 text-sm text-amber-200">
                     Provider credentials, application secrets, personal user overrides and identity caches are never included. Rule conditions can still contain email addresses or other identifiers; review the archive before sharing. This is a selective configuration export, not a disaster-recovery backup.
@@ -645,7 +861,9 @@
             </div>
         </section>
         </div>
-        <div x-show="adminTab === 'backups'" x-cloak x-data="backupManager" x-init="init()" class="osw-admin-section space-y-5">
+        {% endif %}
+        {% if 'backups' in allowed_admin_sections %}
+        <div x-show="adminTab === 'backups'" x-cloak x-data="backupManager" class="osw-admin-section space-y-5">
             <div class="osw-section-header">
                 <h2 class="text-2xl font-semibold">Backup Management</h2>
                 <button type="button" @click="fetchAll()" :disabled="loading || busy" class="rounded bg-gray-700 px-4 py-2 text-sm disabled:opacity-50" x-text="loading ? 'Loading…' : 'Refresh'"></button>
@@ -654,27 +872,27 @@
             <p x-show="message" x-text="message" role="status" class="text-sm text-green-300"></p>
             <p class="text-xs text-gray-400">Encrypted application backups run inside OpenSigWeave using Backup Rules, without a host operator or mounted SMB shares. Configure age recovery settings before enabling backups.</p>
 
-            <section class="rounded border border-gray-700 bg-gray-800 p-5 space-y-4">
+            <section class="osw-card space-y-4">
                 <div class="osw-section-header flex flex-wrap justify-between items-center gap-3">
                     <div>
                         <h3 class="text-lg font-semibold">Backup Locations</h3>
-                        <p class="text-xs text-gray-400 mt-1">Manage Local and SMB storage destinations.</p>
+                        
                     </div>
                     <button type="button" @click="openLocation()" class="rounded bg-blue-600 px-4 py-2 text-sm font-medium hover:bg-blue-500">+ Add Backup Location</button>
                 </div>
                 <div class="osw-table-scroll border border-gray-700 rounded">
-                    <table class="w-full min-w-[38rem] text-left text-sm">
+                    <table class="w-full min-w-[38rem] text-left text-sm osw-data-table osw-backup-locations-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
-                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Destination</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Destination</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                         </thead>
                         <tbody class="divide-y divide-gray-700">
                             <template x-for="item in locations" :key="item.id">
                                 <tr class="hover:bg-gray-750">
-                                    <td class="px-4 py-3 font-medium" x-text="item.name"></td>
-                                    <td class="px-4 py-3 uppercase" x-text="item.type"></td>
-                                    <td class="px-4 py-3 break-all text-gray-300" x-text="locationDescription(item)"></td>
-                                    <td class="px-4 py-3"><button type="button" @click="toggleLocation(item)" class="osw-admin-status" :class="item.enabled ? 'text-green-300' : 'text-red-300'" x-text="item.enabled ? 'Enabled' : 'Disabled'" :aria-label="'Toggle ' + item.name"></button></td>
-                                    <td class="px-4 py-3"><div class="flex flex-wrap gap-3 justify-end">
+                                    <td class="px-4 py-3 font-medium" x-text="item.name" data-label="Name"></td>
+                                    <td class="px-4 py-3 uppercase" x-text="item.type" data-label="Type"></td>
+                                    <td class="px-4 py-3 text-gray-300" data-label="Destination"><span class="osw-backup-destination-path" x-effect="renderDestination($el, item)" :title="locationDescription(item)" :aria-label="locationDescription(item)"></span></td>
+                                    <td class="px-4 py-3" data-label="Status"><button type="button" @click="toggleLocation(item)" class="osw-admin-status" :aria-pressed="item.enabled" :class="item.enabled ? 'text-green-300' : 'text-gray-500'" x-text="item.enabled ? 'Active' : 'Disabled'" :aria-label="'Toggle ' + item.name"></button></td>
+                                    <td class="px-4 py-3 text-right" data-label="Actions"><div class="osw-backup-location-actions">
                                         <button type="button" class="text-blue-400 hover:text-blue-300" @click="openLocation(item)">Edit</button>
                                         <button type="button" class="text-cyan-300 hover:text-cyan-200 disabled:opacity-40" :disabled="locationTesting !== ''" @click="testLocation(item)">Test Connection</button>
                                         <button type="button" class="text-red-400 hover:text-red-300" @click="deleteLocation(item)">Delete</button>
@@ -686,7 +904,7 @@
                     </table>
                 </div>
                 <p x-show="locationTestResult" x-text="locationTestResult" class="text-sm" role="status"></p>
-                <p class="text-xs text-gray-400">Each Backup Rule publishes a verified, age-encrypted snapshot to its selected Local or SMB location. Keep the age recovery identity and deployment settings in off-host recovery storage.</p>
+                <p class="text-xs text-gray-400">A successful Backup Rule run verifies an encrypted archive, not an independent restore. Keep the age recovery identity and the separate deployment configuration (including .env and Compose files) in protected off-host recovery storage.</p>
             </section>
             <template x-teleport="body">
                 <div x-show="locationModal" x-cloak class="osw-modal-root" @keydown.escape.window="closeLocation()">
@@ -727,7 +945,7 @@
                 </div>
             </template>
 
-            <section class="rounded border border-gray-700 bg-gray-800 p-5 space-y-4">
+            <section class="osw-card space-y-4">
                 <div class="osw-section-header flex flex-wrap justify-between items-center gap-3">
                     <h3 class="text-lg font-semibold">Backup Rules</h3>
                     <button type="button" @click="openRule()" class="rounded bg-blue-600 px-4 py-2 text-sm font-medium hover:bg-blue-500" :disabled="!hasEnabledLocations">+ Add Backup Rule</button>
@@ -735,21 +953,21 @@
                 <div class="flex flex-wrap gap-3">
                     <input type="search" aria-label="Search backup rules" x-model="ruleFilter" placeholder="Search rules…" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm min-w-[14rem]">
                 </div>
-                <div class="osw-table-scroll rounded border border-gray-700">
-                    <table class="w-full min-w-[60rem] text-left text-sm">
+                <div class="osw-table-scroll osw-backup-table-container rounded border border-gray-700">
+                    <table class="w-full text-left text-sm osw-data-table osw-backup-rules-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
-                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Location</th><th class="px-4 py-3">Schedule</th><th class="px-4 py-3">Retention</th><th class="px-4 py-3">Next Run (Local Time)</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Actions</th></tr>
+                            <tr><th class="px-4 py-3">Name</th><th class="px-4 py-3">Location</th><th class="px-4 py-3">Schedule</th><th class="px-4 py-3">Retention</th><th class="px-4 py-3">Next Run (Local Time)</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Actions</th></tr>
                         </thead>
                         <tbody class="divide-y divide-gray-700">
                             <template x-for="item in filteredRules" :key="item.id">
                                 <tr>
-                                    <td class="px-4 py-3 font-medium" x-text="item.name"></td>
-                                    <td class="px-4 py-3" x-text="item.location_name"></td>
-                                    <td class="px-4 py-3 capitalize" x-text="item.schedule_kind === 'interval' ? 'Every ' + item.interval_minutes + ' min' : item.schedule_kind + ' (UTC)'"></td>
-                                    <td class="px-4 py-3 text-gray-300" x-text="ruleRetentionText(item)"></td>
-                                    <td class="px-4 py-3 whitespace-nowrap" x-text="item.next_run_at ? formatDate(item.next_run_at) : '—'"></td>
-                                    <td class="px-4 py-3"><button type="button" @click="toggleRule(item)" :class="item.enabled ? 'text-green-300' : 'text-red-300'" x-text="item.enabled ? 'Enabled' : 'Disabled'"></button></td>
-                                    <td class="px-4 py-3"><div class="flex flex-wrap justify-end gap-3">
+                                    <td class="px-4 py-3 font-medium" x-text="item.name" data-label="Name"></td>
+                                    <td class="px-4 py-3" x-text="item.location_name" data-label="Location"></td>
+                                    <td class="px-4 py-3 capitalize" x-text="item.schedule_kind === 'interval' ? 'Every ' + item.interval_minutes + ' min' : item.schedule_kind + ' (UTC)'" data-label="Schedule"></td>
+                                    <td class="px-4 py-3 text-gray-300" x-text="ruleRetentionText(item)" data-label="Retention"></td>
+                                    <td class="px-4 py-3 whitespace-nowrap" x-text="item.next_run_at ? formatDate(item.next_run_at) : '—'" data-label="Next Run (Local Time)"></td>
+                                    <td class="px-4 py-3" data-label="Status"><button type="button" class="osw-admin-status" :aria-pressed="item.enabled" @click="toggleRule(item)" :class="item.enabled ? 'text-green-300' : 'text-gray-500'" x-text="item.enabled ? 'Active' : 'Disabled'"></button></td>
+                                    <td class="px-4 py-3 text-right" data-label="Actions"><div class="osw-backup-rule-actions">
                                         <button type="button" class="text-green-300 hover:text-green-200" :disabled="busy || !item.enabled" @click="runRule(item)">Run Backup</button>
                                         <button type="button" class="text-blue-400 hover:text-blue-300" @click="openRule(item)">Edit</button>
                                         <button type="button" class="text-red-400 hover:text-red-300" @click="deleteRule(item)">Delete</button>
@@ -846,7 +1064,7 @@
                                                 <input type="number" min="1" max="3650" placeholder="No age limit" x-model.number="ruleForm.retention_days" class="mt-1 w-full rounded border border-gray-600 bg-gray-900 px-3 py-2">
                                             </label>
                                         </div>
-                                        <p class="text-xs text-gray-400">At least one limit is required. The newest successful backup is always retained.</p>
+                                        <p class="text-xs text-gray-400">At least one limit is required. Count/age limits are recorded, but automatic deletion is deferred until independent full-restore proof is available.</p>
                                     </section>
                                 </div>
                                 <div class="osw-modal-footer">
@@ -860,41 +1078,52 @@
                 </div>
             </template>
 
-            <section class="rounded border border-gray-700 bg-gray-800 p-5 space-y-4">
+            <section class="osw-card space-y-4">
                 <div class="osw-section-header flex flex-wrap justify-between items-center gap-3">
                     <h3 class="text-lg font-semibold">Backup History</h3>
                     <button type="button" @click="fetchHistory()" class="rounded bg-gray-700 px-4 py-2 text-sm hover:bg-gray-600">Refresh</button>
                 </div>
                 <div class="flex flex-wrap gap-3">
-                    <select x-model="historyStatus" aria-label="Filter history status" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                    <select x-model="historyStatus" @change="refreshHistoryFirstPage()" aria-label="Filter history status" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
                         <option value="">All statuses</option><option value="pending">Pending</option>
                         <option value="running">Running</option><option value="success">Success</option><option value="failed">Failed</option>
                     </select>
-                    <select x-model="historyRule" aria-label="Filter history rule" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                    <select x-model="historyRule" @change="refreshHistoryFirstPage()" aria-label="Filter history rule" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
                         <option value="">All rules</option>
                         <template x-for="item in rules" :key="item.id"><option :value="item.id" x-text="item.name"></option></template>
                     </select>
+                    <select x-model="historyOrder" @change="refreshHistoryFirstPage()" aria-label="Sort backup history" class="rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm">
+                        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+                    </select>
                 </div>
+                <p class="text-xs text-gray-400">Success means the encrypted archive passed verification and destination readback. It does not mean a fresh-host restore was tested.</p>
                 <div class="osw-table-scroll rounded border border-gray-700">
-                    <table class="w-full min-w-[55rem] text-left text-sm">
+                    <table class="w-full min-w-[55rem] text-left text-sm osw-data-table">
                         <thead class="border-b border-gray-700 bg-gray-900 text-gray-300 uppercase text-xs">
                             <tr><th class="px-4 py-3">Rule</th><th class="px-4 py-3">Location</th><th class="px-4 py-3">Started</th><th class="px-4 py-3">Duration</th><th class="px-4 py-3">Size</th><th class="px-4 py-3">Status</th><th class="px-4 py-3 text-right">Details</th></tr>
                         </thead>
                         <tbody class="divide-y divide-gray-700">
                             <template x-for="item in filteredHistory" :key="item.id">
                                 <tr>
-                                    <td class="px-4 py-3 font-medium" x-text="item.rule_name"></td>
-                                    <td class="px-4 py-3" x-text="item.location_name"></td>
-                                    <td class="px-4 py-3 whitespace-nowrap" x-text="formatDate(item.started_at || item.requested_at)"></td>
-                                    <td class="px-4 py-3" x-text="item.duration_seconds === null ? '—' : item.duration_seconds + ' s'"></td>
-                                    <td class="px-4 py-3" x-text="formatSize(item.size_bytes)"></td>
-                                    <td class="px-4 py-3 capitalize"><span class="osw-admin-status" :class="item.status === 'success' ? 'text-green-300' : (item.status === 'failed' ? 'text-red-300' : 'text-amber-300')" x-text="item.status"></span></td>
-                                    <td class="px-4 py-3 text-right"><button type="button" class="text-blue-400 hover:text-blue-300" @click="openHistoryDetails(item)">View</button></td>
+                                    <td class="px-4 py-3 font-medium" x-text="item.rule_name" data-label="Rule"></td>
+                                    <td class="px-4 py-3" x-text="item.location_name" data-label="Location"></td>
+                                    <td class="px-4 py-3 whitespace-nowrap" x-text="formatDate(item.started_at || item.requested_at)" data-label="Started"></td>
+                                    <td class="px-4 py-3" x-text="item.duration_seconds === null ? '—' : item.duration_seconds + ' s'" data-label="Duration"></td>
+                                    <td class="px-4 py-3" x-text="formatSize(item.size_bytes)" data-label="Size"></td>
+                                    <td class="px-4 py-3 capitalize" data-label="Status"><span class="osw-admin-status" :class="item.status === 'success' ? 'text-green-300' : (item.status === 'failed' ? 'text-red-300' : 'text-amber-300')" x-text="item.status"></span></td>
+                                    <td class="px-4 py-3 text-right" data-label="Details"><button type="button" class="text-blue-400 hover:text-blue-300" @click="openHistoryDetails(item)">View</button></td>
                                 </tr>
                             </template>
                             <tr x-show="filteredHistory.length === 0"><td colspan="7" class="px-4 py-6 text-center text-gray-400">No backup runs found.</td></tr>
                         </tbody>
                     </table>
+                </div>
+                <div class="osw-actions flex-wrap justify-between gap-3 text-sm text-gray-400" role="navigation" aria-label="Backup history pages">
+                    <span role="status" x-text="historyTotal + ' backup run(s) · page ' + historyPage + ' of ' + historyPageCount"></span>
+                    <div class="osw-actions">
+                        <button type="button" @click="previousHistoryPage()" :disabled="historyPage <= 1" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Previous</button>
+                        <button type="button" @click="nextHistoryPage()" :disabled="historyPage >= historyPageCount" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Next</button>
+                    </div>
                 </div>
             </section>
             <template x-teleport="body">
@@ -909,8 +1138,10 @@
                                 <div><strong>Rule:</strong> <span x-text="detailValue('rule_name')"></span></div>
                                 <div><strong>Location:</strong> <span x-text="detailValue('location_name')"></span></div>
                                 <div><strong>Trigger:</strong> <span class="capitalize" x-text="detailValue('trigger')"></span></div>
-                                <div><strong>Content:</strong> Full encrypted backup</div>
+                                <div><strong>Content:</strong> Encrypted application archive (host deployment configuration stored separately)</div>
                                 <div><strong>Status:</strong> <span class="capitalize" x-text="detailValue('status')"></span></div>
+                                <div><strong>Archive verification:</strong> <span x-text="detailVerification()"></span></div>
+                                <div><strong>Independent restore test:</strong> <span x-text="detailRestoreProof()"></span></div>
                                 <div><strong>Started:</strong> <span x-text="detailDate('started_at')"></span></div>
                                 <div><strong>Finished:</strong> <span x-text="detailDate('finished_at')"></span></div>
                                 <div><strong>Duration:</strong> <span x-text="detailDuration()"></span></div>
@@ -929,9 +1160,114 @@
             </template>
 
         </div>
-        <div id="osw-system-status-panel" x-show="adminTab === 'system'" x-cloak x-data="systemStatusManager" x-init="start()" class="osw-admin-section space-y-5">
+        {% endif %}
+        {% if 'system' in allowed_admin_sections %}
+        <div id="osw-system-status-panel" x-show="adminTab === 'system'" x-cloak x-data="systemStatusManager" class="osw-admin-section space-y-5">
+            {% if can_manage_system %}
+            <section class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-4" aria-labelledby="mail-adapter-config-title">
+              <div class="flex flex-wrap gap-3 justify-between items-start">
+                <div>
+                  <h3 id="mail-adapter-config-title" class="text-xl font-semibold">Mail Server</h3>
+                  <p class="text-sm text-gray-400 mt-1">Last successful authenticated adapter connection, not verified delivery or signature insertion.</p>
+                </div>
+                <button x-show="adapterSetupCompleted" type="button" @click="adapterReconfigureOpen = !adapterReconfigureOpen"
+                        class="osw-button osw-button--secondary"
+                        x-text="adapterReconfigureOpen ? 'Close configuration' : 'Reconfigure Mail Server'">Reconfigure Mail Server</button>
+              </div>
+              <div class="flex flex-wrap gap-3 items-center text-sm" role="status" aria-live="polite">
+                <strong x-text="mailServerDisplayName">Mail server</strong>
+                <span class="osw-health-result" :class="mailServerStatus === 'Error' ? 'text-red-300' : (mailServerStatus === 'Unverified' ? 'text-amber-300' : 'text-green-300')"
+                      x-text="mailServerStatus">Unverified</span>
+                <span x-text="lastAuthenticatedDisplay" class="text-xs text-gray-400">Never connected</span>
+              </div>
+              <p class="text-xs text-gray-400">Active durations show time since the last authenticated interaction. No outgoing email can mean inactivity; this is not a continuous reachability or SMTP check.</p>
+              <p role="status" class="text-xs text-amber-300">SMTP signature insertion, message acceptance, delivery, attachments and DKIM remain unverified until a separate real mailflow acceptance test. An authenticated Engine request does not certify signing.</p>
+              <p x-show="mailServer === 'mailcow_rspamd'" class="text-xs text-gray-400">Mailcow system mails: authenticated user submissions may be eligible. Auto-generated service mail requires an explicit Mailcow-host sender allowlist. DSN/bounces, automatic replies, inbound mail and bypassed services are not signed. Adapter connection status does not prove that any system mail was signed. See docs/MAILCOW_SYSTEM_MAILS.md.</p>
+              <div x-show="!adapterSetupCompleted || adapterReconfigureOpen" x-cloak class="space-y-4 border-t border-gray-700 pt-4">
+                <p x-show="!adapterSetupCompleted" class="text-sm text-amber-300" role="status">Integration not yet verified. Save the settings, configure your mail server, then make one authenticated adapter request. Saving or checking Rspamd modules alone cannot verify the connection.</p>
+                <div class="grid md:grid-cols-2 gap-4">
+                  <label class="block text-sm">Mail server / adapter
+                    <select x-model="mailServer" class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                      <option value="unconfigured">Choose a mail server</option>
+                      <option value="mailcow_rspamd">Mailcow / Rspamd</option>
+                      <option value="rspamd">Rspamd (other MTA)</option>
+                      <option value="stalwart">Stalwart</option>
+                      <option value="other">Other (custom HTTP engine adapter)</option>
+                    </select>
+                  </label>
+                  <label class="block text-sm">OpenSigWeave engine HTTPS endpoint
+                    <input type="url" x-model.trim="engineUrl" maxlength="512"
+                           placeholder="https://signatures.example.org/api/v1/engine/signatures/"
+                           class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                  </label>
+                </div>
+                <p class="text-xs text-gray-400">Use an HTTPS address reachable from the mail server. This works unchanged with the same Docker host, separate Docker networks or separate servers. A trusted TLS certificate and the existing API key are required.</p>
+                <div x-show="mailServer === 'mailcow_rspamd' || mailServer === 'rspamd'" class="space-y-2">
+                  <label class="block text-sm" for="osw-mail-failure-policy">Failure Policy
+                    <select id="osw-mail-failure-policy" x-model="failurePolicy"
+                            class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                      <option value="enabled">Enabled</option>
+                      <option value="disabled">Disabled</option>
+                    </select>
+                  </label>
+                  <p class="text-xs text-gray-400">When OpenSigWeave is unavailable: Enabled requests SMTP 4xx for domains with Signature required On, and permits unsigned mail for confirmed Off domains. Unknown or invalid offline policies reject as a precaution. Disabled permits unsigned mail for all domains. This is the desired configuration only: save here, then apply the generated Mailcow installation steps on the mail server. This page cannot verify the current effective Mailcow setting.</p>
+                </div>
+                <div class="space-y-3 border border-gray-700 rounded-lg p-3">
+                  <label class="flex items-center gap-3 text-sm">
+                    <input type="checkbox" class="osw-switch" role="switch" x-model="monitoringEnabled">
+                    Enable optional advanced Rspamd module checks
+                  </label>
+                  <div x-show="monitoringEnabled" class="grid md:grid-cols-2 gap-4">
+                    <label class="block text-sm">Check interval (30–3600 seconds)
+                      <input type="number" x-model.number="monitoringInterval" min="30" max="3600"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                    </label>
+                    <label class="block text-sm">Existing private Rspamd controller URL (optional)
+                      <input type="url" x-model.trim="controllerUrl" maxlength="255" placeholder="http://10.0.0.10:11334"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                    </label>
+                  </div>
+                  <p x-show="monitoringEnabled" class="text-xs text-gray-400">The optional check requires a preexisting reachable private controller. Do not publish a controller port or install a monitoring agent just for this feature.</p>
+                  <div x-show="monitoringEnabled" class="text-xs text-gray-400">
+                    Advanced module check: <strong x-text="adapterMonitorStatus"></strong>.
+                    Last checked: <span x-text="adapterMonitorCheckedAt"></span>.
+                    <span x-text="adapterMonitorDetail"></span>
+                    <button type="button" @click="checkAdapterNow()" :disabled="adapterChecking || loadingAdapterSettings || savingAdapterSettings || mailServer === 'unconfigured'"
+                            class="osw-button osw-button--secondary"
+                            x-text="adapterChecking ? 'Checking…' : 'Check advanced modules'">Check advanced modules</button>
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-3 items-center">
+                  <button type="button" @click="saveAdapterSettings()" :disabled="savingAdapterSettings || loadingAdapterSettings"
+                          class="osw-button" x-text="savingAdapterSettings ? 'Saving…' : 'Save mail-server settings'">Save mail-server settings</button>
+                </div>
+                <p x-show="adapterSettingsError" x-text="adapterSettingsError" role="alert" class="text-sm text-red-300"></p>
+                <div class="border-t border-gray-700 pt-4 space-y-3">
+                  <h4 class="text-base font-semibold" x-text="adapterInstructions.title || 'Integration instructions'"></h4>
+                  <p class="text-sm text-gray-300" x-text="adapterInstructions.description || 'Save the mail-server selection to view installation instructions.'"></p>
+                  <div x-show="adapterInstructions.commands" class="space-y-2">
+                    <h5 class="font-semibold text-sm">1. Verify and prepare Mailcow (masked API key prompt)</h5>
+                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.commands"></code></pre>
+                    <button type="button" @click="copyAdapterCommands()" class="osw-button osw-button--secondary">Copy installation commands</button>
+                  </div>
+                  <div x-show="adapterInstructions.config" class="space-y-2">
+                    <h5 class="font-semibold text-sm">2. Add to existing Rspamd configuration</h5>
+                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.config"></code></pre>
+                    <button type="button" @click="copyAdapterConfig()" class="osw-button osw-button--secondary">Copy Rspamd configuration</button>
+                    <p class="text-xs text-amber-300">Never paste the Engine API key into this page. The Mailcow host securely prompts for it in the first terminal block.</p>
+                  </div>
+                  <div x-show="adapterInstructions.verify" class="space-y-2">
+                    <h5 class="font-semibold text-sm">2. Validate, activate and enable policy synchronization</h5>
+                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.verify"></code></pre>
+                  </div>
+                  <p class="text-xs text-gray-400">Mailcow's local domain snapshot is used only while Failure Policy is Enabled. Signature required is configured per domain. Saving a setting here does not update the mail server; run and verify the host instructions. Rspamd/Milter outages are outside this policy. Verify a received test message and DKIM separately.</p>
+                </div>
+              </div>
+            </section>
+
+            {% endif %}
             <div class="osw-section-header">
-                <div><h2 class="text-2xl font-semibold">System Status</h2><p class="mt-1 text-xs text-gray-400">Automatically refreshes every 10 seconds while this tab is visible.</p></div>
+                <div><h2 class="text-2xl font-semibold">System Status</h2><p class="mt-1 text-xs text-gray-400">Live via WebSocket · connection: <span x-text="connection">Connecting</span>. The page does not poll or reload.</p></div>
                 <button type="button" @click="refresh()" :disabled="loading" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 px-4 py-2 rounded text-sm" x-text="loading ? 'Checking…' : 'Refresh Status'">Refresh Status</button>
             </div>
             <p x-show="error" x-text="error" role="alert" class="text-sm text-red-300"></p>
@@ -948,6 +1284,22 @@
                     <p>Image storage: <span x-text="assets">Not checked</span></p>
                 </div>
             </div>
+            <section class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-3 text-sm" aria-labelledby="operational-evidence-title">
+                <h3 id="operational-evidence-title" class="font-semibold">Evidence and diagnostics</h3>
+                <p>Engine: <span x-text="engineEvidence">Unknown</span>.</p>
+                <p>Identity providers: <span x-text="identityEvidence">Unknown</span>.</p>
+                <p>Backup verification: <span x-text="backupEvidence">Not checked</span>.</p>
+                <p>Rspamd modules: <span x-text="moduleEvidence">Unknown</span>.
+                   <span class="text-gray-400" x-text="moduleAction"></span></p>
+                <p x-show="manualProbeId">Latest manual controller probe:
+                   <code x-text="manualProbeCode"></code> · probe ID <code x-text="manualProbeId"></code>.
+                   This ID does not identify a mail transaction.</p>
+                <p>Desired domain policy fingerprint: <code class="break-all" x-text="policyDesiredVersion">Unavailable</code>.</p>
+                <p>Mailcow policy: <strong x-text="policyHostState">Unknown</strong>.
+                   Last successful host policy sync: <span x-text="policyHostLastSync">Unknown</span>.</p>
+                <p class="text-gray-400" x-text="policyHostAction"></p>
+                <p class="text-amber-300">A module probe, authenticated Engine activity or matching offline policy is not proof of SMTP acceptance, signature insertion, delivery or DKIM.</p>
+            </section>
             <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-3 text-sm">
                 <h3 class="font-semibold">Support Alerts</h3>
                 <p>Independent notifier: <span x-text="alertStatus">Not checked</span></p>
@@ -983,12 +1335,13 @@
                 <p>External identity providers and mail servers are not checked.</p>
             </div>
         </div>
+        {% endif %}
         </div>
         {% endif %}
 
     </div>
 
-    <div x-data="domainSettingsModal" @open-domain-settings.window="open($event.detail)" @refresh-admin-overrides.window="refreshDomainUsers()" x-show="show" x-cloak class="osw-modal-root">
+    <div x-data="domainSettingsModal" @open-domain-settings.window="open($event.detail)" @refresh-admin-overrides.window="refreshDomainUsers()" @osw-live-overrides.window="refreshDomainUsers()" x-show="show" x-cloak class="osw-modal-root">
         <div class="osw-modal-placement">
             
             <div role="dialog" aria-modal="true" aria-label="Domain management" class="osw-modal-shell osw-modal-width-large">
@@ -996,9 +1349,9 @@
                     <div class="flex items-center gap-4">
                         <div><h3 class="text-lg font-bold text-white">Domain Management</h3><p class="text-sm text-blue-400" x-text="domain ? domain.domain_name : ''"></p></div>
                         <div class="h-8 w-px bg-gray-700 ml-4"></div>
-                        <div class="flex gap-2 ml-4">
-                            <button @click="modalTab = 'settings'" :class="modalTab === 'settings' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-3 py-1 rounded text-sm transition">Settings</button>
-                            <button @click="openUsers()" :class="modalTab === 'users' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-3 py-1 rounded text-sm transition">Users & Overrides</button>
+                        <div class="osw-tabs flex gap-2 ml-4" role="navigation" aria-label="Domain management sections">
+                            <button :aria-pressed="modalTab === 'settings'" @click="modalTab = 'settings'" :class="modalTab === 'settings' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-3 py-1 rounded text-sm transition">Settings</button>
+                            <button :aria-pressed="modalTab === 'users'" @click="openUsers()" :class="modalTab === 'users' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-3 py-1 rounded text-sm transition">Users & Overrides</button>
                         </div>
                     </div>
                     <button type="button" data-osw-dialog-close aria-label="Close dialog" class="osw-modal-dismiss"><svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
@@ -1010,6 +1363,12 @@
                         <div class="bg-gray-900 p-4 rounded-lg border border-gray-700">
                             <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">General Settings</h4>
                             
+                            <label class="flex items-center cursor-pointer mb-4">
+                                <input type="checkbox" x-model="signatureRequired" class="osw-switch" role="switch">
+                                <div class="ml-3 text-sm font-medium text-gray-300">Signature required</div>
+                            </label>
+                            <p class="mb-4 text-xs text-gray-400">On: temporarily reject mail if OpenSigWeave fails. Off: allow unchanged, unsigned mail only with a securely installed local exemption. Both modes still insert normal signatures while OpenSigWeave is healthy. <strong>Important:</strong> Saving an Off → On change is NOT enough to enforce it on Mailcow. Synchronize and acknowledge the new policy version on every host, or apply a Mailcow-local emergency strict override.</p>
+
                             <label class="flex items-center cursor-pointer mb-4">
                                 <input type="checkbox" x-model="allowOverrides" class="osw-switch" role="switch">
                                 <div class="ml-3 text-sm font-medium text-gray-300">Allow Personal Signature Overrides</div>
@@ -1131,9 +1490,10 @@
                                 <div id="admin-rich-editor-lock" class="hidden absolute inset-4 z-20 bg-gray-900/95 backdrop-blur flex flex-col items-center justify-center text-center rounded shadow-lg border border-gray-700">
                                     <svg class="w-10 h-10 text-yellow-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
                                     <h3 class="text-lg font-bold text-white">Advanced Layout Detected</h3>
-                                    <p class="text-sm text-gray-300 mt-1 max-w-sm">Visual editing is locked to prevent data loss.</p>
+                                    <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains Outlook-specific markup that cannot be safely edited visually.</p>
                                 </div>
-                                <div id="admin-rich-editor" class="h-[200px]"><div data-editor-target></div></div>
+                                <div id="admin-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
+                                <button type="button" class="osw-editor-import-fallback mt-2 text-sm" @click="$dispatch('osw-open-override-image-import', {target: 'admin'})">Import image from URL</button>
                             </div>
                             <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
@@ -1150,6 +1510,52 @@
                             </div>
                         </div>
 
+                        <section class="osw-override-management space-y-3" aria-label="User Overrides">
+                            <div class="flex flex-wrap items-center justify-between gap-3">
+                                <div><h4 class="text-sm font-semibold text-gray-200 uppercase tracking-wider">User Overrides</h4>
+                                    <p class="mt-1 text-xs text-gray-400">Removing an override restores normal domain and signature-rule selection. User accounts are not deleted.</p>
+                                </div>
+                                <button type="button" @click="deleteSelectedOverrides()" :disabled="selectedOverrideCount() === 0 || deletingOverrides || overridesLoading || !!overridesError" class="rounded bg-red-700 px-4 py-2 text-sm text-white disabled:opacity-40">Remove selected</button>
+                            </div>
+                            <div class="osw-user-controls flex flex-wrap items-end gap-3 rounded border border-gray-700 bg-gray-900 p-3">
+                                <label class="text-sm text-gray-300">Filter overrides
+                                    <input type="search" x-model="overrideQuery" @input.debounce.300ms="overridePage=1" placeholder="Email address" class="mt-1 block rounded border border-gray-600 bg-gray-800 px-3 py-2 text-white">
+                                </label>
+                                <label class="flex items-center gap-2 text-sm text-gray-200">
+                                    <input type="checkbox" :checked="allOverridesSelected()" @change="toggleAllOverrides($event.target.checked)" :disabled="!userOverrides.length || deletingOverrides || overridesLoading || !!overridesError" aria-label="Select all overrides across all pages and filters" class="osw-override-checkbox">
+                                    Select all
+                                </label>
+                                <span class="text-sm text-gray-300" role="status" x-text="selectedOverrideCount() + ' selected of ' + userOverrides.length + ' overrides'"></span>
+                            </div>
+                            <p class="text-xs text-gray-400">Select all includes <strong>every override in this domain across all pages and filters</strong>, not only visible rows. Selection is preserved when filtering or changing pages.</p>
+                            <p x-show="overridesError" x-text="overridesError" role="alert" class="text-sm text-red-300"></p>
+                            <div class="rounded border border-gray-700 osw-table-scroll">
+                                <table class="w-full text-left text-sm osw-data-table osw-overrides-table">
+                                    <thead class="bg-gray-900 text-gray-300 text-xs uppercase">
+                                        <tr><th class="osw-override-select-column"><span class="sr-only">Select</span></th><th>Email</th><th>Status</th><th class="">Actions</th></tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-gray-700">
+                                        <template x-for="item in displayedOverrides()" :key="item.id">
+                                            <tr>
+                                                <td class="osw-override-select-column"><input type="checkbox" class="osw-override-checkbox" :aria-label="'Select override for ' + item.user_email" :checked="selectedOverrideIds.includes(item.id)" @change="toggleOverrideSelected(item.id, $event.target.checked)" :disabled="deletingOverrides || overridesLoading"></td>
+                                                <td data-label="Email" class="break-all" x-text="item.user_email"></td>
+                                                <td data-label="Status" x-text="item.is_disabled ? 'Disabled' : 'Configured'"></td>
+                                                <td data-label="Actions" class="text-right"><div class="osw-idp-actions"><button type="button" class="text-blue-400" @click="loadAdminEditor(item.user_email, item.html_content, item.is_disabled)">Edit</button><button type="button" class="text-red-400" @click="deleteSingleOverride(item.id)" :disabled="deletingOverrides || overridesLoading || !!overridesError">Remove</button></div></td>
+                                            </tr>
+                                        </template>
+                                        <tr x-show="!overridesLoading && filteredOverrides().length === 0"><td colspan="4" class="py-4 text-center text-gray-400">No user overrides match this filter.</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="flex flex-wrap items-center justify-between gap-3 text-sm text-gray-400">
+                                <span x-text="filteredOverrides().length + ' matching override(s) · page ' + overridePage + ' of ' + overridePageCount()"></span>
+                                <div class="osw-actions">
+                                    <button type="button" @click="previousOverridesPage()" :disabled="overridesLoading || overridePage <= 1" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Previous</button>
+                                    <button type="button" @click="nextOverridesPage()" :disabled="overridesLoading || overridePage >= overridePageCount()" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40">Next</button>
+                                </div>
+                            </div>
+                        </section>
+
                         <div class="osw-user-controls flex flex-wrap items-end gap-3 rounded border border-gray-700 bg-gray-900 p-3">
                             <label class="text-sm text-gray-300">Search users<input type="search" x-model="userQuery" @input.debounce.300ms="fetchUsersFirstPage()" placeholder="Name or email" class="mt-1 block rounded border border-gray-600 bg-gray-800 px-3 py-2 text-white"></label>
                             <label class="text-sm text-gray-300">Source<select x-model="userSource" @change="fetchUsersFirstPage()" class="mt-1 block rounded border border-gray-600 bg-gray-800 px-3 py-2 text-white"><option value="all">All known users</option><option value="ldap">LDAP</option><option value="authentik">Authentik</option><option value="local">Local identity cache</option><option value="override">Override only</option></select></label>
@@ -1157,16 +1563,16 @@
                         </div>
                         <p x-show="userWarning" x-text="userWarning" role="status" class="rounded border border-amber-700 bg-amber-950/40 p-3 text-xs text-amber-100"></p>
                         <p x-show="userError" x-text="userError" role="alert" class="text-sm text-red-300"></p>
-                        <div class="osw-table-scroll rounded border border-gray-700 bg-gray-900">
-                            <table class="w-full min-w-[32rem] text-left text-sm">
+                        <div class="osw-table-scroll rounded border border-gray-700">
+                            <table class="w-full min-w-[32rem] text-left text-sm osw-data-table">
                                 <thead class="border-b border-gray-700 text-gray-300"><tr><th class="px-4 py-2">Email</th><th class="px-4 py-2">Display name</th><th class="px-4 py-2">Source</th><th class="px-4 py-2">Override</th><th class="px-4 py-2 text-right">Action</th></tr></thead>
                                 <tbody class="divide-y divide-gray-700">
                                     <template x-for="user in users" :key="user.email">
-                                        <tr><td class="px-4 py-3 break-all" x-text="user.email"></td>
-                                        <td class="px-4 py-3" x-text="user.display_name || '—'"></td>
-                                        <td class="px-4 py-3" x-text="user.source"></td>
-                                        <td class="px-4 py-3" x-text="user.override_status"></td>
-                                        <td class="px-4 py-3 text-right"><button type="button" class="text-blue-400" @click="loadAdminEditor(user.email)">Edit override</button></td></tr>
+                                        <tr><td class="px-4 py-3 break-all" x-text="user.email" data-label="Email"></td>
+                                        <td class="px-4 py-3" x-text="user.display_name || '—'" data-label="Display Name"></td>
+                                        <td class="px-4 py-3" x-text="user.source" data-label="Source"></td>
+                                        <td class="px-4 py-3" x-text="user.override_status" data-label="Override"></td>
+                                        <td class="px-4 py-3 text-right" data-label="Action"><button type="button" class="text-blue-400" @click="loadAdminEditor(user.email)">Edit override</button></td></tr>
                                     </template>
                                     <tr x-show="!userLoading && users.length === 0"><td colspan="5" class="px-4 py-5 text-center text-gray-400">No known users match the filter.</td></tr>
                                 </tbody>
@@ -1217,16 +1623,43 @@
         </div>
     </div>
 
+    <div x-data="overrideImageImporter" @osw-open-override-image-import.window="open($event)"
+         x-show="show" x-cloak class="osw-modal-root osw-modal-root--image-import">
+        <div class="osw-modal-placement">
+            <div role="dialog" aria-modal="true" aria-labelledby="osw-override-image-import-title"
+                 class="osw-modal-shell osw-modal-width-small">
+                <div class="osw-modal-header">
+                    <h3 id="osw-override-image-import-title" class="text-lg font-semibold">Import Image from URL</h3>
+                    <button type="button" class="osw-modal-dismiss" @click="close()" aria-label="Close dialog">&times;</button>
+                </div>
+                <div class="osw-modal-body">
+                    <label class="block text-sm" for="osw-override-image-url">Image URL</label>
+                    <input id="osw-override-image-url" type="url" x-model.trim="url" :disabled="busy"
+                           maxlength="2048" placeholder="https://example.com/logo.png" autocomplete="url"
+                           @keydown.enter.prevent="importUrl()" class="mt-2 w-full min-w-0 bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white">
+                    <p class="mt-2 text-xs text-gray-400">HTTPS images only. Private-network addresses and redirects to them are blocked.</p>
+                </div>
+                <div class="osw-modal-footer">
+                    <button type="button" @click="close()" class="bg-gray-700 px-4 py-2 rounded text-sm">Cancel</button>
+                    <button type="button" @click="importUrl()" :disabled="busy || !url.trim()"
+                            class="bg-blue-600 px-4 py-2 rounded text-sm text-white"
+                            x-text="busy ? 'Importing…' : 'Import image'"></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div x-data="previewModal" 
-         @open-preview.window="open($event)" x-show="show" x-cloak class="osw-modal-root osw-modal-root--preview">
+         @open-preview.window="open($event)" @osw-email-zoom-change.window="refreshZoom()" x-show="show" x-cloak class="osw-modal-root osw-modal-root--preview">
         <div class="osw-modal-placement">
             
-            <div role="dialog" aria-modal="true" aria-label="Live signature preview" class="osw-modal-shell osw-modal-width-medium">
+            <div role="dialog" aria-modal="true" aria-label="Live signature preview" class="osw-modal-shell osw-modal-width-email-preview">
                 <div class="osw-modal-header">
                     <h3 class="text-lg font-bold text-white">Live Signature Preview</h3>
                     <button type="button" data-osw-dialog-close aria-label="Close dialog" class="osw-modal-dismiss"><svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
                 </div>
-                <div class="osw-modal-body"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="w-full min-h-[320px] bg-white border-0"></iframe></div><div class="osw-modal-footer">
+                <div class="osw-modal-body"><div class="osw-email-preview-scrollport" role="region" aria-label="Signature preview canvas" tabindex="0"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame bg-white border-0"></iframe></div></div><div class="osw-modal-footer">
+                  <button type="button" data-osw-email-zoom-calibrate class="rounded border border-gray-600 bg-gray-800 px-3 py-2 text-xs text-gray-200 hover:bg-gray-700" title="Set browser zoom to 100%, then click to calibrate the signature size.">Set 100% size reference</button>
                   <button type="button" data-osw-dialog-close class="px-4 py-2 bg-gray-700 rounded text-sm">Close</button>
                 </div>
             </div>
@@ -1263,6 +1696,7 @@
     </div>
 
 
-    <script src="/static/js/portal.js?v=alert-status-20261124"></script>
+    <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
+    <script src="/static/js/portal.js?v={{ static_version() }}"></script>
 </body>
 </html>

@@ -1,7 +1,10 @@
 # OpenSigWeave adapter architecture
 
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
 **Status:** Shared adapter contract; Rspamd integration plus experimental Postfix Milter and Stalwart MTA-hook adapters. Automated adapter coverage exists, but no adapter is production-certified.  
-**Scope:** Mail-server integration boundary; this document does not claim that planned adapters are implemented.
+**Scope:** Mail-server integration boundary; this document does not claim that planned adapters are implemented. The versioned Engine HTTP endpoint and typed Python contract are **internal to OpenSigWeave for Release 2**. A version prefix supports current integrations and migration work; it does not imply a public, stable SDK, third-party compatibility promise or guaranteed maintenance window.
 
 ## Design rule
 
@@ -14,6 +17,17 @@ No adapter may duplicate signature-selection or template-rendering logic. No ada
 ## Engine service extraction
 
 The framework-independent service is implemented and documented in [ENGINE_SERVICE.md](ENGINE_SERVICE.md). HTTP/Rspamd and in-process adapters share the same typed request/result contract and selection/rendering implementation. External adapters use the versioned HTTP endpoint; in-process adapters call the shared service directly. Direct service, route and adapter regression tests are part of the CI verification.
+
+## Internal Release-2 capability and outcome contract
+
+The adapter-specific metadata model and validated capability/outcome types are
+[documented here](INTERNAL_ADAPTER_CONTRACT.md). It distinguishes trusted
+MTA principal/envelope sender from untrusted header `From`, checks internal
+version 1 and declared MIME/placement capabilities, rejects unsupported
+systemmail/inbound/DSN classes until the dedicated integration work, and
+separates selected HTML from successfully rewritten MIME. The existing HTTP
+response fields remain unchanged for installed Rspamd adapters; the internal
+version is **not** a public stability guarantee.
 
 ## Versioned engine contract
 
@@ -52,6 +66,17 @@ An empty `html` means do not inject a signature. HTTP 401 means adapter credenti
 
 The legacy `GET /api/signature/{email}` endpoint remains an alias for existing Rspamd installations. External adapters MUST use the versioned path. An adapter running inside the OpenSigWeave application may call the same engine implementation in-process, but it must preserve the same sender normalization, selection semantics, response fields and error behavior; it must not implement a second selection or rendering path.
 
+## Domain failure-policy contract
+
+The Mailcow/Rspamd adapter supports an opt-in, locally synchronized,
+domain-specific outage policy. Its source of truth is the authenticated
+OpenSigWeave API; its *offline* decisions are made from an atomic, bounded-lifetime
+mailserver-local snapshot. An unknown domain never inherits a parent-domain
+exemption. This currently applies to the **Rspamd** adapter only; other
+mailserver adapters must implement and test the same offline contract before
+claiming equivalent behavior. See
+[Mailcow domain-specific failure policies](MAILCOW_DOMAIN_FAILURE_POLICIES.md).
+
 ## Adapter lifecycle
 
 Every adapter implementation must document and test:
@@ -85,7 +110,41 @@ A product is not considered supported merely because it can make HTTP requests. 
 
 ## Credential evolution
 
-The initial contract uses the existing `ENGINE_API_KEY` for backwards compatibility. Before production or multi-tenant use, replace the shared key with independently revocable adapter credentials (adapter ID, secret hash, enabled state, scopes, last-used timestamp and rotation/revocation workflow). Do not put adapter secrets in tracked Lua/config examples.
+The current private Mailcow/Rspamd integration uses the protected `ENGINE_API_KEY` over verified HTTPS. Do not put adapter secrets into source code or tracked Lua/config examples. Independently revocable scoped adapter credentials (adapter ID, secret hash, scopes, last-used time and revocation) are a **future contract/security design consideration**, not an already implemented or silently mandatory public API in Release 2. Any additional adapter or multi-tenant use requires a separate threat model and acceptance.
+
+## Built-in authenticated connection status
+
+Admin → System displays the selected mail server and the last successful authenticated
+adapter request to OpenSigWeave. The existing engine API (X-Engine-Key) and the
+Stalwart DATA hook (Bearer token) are the only sources of this activity timestamp.
+An unauthorized call, a failed engine request, saving the settings, or a successful
+Rspamd /symbols probe **never** completes initial verification.
+
+The timestamp is persisted in system_setup.last_authenticated_at, aggregated
+to at most about one write per 45 seconds across workers, and pushed to
+authenticated administrator WebSocket subscribers. The browser only updates
+relative labels locally: at most two minutes = Active; then Active Xm;
+from one to eight hours = Active Xh [Ym]; after eight hours = Unverified.
+There is **no** basic inactivity error; a confirmed missing Rspamd module is the
+only current optional advanced Error. Controller unavailable/unsupported
+remains unknown, not a negative inference about SMTP.
+
+A successful engine lookup does **not** prove MIME rewriting, SMTP acceptance,
+final DKIM verification or current Rspamd health. A configured mail adapter
+that sends no mail may appear Unverified. This mechanism uses the existing
+shared adapter credential; deployments needing cryptographically distinct
+mailserver identities should migrate to per-adapter revocable tokens when that
+feature becomes available.
+
+The same setup works when OpenSigWeave and a mailserver share a host, use
+different Docker networks, or run on separate hosts: configure a reachable
+HTTPS engine URL and trusted TLS certificate and the matching existing API
+key. No additional Compose service, published Rspamd controller port, Docker
+socket or monitoring plugin is required. OpenSigWeave's Admin → System screen
+offers the minimal Rspamd files and a copyable configuration template.
+Pin the Rspamd files to the same *tested* commit as the engine before enabling
+production mail. Reconfiguring the mail adapter or engine URL requires a fresh
+authenticated request; enabling advanced monitoring does not reset verification.
 
 ## Release gates
 
@@ -102,3 +161,7 @@ OpenSigWeave exposes `POST /api/v1/adapters/stalwart/mta-hook`. Configure the St
 The adapter obtains the sender from the SMTP envelope, invokes the shared framework-independent engine service in-process (rather than making a loopback HTTP request or calling the FastAPI handler), and translates the rendered signature into Stalwart `replaceContents` / header modifications. It defers rotation commits until the final MIME rewrite is accepted; if the message is signed, malformed or otherwise unchanged, pending rotation state is rolled back. It does not use the HTTP engine credential; its Bearer token authenticates the hook request. This is an implementation optimization, not a separate engine contract; the handler and the external versioned HTTP endpoint share the same implementation. It supports text/plain, text/html and multipart MIME trees using Python's email parser. Attachment and inline-image parts are not modified and are preserved when the message is serialized; signed or encrypted structures and malformed outer MIME trees are left unchanged. The hook request body is limited to 20 MiB. It defers removal of OpenSigWeave control headers (including the processing marker) until a body rewrite is actually emitted, and adds a processing header after successful insertion. Client-supplied processing headers and HTML body comments are never trusted to suppress signature injection. Messages with no selected signature or any other no-op condition return an empty accept response rather than header-only modifications; this avoids superseding body changes made by an earlier Stalwart Milter.
 
 **Important limitations:** this is an experimental first implementation, not yet a production-certified mail adapter. It does not yet implement the Rspamd adapter's body-marker selection, device-signature cleanup or whitespace trimming. It has no live Stalwart SMTP/DKIM end-to-end test yet. Configure Stalwart's `tempFailOnError` deliberately and keep its HTTP timeout bounded. Stalwart executes MTA hooks after milters. Its hook contract states that a non-empty list of modifications returned by a hook replaces body changes requested by milters. Consequently, an OpenSigWeave response containing only header deletions (for example, control-header cleanup when no signature is selected) can still supersede a body rewrite performed by an earlier Milter such as Rspamd. This is not limited to a later body-mutating hook. Each hook is evaluated against the original message state, so hook ordering must not be treated as a way to compose independent body edits. For production deployments, make OpenSigWeave the only body-mutating stage in the Stalwart filter chain, or validate the exact Stalwart version and complete Milter/hook combination with end-to-end SMTP tests. The current adapter has no live test proving safe composition with prior Milter body mutations.
+
+## Release-2 capabilities and certification status
+
+The adapter-neutral interface and capabilities remain **internal**, not a public stability guarantee. Mailcow uses authenticated Submission → Postfix → Rspamd → OpenSigWeave Lua → Engine API. Separate Postfix Milter/Submission Gate and Stalwart are experimental and cannot be advertised as general production adapters without their own isolated end-to-end proofs. Native portal HTTPS terminates the **web UI** only and is not Mailcow Milter enforcement or an adapter mTLS identity. For current tested versus pending evidence see [RELEASE_2_DOCUMENTATION_STATUS.md](RELEASE_2_DOCUMENTATION_STATUS.md).

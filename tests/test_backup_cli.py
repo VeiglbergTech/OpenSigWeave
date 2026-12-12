@@ -31,6 +31,12 @@ class BackupCliTests(unittest.TestCase):
             "prune", "--directory", "/backup", "--identity", "/keys/backup.txt", "--apply",
         ])
         self.assertTrue(args.apply)
+        args = backup_cli.build_parser().parse_args([
+            "prune", "--directory", "/backup", "--identity", "/keys/backup.txt",
+            "--restore-proof", "/isolated/restore/.opensigweave-restore-proof.json",
+            "--apply",
+        ])
+        self.assertEqual(args.restore_proof.name, ".opensigweave-restore-proof.json")
 
     def test_package_requires_existing_staging_directory(self):
         with tempfile.TemporaryDirectory() as temporary:

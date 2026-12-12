@@ -97,7 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
     prune.add_argument("--identity", required=True, type=Path)
     prune.add_argument("--keep", type=int, default=7)
     prune.add_argument("--age-binary", default="age")
-    prune.add_argument("--apply", action="store_true", help="Actually delete verified backups outside the retention window")
+    prune.add_argument("--restore-proof", type=Path,
+                       help="0600 proof produced after a successful isolated full restore")
+    prune.add_argument("--apply", action="store_true",
+                       help="Delete unprotected archives only after verified fresh restore")
     return parser
 
 
@@ -207,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
                 keep=args.keep,
                 apply=args.apply,
                 age_binary=args.age_binary,
+                restore_proof=args.restore_proof,
             )
             retained_count = len(result["retained"])
             deleted_count = len(result["deleted"])
