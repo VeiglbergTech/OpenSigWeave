@@ -138,6 +138,7 @@ local function task_case(ct, cte, body, decoded, is_html, other_headers, reply)
     get_rawbody=function() return body end,
     get_newlines_type=function() return 'crlf' end,
     set_message=function(_, data)
+      result.message_is_chunks = type(data) == 'table'
       result.modified=type(data)=='table' and table.concat(data) or data
       return true
     end,
@@ -158,6 +159,7 @@ end
 local dir=assert(arg[1], 'fixture directory required')
 local plain=run_and_save(dir..'/flat_plain.eml',
   'text/plain; charset=iso-8859-1', 'base64', 'R3LDvMOfZQ==', 'Grüße und Link', false)
+assert(plain.message_is_chunks, 'flat plaintext must use native chunk assembly')
 -- Quoted-printable encodes the whitespace before the link as =20.
 -- Validate the readable text after MIME decoding in the Python parser test.
 assert(plain.modified:find('https://example.test/contact', 1, true),
@@ -167,6 +169,7 @@ assert(plain.modified:find('multipart/alternative',1,true), 'text/plain conversi
 local html=run_and_save(dir..'/flat_html.eml',
   'text/html; charset=iso-8859-1', 'base64\r\n\t', '<encoded HTML>',
   '<html><body>Grüße und Test</body></html>', true, 'X-Custom: folded\r\n\tand intact\r\n')
+assert(html.message_is_chunks, 'flat HTML must use native chunk assembly')
 assert(html.modified:find('X-Custom: folded\r\n\tand intact',1,true),'folded unrelated header lost')
 assert(not html.modified:find('base64',1,true),'folded old CTE not removed')
 
@@ -183,7 +186,8 @@ do
     error('flat text/html must use decoded Rspamd text, not rawbody')
   end
   assert(callback(large_task) and large_result.modified
-    and not large_result.pre_result, 'large HTML must be signed without reading rawbody')
+    and not large_result.pre_result and large_result.message_is_chunks,
+    'large HTML must be signed as native chunks without reading rawbody')
   local _, copies = large_result.modified:gsub('OpenSigWeave=20Footer', '')
   assert(copies == 2, 'HTML comment signature is invisible and must not suppress a new signature')
 end

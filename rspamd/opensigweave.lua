@@ -1169,15 +1169,21 @@ local function inject_signature(task)
             local qp_plain = tostring(rspamd_util.encode_qp(spliced_plain, 76) or spliced_plain):gsub("[%s\r\n]+$", "")
             local qp_html = tostring(rspamd_util.encode_qp(spliced_html, 76) or spliced_html):gsub("[%s\r\n]+$", "")
 
-            local new_multipart_body = "--" .. boundary .. "\r\n" ..
-                "Content-Type: text/plain; charset=utf-8\r\n" ..
-                "Content-Transfer-Encoding: quoted-printable\r\n\r\n" ..
-                qp_plain .. "\r\n" ..
-                "--" .. boundary .. "\r\n" ..
-                "Content-Type: text/html; charset=utf-8\r\n" ..
-                "Content-Transfer-Encoding: quoted-printable\r\n\r\n" ..
-                qp_html .. "\r\n" ..
-                "--" .. boundary .. "--\r\n"
+            -- Rspamd 4.2.3 task:set_message(table) accepts mixed chunks.
+            -- Keep the (potentially large) encoded plain and HTML alternatives
+            -- independent until native assembly instead of concatenating an
+            -- additional full-size Lua message string.
+            local new_multipart_chunks = {
+                "--" .. boundary .. "\r\n",
+                "Content-Type: text/plain; charset=utf-8\r\n"
+                    .. "Content-Transfer-Encoding: quoted-printable\r\n\r\n",
+                qp_plain, "\r\n",
+                "--" .. boundary .. "\r\n",
+                "Content-Type: text/html; charset=utf-8\r\n"
+                    .. "Content-Transfer-Encoding: quoted-printable\r\n\r\n",
+                qp_html, "\r\n",
+                "--" .. boundary .. "--\r\n",
+            }
 
             local new_headers_str = ""
             local skip_mode = false
@@ -1218,7 +1224,10 @@ local function inject_signature(task)
             
             new_headers_str = new_headers_str:gsub("[\r\n]+$", "")
             
-            local full_msg = new_headers_str .. "\r\n\r\n" .. new_multipart_body
+            local full_msg = {new_headers_str, "\r\n\r\n"}
+            for _, chunk in ipairs(new_multipart_chunks) do
+                full_msg[#full_msg + 1] = chunk
+            end
             if not set_checked_message(full_msg) then return end
             
             local reply_ok, applied = pcall(task.set_milter_reply, task, {
@@ -1256,8 +1265,12 @@ local function inject_signature(task)
                 if not dropping_cte then kept_headers[#kept_headers + 1] = line end
             end
             local new_headers = table.concat(kept_headers):gsub("[\r\n]+$", "")
-            if not set_checked_message(new_headers .. "\r\nContent-Type: text/html; charset=utf-8\r\n"
-                .. "Content-Transfer-Encoding: quoted-printable\r\n\r\n" .. encoded_html) then return end
+            if not set_checked_message({
+                new_headers,
+                "\r\nContent-Type: text/html; charset=utf-8\r\n"
+                    .. "Content-Transfer-Encoding: quoted-printable\r\n\r\n",
+                encoded_html,
+            }) then return end
             local reply_ok, applied = pcall(task.set_milter_reply, task, {
                 remove_headers = { ['Content-Type'] = 0, ['Content-Transfer-Encoding'] = 0 },
                 add_headers = {
