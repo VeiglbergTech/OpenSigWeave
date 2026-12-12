@@ -4,7 +4,23 @@ local rspamd_util = require "rspamd_util"
 local M = {}
 local MAX_IMAGES = 6
 local MAX_ENCODED_BYTES = 6 * 1024 * 1024
-local MAX_MESSAGE_BYTES = 50 * 1024 * 1024
+local DEFAULT_OUTPUT_BYTES = 50 * 1024 * 1024
+local MAX_CONFIGURED_INPUT_BYTES = 100 * 1024 * 1024
+local MAX_CONFIGURED_OUTPUT_BYTES = 125 * 1024 * 1024
+
+local function output_limit_for(policy)
+    if policy == nil then return DEFAULT_OUTPUT_BYTES end
+    if type(policy) ~= "table" then return nil end
+    local input, output = policy.input_bytes, policy.output_bytes
+    if type(input) ~= "number" or type(output) ~= "number"
+        or input ~= input or output ~= output
+        or input < 1024 * 1024 or input > MAX_CONFIGURED_INPUT_BYTES
+        or output < input or output > MAX_CONFIGURED_OUTPUT_BYTES
+        or input ~= math.floor(input) or output ~= math.floor(output) then
+        return nil
+    end
+    return output
+end
 
 local function newline(task)
     local kind = task:get_newlines_type()
@@ -71,7 +87,7 @@ end
 
 -- Validates every indexed entry and refuses sparse/associative chunk tables:
 -- ipairs() alone could silently drop all data after the first nil.
-local function validated_chunks(message)
+local function validated_chunks(message, output_limit)
     if type(message) == "string" then return {message}, {#message}, #message end
     if type(message) ~= "table" then return nil, "missing outgoing message" end
     local count = #message
@@ -86,7 +102,7 @@ local function validated_chunks(message)
         local len = chunk_length(message[i])
         if not len then return nil, "invalid outgoing MIME chunk" end
         total = total + len
-        if total > MAX_MESSAGE_BYTES then
+        if total > output_limit then
             return nil, "outgoing message exceeds MIME limit"
         end
         lengths[i] = len
@@ -158,13 +174,15 @@ local function body_ends_with(body, lengths, nl)
     return remaining == 0 and table.concat(tail) == nl
 end
 
-function M.wrap_chunks(task, message, assets)
+function M.wrap_chunks(task, message, assets, policy)
+    local output_limit = output_limit_for(policy)
+    if not output_limit then return nil, "invalid configured MIME limits" end
     if type(assets) ~= "table" or #assets == 0 or #assets > MAX_IMAGES then
         return nil, "invalid number of inline assets"
     end
-    local source, lengths, total = validated_chunks(message)
+    local source, lengths, total = validated_chunks(message, output_limit)
     if not source then return nil, lengths end
-    if total > MAX_MESSAGE_BYTES then return nil, "outgoing message exceeds MIME limit" end
+    if total > output_limit then return nil, "outgoing message exceeds MIME limit" end
     local nl = newline(task)
     local original_headers, body, body_lengths = split_original(source, lengths, nl)
     if not original_headers then return nil, body end
@@ -239,7 +257,7 @@ function M.wrap_chunks(task, message, assets)
             if id and unique[id:lower()] then return nil, "existing content ID collision" end
         end
     end
-    if total + size + 4096 + #assets * 1024 > MAX_MESSAGE_BYTES then
+    if total + size + 4096 + #assets * 1024 > output_limit then
         return nil, "outgoing message exceeds MIME limit"
     end
     if not seen_mime then outer[#outer + 1] = "MIME-Version: 1.0" end
@@ -297,7 +315,7 @@ function M.wrap_chunks(task, message, assets)
         local len = chunk_length(piece)
         if not len then return nil, "invalid outgoing MIME chunk" end
         output_size = output_size + len
-        if output_size > MAX_MESSAGE_BYTES then
+        if output_size > output_limit then
             return nil, "outgoing message exceeds MIME limit"
         end
     end
@@ -306,7 +324,9 @@ end
 
 -- Compatibility-only API: callers expecting a fully materialized Lua string.
 -- The production injector uses wrap_chunks() directly.
-function M.wrap(task, message, assets)
+function M.wrap(task, message, assets, policy)
+    local output_limit = output_limit_for(policy)
+    if not output_limit then return nil, "invalid configured MIME limits" end
     if type(message) == "table" then
         local pieces, total = {}, 0
         local count = #message
@@ -326,12 +346,12 @@ function M.wrap(task, message, assets)
             end
             if type(piece) ~= "string" then return nil, "invalid outgoing MIME chunk" end
             total = total + #piece
-            if total > MAX_MESSAGE_BYTES then return nil, "outgoing message exceeds MIME limit" end
+            if total > output_limit then return nil, "outgoing message exceeds MIME limit" end
             pieces[#pieces + 1] = piece
         end
         message = table.concat(pieces)
     end
-    local chunks, content_type = M.wrap_chunks(task, message, assets)
+    local chunks, content_type = M.wrap_chunks(task, message, assets, policy)
     if not chunks then return nil, content_type end
     -- All chunks are strings in this legacy path.
     return table.concat(chunks), content_type
