@@ -323,7 +323,7 @@ end
 -- headers alone: independently match the entire ORIGINAL source part,
 -- including the opening and subsequent parent boundaries and encoded body.
 -- This remains fail-closed for wire messages containing a real stray "--".
-local function source_proves_single_text_header(task, part, headers)
+local function source_proves_single_text_header(task, part, headers, input_limit)
     if not task or type(task.get_rawbody) ~= "function"
         or type(part.get_raw_content) ~= "function" then return false end
     local ok_body, body = pcall(task.get_rawbody, task)
@@ -339,9 +339,11 @@ local function source_proves_single_text_header(task, part, headers)
     -- ambiguous 65-100 MiB messages fail closed rather than overallocate.
     local body_len = length_for_proof(body)
     local payload_len = length_for_proof(content)
-    if not body_len or body_len > MAX_SOURCE_PROOF_BYTES
+    local proof_cap = math.min(MAX_SOURCE_PROOF_BYTES,
+        input_limit or DEFAULT_MESSAGE_BYTES)
+    if not body_len or body_len > proof_cap
         or not payload_len or payload_len == 0
-        or payload_len > MAX_SOURCE_PROOF_BYTES or #headers > 65536 then
+        or payload_len > proof_cap or #headers > 65536 then
         return false
     end
     local source, payload = tostring(body), tostring(content)
@@ -380,7 +382,7 @@ end
 -- The single "--" exposed by Rspamd may precede any MIME part.
 -- Validate the ENTIRE header block against the independently parsed list,
 -- including extension fields, before discarding that marker.
-local function safe_bare_header_block(part, raw, task)
+local function safe_bare_header_block(part, raw, task, input_limit)
     if type(raw) ~= "string" or #raw > 65536 or raw:find("\0",1,true) then
         return false
     end
@@ -421,7 +423,7 @@ local function safe_bare_header_block(part, raw, task)
     -- Preserve the existing fail-closed regression for an uncorroborated
     -- single-header text leaf. Containers/opaque parts can have just CT.
     if #names == 1 and part:is_text()
-        and not source_proves_single_text_header(task, part, raw) then
+        and not source_proves_single_text_header(task, part, raw, input_limit) then
         return false
     end
     local major,minor=part:get_type()
@@ -447,7 +449,7 @@ local function safe_bare_header_block(part, raw, task)
     return true
 end
 
-local function validated_part_headers(part, nl, task)
+local function validated_part_headers(part, nl, task, input_limit)
     if type(part.get_raw_headers) ~= "function" then
         return nil, "missing MIME part raw header accessor"
     end
@@ -482,7 +484,7 @@ local function validated_part_headers(part, nl, task)
                 and #parent <= 70 and not parent:find("[\r\n]")
                 and first_line == "--" .. parent
             local bare_text = first_line == "--" and not part:is_message()
-                and safe_bare_header_block(part, raw:sub(first_eol + 1), task)
+                and safe_bare_header_block(part, raw:sub(first_eol + 1), task, input_limit)
             if first_line == "--" then
                 bare_guard = bare_text and "VALID_HEADERS" or "RAW_PAIR_INVALID"
             end
@@ -550,7 +552,7 @@ local function validated_part_headers(part, nl, task)
             return nil, "unsafe leading MIME boundary prefix"
         end
         if normalized_prefix == "bare" then
-            if not safe_bare_header_block(part, raw, task) then
+            if not safe_bare_header_block(part, raw, task, input_limit) then
                 return nil, "unsafe leading MIME boundary prefix"
             end
         else
@@ -690,7 +692,7 @@ function M.rewrite(task, transform, policy)
     -- is NOT a MIME header. Reject the entire rewrite before any mutation.
     local validated = {}
     for index = 2, #parts do
-        local info, err, detail = validated_part_headers(parts[index], nl, task)
+        local info, err, detail = validated_part_headers(parts[index], nl, task, input_limit)
         if not info then return nil, err, index, detail end
         validated[index] = info
     end
