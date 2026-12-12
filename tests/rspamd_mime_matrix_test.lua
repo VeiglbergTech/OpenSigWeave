@@ -319,6 +319,7 @@ local valid_codes = {
   {'multipart container without safe parsed boundary','MIME_BOUNDARY_INVALID'},
   {'missing message headers','MIME_MESSAGE_HEADERS_MISSING'},
   {'missing original multipart body','MIME_MESSAGE_BODY_MISSING'},
+  {'invalid original multipart body','MIME_MESSAGE_BODY_INVALID'},
   {'top-level MIME delimiters not found','MIME_ROOT_DELIMITERS_MISSING'},
   {'inconsistent multipart parent boundary','MIME_PARENT_BOUNDARY_INCONSISTENT'},
   {'inconsistent MIME boundary tree','MIME_BOUNDARY_TREE_INCONSISTENT'},
@@ -346,12 +347,23 @@ all = {root,alternative1,plain1,related,html1,inline,alternative2,plain2,html2,a
 -- re-encoded or interpreted as part of the authored signature.
 assert((function()
   local bytes = '\000\001\002\255'
-  local raw_image = newproxy(true)
-  getmetatable(raw_image).__tostring = function() return bytes end
-  local raw_part_headers = newproxy(true)
-  getmetatable(raw_part_headers).__tostring = function()
-    return 'Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <existing-image>\r\n'
+  -- Model the real 4.2.3 rspamd_text methods used by task:set_message.
+  -- A tostring-only userdata cannot emulate native MIME suffix checking.
+  local function fake_rspamd_text(contents)
+    local value = newproxy(true)
+    local meta = getmetatable(value)
+    meta.__tostring = function() return contents end
+    meta.__index = {
+      len = function() return #contents end,
+      sub = function(_, start, finish)
+        return fake_rspamd_text(contents:sub(start, finish))
+      end,
+    }
+    return value
   end
+  local raw_image = fake_rspamd_text(bytes)
+  local raw_part_headers = fake_rspamd_text(
+    'Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <existing-image>\r\n')
   local img = part('image','png','outer',nil,
     'Content-Type: image/png\r\n', 'ignored',nil,false)
   function img:get_raw_content() return raw_image end
