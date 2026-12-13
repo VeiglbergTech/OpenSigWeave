@@ -50,7 +50,7 @@ The two-message test **passes for the specific VM, test messages and operator-re
 ## Remaining beta acceptance and cleanup
 
 - Remove temporary local `OpenSigWeave size diagnostic` logger from WAL-TEST-01 after saving sanitized evidence; file edits on a managed installation must use the official integrity-aware update path. Confirm exact adapter bytes match the pinned beta SHA and fully recreate the Rspamd container after a tested replacement. Do not equate `rspamadm configtest` alone with SMTP success.
-- Re-run real SOGo **new message, reply, forward**, each with HTML/plain alternatives, text-before-quoted-history placement, CID image where configured, and one or more binary attachments. Check exactly one signature, no missing attachment, valid MIME structure and recipient-side DKIM. Earlier SOGo results predate performance refactoring and do not replace this regression pass.
+- **SOGo follow-up regression:** operator reported all five requested scenarios successful on 2026-12-13; see the addendum below. Independent sanitized per-message logs/hash/DKIM results were not archived, so this is an operator-reported beta test pass rather than a universal or production certification.
 - Run an explicit unsupported/malformed/protected MIME and failure-policy negative test if the beta acceptance matrix requires it; no weakening of fail-closed enforcement.
 - Keep the 50/50-MiB defaults for normal installations; 95/100 MiB is the operator's staging setting with Postfix's unchanged 100-MiB ceiling. Observe SOGo/client upload limits and downstream message-size expansion.
 - Parallel 100-MiB tests and production capacity certification remain blocked until a suitably sized isolated environment supplies reproducible evidence. **This record supports limited beta test acceptance, not blanket production clearance.**
@@ -66,3 +66,21 @@ For each of (new HTML mail, reply with quoted history, forward with quoted histo
 - No Rspamd crash, exporter 413 investigated separately, no content in debug logs.
 
 Record scenario, SHA, mailclient version, MIME size, results, recipient DKIM verdict and sanitized failure codes; keep raw EML private.
+
+## Addendum — SOGo regression completion (2026-12-13)
+
+After the performance and parallelism checks, the operator reported **all five final SOGo regression tests passed** on WAL-TEST-01, using the optimized Rspamd adapter:
+
+| Scenario | Operator-reported outcome |
+| --- | --- |
+| New HTML message with 10-MB PDF | PASS |
+| Reply to the original message with new authored text and quoted history | PASS |
+| Forward the original message with an additional 5-MB PDF | PASS |
+| New message with managed CID signature image and 10-MB PDF | PASS |
+| Reply again to the forwarded message; check nested history/idempotency | PASS |
+
+The operator confirmed the complete requested test set passed, including expected signature placement, no unintended duplication, expected attachment availability and DKIM checks. Individual EML specimens, SHA-256 values and recipient authentication results for **each** scenario were not supplied in this exchange and should be retained privately if an independently reproducible release audit is required.
+
+**Scope of acceptance:** Performance and MIME attachment correctness, input-size enforcement, a two-message concurrent workload and these SOGo cases are **operator-accepted for the tested beta environment**. The tests do not establish universal 100-MiB input/output safety, 5-/10-way concurrency, negative failure-policy cases, stable/production readiness or long-term reliability. The independent metadata exporter HTTP 413 and occasional ClamAV scan failures remain separately open.
+
+**Operator cleanup still needs confirmation:** Remove the temporary size diagnostic from the manually modified staging adapter, run `rspamadm configtest`, recreate the Rspamd container and verify the live loaded adapter against the pinned source. No claim is made that this host cleanup was performed by the repository change.
