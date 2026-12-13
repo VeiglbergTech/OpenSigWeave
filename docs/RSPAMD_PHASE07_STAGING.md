@@ -108,3 +108,19 @@ It does NOT run real Mailcow, SMTP, SOGo or DKIM tests.
 
 Production release remains BLOCKED pending independently reviewed native
 evidence and a separate authorized deployment decision.
+
+
+## Beta promotion for controlled testing
+
+The verified dev commit may be promoted to the **pre-release beta
+branch** by the existing CI workflow for controlled testing, without
+authorizing a 100-MiB production deployment. This does not bypass the
+production acceptance gate: max_message_size_mib and max_output_size_mib
+keep their unchanged **50/50-MiB defaults** unless a staging operator
+explicitly and separately opts in to larger values.
+
+The beta branch is an experimental pre-release, NOT an assertion that the
+native 100-MiB SMTP/Mailcow/SOGo/DKIM performance matrix has passed.
+Until that matrix passes, do not enable 100-MiB mail on production,
+promote any 100-MiB capacity claim to a stable release, or infer that
+a green CI replaces real recipient-side DKIM verification.
