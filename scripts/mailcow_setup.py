@@ -157,8 +157,19 @@ def valid_adapter_settings(settings: object) -> bool:
     if not isinstance(settings, dict):
         return False
     required = {"inline_images", "max_response_size", "timeout"}
-    if not required <= set(settings) or set(settings) - (required | {"system_mail_senders"}):
+    optional_size = {"max_message_size_mib", "max_output_size_mib"}
+    if not required <= set(settings) or set(settings) - (required | {"system_mail_senders"} | optional_size):
         return False
+    # The two wire-byte settings are one atomic policy, not independently
+    # optional knobs. Never round floats or accept bool as an integer.
+    if optional_size & set(settings):
+        if not optional_size <= set(settings):
+            return False
+        incoming = settings["max_message_size_mib"]
+        outgoing = settings["max_output_size_mib"]
+        if (type(incoming) is not int or type(outgoing) is not int
+                or not (1 <= incoming <= 100 and incoming <= outgoing <= 125)):
+            return False
     senders = settings.get("system_mail_senders", [])
     if not isinstance(senders, list) or len(senders) > 64:
         return False
@@ -195,7 +206,8 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
         raise ValueError("Nested or complex legacy OpenSigWeave configuration requires manual review")
     options: dict[str, object] = {}
     allowed = {"api_url", "engine_api_key", "failure_policy", "inline_images",
-               "max_response_size", "timeout", "system_mail_senders"}
+               "max_response_size", "timeout", "system_mail_senders",
+               "max_message_size_mib", "max_output_size_mib"}
     for line in body.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", "//")):
@@ -225,6 +237,9 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
     }
     if "system_mail_senders" in options:
         settings["system_mail_senders"] = options["system_mail_senders"]
+    for key in ("max_message_size_mib", "max_output_size_mib"):
+        if key in options:
+            settings[key] = options[key]
     if not valid_adapter_settings(settings):
         raise ValueError("Legacy adapter settings outside supported bounds")
     remaining = config[:start.start()] + tail[closing.end():]
@@ -283,6 +298,10 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
             + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
             + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
             + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
+            + ("  max_message_size_mib = " + json.dumps(settings["max_message_size_mib"]) + ";\n"
+               if "max_message_size_mib" in settings else "")
+            + ("  max_output_size_mib = " + json.dumps(settings["max_output_size_mib"]) + ";\n"
+               if "max_output_size_mib" in settings else "")
             + ("  system_mail_senders = " + json.dumps(settings["system_mail_senders"]) + ";\n"
                if "system_mail_senders" in settings else "")
             + "}\n" + END)
@@ -522,7 +541,10 @@ def status(root: Path) -> None:
 
 def prepare(root: Path, source: Path, revision: str, url: str,
             failure_policy: str | None = None, adopt_unmanaged: bool = False,
-            system_senders: list[str] | None = None) -> None:
+            system_senders: list[str] | None = None,
+            max_message_size_mib: int | None = None,
+            max_output_size_mib: int | None = None,
+            confirm_isolated_capacity_test: bool = False) -> None:
     _require_no_pending_transaction()
     values = _assert_source(source, revision)
     url = engine_url(url)
@@ -578,6 +600,17 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Unmanaged policy snapshot exists; explicit review required")
     adapter_settings = legacy["adapter_settings"] if legacy else (
         previous.get("adapter_settings") if previous else None)
+    if (max_message_size_mib is None) != (max_output_size_mib is None):
+        raise ValueError("Both input and output MiB limits must be set together")
+    if max_message_size_mib is not None:
+        if adopt_unmanaged:
+            raise ValueError("Capacity limits must be preserved during legacy adoption; adjust in a separate reviewed update")
+        adapter_settings = dict(adapter_settings or {
+            "inline_images": "external", "max_response_size": 6291456,
+            "timeout": 5.0,
+        })
+        adapter_settings["max_message_size_mib"] = max_message_size_mib
+        adapter_settings["max_output_size_mib"] = max_output_size_mib
     if system_senders is not None:
         if adopt_unmanaged:
             raise ValueError("Set system mail senders after adopting the reviewed legacy installation")
@@ -588,6 +621,18 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         adapter_settings["system_mail_senders"] = system_senders
         if not valid_adapter_settings(adapter_settings):
             raise ValueError("Invalid system mail sender allowlist")
+    if adapter_settings is not None and not valid_adapter_settings(adapter_settings):
+        raise ValueError("Invalid Mailcow capacity or adapter settings")
+    explicit_capacity_change = max_message_size_mib is not None
+    adopting_increased = bool(adopt_unmanaged and adapter_settings and
+        adapter_settings.get("max_message_size_mib", 50) > 50 or
+        adopt_unmanaged and adapter_settings and
+        adapter_settings.get("max_output_size_mib", 50) > 50)
+    increasing = bool(adapter_settings and (
+        adapter_settings.get("max_message_size_mib", 50) > 50 or
+        adapter_settings.get("max_output_size_mib", 50) > 50))
+    if increasing and (explicit_capacity_change or adopting_increased) and not confirm_isolated_capacity_test:
+        raise ValueError("Increased Mailcow limits require explicit isolated staging acknowledgment")
     for src, rel in FILES.items():
         target = root / "data/conf/rspamd" / rel
         existing = checked_regular(target)
@@ -930,6 +975,12 @@ def main(argv=None) -> int:
                              help="Exact SMTP AUTH service mailbox to sign auto-generated mail; repeatable")
     sender_args.add_argument("--clear-system-senders", action="store_true",
                              help="Remove all previously allowed auto-generated service mailboxes")
+    parser.add_argument("--max-message-size-mib", type=int, default=None,
+                        help="Staging only: incoming MIME wire limit 1..100 MiB (pair with output limit)")
+    parser.add_argument("--max-output-size-mib", type=int, default=None,
+                        help="Staging only: outgoing MIME wire limit input..125 MiB")
+    parser.add_argument("--confirm-isolated-capacity-test", action="store_true",
+                        help="Acknowledge raised limits are for isolated staging only, NOT production")
     args = parser.parse_args(argv)
     try:
         root_only()
@@ -945,7 +996,10 @@ def main(argv=None) -> int:
                 raise ValueError("--source is required")
             prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
                     adopt_unmanaged=args.adopt_unmanaged,
-                    system_senders=[] if args.clear_system_senders else args.allow_system_sender)
+                    system_senders=[] if args.clear_system_senders else args.allow_system_sender,
+                    max_message_size_mib=args.max_message_size_mib,
+                    max_output_size_mib=args.max_output_size_mib,
+                    confirm_isolated_capacity_test=args.confirm_isolated_capacity_test)
         elif args.action == "activate":
             activate(root)
         elif args.action == "status":

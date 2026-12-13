@@ -147,6 +147,65 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertIn('system_mail_senders = []', self.config_path.read_text())
         self.assertEqual(setup.load_state()["adapter_settings"]["system_mail_senders"], [])
 
+    def test_capacity_limits_are_opt_in_atomic_and_preserved_on_update(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        original = self.config_path.read_bytes()
+        self.assertNotIn(b"max_message_size_mib", original)
+        self.assertNotIn(b"max_output_size_mib", original)
+        unsafe = (
+            (100, None, True), (None, 120, True), (101, 120, True),
+            (100, 126, True), (100, 99, True), (0, 50, True),
+            (True, 120, True), (99.5, 120, True),
+            (100, 120, False),
+        )
+        for incoming, outgoing, ack in unsafe:
+            with self.subTest(incoming=incoming, outgoing=outgoing, ack=ack):
+                with self.assertRaises(ValueError):
+                    setup.prepare(
+                        self.root, self.source, "a" * 40, url,
+                        max_message_size_mib=incoming,
+                        max_output_size_mib=outgoing,
+                        confirm_isolated_capacity_test=ack,
+                    )
+                self.assertEqual(self.config_path.read_bytes(), original)
+        setup.prepare(self.root, self.source, "a" * 40, url,
+                      max_message_size_mib=100,
+                      max_output_size_mib=120,
+                      confirm_isolated_capacity_test=True)
+        raised = self.config_path.read_text()
+        self.assertIn("max_message_size_mib = 100;", raised)
+        self.assertIn("max_output_size_mib = 120;", raised)
+        self.assertEqual(setup.load_state()["adapter_settings"]["max_message_size_mib"], 100)
+        self.assertEqual(setup.load_state()["adapter_settings"]["max_output_size_mib"], 120)
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(raised, self.config_path.read_text(),
+                         "managed reprepare may not silently reset size policy")
+        self._set_revision("b" * 40)
+        setup.prepare(self.root, self.source, "b" * 40, url)
+        self.assertEqual(raised, self.config_path.read_text(),
+                         "updater must preserve exact size policy")
+        setup.prepare(self.root, self.source, "b" * 40, url,
+                      max_message_size_mib=50, max_output_size_mib=50)
+        self.assertIn("max_message_size_mib = 50;", self.config_path.read_text())
+        self.assertIn("max_output_size_mib = 50;", self.config_path.read_text())
+
+    def test_capacity_legacy_adoption_requires_staging_acknowledgment(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config(max_message_size_mib=100,
+                                  max_output_size_mib=120)
+        self.config_path.write_text(old)
+        with self.assertRaisesRegex(ValueError, "isolated staging"):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          adopt_unmanaged=True)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertIsNone(setup.load_state())
+        setup.prepare(self.root, self.source, "a" * 40, url,
+                      adopt_unmanaged=True, confirm_isolated_capacity_test=True)
+        self.assertIn("max_message_size_mib = 100;", self.config_path.read_text())
+        self.assertIn("max_output_size_mib = 120;", self.config_path.read_text())
+        self.assertEqual(setup.load_state()["adapter_settings"]["max_message_size_mib"], 100)
+
     def test_no_overwrite_of_unmanaged_module(self):
         (self.conf / "lua/opensigweave_cid.lua").write_text("-- administrator customization")
         with self.assertRaisesRegex(ValueError, "Unmanaged"):
