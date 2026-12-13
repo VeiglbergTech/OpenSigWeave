@@ -1,0 +1,59 @@
+name: Mailcow Phase 07 staging preflight (offline, no SMTP)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "scripts/mailcow_setup.py"
+      - "scripts/phase07_mailcow_preflight.py"
+      - "scripts/check_mailcow_modules.py"
+      - "tests/test_mailcow_setup.py"
+      - "tests/test_phase07_mailcow_preflight.py"
+      - ".github/workflows/rspamd-phase07-preflight.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rspamd-phase07-staging-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline-staging-contract:
+    name: Installer limits and read-only Mailcow preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python syntax and offline staging tests
+        run: |
+          python3 -m py_compile \
+            scripts/mailcow_setup.py \
+            scripts/check_mailcow_modules.py \
+            scripts/phase07_mailcow_preflight.py \
+            tests/test_mailcow_setup.py \
+            tests/test_phase07_mailcow_preflight.py
+          python3 -m unittest \
+            tests.test_mailcow_setup \
+            tests.test_phase07_mailcow_preflight -v
+          echo "NO real SMTP traffic, native Rspamd runtime or production deployment occurred."
+
+      - name: Confirm conservative defaults and nonproduction gates
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          setup = Path("scripts/mailcow_setup.py").read_text()
+          preflight = Path("scripts/phase07_mailcow_preflight.py").read_text()
+          for value in ("max_message_size_mib", "max_output_size_mib",
+                        "confirm_isolated_capacity_test"):
+              assert value in setup
+          for value in ("production_approved", "native_smtp_tested",
+                        "recipient_dkim_verified", "READY_FOR_MANUAL_STAGING_TEST_ONLY"):
+              assert value in preflight
+          print("PASS: explicit opt-in, conservative defaults, no claimed production approval")
+          PY

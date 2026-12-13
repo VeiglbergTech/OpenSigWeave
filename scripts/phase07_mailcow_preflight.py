@@ -17,7 +17,10 @@ import stat
 import subprocess
 import sys
 
-from scripts.check_mailcow_modules import parse_modules
+if __package__:
+    from .check_mailcow_modules import parse_modules
+else:
+    from check_mailcow_modules import parse_modules
 
 MIB = 1048576
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")

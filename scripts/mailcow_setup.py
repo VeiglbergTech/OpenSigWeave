@@ -624,10 +624,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     if adapter_settings is not None and not valid_adapter_settings(adapter_settings):
         raise ValueError("Invalid Mailcow capacity or adapter settings")
     explicit_capacity_change = max_message_size_mib is not None
-    adopting_increased = bool(adopt_unmanaged and adapter_settings and
-        adapter_settings.get("max_message_size_mib", 50) > 50 or
-        adopt_unmanaged and adapter_settings and
-        adapter_settings.get("max_output_size_mib", 50) > 50)
+    adopting_increased = bool(adopt_unmanaged and adapter_settings and (
+        adapter_settings.get("max_message_size_mib", 50) > 50
+        or adapter_settings.get("max_output_size_mib", 50) > 50))
     increasing = bool(adapter_settings and (
         adapter_settings.get("max_message_size_mib", 50) > 50 or
         adapter_settings.get("max_output_size_mib", 50) > 50))
