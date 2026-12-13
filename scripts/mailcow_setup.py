@@ -237,9 +237,11 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
     }
     if "system_mail_senders" in options:
         settings["system_mail_senders"] = options["system_mail_senders"]
-    for key in ("max_message_size_mib", "max_output_size_mib"):
-        if key in options:
-            settings[key] = options[key]
+    # Do NOT shadow the verified Engine API key loaded earlier; its value
+    # must survive adoption and root-only backup intact.
+    for size_key in ("max_message_size_mib", "max_output_size_mib"):
+        if size_key in options:
+            settings[size_key] = options[size_key]
     if not valid_adapter_settings(settings):
         raise ValueError("Legacy adapter settings outside supported bounds")
     remaining = config[:start.start()] + tail[closing.end():]
