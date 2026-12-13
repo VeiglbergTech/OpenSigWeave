@@ -1,4 +1,5 @@
 """Read-only isolated Mailcow capacity preflight security/regression tests."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -27,8 +28,17 @@ class CapacityPreflightTests(unittest.TestCase):
             ' max_output_size_mib = 120;\n'
             '}\n' + check.END + "\n")
         self.state = self.root / "state.json"
+        module_hashes = {}
+        for source, target in check.REQUIRED_ADAPTER_FILES.items():
+            file = self.root / "data/conf/rspamd" / target
+            file.parent.mkdir(parents=True, exist_ok=True)
+            data = ("-- isolated synthetic Lua " + source + "\n").encode()
+            file.write_bytes(data)
+            module_hashes[source] = hashlib.sha256(data).hexdigest()
         self.state.write_text(json.dumps({
+            "root": str(self.root),
             "revision": SHA,
+            "files": module_hashes,
             "adapter_settings": {
                 "max_message_size_mib": 100,
                 "max_output_size_mib": 120,
@@ -61,11 +71,28 @@ class CapacityPreflightTests(unittest.TestCase):
         self.assertEqual(status, 0, report)
         self.assertEqual(report["result"], "READY_FOR_MANUAL_STAGING_TEST_ONLY")
         self.assertEqual(report["rspamd_version"], "4.2.3")
+        self.assertTrue(report["checks"]["managed_file_hashes"])
         self.assertFalse(report["native_smtp_tested"])
         self.assertFalse(report["recipient_dkim_verified"])
         self.assertFalse(report["production_approved"])
         self.assertEqual(len(self.called), 5)
         self.assertNotIn("NEVER-LEAK-TEST-KEY", json.dumps(report))
+
+    def test_changed_or_symlinked_adapter_is_not_a_pinned_revision(self):
+        target = self.root / "data/conf/rspamd/lua/opensigweave_mime.lua"
+        target.write_text("-- modified by unauthorized local operator")
+        status, report = self.inspect()
+        self.assertEqual(status, 1)
+        self.assertFalse(report["checks"]["managed_file_hashes"])
+        self.assertFalse(self.called)
+        target.unlink()
+        actual = self.root / "different.lua"
+        actual.write_text("-- unrelated")
+        target.symlink_to(actual)
+        status, report = self.inspect()
+        self.assertEqual(status, 1)
+        self.assertFalse(report["checks"]["managed_file_hashes"])
+        self.assertFalse(self.called)
 
     def test_missing_limits_never_count_as_100_mib(self):
         self.cfg.write_text(check.BEGIN + "\nopensigweave {\n}\n" + check.END)
@@ -109,7 +136,9 @@ class CapacityPreflightTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertFalse(self.called)
         self.state.write_text(json.dumps({
+            "root": str(self.root),
             "revision": SHA,
+            "files": {source: "a" * 64 for source in check.REQUIRED_ADAPTER_FILES},
             "adapter_settings": {"max_message_size_mib": 100},
         }))
         status, _ = self.inspect()

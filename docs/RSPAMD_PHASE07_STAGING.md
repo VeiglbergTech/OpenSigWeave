@@ -64,7 +64,8 @@ After explicit configuration/activation by the authorized staging operator
       --confirm-isolated-stage --json
 
 The preflight is nonmutating and never sends SMTP. It checks:
-- Exact pinned installer revision and a root-private managed state file.
+- Exact pinned installer revision, four SHA-256-verified managed adapter
+  files and a root-private managed state file.
 - Exact matching size settings in state and managed UCL block.
 - Successful Rspamd configtest and an enabled OpenSigWeave plugin.
 - Observable Rspamd daemon version.

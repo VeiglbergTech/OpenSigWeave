@@ -9,6 +9,7 @@ appear in the structured report or user-visible error messages.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,47 @@ BEGIN = "# BEGIN OpenSigWeave managed Mailcow adapter"
 END = "# END OpenSigWeave managed Mailcow adapter"
 ALLOWED_SIZE_KEYS = ("max_message_size_mib", "max_output_size_mib")
 MAX_READ_BYTES = 1024 * 1024
+REQUIRED_ADAPTER_FILES = {
+    "rspamd/opensigweave.lua": "plugins.d/opensigweave.lua",
+    "rspamd/opensigweave_mime.lua": "lua/opensigweave_mime.lua",
+    "rspamd/opensigweave_cid.lua": "lua/opensigweave_cid.lua",
+    "rspamd/opensigweave_domain_policy.lua": "lua/opensigweave_domain_policy.lua",
+}
+SHA256 = re.compile(r"[a-f0-9]{64}\Z")
+
+
+def checked_digest(path: Path) -> str:
+    """SHA-256 of a pinned regular module file; reject symlinks and oversized files."""
+    if path.is_symlink():
+        raise ValueError("adapter file symlink")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size > MAX_READ_BYTES:
+            raise ValueError("adapter file type or size invalid")
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            while True:
+                block = handle.read(64 * 1024)
+                if not block:
+                    break
+                digest.update(block)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def verify_managed_modules(root: Path, expected: dict) -> bool:
+    if not isinstance(expected, dict) or set(expected) != set(REQUIRED_ADAPTER_FILES):
+        return False
+    for source, target in REQUIRED_ADAPTER_FILES.items():
+        wanted = expected.get(source)
+        if not isinstance(wanted, str) or not SHA256.fullmatch(wanted):
+            return False
+        actual = checked_digest(root / "data/conf/rspamd" / target)
+        if actual != wanted:
+            return False
+    return True
 
 
 def checked_text(path: Path, *, private: bool = False) -> str:
@@ -69,9 +111,10 @@ def managed_limits(text: str) -> tuple[int, int]:
     return incoming, outgoing
 
 
-def checked_revision(text: str, expected_commit: str) -> dict:
+def checked_revision(text: str, expected_commit: str, root: Path) -> dict:
     obj = json.loads(text)
-    if not isinstance(obj, dict) or obj.get("revision") != expected_commit:
+    if (not isinstance(obj, dict) or obj.get("revision") != expected_commit
+            or obj.get("root") != str(root.resolve())):
         raise ValueError("managed revision mismatch")
     settings = obj.get("adapter_settings") or {}
     if not isinstance(settings, dict):
@@ -83,7 +126,7 @@ def checked_revision(text: str, expected_commit: str) -> dict:
     if (any(type(x) is not int for x in sizes)
             or not (1 <= sizes[0] <= 100 and sizes[0] <= sizes[1] <= 125)):
         raise ValueError("invalid managed size state")
-    return {"size_policy": sizes}
+    return {"size_policy": sizes, "files": obj.get("files")}
 
 
 def command(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -97,6 +140,7 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
     """Strictly read-only preflight, with replaceable docker runner for tests."""
     checks = {
         "managed_revision": False,
+        "managed_file_hashes": False,
         "size_configuration_matches_state": False,
         "rspamd_configtest": False,
         "rspamd_plugin_enabled": False,
@@ -130,8 +174,12 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
             (root / "compose.yaml").is_file()):
         return report()
     try:
-        state = checked_revision(checked_text(state_path, private=True), expected_commit)
+        state = checked_revision(checked_text(state_path, private=True),
+                                 expected_commit, root)
         checks["managed_revision"] = True
+        checks["managed_file_hashes"] = verify_managed_modules(root, state["files"])
+        if not checks["managed_file_hashes"]:
+            return report()
         config = checked_text(root / "data/conf/rspamd/rspamd.conf.local")
         sizes = managed_limits(config)
         checks["size_configuration_matches_state"] = (
