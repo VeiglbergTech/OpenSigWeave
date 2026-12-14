@@ -30,6 +30,8 @@ command -v age-keygen >/dev/null
 
 mkdir -p "$SOURCE"
 git -C "$ROOT" archive HEAD | tar -x -C "$SOURCE"
+# The archived source layout retains the original Python module names under src/.
+export PYTHONPATH="$SOURCE:$SOURCE/src${PYTHONPATH:+:$PYTHONPATH}"
 # CI deliberately builds the checked-out source. The release image does not
 # exist until the first manually authorized main tag is published.
 # Keep the overlay in the archive so the full backup records this image and
@@ -59,7 +61,7 @@ SQL
 docker compose --project-name "$SOURCE_PROJECT" --file "$SOURCE/compose.yaml" --file "$SOURCE/compose.build.yaml" exec -T opensigweave sh -c \
   'mkdir -p /data/signatures /app/.idp/ci-ldap && umask 077 && printf "%s" "<p>restore-e2e</p>" > /data/signatures/restore-probe.html && printf "%s" "idp-volume-roundtrip" > /app/.idp/restore-probe.txt && printf "%s\n" "IDP_TYPE=ldap" "IDP_DISPLAY_NAME=CI LDAP" "IDP_ENABLED=true" "LDAP_URL=ldaps://directory.example.test" "LDAP_BIND_DN=cn=opensigweave,ou=svc,dc=example,dc=test" "LDAP_BIND_PASSWORD=restore-secret-probe" "LDAP_BASE_DN=dc=example,dc=test" > /app/.idp/ci-ldap/.env'
 
-python "$SOURCE/backup_cli.py" create \
+python "$SOURCE/src/backup_cli.py" create \
   --project-dir "$SOURCE" \
   --output "$BACKUP" \
   --recipient "$RECIPIENT" \
@@ -67,7 +69,7 @@ python "$SOURCE/backup_cli.py" create \
 
 # Keep production running while verifying isolated recovery on another host port.
 # The restore must not overwrite, stop or re-use source containers and volumes.
-python "$SOURCE/backup_cli.py" restore "$BACKUP" \
+python "$SOURCE/src/backup_cli.py" restore "$BACKUP" \
   --identity "$IDENTITY" \
   --target-dir "$RESTORE" \
   --project-name "$RESTORE_PROJECT" \
@@ -112,7 +114,7 @@ touch -d "3 days ago" "$RETENTION_DIR/backup-old.age"
 touch -d "2 days ago" "$RETENTION_DIR/backup-middle.age"
 touch -d "1 day ago" "$RETENTION_DIR/backup-newest.age"
 
-retention_preview="$(python "$ROOT/backup_cli.py" prune \
+retention_preview="$(python "$SOURCE/src/backup_cli.py" prune \
   --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1)"
 grep -q "Dry run; no files were deleted." <<<"$retention_preview"
 [[ "$(grep -c '^Would delete:' <<<"$retention_preview")" == "2" ]]
@@ -120,14 +122,14 @@ grep -q "Dry run; no files were deleted." <<<"$retention_preview"
 
 # A count-only retention request must not destroy the last previously
 # restored backup: the operator must supply actual fresh-restore evidence.
-if python "$ROOT/backup_cli.py" prune \
+if python "$SOURCE/src/backup_cli.py" prune \
     --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1 --apply; then
   echo "Retention unexpectedly removed backups without restore evidence" >&2
   exit 1
 fi
 [[ "$(find "$RETENTION_DIR" -maxdepth 1 -name '*.age' -type f | wc -l)" == "3" ]]
 
-python "$ROOT/backup_cli.py" prune \
+python "$SOURCE/src/backup_cli.py" prune \
   --directory "$RETENTION_DIR" --identity "$IDENTITY" --keep 1 \
   --restore-proof "$RESTORE/.opensigweave-restore-proof.json" --apply
 [[ "$(find "$RETENTION_DIR" -maxdepth 1 -name '*.age' -type f | wc -l)" == "1" ]]
