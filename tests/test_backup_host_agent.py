@@ -105,6 +105,24 @@ class HostBackupOperatorTests(unittest.TestCase):
                 self.assertEqual(operator._delete(name, "DELETE"), {"deleted": name})
             self.assertFalse(path.exists())
 
+    def test_host_backup_cli_supports_relocated_source_and_rejects_symlinks(self):
+        source = self.root / "src"
+        source.mkdir()
+        preferred = source / "backup_cli.py"
+        preferred.write_text("# test", encoding="utf-8")
+        legacy = self.root / "backup_cli.py"
+        legacy.write_text("# legacy", encoding="utf-8")
+        with patch.object(operator, "PROJECT_DIR", self.root):
+            self.assertEqual(operator._backup_cli_path(), preferred)
+            self.assertEqual(operator._backup_cli_env()["PYTHONPATH"].split(os.pathsep)[:2],
+                             [str(self.root), str(source)])
+            preferred.unlink()
+            self.assertEqual(operator._backup_cli_path(), legacy)
+            legacy.unlink()
+            preferred.symlink_to(self.root / "missing")
+            with self.assertRaises(operator.OperatorError):
+                operator._backup_cli_path()
+
     def test_restore_requires_explicit_confirmation_before_queuing(self):
         with patch.object(operator, "_file", return_value=(self.root / "dummy.age", None)):
             with self.assertRaises(operator.OperatorError):

@@ -47,6 +47,24 @@ current_job = {"state": "idle", "action": None, "id": None, "error": None}
 class OperatorError(Exception):
     pass
 
+def _backup_cli_path() -> Path:
+    """Use the verified source-checkout layout, retaining legacy host compatibility."""
+    for candidate in (PROJECT_DIR / "src" / "backup_cli.py", PROJECT_DIR / "backup_cli.py"):
+        if candidate.is_file() and not candidate.is_symlink():
+            return candidate
+    raise OperatorError("Host backup command is missing")
+
+
+def _backup_cli_env() -> dict[str, str]:
+    """Make root and src modules available to the isolated host-side CLI."""
+    environment = os.environ.copy()
+    directories = [str(PROJECT_DIR), str(PROJECT_DIR / "src")]
+    if environment.get("PYTHONPATH"):
+        directories.append(environment["PYTHONPATH"])
+    environment["PYTHONPATH"] = os.pathsep.join(directories)
+    return environment
+
+
 
 def _write_private(path: Path, contents: str) -> None:
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -269,14 +287,15 @@ def _managed_execute(run_id):
             raise OperatorError("Managed archive already exists")
         python = os.environ.get("PYTHON_BINARY", sys.executable)
         completed = subprocess.run([
-            python, str(PROJECT_DIR / "backup_cli.py"), "create",
+            python, str(_backup_cli_path()), "create",
             "--project-dir", str(PROJECT_DIR), "--output", str(archive),
             "--recipient", os.environ["AGE_RECIPIENT"],
             "--identity", os.environ["AGE_IDENTITY"],
             "--docker-binary", os.environ.get("DOCKER_BINARY", "docker"),
             "--age-binary", os.environ.get("AGE_BINARY", "age"),
         ], cwd=PROJECT_DIR, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=21600, check=False)
+            stderr=subprocess.DEVNULL, timeout=21600, check=False,
+            env=_backup_cli_env())
         if completed.returncode or archive.is_symlink() or not archive.is_file():
             raise OperatorError("Encrypted backup creation or verification failed")
         import hashlib
@@ -409,13 +428,13 @@ def _execute_job(action, name, job_id):
             project_name = "oswrestore" + job_id[:12]
             destination = RESTORE_ROOT / project_name
             command = [
-                python, str(PROJECT_DIR / "backup_cli.py"), "restore", str(directory / name),
+                python, str(_backup_cli_path()), "restore", str(directory / name),
                 "--identity", os.environ["AGE_IDENTITY"], "--target-dir", str(destination),
                 "--project-name", project_name, "--app-port", str(_available_port()),
                 "--docker-binary", os.environ.get("DOCKER_BINARY", "docker"),
                 "--age-binary", os.environ.get("AGE_BINARY", "age"),
             ]
-            kwargs = {}
+            kwargs = {"env": _backup_cli_env()}
         completed = subprocess.run(
             command, cwd=PROJECT_DIR, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, timeout=21600, check=False, **kwargs,
@@ -470,7 +489,9 @@ def _managed_readiness():
             return {"managed_available": False, "managed_error": "Protected age identity is missing or has unsafe permissions"}
     except OSError:
         return {"managed_available": False, "managed_error": "Protected age identity is missing or has unsafe permissions"}
-    if not (PROJECT_DIR / "backup_cli.py").is_file():
+    try:
+        _backup_cli_path()
+    except OperatorError:
         return {"managed_available": False, "managed_error": "Host backup command is missing"}
     try:
         _managed_dir()
