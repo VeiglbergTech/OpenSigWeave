@@ -21,7 +21,7 @@ class MailcowSetupTests(unittest.TestCase):
         self.config_path.write_text('foo { enabled = true; }\n', encoding="utf-8")
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py"):
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
@@ -29,7 +29,7 @@ class MailcowSetupTests(unittest.TestCase):
             "revision": "a" * 40,
             "files": {name: setup.digest((self.source / name).read_bytes())
                       for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py")},
+                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER)},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
@@ -45,6 +45,8 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "_key", return_value="k" * 40),
             patch.object(setup, "sync_policy"),
             patch.object(setup, "run"),
+            patch.object(setup.mount, "POLICY_DIRECTORY", base / "external-policy"),
+            patch.object(setup, "_check_mount_plan"),
         ]
         for item in self.patches:
             item.start()
@@ -55,7 +57,7 @@ class MailcowSetupTests(unittest.TestCase):
             (self.source / "rspamd/opensigweave.lua").write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py")
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER)
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
                               "files": {name: setup.digest((self.source / name).read_bytes())

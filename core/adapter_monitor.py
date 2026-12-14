@@ -164,6 +164,7 @@ MAILCOW_ARTIFACTS = (
     "rspamd/opensigweave_domain_policy.lua",
     "scripts/sync_domain_policy.py",
     "scripts/mailcow_setup.py",
+    "scripts/mailcow_policy_mount.py",
 )
 
 
@@ -271,11 +272,11 @@ def adapter_instructions(server: str, engine_url: str = "",
             "description": issue or (
                 "Run both blocks from your Mailcow Compose checkout, regardless of "
                 "whether OpenSigWeave is on the same host. The first block verifies "
-                "the published release revision and SHA-256 of all six adapter assets, "
+                "the published release revision and SHA-256 of all seven adapter assets, "
                 "installs four Lua modules, fetches the authenticated offline domain "
                 "policy and asks for ENGINE_API_KEY via masked terminal entry. "
                 "The second validates, activates Rspamd and enables 5-minute "
-                "host-side domain-policy synchronization. You must securely transfer "
+                "host-side domain-policy synchronization using a separate read-only policy directory. You must securely transfer "
                 "the Engine API key from the OpenSigWeave host; it never appears here. "
                 "The selected Failure Policy is written to the host only when the "
                 "administrator runs preparation and activation. Editing the UI "

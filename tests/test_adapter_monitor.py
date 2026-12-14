@@ -145,6 +145,7 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertIn("opensigweave_domain_policy.lua", cmd)
         self.assertIn("scripts/sync_domain_policy.py", cmd)
         self.assertIn("scripts/mailcow_setup.py", cmd)
+        self.assertIn("scripts/mailcow_policy_mount.py", cmd)
         self.assertIn("sha256sum -c --status", cmd)
         self.assertIn("releases/tags/", cmd)
         self.assertIn("raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "a" * 40, cmd)
@@ -154,7 +155,7 @@ class AdapterHealthTests(unittest.TestCase):
         # One host install block plus exactly two Mailcow terminal blocks.
         self.assertEqual(sum(bool(x.strip()) for x in
                              ("./install.sh", info["commands"], info["verify"])), 3)
-        self.assertEqual(cmd.count("sha256sum -c --status"), 6)
+        self.assertEqual(cmd.count("sha256sum -c --status"), 7)
         self.assertIn(".opensigweave-mailcow-source.json", cmd)
         self.assertIn("Release asset hash changed during preparation", cmd)
         self.assertIn('diff --mailcow-root', cmd)

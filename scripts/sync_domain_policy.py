@@ -114,6 +114,15 @@ def _safe_destination(destination: Path) -> None:
     if not destination.is_absolute() or ".." in destination.parts:
         raise ValueError("Policy destination must be an absolute, normalized path")
     directory = destination.parent
+    # Even a regular leaf is unsafe through a symlinked ancestor.
+    for parent in (directory, *directory.parents):
+        if parent.is_symlink():
+            raise ValueError("Policy destination has a symlinked ancestor")
+    if directory == Path("/var/lib/opensigweave-adapter/policy"):
+        for parent in (directory, *directory.parents):
+            meta = parent.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+                raise ValueError("External policy store requires protected root-owned ancestors")
     try:
         info = directory.lstat()
     except (FileNotFoundError, NotADirectoryError) as exc:
@@ -126,7 +135,7 @@ def _safe_destination(destination: Path) -> None:
         existing = destination.lstat()
     except FileNotFoundError:
         return
-    if not stat.S_ISREG(existing.st_mode) or existing.st_mode & 0o022:
+    if not stat.S_ISREG(existing.st_mode) or existing.st_mode & 0o022 or existing.st_nlink != 1:
         raise ValueError("Policy destination must be a non-symlink, protected regular file")
     if os.geteuid() == 0 and existing.st_uid != 0:
         raise ValueError("Policy destination must be root-owned")

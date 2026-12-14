@@ -254,3 +254,24 @@ def publish_override(root: Path, *, recorded_sha: str | None = None) -> str:
         remove_owned_override(root, expected)
         raise
     return expected
+
+
+def verify_running(root: Path, *, project: str) -> None:
+    """Verify the actual Compose service, without logging inspect secrets."""
+    try:
+        ids = subprocess.run(
+            ["docker", "compose", "ps", "-q", SERVICE], cwd=root,
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout.splitlines()
+        if len(ids) != 1 or not ids[0] or not all(c in "0123456789abcdef" for c in ids[0]):
+            raise ValueError("Expected one running Rspamd container")
+        result = subprocess.run(
+            ["docker", "inspect", ids[0]], cwd=root, capture_output=True,
+            text=True, timeout=30, check=True,
+        )
+        records = json.loads(result.stdout)
+        if not isinstance(records, list) or len(records) != 1:
+            raise ValueError("Unexpected running container inventory")
+        verify_live_container(records[0], project=project)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        raise ValueError("Running Rspamd policy mount could not be verified") from None

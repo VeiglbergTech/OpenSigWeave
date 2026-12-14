@@ -23,6 +23,11 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+try:
+    from scripts import mailcow_policy_mount as mount
+except ModuleNotFoundError:
+    import mailcow_policy_mount as mount
+
 FILES = {
     "rspamd/opensigweave.lua": "plugins.d/opensigweave.lua",
     "rspamd/opensigweave_mime.lua": "lua/opensigweave_mime.lua",
@@ -40,6 +45,8 @@ JOURNAL = Path("/etc/opensigweave-mailcow/transaction-pending.json")
 SERVICE = Path("/etc/systemd/system/opensigweave-mailcow-policy.service")
 TIMER = Path("/etc/systemd/system/opensigweave-mailcow-policy.timer")
 POLICY_REL = "local.d/opensigweave-policy/policy.json"
+LEGACY_POLICY_TARGET = "/etc/rspamd/local.d/opensigweave-policy/policy.json"
+MOUNT_HELPER = "scripts/mailcow_policy_mount.py"
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -129,7 +136,7 @@ def load_state() -> dict | None:
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
-                             "service_hash", "timer_hash"}
+                             "service_hash", "timer_hash", "mount_hash", "override_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -142,7 +149,8 @@ def load_state() -> dict | None:
             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
-                   for name in ("service_hash", "timer_hash"))
+                   for name in ("service_hash", "timer_hash", "mount_hash", "override_hash"))
+            or ("override_hash" in value and "mount_hash" not in value)
             or ("activation_status" in value and value["activation_status"] not in
                 ("prepared", "configured-unverified", "uncertain"))
             or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)
@@ -291,7 +299,7 @@ def _restore_legacy(root: Path, payload: bytes) -> None:
 
 
 def managed_block(url: str, secret: str, failure_policy: str = "enabled",
-                  adapter_settings: dict | None = None) -> str:
+                  adapter_settings: dict | None = None, *, external: bool = False) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
     settings = adapter_settings or {"inline_images": "external",
@@ -304,7 +312,9 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
             + "  api_url = " + json.dumps(url) + ";\n"
             + "  engine_api_key = " + json.dumps(secret) + ";\n"
             + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
-            + '  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";\n'
+            + "  domain_policy_file = " + json.dumps(
+                mount.POLICY_TARGET + "/" + mount.POLICY_FILENAME if external
+                else LEGACY_POLICY_TARGET) + ";\n"
             + "  inline_images = " + json.dumps(settings["inline_images"]) + ";\n"
             + "  max_response_size = " + json.dumps(settings["max_response_size"]) + ";\n"
             + "  timeout = " + json.dumps(settings["timeout"]) + ";\n"
@@ -333,7 +343,7 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"))):
+                                             state.get("adapter_settings"), external=bool(state.get("override_hash")))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -358,12 +368,50 @@ def _key() -> str:
     return value
 
 
-def sync_policy(root: Path, url: str, *, dry_run: bool = False) -> None:
+def _policy_path(root: Path, state: dict | None = None) -> Path:
+    return (mount.POLICY_DIRECTORY / mount.POLICY_FILENAME if state and state.get("override_hash")
+            else root / "data/conf/rspamd" / POLICY_REL)
+
+
+def _legacy_policy_untrusted(root: Path) -> bool:
+    """Owner drift is evidence of an untrusted snapshot, never proof of validity."""
+    path = root / "data/conf/rspamd" / POLICY_REL
+    _safe_parents(path)
+    try:
+        directory, info = path.parent.lstat(), path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o022
+            or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_nlink != 1):
+        raise ValueError("Unsafe legacy policy path; manual review required")
+    return os.geteuid() == 0 and (directory.st_uid != 0 or info.st_uid != 0)
+
+
+def _verify_mount_helper(state: dict) -> None:
+    if state.get("mount_hash"):
+        content = checked_regular(RUNTIME / "mailcow_policy_mount.py")
+        if content is None or digest(content) != state["mount_hash"]:
+            raise ValueError("Missing or modified managed policy mount helper")
+
+
+def _check_mount_plan(root: Path, state: dict | None) -> None:
+    recorded = state.get("override_hash") if state else None
+    mount.plan_override(root, recorded_sha=recorded)
+    mount.verify_effective_config(mount.effective_config(root), required=bool(recorded))
+    if not recorded and os.path.lexists(mount.POLICY_DIRECTORY / mount.POLICY_FILENAME):
+        raise ValueError("Untracked external policy file; explicit recovery required")
+
+
+def sync_policy(root: Path, url: str, *, dry_run: bool = False,
+                external: bool | None = None) -> None:
     script = RUNTIME / "sync_domain_policy.py"
     if checked_regular(script) is None:
         raise ValueError("Domain synchronization helper is missing")
     policy_url = url.removesuffix(ENGINE_SUFFIX) + "/api/v1/mail/domain-policy"
-    destination = root / "data/conf/rspamd" / POLICY_REL
+    if external is None:
+        external = bool((load_state() or {}).get("override_hash"))
+    destination = (mount.POLICY_DIRECTORY / mount.POLICY_FILENAME if external
+                   else root / "data/conf/rspamd" / POLICY_REL)
     command = [sys.executable, str(script), "--url", policy_url,
                "--key-file", str(SECRET), "--output", str(destination)]
     if dry_run:
@@ -388,24 +436,43 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "service": SERVICE,
         "timer": TIMER,
         "update-backup": UPDATE_BACKUP,
+        "external-policy": mount.POLICY_DIRECTORY / mount.POLICY_FILENAME,
+        "override": root / mount.OVERRIDE_NAME,
+        "runtime:mount": RUNTIME / "mailcow_policy_mount.py",
     }
 
 
 def _snapshot(root: Path) -> bytes:
     entries = {}
+    preserve_legacy = _legacy_policy_untrusted(root)
     for label, path in _transaction_paths(root).items():
-        contents = checked_regular(path)
+        # The old Mailcow-owned file may be attacker-writable by its owner.
+        # Never copy its bytes into trusted storage or replace its ownership.
+        contents = None if label == "policy" and preserve_legacy else checked_regular(path)
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    return (json.dumps({"version": 1, "root": str(root), "files": entries},
+    return (json.dumps({"version": 2, "root": str(root), "files": entries,
+                        "preserve_legacy_policy": preserve_legacy},
                        sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
 def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = ()) -> None:
     data = json.loads(payload)
     paths = _transaction_paths(root)
-    if (not isinstance(data, dict) or set(data) != {"version", "root", "files"}
-            or data["version"] != 1 or data["root"] != str(root)
-            or not isinstance(data["files"], dict) or set(data["files"]) != set(paths)):
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
+        raise ValueError("Invalid or foreign Mailcow recovery snapshot")
+    required = {"version", "root", "files"}
+    if data["version"] == 1:
+        paths = {k: v for k, v in paths.items() if k not in
+                 {"external-policy", "override", "runtime:mount"}}
+    else:
+        required.add("preserve_legacy_policy")
+        if type(data.get("preserve_legacy_policy")) is not bool:
+            raise ValueError("Invalid legacy policy recovery metadata")
+        if data["preserve_legacy_policy"]:
+            retain = (*retain, "policy")
+    if (not required <= set(data) or set(data) - required - {"runtime_recovery"}
+            or data["root"] != str(root) or not isinstance(data["files"], dict)
+            or set(data["files"]) != set(paths)):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     records = {}
     for label, path in paths.items():
@@ -416,13 +483,24 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         if raw is not None and len(raw) > MAX_SIZE:
             raise ValueError("Oversized recovery entry")
         # Validate all target types before modifying any file.
-        _safe_parents(path)
-        checked_regular(path)
+        if label not in retain:
+            _safe_parents(path)
+            current = checked_regular(path)
+            if label == "override":
+                expected = mount.override_bytes()
+                if (raw is not None and raw != expected) or (current is not None and current != expected):
+                    raise ValueError("Foreign or changed Compose override; refusing recovery")
         records[label] = raw
     for label, path in paths.items():
         if label in retain:
             continue
         raw = records[label]
+        if label == "override":
+            if raw is None and path.exists():
+                mount.remove_owned_override(root, digest(mount.override_bytes()))
+            elif raw is not None and not path.exists():
+                mount._create_exclusive(path, raw)
+            continue
         if raw is None:
             path.unlink(missing_ok=True)
         else:
@@ -455,7 +533,7 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
     """
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
-    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py")
+    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -483,9 +561,10 @@ def diff(root: Path, source: Path, revision: str) -> None:
     values = _assert_source(source, revision)
     previous = load_state()
     if previous:
-        status(root)
+        status(root, allow_legacy_migration=True)
     elif checked_regular(root / "data/conf/rspamd/rspamd.conf.local") is not None:
         print("No managed state; manual legacy adoption requires explicit review")
+    _check_mount_plan(root, previous)
     for src, rel in FILES.items():
         old = checked_regular(root / "data/conf/rspamd" / rel)
         new = values[src]
@@ -511,13 +590,16 @@ def _require_legacy_backup(state: dict) -> None:
             raise ValueError("Legacy recovery backup is missing or modified")
 
 
-def status(root: Path) -> None:
+def status(root: Path, *, allow_legacy_migration: bool = False) -> None:
     _require_no_pending_transaction()
     state = load_state()
     if not state or state["root"] != str(root):
         raise ValueError("This Mailcow installation has no matching managed state")
     _require_legacy_backup(state)
     _verify_managed_units(state)
+    _verify_mount_helper(state)
+    if state.get("override_hash"):
+        _check_mount_plan(root, state)
     if state.get("update_backup_sha256"):
         backup = checked_regular(UPDATE_BACKUP)
         if backup is None or not hmac.compare_digest(
@@ -536,8 +618,12 @@ def status(root: Path) -> None:
             raise ValueError("Missing or locally modified managed installer")
     conf = (root / "data/conf/rspamd/rspamd.conf.local").read_text()
     split_config(conf, state)
-    policy_path = root / "data/conf/rspamd" / POLICY_REL
-    if checked_regular(policy_path) is None:
+    policy_path = _policy_path(root, state)
+    if not state.get("override_hash") and _legacy_policy_untrusted(root):
+        if not allow_legacy_migration:
+            raise ValueError("Legacy policy ownership changed; authenticated migration required")
+        print("Legacy policy is untrusted; a fresh authenticated policy is required for activation")
+    elif checked_regular(policy_path) is None:
         if state.get("activation_status") == "prepared":
             print("Local domain policy PENDING; will be installed during explicit activation")
         else:
@@ -570,9 +656,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Failure Policy must be enabled or disabled")
     if previous and previous["root"] != str(root):
         raise ValueError("Existing installer state refers to another Mailcow installation")
+    _check_mount_plan(root, previous)
     if previous:
         _require_legacy_backup(previous)
         _verify_managed_units(previous)
+        _verify_mount_helper(previous)
         if previous.get("update_backup_sha256"):
             update_checkpoint = checked_regular(UPDATE_BACKUP)
             if update_checkpoint is None or not hmac.compare_digest(
@@ -698,16 +786,24 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         if existing_sync != values["scripts/sync_domain_policy.py"]:
             raise ValueError("Existing, unmanaged synchronization helper")
     if previous:
-        policy_snapshot = checked_regular(root / "data/conf/rspamd" / POLICY_REL)
-        if policy_snapshot is None and previous.get("activation_status") != "prepared":
+        old_policy_path = _policy_path(root, previous)
+        untrusted_legacy = not previous.get("override_hash") and _legacy_policy_untrusted(root)
+        policy_snapshot = None if untrusted_legacy else checked_regular(old_policy_path)
+        if not untrusted_legacy and policy_snapshot is None and previous.get("activation_status") != "prepared":
             raise ValueError("Existing managed policy snapshot is missing")
         if policy_snapshot is not None:
-            # Use the *verified current* helper before installing any new files.
-            # An invalid on-disk snapshot cannot silently be treated as valid.
+            # Use the verified current helper; do not silently trust bad data.
             run([sys.executable, str(local_sync), "--status", "--output",
-                 str(root / "data/conf/rspamd" / POLICY_REL)], root)
+                 str(old_policy_path)], root)
+        if untrusted_legacy:
+            print("Legacy policy ownership changed; leaving it untouched until authenticated migration")
     if legacy and checked_regular(RUNTIME / "mailcow_setup.py") is not None:
         raise ValueError("Existing installer runtime requires manual review")
+    local_mount = RUNTIME / "mailcow_policy_mount.py"
+    if not (previous and previous.get("mount_hash")) and checked_regular(local_mount) is not None:
+        raise ValueError("Untracked policy mount helper; explicit recovery required")
+    if previous and revision == previous["revision"] and previous.get("mount_hash") != digest(values[MOUNT_HELPER]):
+        raise ValueError("Policy mount helper changed without changing pinned revision")
     before = _snapshot(root)
     atomic(JOURNAL, before, 0o600)
     try:
@@ -721,10 +817,14 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         try:
             RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
             atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
-            policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
-            if policy_directory.is_symlink():
-                raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
-            policy_directory.mkdir(parents=True, exist_ok=True, mode=0o755)
+            atomic(local_mount, values[MOUNT_HELPER], 0o644)
+            # Do not publish a new mount or replace the active policy in prepare.
+            # Keep the existing layout until explicit activation.
+            if not (previous and previous.get("override_hash")):
+                policy_directory = root / "data/conf/rspamd/local.d/opensigweave-policy"
+                if policy_directory.is_symlink():
+                    raise ValueError("Refusing symlinked Rspamd OpenSigWeave policy directory")
+                policy_directory.mkdir(parents=True, exist_ok=True, mode=0o755)
             sync_policy(root, url, dry_run=True)
         except Exception:
             if existing_sync is None:
@@ -736,7 +836,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                     SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
-        block = managed_block(url, key, failure_policy, adapter_settings)
+        block = managed_block(url, key, failure_policy, adapter_settings,
+                              external=bool(previous and previous.get("override_hash")))
         new_config = (rest + "\n\n" if rest else "") + block + "\n"
         if original_conf == new_config and previous and previous["revision"] == revision:
             # Even no-op preparation may have synchronized a newer policy;
@@ -767,13 +868,14 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "files": {src: digest(values[src]) for src in FILES},
                 "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
                 "installer_hash": digest(values["scripts/mailcow_setup.py"]),
+                "mount_hash": digest(values[MOUNT_HELPER]),
                 "activation_status": "prepared",
             }
             if adapter_settings:
                 next_state["adapter_settings"] = adapter_settings
             if previous:
                 next_state["update_backup_sha256"] = digest(before)
-                for label in ("service_hash", "timer_hash"):
+                for label in ("service_hash", "timer_hash", "override_hash"):
                     if label in previous:
                         next_state[label] = previous[label]
             if legacy:
