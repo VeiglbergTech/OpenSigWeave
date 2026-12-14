@@ -732,7 +732,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 atomic(local_sync, existing_sync, 0o644)
             if legacy:
                 if preexisting_engine_key is None:
-                    if preexisting_engine_key is None:
                     SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
