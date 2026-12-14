@@ -6,15 +6,15 @@ certifi==2026.11.20
 cffi==2.1.1
 click==8.5.1
 cryptography==51.0.1
-fastapi==0.166.0
+fastapi==0.167.0
 greenlet==3.5.6
 h11==0.16.0
 nh3==0.3.8
-# FastAPI 0.165.0 calls the pre-1.46 OpenTelemetry get_logger API.
-# 1.46.0 changed its positional-argument signature and breaks every ASGI request.
-opentelemetry-api==1.45.3
+# OpenTelemetry 1.46.0 changed get_logger positional arguments and broke FastAPI ASGI requests.
+# 1.46.1 restores compatibility; keep this fix when updating tracing dependencies.
+opentelemetry-api==1.46.1
 httpx2==2.18.1
-idna==3.21
+idna==3.22
 itsdangerous==2.2.0
 Jinja2==3.1.6
 MarkupSafe==3.0.4
