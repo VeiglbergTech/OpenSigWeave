@@ -601,7 +601,12 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             # the full v2 digest and schema before any configuration is modified.
             # The subsequent authenticated sync remains mandatory at prepare
             # and activation; a digest alone is not source authentication.
-            from scripts.sync_domain_policy import validate_snapshot, strict_object
+            try:
+                from scripts.sync_domain_policy import validate_snapshot, strict_object
+            except ModuleNotFoundError:
+                # The standalone installer also runs as scripts/mailcow_setup.py
+                # from a Mailcow working directory without repository root on sys.path.
+                from sync_domain_policy import validate_snapshot, strict_object
             try:
                 policy_data = json.loads(existing_policy.decode("utf-8"),
                                          object_pairs_hook=strict_object)
