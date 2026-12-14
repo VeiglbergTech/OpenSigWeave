@@ -64,13 +64,25 @@ class Release2ArchitectureTests(unittest.TestCase):
 
     def test_auto_beta_manual_main_branch_policy(self):
         beta = read(".github/workflows/auto-promote-beta.yml")
-        promotion = read(".github/workflows/promotion-policy.yml")
+        # The protected-main promotion gate was consolidated into tests.yml.
+        # Keep checking its actual job rather than a removed workflow file.
+        tests_workflow = read(".github/workflows/tests.yml")
+        self.assertIn("  pull_request:", tests_workflow)
+        self.assertIn("\n  promotion-policy:\n", tests_workflow)
+        promotion = tests_workflow.split("\n  promotion-policy:\n", 1)[1]
         policy = read("docs/BRANCH_STRATEGY.md")
         self.assertIn("branches: [dev]", beta)
         self.assertIn("[no-beta-promotion]", beta)
         self.assertIn("actions/create-github-app-token@", beta)
-        self.assertIn("branches: [main]", promotion)
+        self.assertIn(
+            "github.event_name == 'pull_request' && github.base_ref == 'main'",
+            promotion,
+        )
         self.assertIn("ref: main", promotion)
+        self.assertIn("python3 -m scripts.verify_promotion", promotion)
+        self.assertIn("permissions:\n      contents: read\n      actions: read", promotion)
+        self.assertNotIn("ref: dev", promotion)
+        self.assertNotIn("secrets.", promotion)
         self.assertNotIn("branches: [beta]", promotion)
         self.assertIn("Only the scoped GitHub App", policy)
         self.assertIn("Manual, explicitly approved PR", policy)
