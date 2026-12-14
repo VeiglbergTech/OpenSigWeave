@@ -407,6 +407,35 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertIn("max_response_size = 6291456;", self.config_path.read_text())
         self.assertEqual(setup.load_state()["adapter_settings"]["max_response_size"], 6291456)
 
+    def test_legacy_adoption_preserves_verified_domain_policy_path(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config().replace(
+            '  timeout = 4.5;',
+            '  timeout = 4.5;\n  domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";'
+        )
+        self.assertIn("domain_policy_file", old)
+        self.config_path.write_text(old)
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertIn(
+            'domain_policy_file = "/etc/rspamd/local.d/opensigweave-policy/policy.json";',
+            self.config_path.read_text())
+        self.assertIn('max_response_size = 6291456;', self.config_path.read_text())
+        setup.rollback(self.root)
+        self.assertEqual(self.config_path.read_text(), old)
+
+    def test_legacy_adoption_rejects_foreign_domain_policy_path(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config().replace(
+            '  timeout = 4.5;',
+            '  timeout = 4.5;\n  domain_policy_file = "/tmp/untrusted.json";'
+        )
+        self.assertIn("domain_policy_file", old)
+        self.config_path.write_text(old)
+        with self.assertRaisesRegex(ValueError, "domain policy path"):
+            setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertFalse(setup.STATE.exists())
+
     def test_legacy_adoption_rejects_unexpected_values_and_urls(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         for content in (
