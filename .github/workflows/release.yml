@@ -24,6 +24,9 @@ concurrency:
   group: opensigweave-release-${{ github.event_name == 'push' && 'ghcr-global' || github.event.release.tag_name || inputs.release_tag }}
   cancel-in-progress: false
 
+env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
+
 jobs:
   verify:
     name: Verify release tag using protected main

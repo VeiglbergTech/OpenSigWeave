@@ -36,6 +36,7 @@ permissions:
 
 # Only disposable benchmark stacks are locally built.
 env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
   COMPOSE_FILE: compose.yaml:compose.build.yaml
 
 concurrency:

@@ -15,6 +15,8 @@ remain stable until an independently tested migration is available.
 - [Backup rule management](BACKUP_RULE_MANAGEMENT.md)
 - [Cross-host restore drill](CROSS_HOST_RESTORE_DRILL.md)
 
+- [Python source layout and compatibility](SOURCE_LAYOUT.md)
+
 ## Architecture and integrations
 - [Application architecture](ARCHITECTURE.md)
 - [Engine service](ENGINE_SERVICE.md)

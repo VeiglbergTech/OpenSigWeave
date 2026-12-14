@@ -18,6 +18,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
+
 jobs:
   scope:
     name: Decide cumulative Postfix compatibility scope

@@ -112,7 +112,7 @@ def apply_location(row, data: dict, *, creating: bool = False) -> None:
 
 
 def local_root() -> Path:
-    return Path(os.environ.get("BACKUP_LOCAL_ROOT", str(Path(__file__).resolve().parent / "backups"))).absolute()
+    return Path(os.environ.get("BACKUP_LOCAL_ROOT", str(Path(__file__).resolve().parent.parent / "backups"))).absolute()
 
 
 def ensure_local_directory(location_id: str) -> Path:

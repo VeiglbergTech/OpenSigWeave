@@ -29,8 +29,10 @@ the live source and GitHub rulesets; documentation may describe historical relea
 - Mailcow uses the Rspamd Lua integration; Postfix Milter and Stalwart adapters
   are experimental. Preserve MIME/CID, signed/encrypted-message and attachment
   safety boundaries and correct fail-closed behavior.
-- Keep the existing root-level Python modules importable unless every caller,
-  tests, Docker startup command and migration path has been transitioned safely.
+- The helper modules moved from the repository root into `src/` retain their
+  original Python import names through the configured Python module path.
+  Preserve that compatibility for Docker, CI, root wrappers, and local development.
+  Do not silently drop or rename these public-to-the-runtime import names.
 - Keep `install.sh`, `update.sh` and `generate_config.sh` usable from the
   repository root. They delegate to managed implementations under `scripts/`.
 - Treat root `compose*.yaml`, `Dockerfile`, `requirements.txt`,
@@ -49,7 +51,7 @@ the live source and GitHub rulesets; documentation may describe historical relea
   unredacted logs or other sensitive material.
 - Run targeted tests for each changed component and the available full
   regression suite. The primary Python entry point is
-  `python -m unittest discover -s tests -v`. Review the exact commands in
+  `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. Review the exact commands in
   `.github/workflows/tests.yml` for Lua, JavaScript, Docker and browser checks.
 - Do not mark live SMTP, DKIM, cross-host recovery or production integration
   as tested solely because synthetic CI passes.

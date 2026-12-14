@@ -14,6 +14,9 @@ concurrency:
   group: opensigweave-verified-dev-to-beta
   cancel-in-progress: false
 
+env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
+
 jobs:
   promote:
     # A dev-only maintenance commit may explicitly opt out of beta promotion.

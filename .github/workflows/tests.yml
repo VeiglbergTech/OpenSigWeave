@@ -12,6 +12,7 @@ permissions:
 
 # Only CI exercises the explicit local-build overlay.
 env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
   COMPOSE_FILE: compose.yaml:compose.build.yaml
 
 concurrency:

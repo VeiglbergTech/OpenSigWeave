@@ -4,6 +4,8 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
 
+**Source layout:** Most internal Python helper modules now live under [`src/`](src/) while retaining their original import names. For local tests use `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. The Docker image, GitHub Actions and root shell entrypoints set the corresponding paths automatically. See [source layout](docs/SOURCE_LAYOUT.md).
+
 **Contributors and automation:** [development agent instructions](AGENTS.md) · [documentation index](docs/README.md) · [current CI workflow reference](docs/CI_WORKFLOWS.md).
 
 **Release-2 source and acceptance status:** [verified capabilities, CI and unresolved blockers](docs/RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered release-test matrix](docs/RELEASE_2_ACCEPTANCE_MATRIX.md). Source CI does not authorize actual Mailcow deployment or a stable release.
