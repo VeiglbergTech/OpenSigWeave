@@ -295,6 +295,73 @@ class MailcowSetupTests(unittest.TestCase):
         setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
         self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
 
+    def test_adopt_existing_verified_v2_policy_and_rollback_exact_bytes(self):
+        from types import SimpleNamespace
+        from scripts.sync_domain_policy import build_snapshot
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config(failure_policy="disabled"))
+        path = self.conf / setup.POLICY_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = build_snapshot([
+            SimpleNamespace(domain_name="dev.example.test", is_active=True,
+                            signature_required=True)
+        ])
+        original = (setup.json.dumps(snapshot, sort_keys=True) + "\n").encode()
+        path.write_bytes(original)
+
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertEqual(path.read_bytes(), original)
+        archived = setup.json.loads(setup.LEGACY_BACKUP.read_text())
+        self.assertEqual(archived["version"], 2)
+        self.assertEqual(setup.base64.b64decode(archived["files"][setup.POLICY_REL]), original)
+        setup.rollback(self.root)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertIsNone(setup.load_state())
+
+    def test_adopt_invalid_existing_policy_fails_without_changes(self):
+        from types import SimpleNamespace
+        from scripts.sync_domain_policy import build_snapshot
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config()
+        self.config_path.write_text(old)
+        path = self.conf / setup.POLICY_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        invalid = build_snapshot([
+            SimpleNamespace(domain_name="dev.example.test", is_active=True,
+                            signature_required=True)
+        ])
+        invalid["domains"]["dev.example.test"] = False  # digest mismatch
+        raw = setup.json.dumps(invalid).encode()
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "Invalid existing unmanaged policy snapshot"):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          adopt_unmanaged=True)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertFalse(setup.STATE.exists())
+        self.assertFalse(setup.LEGACY_BACKUP.exists())
+
+    def test_adopt_existing_policy_sync_failure_does_not_erase_snapshot(self):
+        from types import SimpleNamespace
+        from scripts.sync_domain_policy import build_snapshot
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config()
+        self.config_path.write_text(old)
+        path = self.conf / setup.POLICY_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = (setup.json.dumps(build_snapshot([
+            SimpleNamespace(domain_name="dev.example.test", is_active=True,
+                            signature_required=True)
+        ])) + "\n").encode()
+        path.write_bytes(original)
+        with patch.object(setup, "sync_policy", side_effect=RuntimeError("sync failed")):
+            with self.assertRaisesRegex(RuntimeError, "sync failed"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              adopt_unmanaged=True)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertFalse(setup.STATE.exists())
+
     def test_legacy_rollback_refuses_to_discard_new_unrelated_settings(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         self.config_path.write_text(self._legacy_config())
