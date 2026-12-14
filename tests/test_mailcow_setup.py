@@ -295,6 +295,50 @@ class MailcowSetupTests(unittest.TestCase):
         setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
         self.assertIn('failure_policy = "disabled"', self.config_path.read_text())
 
+    def test_adopt_matching_preexisting_engine_key_preserves_file(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config())
+        setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
+        setup.SECRET.write_bytes(b"k" * 40 + b"\\n")
+        setup.SECRET.chmod(0o600)
+        original = setup.SECRET.read_bytes()
+        with patch.object(setup, "sync_policy", side_effect=RuntimeError("sync failed")):
+            with self.assertRaisesRegex(RuntimeError, "sync failed"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              adopt_unmanaged=True)
+        self.assertEqual(setup.SECRET.read_bytes(), original)
+        self.assertFalse(setup.STATE.exists())
+        setup.prepare(self.root, self.source, "a" * 40, url, adopt_unmanaged=True)
+        self.assertEqual(setup.SECRET.read_bytes(), original)
+        self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o600)
+
+    def test_adopt_preexisting_mismatched_engine_key_refuses_without_modification(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        old = self._legacy_config()
+        self.config_path.write_text(old)
+        setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
+        setup.SECRET.write_bytes(b"z" * 40 + b"\\n")
+        setup.SECRET.chmod(0o600)
+        original = setup.SECRET.read_bytes()
+        with self.assertRaisesRegex(ValueError, "differs from unmanaged"):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          adopt_unmanaged=True)
+        self.assertEqual(setup.SECRET.read_bytes(), original)
+        self.assertEqual(self.config_path.read_text(), old)
+        self.assertFalse(setup.STATE.exists())
+
+    def test_adopt_preexisting_engine_key_rejects_weak_permissions(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        self.config_path.write_text(self._legacy_config())
+        setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
+        setup.SECRET.write_bytes(b"k" * 40 + b"\\n")
+        setup.SECRET.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "root-owned with mode 0600"):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          adopt_unmanaged=True)
+        self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o644)
+        self.assertFalse(setup.STATE.exists())
+
     def test_adopt_existing_verified_v2_policy_and_rollback_exact_bytes(self):
         from types import SimpleNamespace
         from core.domain_failure_policy import build_snapshot
