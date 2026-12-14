@@ -4,6 +4,8 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
 
+**Contributors and automation:** [development agent instructions](AGENTS.md) · [documentation index](docs/README.md) · [current CI workflow reference](docs/CI_WORKFLOWS.md).
+
 **Release-2 source and acceptance status:** [verified capabilities, CI and unresolved blockers](docs/RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered release-test matrix](docs/RELEASE_2_ACCEPTANCE_MATRIX.md). Source CI does not authorize actual Mailcow deployment or a stable release.
 
 **OpenSigWeave** is a free, open-source, self-hosted **email signature manager** for organizations that need to create, manage and automatically insert professional **HTML email signatures**. Its first integration targets **Mailcow** and **Rspamd**, enabling centrally controlled, server-side email signatures instead of maintaining a different signature on every device.

@@ -1,5 +1,7 @@
 # OpenSigWeave release channels, GHCR and installation
 
+> **Documentation compatibility note (14 December 2026):** This guide includes historical alpha/main publishing instructions. The current `dev` workflow inventory is recorded in [CI_WORKFLOWS.md](CI_WORKFLOWS.md). In `dev`, the consolidated publisher is `.github/workflows/release.yml`, not `publish-ghcr.yml`. Verify the actual protected `main` workflow before releasing; source CI does not authorize publication.
+
 > **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
 
 
