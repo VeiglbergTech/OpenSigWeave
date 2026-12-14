@@ -90,7 +90,44 @@ class BrowserBootstrapTests(unittest.TestCase):
                          "A trusted HTTPS reverse proxy remains supported")
 
     def test_setup_token_required_and_one_time(self):
-        self.assertEqual(self.client.get("/login").headers.get("location"), "/setup")
+        login = self.client.get("/login")
+        if (login.status_code, login.headers.get("location")) != (303, "/setup"):
+            # CI-safe diagnostic: no raw identities, cookies, credentials or hash keys.
+            import hmac
+            import rate_limiter
+            from sqlalchemy import select
+            from models import RateLimitBucketDB
+
+            with self.Session() as session:
+                local_admin_exists = session.get(LocalAdminDB, 1) is not None
+                bootstrap_pending = main._web_admin_setup_pending(session)
+            limiter_database = rate_limiter.engine.url
+            try:
+                digest = hmac.new(
+                    rate_limiter._rate_limit_hash_key(),
+                    b"login:testclient",
+                    hashlib.sha256,
+                ).hexdigest()
+                with rate_limiter.engine.connect() as connection:
+                    bucket = connection.execute(
+                        select(RateLimitBucketDB.request_count, RateLimitBucketDB.window_start)
+                        .where(RateLimitBucketDB.bucket_key == digest)
+                    ).first()
+                bucket_state = ("missing" if bucket is None else
+                                f"count={bucket.request_count}, window_start={bucket.window_start}")
+            except Exception as exc:
+                bucket_state = f"unavailable ({type(exc).__name__})"
+            self.fail(
+                f"Expected /login HTTP 303 -> /setup; actual status={login.status_code}, "
+                f"location={login.headers.get('location')!r}, "
+                f"retry_after={login.headers.get('retry-after')!r}, "
+                f"response_type={login.headers.get('content-type')!r}, "
+                f"configured={main.LOCAL_ADMIN_CONFIGURED}, "
+                f"bootstrap_hash_set={bool(main.LOCAL_ADMIN_BOOTSTRAP_HASH)}, "
+                f"bootstrap_pending={bootstrap_pending}, local_admin_exists={local_admin_exists}, "
+                f"rate_db_dialect={limiter_database.get_backend_name()}, "
+                f"rate_db_name={limiter_database.database!r}, rate_bucket={bucket_state}"
+            )
         start = self.client.get("/setup")
         self.assertEqual(start.status_code, 200)
         fields = {
