@@ -1,5 +1,7 @@
 # OpenSigWeave release channels, GHCR and installation
 
+> **Documentation compatibility note (14 December 2026):** This guide includes historical alpha/main publishing instructions. The current `dev` workflow inventory is recorded in [CI_WORKFLOWS.md](CI_WORKFLOWS.md). In `dev`, the consolidated publisher is `.github/workflows/release.yml`, not `publish-ghcr.yml`. Verify the actual protected `main` workflow before releasing; source CI does not authorize publication.
+
 > **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
 
 
@@ -33,7 +35,7 @@ version bump, main promotion, Git tag creation or Release publication is automat
    **explicit maintainer approval**. Publishing workflow never touches branches.
 3. Wait until **main push** Tests and Security scan succeed for that same SHA.
 4. The maintainer creates and pushes a tag like `2026.11-alpha` referencing
-   the current main HEAD. The [GHCR workflow](../.github/workflows/publish-ghcr.yml)
+   the current main HEAD. The [GHCR workflow](../.github/workflows/release.yml)
    starts automatically. It rechecks the current main SHA, both successful
    main push workflows and the exact tag format before any Docker build.
 5. The workflow uses only `[self-hosted, linux, x64]`, builds one Docker image,

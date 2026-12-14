@@ -15,7 +15,7 @@ RETIRED = tuple("".join(parts) for parts in (
     ("INTER", "NAL"),
 ))
 COMPATIBILITY_FILES = {
-    "admin_import.py",
+    "src/admin_import.py",
     "migrations/versions/0011_legacy_signature_groups.py",
     "migrations/versions/0014_retire_signature_modes.py",
     "tests/test_migration_compatibility.py",
@@ -132,7 +132,7 @@ class LegacyModeRetirementTests(unittest.TestCase):
             (ROOT / path).read_text(encoding="utf-8")
             for path in (
                 "main.py",
-                "signature_catalog.py",
+                "src/signature_catalog.py",
                 "core/engine_contract.py",
                 "core/engine_service.py",
             )

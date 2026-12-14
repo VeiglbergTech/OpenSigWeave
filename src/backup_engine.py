@@ -3,7 +3,7 @@
 A shared, cross-process filesystem lock quiesces application HTTP requests
 while PostgreSQL and the persistent file stores are copied. All application
 replicas must share the same backup volume; external writers must still be
-stopped separately. Legacy full archives retain their separate restore profile.
+stopped separately. Retired host-created full archives use a distinct unsupported recovery profile.
 """
 from __future__ import annotations
 
@@ -253,7 +253,7 @@ def restore_application_to_new_directory(
         from backup_archive import verify_archive
         metadata = verify_archive(plain)
         if metadata.get("metadata", {}).get("backup_kind") != "application":
-            raise BackupEngineError("Not an application-profile backup; use the legacy fresh restore CLI")
+            raise BackupEngineError("Not an application-profile backup; use retained legacy tools offline")
         required = {"database/opensigweave.dump"}
         if not required.issubset({file["path"] for file in metadata["files"]}):
             raise BackupEngineError("Application backup is missing the PostgreSQL dump")

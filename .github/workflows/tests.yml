@@ -12,6 +12,7 @@ permissions:
 
 # Only CI exercises the explicit local-build overlay.
 env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
   COMPOSE_FILE: compose.yaml:compose.build.yaml
 
 concurrency:
@@ -77,11 +78,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck install.sh generate_config.sh update.sh
-      - name: Validate backup automation syntax and filesystem guards
-        run: |
-          bash -n scripts/backup_to_mounted_storage.sh
-          bash -n tests/docker_backup_restore_e2e.sh
-          bash tests/scheduled_backup_smoke.sh
+      - name: Verify retired host backup stack is absent
+        run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
         run: |
           # GitHub's Ubuntu 26.04 runner image may omit the universe component.
@@ -248,9 +246,9 @@ jobs:
           ci_snapshot="opensigweave-before-update-20261123T000000Z-aaaaaaaaaaaa.age"
           docker compose exec -T -e BACKUP_AGE_RECIPIENT="$age_recipient" \
             -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
-            python backup_cli.py create-application --filename "$ci_snapshot"
+            python -m backup_cli create-application --filename "$ci_snapshot"
           docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
-            python backup_cli.py verify-application --filename "$ci_snapshot"
+            python -m backup_cli verify-application --filename "$ci_snapshot"
           docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave python - <<'PY'
           from pathlib import Path
           import os
@@ -280,7 +278,7 @@ jobs:
           PY
           # Exercise optional rule-managed pre-update backups end-to-end with
           # no manually configured age keys or backup destinations.
-          docker compose exec -T opensigweave python backup_cli.py preupdate --check | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
             python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "not_configured"'
           docker compose exec -T opensigweave python - <<'PY'
           import uuid
@@ -296,9 +294,9 @@ jobs:
               ))
               db.commit()
           PY
-          docker compose exec -T opensigweave python backup_cli.py preupdate --check | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "configured" and x["rule_name"] == "CI Preupdate Backup"'
-          docker compose exec -T opensigweave python backup_cli.py preupdate | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate | \
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
           docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
           docker compose exec -T opensigweave test -s /app/branding/logo.png
@@ -466,14 +464,8 @@ jobs:
       - name: Smoke-test minimal Git-free release package against disposable Docker
         timeout-minutes: 12
         run: python3 tests/release_package_docker_smoke.py
-      - name: Free application ports before isolated backup/restore test
-        run: docker compose down --volumes --remove-orphans
-      - name: Install age for backup integration
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y age
-      - name: Test full encrypted Docker backup and fresh restore
-        run: bash tests/docker_backup_restore_e2e.sh
+      - name: Test in-container encrypted backup and isolated staging recovery
+        run: bash tests/application_backup_recovery_e2e.sh
       - name: Destroy disposable release test containers and credentials
         if: always()
         run: |

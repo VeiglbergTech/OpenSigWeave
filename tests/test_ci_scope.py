@@ -11,6 +11,7 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(required_for("postfix", ["adapters/postfix_milter.py"]))
         self.assertFalse(required_for("postfix", ["identity/registry.py"]))
         self.assertTrue(required_for("backend", ["identity/registry.py"]))
+        self.assertTrue(required_for("backend", ["src/backup_engine.py"]))
         self.assertFalse(required_for("backend", ["docs/RELEASE_2_SECURITY_AUDIT.md"]))
         with self.assertRaises(ValueError):
             required_for("bad", [])

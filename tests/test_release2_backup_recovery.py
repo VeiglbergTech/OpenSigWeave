@@ -1,11 +1,10 @@
-"""Release 2 backup failures: real age crypto when installed, private restore proof."""
+"""Release 2 application-backup failures: real age, corruption and disk-full checks."""
 from __future__ import annotations
 
 import errno
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -15,60 +14,6 @@ from backup_archive import create_archive, extract_archive, write_manifest
 from backup_encryption import (
     BackupEncryptionError, decrypt_and_verify_archive, encrypt_archive,
 )
-from backup_restore_proof import (
-    PROOF_NAME, RestoreProofError, read_restore_proof, write_restore_proof,
-)
-
-
-class RestoreProofTests(unittest.TestCase):
-    def test_receipt_requires_verified_private_new_target(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            archive = root / "encrypted.age"
-            archive.write_bytes(b"encrypted test data")
-            target = root / "restore"
-            target.mkdir(mode=0o700)
-            proof = write_restore_proof(
-                archive, target, project="osw-test-restore", revision="0023_test",
-            )
-            data = read_restore_proof(proof)
-            self.assertEqual(data["format"], "opensigweave-fresh-restore-v1")
-            self.assertEqual(len(data["encrypted_archive_sha256"]), 64)
-            self.assertEqual(stat.S_IMODE(proof.stat().st_mode), 0o600)
-            self.assertNotIn(str(archive), proof.read_text())
-            self.assertNotIn(str(target), proof.read_text())
-            with self.assertRaises(RestoreProofError):
-                write_restore_proof(
-                    archive, target, project="osw-test-restore", revision="0023_test",
-                )
-            target.chmod(0o755)
-            with self.assertRaises(RestoreProofError):
-                write_restore_proof(
-                    archive, target, project="other-test", revision="0023_test",
-                )
-            target.chmod(0o700)
-            proof.chmod(0o644)
-            with self.assertRaises(RestoreProofError):
-                read_restore_proof(proof)
-
-    def test_symlink_or_failed_restore_cannot_issue_receipt(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            archive = root / "archive.age"
-            archive.write_bytes(b"age")
-            restore = root / "restore"
-            restore.mkdir(mode=0o700)
-            foreign = root / "foreign"
-            foreign.mkdir()
-            linked = root / "redirect"
-            linked.symlink_to(foreign, target_is_directory=True)
-            with self.assertRaises(RestoreProofError):
-                write_restore_proof(archive, linked, project="osw-test", revision="r1")
-            self.assertFalse((foreign / PROOF_NAME).exists())
-            with self.assertRaises(RestoreProofError):
-                write_restore_proof(root / "missing.age", restore,
-                                    project="osw-test", revision="r1")
-            self.assertFalse((restore / PROOF_NAME).exists())
 
 
 @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"),

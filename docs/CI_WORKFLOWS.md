@@ -12,7 +12,7 @@ promotion, security analysis, MIME integrity, or release publication.
 | `postfix-milter-compat.yml` | CI - Postfix Milter Compatibility | Required real Postfix/Milter tests when cumulative `beta..dev` change scope demands them |
 | `backend-benchmark.yml` | CI - Backend Performance Gate | Exact-SHA mandatory backend benchmark when cumulative `beta..dev` scope demands it |
 | `auto-promote-beta.yml` | Release - Verified dev to beta | GitHub App fast-forward promotion after successful exact-SHA checks (unless commit has `[no-beta-promotion]`) |
-| `diagnostics.yml` | Diagnostics - Rspamd Integrity and Performance | Automatic Rspamd attachment integrity on relevant dev changes; manual Rspamd capacity/load, engine, web, MIME, signature and Vue experiments |
+| `diagnostics.yml` | Diagnostics - Rspamd Integrity and Performance | Automatic Rspamd attachment integrity on relevant dev changes; manual Rspamd capacity/load, engine, web, MIME and signature measurements |
 | `release.yml` | Release - Publish Container and Installer | Tag-triggered protected-main verification/GHCR image publishing; published stable release or main-only dispatch for separately verified installer attachment |
 
 ## Diagnostic dispatch
@@ -27,7 +27,6 @@ Run workflow**. Select the `dev` branch and one `task`:
 | `web` | Chromium web and API latency |
 | `mime` | Synthetic standalone Lua MIME performance |
 | `signature` | Synthetic standalone Lua signature injection |
-| `vue` | Disposable Vue UI architecture comparison |
 
 On a matching push to `dev`, **only the integrity job** runs.
 Stress tests remain opt-in. Synthetic tests do **not** substitute for
@@ -49,14 +48,14 @@ The `tests.yml` workflow uses independent, concurrent jobs:
   and persisted-branding restart. The browser itself runs on the GitHub-hosted
   runner, not from a large Playwright Docker image.
 - `release_backup`: disposable source-image build, simulated installer and
-  updater, encrypted backup, isolated restore and retention proofs.
+  updater, encrypted container-native application backup and isolated staging extraction.
 - `native_https`: separate Docker HTTPS deployment test.
 - `quality_evidence`: runs only after **all four** jobs pass and emits the
   exact-commit quality artifact. A failed, cancelled or skipped dependency
   cannot produce successful evidence.
 
 This separation does not remove any of the prior test scenarios. The container
-test stack, real browser and fresh-restore runs are preserved, but separate
+test stack, real browser and application-profile staging recovery are preserved, but separate
 runners can execute concurrently. The Playwright version is pinned and installs
 only a headless Chromium shell, with dependencies for the current Ubuntu image.
 CI performance should be judged from completed workflow timing data, rather

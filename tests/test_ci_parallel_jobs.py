@@ -35,8 +35,10 @@ class ParallelCIContractTests(unittest.TestCase):
         self.assertIn("node tests/browser_smoke.cjs", browser)
         self.assertIn("docker compose up -d --build --wait", browser)
         self.assertIn("tests/release_package_docker_smoke.py", backup)
-        self.assertIn("tests/docker_backup_restore_e2e.sh", backup)
-        self.assertIn("Free application ports before isolated backup/restore test", backup)
+        self.assertIn("tests/application_backup_recovery_e2e.sh", backup)
+        self.assertIn("Test in-container encrypted backup and isolated staging recovery", backup)
+        self.assertNotIn("tests/docker_backup_restore_e2e.sh", backup)
+        self.assertNotIn("Free application ports before isolated backup/restore test", backup)
         evidence = self._job("quality_evidence")
         self.assertIn(
             "needs: [unit, browser_e2e, release_backup, native_https]",

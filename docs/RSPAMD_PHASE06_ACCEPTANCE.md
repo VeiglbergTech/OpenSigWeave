@@ -74,7 +74,7 @@ No live mailserver or customer message is needed.
 1. Install Lua 5.1 and Python 3; syntax-check the virtual and integrity Lua
    cases with luac5.1 -p.
 2. Run the exact workflow at
-   [rspamd-phase06.yml](../.github/workflows/rspamd-phase06.yml).
+   [consolidated diagnostics workflow](../.github/workflows/diagnostics.yml) (manual task `rspamd-load` on `dev`).
    The workflow enforces limits using RLIMIT_AS and conservative preflight
    budget prediction, plus timeouts. Its three job artifacts are:
    phase06-virtual-SHA, phase06-materialized-SHA,

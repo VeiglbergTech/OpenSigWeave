@@ -30,8 +30,8 @@ GitHub shows every technical required check as green.
   dependency, filesystem, container-image and CodeQL alert checks.
 - `.github/workflows/auto-promote-beta.yml`: exact-SHA, non-forced
   `dev` -> `beta` fast-forward using a short-lived repository-scoped GitHub App token.
-- `.github/workflows/promotion-policy.yml`: validates only
-  `beta` -> `main` pull requests and their source SHA/CI.
+- `.github/workflows/tests.yml` includes the `promotion-policy` job:
+  validates only `beta` -> `main` pull requests and their source SHA/CI.
 - `.github/workflows/postfix-milter-compat.yml`: always has a dev-push
   scope run; real **standalone Postfix** compatibility jobs execute only for
   cumulative relevant beta-to-dev changes. Pull requests retain path filtering.

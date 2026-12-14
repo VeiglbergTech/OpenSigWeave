@@ -28,7 +28,7 @@ BACKEND_PATHS = frozenset({
     "scripts/auto_promote_beta.py",
     "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW,
 })
-BACKEND_DIR_PREFIXES = ("identity/", "core/")
+BACKEND_DIR_PREFIXES = ("identity/", "core/", "src/")
 POSTFIX_PATHS = frozenset(
     {
         "docs/POSTFIX_MILTER_DESIGN.md",

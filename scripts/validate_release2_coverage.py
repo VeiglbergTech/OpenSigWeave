@@ -92,7 +92,7 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
         "lua5.1 tests/rspamd_mime_matrix_test.lua",
         "python tests/verify_rspamd_mime_matrix.py",
         "docker compose up -d --build --wait",
-        "bash tests/docker_backup_restore_e2e.sh",
+        "bash tests/application_backup_recovery_e2e.sh",
         "python3 tests/release_package_docker_smoke.py",
         "Test PostgreSQL schema migrations",
         "Test SQLite schema migrations",

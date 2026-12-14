@@ -63,6 +63,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
     def test_backend_benchmark_gate_matches_workflow_paths(self):
         for path in ("main.py", "database.py", "models.py",
                      "core/group_selection_repository.py", "identity/cache.py",
+                     "src/signature_catalog.py", "src/backup_engine.py",
                      "scripts/benchmark_admin_backend.py",
                      "scripts/auto_promote_beta.py", "tests/test_auto_promote_beta.py",
                      "docs/BACKEND_PERFORMANCE.md", BACKEND_WORKFLOW):

@@ -286,7 +286,7 @@ def preflight() -> dict[str, str]:
 def _backup_command(*args: str) -> dict:
     """Parse structured responses from the existing in-container Backup Rules CLI."""
     try:
-        raw = compose("exec", "-T", "opensigweave", "python", "backup_cli.py",
+        raw = compose("exec", "-T", "opensigweave", "python", "-m", "backup_cli",
                       "preupdate", *args, timeout=7200)
         result = json.loads(raw)
     except (DeploymentError, ValueError, TypeError) as exc:

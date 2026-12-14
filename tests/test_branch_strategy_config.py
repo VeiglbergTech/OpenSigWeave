@@ -134,8 +134,10 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
         self.assertIn("  workflow_dispatch:", source)
         self.assertIn("  push:\n    branches: [dev]\n    paths:", source)
         self.assertIn("if: github.event_name == 'push' ||", source)
-        for task in ("rspamd-load", "engine", "web", "mime", "signature", "vue"):
+        for task in ("rspamd-load", "engine", "web", "mime", "signature"):
             self.assertIn("inputs.task == '" + task + "'", source)
+        self.assertNotIn("inputs.task == 'vue'", source)
+        self.assertNotIn("experiments/vue3-admin", source)
         self.assertIn("scripts/verify_rspamd_phase06_integrity.py", source)
         self.assertIn("github.ref == 'refs/heads/dev'", source)
 
