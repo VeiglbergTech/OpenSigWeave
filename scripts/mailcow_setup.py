@@ -588,6 +588,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     raw_conf = checked_regular(conf_path)
     original_conf = raw_conf.decode("utf-8") if raw_conf is not None else ""
     legacy = None
+    preexisting_engine_key = None
     if adopt_unmanaged:
         rest, legacy = extract_unmanaged_config(original_conf, url)
         if policy_was_requested and failure_policy != legacy["failure_policy"]:
@@ -595,8 +596,14 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         failure_policy = legacy["failure_policy"]
         if checked_regular(STATE) is not None or checked_regular(LEGACY_BACKUP) is not None:
             raise ValueError("Existing managed state or legacy backup requires review")
-        if checked_regular(SECRET) is not None:
-            raise ValueError("Existing managed Engine key conflicts with legacy adoption")
+        preexisting_engine_key = checked_regular(SECRET)
+        if preexisting_engine_key is not None:
+            metadata = SECRET.stat()
+            if metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) != 0o600:
+                raise ValueError("Existing Engine key must be root-owned with mode 0600")
+            if not hmac.compare_digest(preexisting_engine_key,
+                                       (legacy["engine_api_key"] + "\\n").encode("utf-8")):
+                raise ValueError("Existing Engine key differs from unmanaged Rspamd configuration")
         policy_path = root / "data/conf/rspamd" / POLICY_REL
         existing_policy = checked_regular(policy_path)
         if existing_policy is not None:
@@ -707,7 +714,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             atomic(UPDATE_BACKUP, before, 0o600)
         if legacy:
             atomic(LEGACY_BACKUP, legacy_payload, 0o600)
-            atomic(SECRET, (key + "\n").encode(), 0o600)
+            if preexisting_engine_key is None:
+                atomic(SECRET, (key + "\n").encode(), 0o600)
         # Synchronize first and fail closed: do not activate incomplete offline policies.
         try:
             RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -723,7 +731,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             else:
                 atomic(local_sync, existing_sync, 0o644)
             if legacy:
-                SECRET.unlink(missing_ok=True)
+                if preexisting_engine_key is None:
+                    if preexisting_engine_key is None:
+                    SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
         block = managed_block(url, key, failure_policy, adapter_settings)
