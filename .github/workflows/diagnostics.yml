@@ -467,7 +467,6 @@ jobs:
   mime:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.task == 'mime'
     name: Rspamd standalone MIME benchmark
-    name: Standalone Lua 5.1 MIME benchmark (not native Rspamd)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -531,7 +530,6 @@ jobs:
   signature:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.task == 'signature'
     name: Rspamd signature insertion benchmark
-    name: Synthetic Lua 5.1 flat text/HTML signature benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
