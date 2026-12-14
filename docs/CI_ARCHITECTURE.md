@@ -12,6 +12,7 @@ audits run on pushes and pull requests to `dev`, `beta` and `main`.
 A source check succeeds for **one exact commit SHA**, not for an earlier
 SHA, a related branch or the workflow's displayed name alone.
 
+`beta` advances only by verified automatic non-forced fast-forward;
 `.github/workflows/auto-promote-beta.yml` performs verified fast-forward
 promotion from `dev` to `beta`. It must not create commits, use force, merge,
 rebase, or promote an unrelated tree. `scripts/auto_promote_beta.py` checks

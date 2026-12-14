@@ -50,7 +50,7 @@ class SecurityRegressionTests(unittest.TestCase):
 
 
     def test_signature_templates_use_sandboxed_autoescaping(self):
-        renderer = (ROOT / "signature_renderer.py").read_text(encoding="utf-8")
+        renderer = (ROOT / "src" / "signature_renderer.py").read_text(encoding="utf-8")
         self.assertIn("SandboxedEnvironment(autoescape=True)", renderer)
         self.assertIn('filters.pop("safe", None)', renderer)
         self.assertIn("from signature_renderer import render_signature_template", self.source)
@@ -189,7 +189,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertGreaterEqual(self.source.count('raise HTTPException(status_code=403, detail="Admins only")'), 5)
 
     def test_hybrid_storage_uses_immutable_files_and_metadata(self):
-        storage = (ROOT / "signature_storage.py").read_text(encoding="utf-8")
+        storage = (ROOT / "src" / "signature_storage.py").read_text(encoding="utf-8")
         models = (ROOT / "models.py").read_text(encoding="utf-8")
         self.assertIn("os.link(temp_path", storage)
         self.assertIn("hmac.compare_digest", storage)
@@ -257,8 +257,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn('>.-</', remover)
 
     def test_signature_storage_uses_named_signature_directories(self):
-        storage = (ROOT / "signature_storage.py").read_text(encoding="utf-8")
-        catalog = (ROOT / "signature_catalog.py").read_text(encoding="utf-8")
+        storage = (ROOT / "src" / "signature_storage.py").read_text(encoding="utf-8")
+        catalog = (ROOT / "src" / "signature_catalog.py").read_text(encoding="utf-8")
         self.assertIn('self.signatures_root = self.root / "signatur"', storage)
         self.assertIn('"signature.html"', storage)
         self.assertIn('".versions"', storage)
@@ -358,7 +358,7 @@ class SecurityRegressionTests(unittest.TestCase):
     def test_sensitive_routes_use_shared_database_rate_limiting(self):
         self.assertIn("from rate_limiter import RateLimitMiddleware", self.source)
         self.assertIn("app.add_middleware(RateLimitMiddleware)", self.source)
-        limiter = (ROOT / "rate_limiter.py").read_text(encoding="utf-8")
+        limiter = (ROOT / "src" / "rate_limiter.py").read_text(encoding="utf-8")
         self.assertIn("on_conflict_do_update", limiter)
         self.assertIn("postgres_insert", limiter)
         self.assertIn("sqlite_insert", limiter)

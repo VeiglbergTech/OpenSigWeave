@@ -17,7 +17,17 @@ for command in mountpoint findmnt flock date; do
 done
 [[ "$RETENTION_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "RETENTION_COUNT must be a positive integer" >&2; exit 2; }
 [[ -d "$PROJECT_DIR" && ! -L "$PROJECT_DIR" ]] || { echo "PROJECT_DIR must be a real directory" >&2; exit 2; }
-[[ -f "$PROJECT_DIR/backup_cli.py" && ! -L "$PROJECT_DIR/backup_cli.py" ]] || { echo "backup_cli.py not found in PROJECT_DIR" >&2; exit 2; }
+# Existing installations may use the former root CLI path; newly installed
+# source checkouts store the same module under src/.
+if [[ -f "$PROJECT_DIR/src/backup_cli.py" && ! -L "$PROJECT_DIR/src/backup_cli.py" ]]; then
+    BACKUP_CLI_PATH="$PROJECT_DIR/src/backup_cli.py"
+elif [[ -f "$PROJECT_DIR/backup_cli.py" && ! -L "$PROJECT_DIR/backup_cli.py" ]]; then
+    BACKUP_CLI_PATH="$PROJECT_DIR/backup_cli.py"
+else
+    echo "backup_cli.py not found in PROJECT_DIR or its src directory" >&2
+    exit 2
+fi
+export PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 [[ -d "$BACKUP_DIRECTORY" && ! -L "$BACKUP_DIRECTORY" ]] || { echo "BACKUP_DIRECTORY must be a real directory" >&2; exit 2; }
 mountpoint -q "$BACKUP_DIRECTORY" || { echo "Backup target is not mounted; refusing to write to local disk" >&2; exit 2; }
 filesystem_type="$(findmnt -n -o FSTYPE --target "$BACKUP_DIRECTORY")"
@@ -42,7 +52,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_path="$BACKUP_DIRECTORY/opensigweave-$stamp.age"
 
 echo "Creating encrypted OpenSigWeave backup: $backup_path"
-"$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" create \
+"$PYTHON_BINARY" "$BACKUP_CLI_PATH" create \
     --project-dir "$PROJECT_DIR" \
     --output "$backup_path" \
     --recipient "$AGE_RECIPIENT" \
@@ -54,7 +64,7 @@ if [[ -n "${BACKUP_RESTORE_PROOF:-}" ]]; then
     [[ -f "$BACKUP_RESTORE_PROOF" && ! -L "$BACKUP_RESTORE_PROOF" ]] ||
         { echo "Restore proof is missing or unsafe; retention refused" >&2; exit 2; }
     echo "Applying retention with verified fresh-restore receipt"
-    "$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" prune \
+    "$PYTHON_BINARY" "$BACKUP_CLI_PATH" prune \
         --directory "$BACKUP_DIRECTORY" \
         --identity "$AGE_IDENTITY" \
         --keep "$RETENTION_COUNT" \
@@ -63,7 +73,7 @@ if [[ -n "${BACKUP_RESTORE_PROOF:-}" ]]; then
     echo "Encrypted backup created; receipt-protected retention completed"
 else
     echo "WARNING: retention deferred: no fresh-target restore receipt; keeping existing backups" >&2
-    "$PYTHON_BINARY" "$PROJECT_DIR/backup_cli.py" prune \
+    "$PYTHON_BINARY" "$BACKUP_CLI_PATH" prune \
         --directory "$BACKUP_DIRECTORY" \
         --identity "$AGE_IDENTITY" \
         --keep "$RETENTION_COUNT" \

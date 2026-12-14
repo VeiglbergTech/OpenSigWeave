@@ -249,9 +249,9 @@ jobs:
           ci_snapshot="opensigweave-before-update-20261123T000000Z-aaaaaaaaaaaa.age"
           docker compose exec -T -e BACKUP_AGE_RECIPIENT="$age_recipient" \
             -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
-            python backup_cli.py create-application --filename "$ci_snapshot"
+            python -m backup_cli create-application --filename "$ci_snapshot"
           docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
-            python backup_cli.py verify-application --filename "$ci_snapshot"
+            python -m backup_cli verify-application --filename "$ci_snapshot"
           docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave python - <<'PY'
           from pathlib import Path
           import os
@@ -281,7 +281,7 @@ jobs:
           PY
           # Exercise optional rule-managed pre-update backups end-to-end with
           # no manually configured age keys or backup destinations.
-          docker compose exec -T opensigweave python backup_cli.py preupdate --check | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
             python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "not_configured"'
           docker compose exec -T opensigweave python - <<'PY'
           import uuid
@@ -297,9 +297,9 @@ jobs:
               ))
               db.commit()
           PY
-          docker compose exec -T opensigweave python backup_cli.py preupdate --check | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "configured" and x["rule_name"] == "CI Preupdate Backup"'
-          docker compose exec -T opensigweave python backup_cli.py preupdate | \
+          docker compose exec -T opensigweave python -m backup_cli preupdate | \
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
           docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
           docker compose exec -T opensigweave test -s /app/branding/logo.png
