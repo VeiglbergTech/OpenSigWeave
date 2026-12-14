@@ -149,8 +149,38 @@ jobs:
             tests.test_first_run_setup \
             tests.test_toggle_switches \
             tests.test_release2_migration_integrity
-      - name: Install Playwright test client
-        run: npm install --no-save --package-lock=false playwright@1.56.0
+      - name: Run complete Python regression suite (single discovery)
+        env:
+          DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
+          POSTGRES_PASSWORD: ci-password
+          # Configure test-only hosts before unittest imports main; other test
+          # modules may import main before the HTTP test fixtures set env vars.
+          # The production TrustedHostMiddleware remains strict.
+          APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
+          # Do not inherit the HTTP-only smoke-test cookie settings from .env.
+          SESSION_COOKIE_NAME: __Host-opensigweave-session
+          SESSION_COOKIE_SECURE: "true"
+        run: python -m unittest discover -s tests -v
+
+  browser_e2e:
+    name: Browser and container integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install application and Playwright test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          npm install --no-save --package-lock=false playwright@1.65.2
+      - name: Install only Chromium headless shell on the runner
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Test standalone Docker stack and browser end-to-end
         timeout-minutes: 20
         run: |
@@ -285,7 +315,10 @@ jobs:
           response="$(curl --fail --silent --show-error -H 'Host: signature.example.test' -H "$engine_header" http://127.0.0.1:8085/api/signature/smoke@example.test)"
           printf 'Signature engine smoke response: %s\n' "$response"
           python -c 'import json,sys; result=json.loads(sys.argv[1]); assert result["html"] == "", "An unconfigured domain must not inject its retired master template"' "$response"
-          timeout --signal=TERM --kill-after=30s 12m docker run --rm --init --ipc=host --network host -v "$PWD:/work" -w /work -e BROWSER_TEST_EMAIL="admin@example.test" -e BROWSER_TEST_PASSWORD="ci-local-admin-password" -e BROWSER_TEST_NORMAL_USER_SESSION="$normal_user_session" -e BROWSER_TEST_RESTRICTED_USER_SESSION="$restricted_user_session" mcr.microsoft.com/playwright:v1.56.0-noble node tests/browser_smoke.cjs
+          BROWSER_TEST_EMAIL="admin@example.test" BROWSER_TEST_PASSWORD="ci-local-admin-password" \
+            BROWSER_TEST_NORMAL_USER_SESSION="$normal_user_session" \
+            BROWSER_TEST_RESTRICTED_USER_SESSION="$restricted_user_session" \
+            timeout --signal=TERM --kill-after=30s 12m node tests/browser_smoke.cjs
           # Verify administrator-provided branding survives a real application-container restart.
           # PostgreSQL is kept running; only the stateless web container is restarted.
           docker compose exec -T opensigweave python - <<'PY'
@@ -364,44 +397,6 @@ jobs:
           db.commit()
           db.close()
           PY
-      - name: Smoke-test minimal Git-free release package against disposable Docker
-        timeout-minutes: 12
-        run: python3 tests/release_package_docker_smoke.py
-      - name: Install age for backup integration
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y age
-      - name: Test full encrypted Docker backup and fresh restore
-        run: bash tests/docker_backup_restore_e2e.sh
-      - name: Run complete Python regression suite (single discovery)
-        env:
-          DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
-          POSTGRES_PASSWORD: ci-password
-          # Configure test-only hosts before unittest imports main; other test
-          # modules may import main before the HTTP test fixtures set env vars.
-          # The production TrustedHostMiddleware remains strict.
-          APP_ALLOWED_HOSTS: signature-test.example.org,app.example.org,testserver
-          # Do not inherit the HTTP-only smoke-test cookie settings from .env.
-          SESSION_COOKIE_NAME: __Host-opensigweave-session
-          SESSION_COOKIE_SECURE: "true"
-        run: python -m unittest discover -s tests -v
-      - name: Emit exact-SHA test-stage coverage evidence
-        if: success()
-        env:
-          GH_SHA: ${{ github.sha }}
-        run: |
-          python -m scripts.validate_release2_coverage \
-            --sha "$GH_SHA" \
-            --output "$RUNNER_TEMP/release2-quality-evidence.json"
-
-      - name: Upload Release-2 test-stage quality evidence
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release2-quality-${{ github.sha }}
-          path: ${{ runner.temp }}/release2-quality-evidence.json
-          if-no-files-found: error
-
       - name: Upload UI theme and modal screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -412,6 +407,57 @@ jobs:
             test-artifacts/themes/
           if-no-files-found: warn
           retention-days: 14
+
+  release_backup:
+    name: Release installer and encrypted backup/restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install application dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Build source image and start disposable database
+        run: |
+          set -Eeuo pipefail
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("ci-local-admin-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave
+          POSTGRES_USER=opensigweave
+          POSTGRES_PASSWORD=ci-password
+          SECRET_KEY=$session_key
+          ENGINE_API_KEY=$engine_key
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$admin_hash'
+          APP_ALLOWED_HOSTS=signature.example.test,localhost
+          SESSION_COOKIE_NAME=opensigweave-session
+          SESSION_COOKIE_SECURE=false
+          EOF
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 180
+          docker image inspect opensigweave-source-test:local --format '{{.Id}}'
+      - name: Smoke-test minimal Git-free release package against disposable Docker
+        timeout-minutes: 12
+        run: python3 tests/release_package_docker_smoke.py
+      - name: Install age for backup integration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age
+      - name: Test full encrypted Docker backup and fresh restore
+        run: bash tests/docker_backup_restore_e2e.sh
+      - name: Destroy disposable release test containers and credentials
+        if: always()
+        run: |
+          docker compose down --volumes --remove-orphans || true
+          rm -f .env
 
   native_https:
     name: Native HTTPS certificate, redirect and Docker smoke
@@ -505,3 +551,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.verify_promotion
+
+  quality_evidence:
+    name: Complete CI evidence (all integration jobs required)
+    needs: [unit, browser_e2e, release_backup, native_https]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Emit exact-SHA test-stage coverage evidence
+        if: success()
+        env:
+          GH_SHA: ${{ github.sha }}
+        run: |
+          python -m scripts.validate_release2_coverage \
+            --sha "$GH_SHA" \
+            --output "$RUNNER_TEMP/release2-quality-evidence.json"
+
+      - name: Upload Release-2 test-stage quality evidence
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release2-quality-${{ github.sha }}
+          path: ${{ runner.temp }}/release2-quality-evidence.json
+          if-no-files-found: error
+

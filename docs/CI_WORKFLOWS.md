@@ -34,6 +34,36 @@ Stress tests remain opt-in. Synthetic tests do **not** substitute for
 Mailcow/SOGo live SMTP, native Rspamd, CID/attachments or final-recipient
 DKIM acceptance.
 
+## Fast dev and beta validation target
+
+The performance target is **approximately five minutes for a dev push** and
+**at most 15 minutes end-to-end including the subsequent beta push CI**.
+This is a measurement target, not a bypass or job timeout: slow runners or
+upstream outages can exceed it and must never trigger automatic promotion.
+
+The `tests.yml` workflow uses independent, concurrent jobs:
+
+- `unit`: full Python discovery, Lua/MIME/CID regression fixtures, schema
+  migrations, shell/JavaScript checks and identity tests.
+- `browser_e2e`: actual Docker application plus Chromium headless UI tests
+  and persisted-branding restart. The browser itself runs on the GitHub-hosted
+  runner, not from a large Playwright Docker image.
+- `release_backup`: disposable source-image build, simulated installer and
+  updater, encrypted backup, isolated restore and retention proofs.
+- `native_https`: separate Docker HTTPS deployment test.
+- `quality_evidence`: runs only after **all four** jobs pass and emits the
+  exact-commit quality artifact. A failed, cancelled or skipped dependency
+  cannot produce successful evidence.
+
+This separation does not remove any of the prior test scenarios. The container
+test stack, real browser and fresh-restore runs are preserved, but separate
+runners can execute concurrently. The Playwright version is pinned and installs
+only a headless Chromium shell, with dependencies for the current Ubuntu image.
+CI performance should be judged from completed workflow timing data, rather
+than assumed from this architecture. The promotion script still requires the
+entire successful exact-SHA `tests.yml` workflow and other conditional gates;
+it never promotes based on the `unit` job alone.
+
 ## Security and promotion invariants
 
 - `tests.yml` and `security.yml` must run on `dev`, `beta` and `main`
