@@ -207,7 +207,7 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
     options: dict[str, object] = {}
     allowed = {"api_url", "engine_api_key", "failure_policy", "inline_images",
                "max_response_size", "timeout", "system_mail_senders",
-               "max_message_size_mib", "max_output_size_mib"}
+               "max_message_size_mib", "max_output_size_mib", "domain_policy_file"}
     for line in body.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", "//")):
@@ -222,6 +222,9 @@ def extract_unmanaged_config(config: str, expected_url: str) -> tuple[str, dict]
         options[match.group(1)] = value
     if options.get("api_url") != expected_url:
         raise ValueError("Unmanaged Engine URL differs from the verified migration target")
+    if ("domain_policy_file" in options and
+            options["domain_policy_file"] != "/etc/rspamd/local.d/opensigweave-policy/policy.json"):
+        raise ValueError("Unmanaged domain policy path differs from managed destination")
     key = options.get("engine_api_key")
     if (not isinstance(key, str) or len(key) < 32 or
             any(ord(c) < 33 or ord(c) > 126 for c in key)):
