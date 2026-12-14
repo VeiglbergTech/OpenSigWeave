@@ -1,4 +1,4 @@
-name: Tests
+name: CI - Tests and Integration
 
 on:
   push:
@@ -54,9 +54,6 @@ jobs:
       - name: Validate Release 2 requirement coverage before expensive tests
         run: python -m scripts.validate_release2_coverage
 
-      - name: Fail-fast self-test of Release-2 coverage evidence
-        run: python -m unittest tests.test_release2_quality_matrix -v
-
       - name: Check browser JavaScript syntax
         run: |
           node --check static/js/portal.js
@@ -80,14 +77,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
           shellcheck install.sh generate_config.sh update.sh
-          python3 -m unittest discover -s tests -p test_deployment_manager.py -v
-      - name: Check backup automation shell syntax
+      - name: Validate backup automation syntax and filesystem guards
         run: |
           bash -n scripts/backup_to_mounted_storage.sh
           bash -n tests/docker_backup_restore_e2e.sh
-      - name: Test scheduled backup remote-filesystem guards
-        run: bash tests/scheduled_backup_smoke.sh
-      - name: Check Rspamd Lua syntax
+          bash tests/scheduled_backup_smoke.sh
+      - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
         run: |
           # GitHub's Ubuntu 26.04 runner image may omit the universe component.
           # The Rspamd adapter specifically targets Lua 5.1; do not silently
@@ -127,11 +122,9 @@ jobs:
           mkdir -p /tmp/opensigweave-injection-fixtures
           lua5.1 tests/rspamd_injection_test.lua /tmp/opensigweave-injection-fixtures
           python tests/verify_rspamd_injection.py /tmp/opensigweave-injection-fixtures
-      - name: Fail-fast corruption and SMTP state-machine regressions
+      - name: Early MIME and SMTP state-machine regression guard
         run: python -m unittest tests.test_mime_fixture_harness tests.test_probe_mailcow_submission -v
 
-      - name: Test Mailcow module health checks
-        run: python -m unittest discover -s tests -p test_mailcow_module_health.py -v
       - name: Test PostgreSQL schema migrations
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
@@ -141,9 +134,7 @@ jobs:
         env:
           DATABASE_URL: sqlite:///./ci_test.db
         run: alembic upgrade head
-      - name: Test Release-2 identity, role and authorization isolation
-        run: python -m unittest discover -s tests -p test_release2_authorization.py -v
-      - name: Fail-fast OIDC, browser session, bootstrap and upgrade regressions
+      - name: Early auth, session and migration regression guard
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password
@@ -158,11 +149,9 @@ jobs:
             tests.test_first_run_setup \
             tests.test_toggle_switches \
             tests.test_release2_migration_integrity
-      - name: Test backup rules independently of Docker and SMB
-        run: python -m unittest discover -s tests -p test_backup_rules.py -v
       - name: Install Playwright test client
         run: npm install --no-save --package-lock=false playwright@1.56.0
-      - name: Build and smoke-test standalone Docker stack
+      - name: Test standalone Docker stack and browser end-to-end
         timeout-minutes: 20
         run: |
           postgres_password='ci-password'
@@ -384,7 +373,7 @@ jobs:
           sudo apt-get install -y age
       - name: Test full encrypted Docker backup and fresh restore
         run: bash tests/docker_backup_restore_e2e.sh
-      - name: Run regression tests
+      - name: Run complete Python regression suite (single discovery)
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password

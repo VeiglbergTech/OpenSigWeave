@@ -1,21 +1,6 @@
-name: Engine performance benchmark
+name: Benchmark - Signature Engine (manual)
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - 'core/**'
-      - 'adapters/**'
-      - 'signature_*.py'
-      - 'main.py'
-      - 'models.py'
-      - 'database.py'
-      - 'scripts/benchmark_*.py'
-      - 'scripts/seed_signature_benchmark.py'
-      - 'requirements.txt'
-      - 'Dockerfile'
-      - 'compose.yaml'
-      - '.github/workflows/benchmark.yml'
   workflow_dispatch:
     inputs:
       profile:

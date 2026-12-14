@@ -1,13 +1,6 @@
-name: Rspamd signature insertion standalone benchmark (advisory)
+name: Benchmark - Rspamd Signature Injection (manual)
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - "rspamd/opensigweave.lua"
-      - "tests/rspamd_signature_bench_case.lua"
-      - "scripts/benchmark_rspamd_mime.py"
-      - ".github/workflows/rspamd-signature-perf.yml"
   workflow_dispatch:
 
 permissions:

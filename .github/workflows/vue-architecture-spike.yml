@@ -1,12 +1,6 @@
-name: Vue architecture spike (disposable)
+name: Experiment - Vue UI Comparison (manual)
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - '.github/workflows/vue-architecture-spike.yml'
-      - 'experiments/vue3-admin/**'
-      - 'tests/benchmark_vue_spike.cjs'
   workflow_dispatch:
 
 permissions:

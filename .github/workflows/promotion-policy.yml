@@ -1,4 +1,4 @@
-name: Branch promotion policy
+name: Release - Branch Promotion Policy
 
 on:
   pull_request:

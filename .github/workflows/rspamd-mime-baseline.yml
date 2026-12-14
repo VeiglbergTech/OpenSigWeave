@@ -1,14 +1,6 @@
-name: Rspamd MIME standalone baseline (advisory)
+name: Benchmark - Rspamd MIME (manual)
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - "scripts/benchmark_rspamd_mime.py"
-      - "tests/rspamd_mime_bench_case.lua"
-      - "tests/test_rspamd_mime_benchmark.py"
-      - "docs/RSPAMD_MIME_PERFORMANCE_BASELINE.md"
-      - ".github/workflows/rspamd-mime-baseline.yml"
   workflow_dispatch:
 
 permissions:

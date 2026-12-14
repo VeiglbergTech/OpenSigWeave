@@ -1,4 +1,4 @@
-name: Security scan
+name: CI - Security Audits
 
 on:
   push:

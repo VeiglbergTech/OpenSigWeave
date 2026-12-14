@@ -1,23 +1,6 @@
-name: Web interface performance baseline
+name: Benchmark - Web Interface (manual)
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - 'tests/benchmark_web.cjs'
-      - 'tests/test_static_assets.py'
-      - '.github/workflows/web-benchmark.yml'
-      - 'docs/WEB_PERFORMANCE_BASELINE.md'
-      - 'templates/**'
-      - 'static/**'
-      - 'main.py'
-      - 'database.py'
-      - 'models.py'
-      - 'identity/**'
-      - 'core/**'
-      - 'requirements.txt'
-      - 'Dockerfile'
-      - 'compose*.yaml'
   workflow_dispatch:
 
 permissions:

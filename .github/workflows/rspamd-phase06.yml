@@ -1,4 +1,4 @@
-name: Rspamd Phase 06 capacity and integrity (advisory)
+name: CI - Rspamd MIME Integrity / Manual Stress
 
 on:
   push:
@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   virtual:
+    if: github.event_name == 'workflow_dispatch'
     name: 50-100 MiB virtual MIME/CID stress, 1/5/10 workers
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -75,6 +76,7 @@ jobs:
           retention-days: 14
 
   physical:
+    if: github.event_name == 'workflow_dispatch'
     name: Materialized MIME/CID, bounded RAM and explicit skips
     runs-on: ubuntu-latest
     timeout-minutes: 40

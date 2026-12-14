@@ -1,4 +1,4 @@
-name: Publish approved release image (GHCR)
+name: Release - Publish Container Image
 
 on:
   push:

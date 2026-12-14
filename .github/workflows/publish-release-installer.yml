@@ -1,4 +1,4 @@
-name: Attach verified minimal installer to approved GitHub Release
+name: Release - Publish Installer
 
 # This workflow cannot create or modify release tags, branches, Docker images or release records.
 # It verifies stable release provenance and the existing GHCR image with read-only

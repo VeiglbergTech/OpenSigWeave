@@ -1,4 +1,4 @@
-name: Backend administration performance (disposable)
+name: CI - Backend Performance Gate
 
 on:
   # Always create an exact-SHA run. A quick scope job uses beta..dev, not

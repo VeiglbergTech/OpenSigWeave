@@ -1,4 +1,4 @@
-name: Auto-promote verified dev to beta
+name: Release - Verified dev to beta
 
 on:
   push:

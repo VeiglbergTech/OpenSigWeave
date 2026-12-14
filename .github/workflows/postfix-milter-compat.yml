@@ -1,4 +1,4 @@
-name: Postfix Milter Compatibility
+name: CI - Postfix Milter Compatibility
 
 on:
   # Dev push always creates an exact-SHA scope run, including after several
