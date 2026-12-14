@@ -83,18 +83,26 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
     # The matrix is not execution evidence. Verify the referenced harness
     # actually runs in CI before reporting which workflow owns the check.
     tests_yaml = (root / WORKFLOW_FILES["tests"]).read_text(encoding="utf-8")
-    checks = (
-        "Run regression tests", "Check Rspamd Lua syntax",
-        "Test PostgreSQL schema migrations", "Test SQLite schema migrations",
-        "Build and smoke-test standalone Docker stack",
-        "Test full encrypted Docker backup and fresh restore",
-        "Smoke-test minimal Git-free release package",
-        "Test Release-2 identity, role and authorization isolation",
+    # Validate executable commands rather than mutable step display names.
+    # The comprehensive discovery supersedes the former duplicate one-off
+    # authorization/backup tests without reducing the actual coverage.
+    required_commands = (
+        "python -m unittest discover -s tests -v",
+        "luac5.1 -p rspamd/opensigweave.lua",
+        "lua5.1 tests/rspamd_mime_matrix_test.lua",
+        "python tests/verify_rspamd_mime_matrix.py",
+        "docker compose up -d --build --wait",
+        "bash tests/docker_backup_restore_e2e.sh",
+        "python3 tests/release_package_docker_smoke.py",
+        "Test PostgreSQL schema migrations",
+        "Test SQLite schema migrations",
     )
-    if any(value not in tests_yaml for value in checks):
-        raise ValueError("CI test pyramid has missing critical stages")
-    if "python -m unittest discover -s tests -v" not in tests_yaml:
-        raise ValueError("Full Python regression discovery is not scheduled")
+    if any(value not in tests_yaml for value in required_commands):
+        raise ValueError("CI test pyramid has missing critical executable stages")
+    if tests_yaml.count("run: alembic upgrade head") < 2:
+        raise ValueError("Both PostgreSQL and SQLite migration checks are required")
+    if not (root / "tests/test_release2_authorization.py").is_file():
+        raise ValueError("Release-2 authorization regression module is missing")
     security_yaml = (root / WORKFLOW_FILES["security"]).read_text(encoding="utf-8")
     for key in ("CodeQL open security findings gate",
                 "Scan built application Docker image",
@@ -127,7 +135,7 @@ def emit_evidence(matrix_file: Path, output: Path, sha: str,
         "candidate_sha": sha,
         "matrix_sha256": hashlib.sha256(raw).hexdigest(),
         "generated_utc": datetime.now(timezone.utc).isoformat(),
-        "test_workflow": "Tests",
+        "test_workflow": "CI - Tests and Branch Promotion",
         "test_job_status": "earlier_ci_steps_completed_when_reached",
         "other_workflows": "must_verify_separately_on_exact_candidate_sha",
         "live_mailcow_smtp_mime_dkim_production": "NOT_TESTED",

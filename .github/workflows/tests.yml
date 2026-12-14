@@ -1,4 +1,4 @@
-name: CI - Tests and Integration
+name: CI - Tests and Branch Promotion
 
 on:
   push:
@@ -479,3 +479,29 @@ jobs:
             --cacert "$RUNNER_TEMP/osw-ci-cert.pem" \
             --resolve portal.example.test:18443:127.0.0.1 \
             https://portal.example.test:18443/readyz
+
+  # Run on main-targeted pull requests using the trusted main verifier.
+  promotion-policy:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    permissions:
+      contents: read
+      actions: read
+    name: Promotion source and CI gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout code without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main # use the protected target branch's verifier, never mutable dev code
+          persist-credentials: false
+      - name: Verify source commit, exact CI and candidate merge tree
+        env:
+          TARGET_BRANCH: ${{ github.base_ref }}
+          SOURCE_BRANCH: ${{ github.head_ref }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.verify_promotion

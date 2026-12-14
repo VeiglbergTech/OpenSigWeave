@@ -1,47 +1,61 @@
-# CI workflows and manual diagnostics
+# OpenSigWeave CI: seven workflows
 
-OpenSigWeave keeps functional and security checks mandatory on `dev`,
-`beta` and `main`. CI changes must preserve exact-commit provenance
-for the automatic `dev` -> `beta` promotion.
+The repository deliberately contains **exactly seven** GitHub Actions
+workflow files. A regression test in `tests/test_branch_strategy_config.py`
+enforces this upper bound. Consolidation must never weaken fail-closed
+promotion, security analysis, MIME integrity, or release publication.
 
-## Required automated checks
+| File | Display name | Purpose |
+| --- | --- | --- |
+| `tests.yml` | CI - Tests and Branch Promotion | Full Python regressions, Rspamd Lua/MIME/CID, migrations, Docker/browser/HTTPS/backup integration; trusted-main branch-promotion PR gate |
+| `security.yml` | CI - Security Audits | CodeQL, dependency audit, history secret scanning, Trivy and container vulnerability policy |
+| `postfix-milter-compat.yml` | CI - Postfix Milter Compatibility | Required real Postfix/Milter tests when cumulative `beta..dev` change scope demands them |
+| `backend-benchmark.yml` | CI - Backend Performance Gate | Exact-SHA mandatory backend benchmark when cumulative `beta..dev` scope demands it |
+| `auto-promote-beta.yml` | Release - Verified dev to beta | GitHub App fast-forward promotion after successful exact-SHA checks (unless commit has `[no-beta-promotion]`) |
+| `diagnostics.yml` | Diagnostics - Rspamd Integrity and Performance | Automatic Rspamd attachment integrity on relevant dev changes; manual Rspamd capacity/load, engine, web, MIME, signature and Vue experiments |
+| `release.yml` | Release - Publish Container and Installer | Tag-triggered protected-main verification/GHCR image publishing; published stable release or main-only dispatch for separately verified installer attachment |
 
-| Workflow | Scope |
+## Diagnostic dispatch
+
+Open **Actions > Diagnostics - Rspamd Integrity and Performance >
+Run workflow**. Select the `dev` branch and one `task`:
+
+| Task | Job(s) |
 | --- | --- |
-| `tests.yml` | Python regression discovery, Lua 5.1 MIME/CID fixtures, browser and Docker integration, PostgreSQL and SQLite migrations, backups, native HTTPS |
-| `security.yml` | Dependencies, secrets, CodeQL, Trivy and built Docker image |
-| `postfix-milter-compat.yml` | Real Postfix/Milter compatibility; expensive jobs run on cumulative `beta..dev` changes |
-| `backend-benchmark.yml` | Required backend performance gate when cumulative `beta..dev` changes affect backend |
-| `rspamd-phase06.yml` | MIME/CID attachment integrity checks on relevant `dev` pushes |
-| `promotion-policy.yml`, `auto-promote-beta.yml` | Protect branch progression and require exact-SHA proof |
+| `rspamd-load` | Virtual and materialized 50–100 MiB MIME/CID stress plus integrity check |
+| `engine` | Engine throughput/latency; choose `profile=quick` or `profile=stress` |
+| `web` | Chromium web and API latency |
+| `mime` | Synthetic standalone Lua MIME performance |
+| `signature` | Synthetic standalone Lua signature injection |
+| `vue` | Disposable Vue UI architecture comparison |
 
-The removed `rspamd-phase07-preflight.yml` duplicated Python module tests
-already included by the complete `unittest discover -s tests` run. The same
-suite also covers the former separate Mailcow health, authorization, backup
-rules, deployment manager and Release-2 matrix invocations. Early auth and
-MIME/SMTP test guards remain deliberately duplicated for rapid diagnostics.
-PostgreSQL and SQLite migrations remain separate checks.
+On a matching push to `dev`, **only the integrity job** runs.
+Stress tests remain opt-in. Synthetic tests do **not** substitute for
+Mailcow/SOGo live SMTP, native Rspamd, CID/attachments or final-recipient
+DKIM acceptance.
 
-## Manual performance measurements
+## Security and promotion invariants
 
-Choose **Actions > workflow > Run workflow** on `dev`:
+- `tests.yml` and `security.yml` must run on `dev`, `beta` and `main`
+  for pushes and pull requests.
+- The `promotion-policy` job in `tests.yml` runs only on pull requests
+  targeting `main`, uses the protected `main` checkout for
+  `scripts.verify_promotion`, and receives read-only contents/actions.
+- The automatic beta promotion continues to verify the **unchanged**
+  exact-SHA workflow paths `tests.yml`, `security.yml`,
+  `postfix-milter-compat.yml`, and `backend-benchmark.yml`.
+  Skipped required jobs must never pass the gate.
+- `release.yml` separates GHCR tag publishing from installer uploads
+  using event-specific job conditions. Image build approval has package-write
+  scope only; installer approval has contents-write scope only; each uses
+  its own read-only provenance verifier and `ghcr-release` environment.
+- The protection rules in GitHub **must** be checked after consolidation.
+  If they require the removed workflow identity
+  `Release - Branch Promotion Policy`, replace that required check with
+  the migrated `Promotion source and CI gate` job in
+  `CI - Tests and Branch Promotion` before promoting to main.
+- These workflow changes only affect `dev` until reviewed and promoted.
+  `[no-beta-promotion]` prevents this migration commit from automatically
+  advancing the release branch.
 
-- `benchmark.yml`: signature engine, quick/stress.
-- `web-benchmark.yml`: web interface and API.
-- `rspamd-mime-baseline.yml`: synthetic Lua 5.1 MIME baseline.
-- `rspamd-signature-perf.yml`: synthetic Lua signature insertion.
-- `vue-architecture-spike.yml`: disposable Vue comparison.
-- `rspamd-phase06.yml`: also runs virtual and materialized large MIME/CID
-  capacity tests on manual dispatch. The integrity job remains automatic.
-
-Synthetic performance measurements do not prove native Rspamd runtime,
-Mailcow/SOGo SMTP correctness or final-recipient DKIM validation. Keep
-those live release-acceptance tests separate.
-
-**Promotion contract:** Do not rename required job names or paths used by
-`scripts/auto_promote_beta.py` or `scripts/verify_promotion.py` without
-updating the associated fail-closed checks and regression tests in the same
-change. A skipped mandatory job is not a successful promotion gate.
-
-CI maintenance commits can include `[no-beta-promotion]` to prevent automatic
-promotion before their own verification.
+Review required GitHub branch rules before merging the workflow migration.
