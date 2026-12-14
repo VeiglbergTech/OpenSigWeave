@@ -299,7 +299,7 @@ class MailcowSetupTests(unittest.TestCase):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         self.config_path.write_text(self._legacy_config())
         setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
-        setup.SECRET.write_bytes(b"k" * 40 + b"\\n")
+        setup.SECRET.write_bytes(b"k" * 40 + b"\n")
         setup.SECRET.chmod(0o600)
         original = setup.SECRET.read_bytes()
         with patch.object(setup, "sync_policy", side_effect=RuntimeError("sync failed")):
@@ -317,7 +317,7 @@ class MailcowSetupTests(unittest.TestCase):
         old = self._legacy_config()
         self.config_path.write_text(old)
         setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
-        setup.SECRET.write_bytes(b"z" * 40 + b"\\n")
+        setup.SECRET.write_bytes(b"z" * 40 + b"\n")
         setup.SECRET.chmod(0o600)
         original = setup.SECRET.read_bytes()
         with self.assertRaisesRegex(ValueError, "differs from unmanaged"):
@@ -331,7 +331,7 @@ class MailcowSetupTests(unittest.TestCase):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         self.config_path.write_text(self._legacy_config())
         setup.SECRET.parent.mkdir(parents=True, exist_ok=True)
-        setup.SECRET.write_bytes(b"k" * 40 + b"\\n")
+        setup.SECRET.write_bytes(b"k" * 40 + b"\n")
         setup.SECRET.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "root-owned with mode 0600"):
             setup.prepare(self.root, self.source, "a" * 40, url,
