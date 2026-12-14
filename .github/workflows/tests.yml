@@ -149,6 +149,25 @@ jobs:
             tests.test_first_run_setup \
             tests.test_toggle_switches \
             tests.test_release2_migration_integrity
+      - name: Recreate local-admin fixture and age crypto tools for full regression
+        run: |
+          set -Eeuo pipefail
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("ci-local-admin-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave
+          POSTGRES_USER=opensigweave
+          POSTGRES_PASSWORD=ci-password
+          SECRET_KEY=$session_key
+          ENGINE_API_KEY=$engine_key
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$admin_hash'
+          APP_ALLOWED_HOSTS=signature.example.test,localhost
+          SESSION_COOKIE_NAME=opensigweave-session
+          SESSION_COOKIE_SECURE=false
+          EOF
+          sudo apt-get install -y age
       - name: Run complete Python regression suite (single discovery)
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
@@ -447,6 +466,8 @@ jobs:
       - name: Smoke-test minimal Git-free release package against disposable Docker
         timeout-minutes: 12
         run: python3 tests/release_package_docker_smoke.py
+      - name: Free application ports before isolated backup/restore test
+        run: docker compose down --volumes --remove-orphans
       - name: Install age for backup integration
         run: |
           sudo apt-get update

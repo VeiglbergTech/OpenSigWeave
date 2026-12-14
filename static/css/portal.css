@@ -1318,7 +1318,10 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     width: 100%;
     max-width: 100%;
     min-width: 0 !important;
-    table-layout: auto;
+    /* Fixed column budget prevents long names from expanding the
+       intrinsic table width in modern Chromium. Responsive card mode
+       below keeps its independent container-query layout. */
+    table-layout: fixed;
     border-collapse: separate;
     border-spacing: 0;
 }
@@ -1354,15 +1357,15 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 .osw-admin-section .osw-table-scroll > table.osw-groups-table > thead th {
     padding: .875rem .75rem !important;
 }
-.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(1) { width: 1%; white-space: nowrap; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(1) { width: 20%; white-space: nowrap; }
 .osw-admin-section .osw-table-scroll > table.osw-groups-table > thead th:first-child {
     white-space: nowrap;
     overflow-wrap: normal;
     word-break: normal;
 }
-.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(2) { width: auto; }
-.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(3),
-.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(4) { width: 1%; white-space: nowrap; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(2) { width: 45%; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(3) { width: 7%; white-space: nowrap; }
+.osw-admin-section .osw-table-scroll > table.osw-groups-table > :is(thead,tbody) > tr > :nth-child(4) { width: 28%; white-space: nowrap; }
 .osw-groups-table .osw-group-title {
     width: max-content;
     max-width: clamp(8ch, 14cqi, 14rem);
