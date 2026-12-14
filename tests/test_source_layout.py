@@ -15,6 +15,7 @@ MODULES = (
     "backup_rules",
     "signature_catalog", "signature_deletion", "signature_image_import",
     "signature_renderer", "signature_sanitizer", "signature_storage",
+    "rate_limiter", "request_body_limit",
 )
 
 
