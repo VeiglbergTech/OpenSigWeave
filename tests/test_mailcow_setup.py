@@ -297,7 +297,7 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_adopt_existing_verified_v2_policy_and_rollback_exact_bytes(self):
         from types import SimpleNamespace
-        from scripts.sync_domain_policy import build_snapshot
+        from core.domain_failure_policy import build_snapshot
         url = "https://sig.example.test/api/v1/engine/signatures/"
         self.config_path.write_text(self._legacy_config(failure_policy="disabled"))
         path = self.conf / setup.POLICY_REL
@@ -320,7 +320,7 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_adopt_invalid_existing_policy_fails_without_changes(self):
         from types import SimpleNamespace
-        from scripts.sync_domain_policy import build_snapshot
+        from core.domain_failure_policy import build_snapshot
         url = "https://sig.example.test/api/v1/engine/signatures/"
         old = self._legacy_config()
         self.config_path.write_text(old)
@@ -343,7 +343,7 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_adopt_existing_policy_sync_failure_does_not_erase_snapshot(self):
         from types import SimpleNamespace
-        from scripts.sync_domain_policy import build_snapshot
+        from core.domain_failure_policy import build_snapshot
         url = "https://sig.example.test/api/v1/engine/signatures/"
         old = self._legacy_config()
         self.config_path.write_text(old)
