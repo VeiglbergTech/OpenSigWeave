@@ -258,14 +258,19 @@ def _legacy_archive(root: Path, config: bytes | None) -> bytes:
     for rel in FILES.values():
         raw = checked_regular(root / "data/conf/rspamd" / rel)
         records[rel] = None if raw is None else base64.b64encode(raw).decode("ascii")
-    return (json.dumps({"version": 1, "files": records}, sort_keys=True) + "\n").encode()
+    policy = checked_regular(root / "data/conf/rspamd" / POLICY_REL)
+    if policy is not None:
+        records[POLICY_REL] = base64.b64encode(policy).decode("ascii")
+    return (json.dumps({"version": 2 if policy is not None else 1, "files": records}, sort_keys=True) + "\n").encode()
 
 
 def _restore_legacy(root: Path, payload: bytes) -> None:
     data = json.loads(payload)
-    expected = {"rspamd.conf.local", *FILES.values()}
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         raise ValueError("Invalid legacy backup format")
+    expected = {"rspamd.conf.local", *FILES.values()}
+    if data["version"] == 2:
+        expected.add(POLICY_REL)
     files = data.get("files")
     if not isinstance(files, dict) or set(files) != expected:
         raise ValueError("Legacy backup path inventory mismatch")
@@ -589,8 +594,22 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Existing managed state or legacy backup requires review")
         if checked_regular(SECRET) is not None:
             raise ValueError("Existing managed Engine key conflicts with legacy adoption")
-        if checked_regular(root / "data/conf/rspamd" / POLICY_REL) is not None:
-            raise ValueError("Existing policy snapshot requires manual review")
+        policy_path = root / "data/conf/rspamd" / POLICY_REL
+        existing_policy = checked_regular(policy_path)
+        if existing_policy is not None:
+            # Adoption must not silently trust an arbitrary local policy. Verify
+            # the full v2 digest and schema before any configuration is modified.
+            # The subsequent authenticated sync remains mandatory at prepare
+            # and activation; a digest alone is not source authentication.
+            from scripts.sync_domain_policy import validate_snapshot, strict_object
+            try:
+                policy_data = json.loads(existing_policy.decode("utf-8"),
+                                         object_pairs_hook=strict_object)
+                validate_snapshot(policy_data, allow_legacy=True)
+            except (ValueError, UnicodeError, TypeError) as exc:
+                raise ValueError("Invalid existing unmanaged policy snapshot") from exc
+            if policy_path.stat().st_mode & 0o022:
+                raise ValueError("Existing policy snapshot must not be group/world writable")
         if TIMER.exists() or SERVICE.exists():
             raise ValueError("Existing managed policy units require manual review")
         if RUNTIME.is_symlink() or SECRET.parent.is_symlink():
@@ -696,7 +715,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             else:
                 atomic(local_sync, existing_sync, 0o644)
             if legacy:
-                (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
                 SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
@@ -761,7 +779,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 atomic(STATE, (json.dumps(previous, sort_keys=True) + "\n").encode(), 0o600)
             if legacy:
                 (RUNTIME / "mailcow_setup.py").unlink(missing_ok=True)
-                (root / "data/conf/rspamd" / POLICY_REL).unlink(missing_ok=True)
                 if existing_sync is None:
                     local_sync.unlink(missing_ok=True)
                 SECRET.unlink(missing_ok=True)
