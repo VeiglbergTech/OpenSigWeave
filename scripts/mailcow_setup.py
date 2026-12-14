@@ -515,14 +515,100 @@ def _require_no_pending_transaction() -> None:
         raise ValueError("Interrupted Mailcow transaction: run 'recover' and inspect status first")
 
 
+def _timer_runtime() -> dict:
+    if checked_regular(TIMER) is None:
+        return {"timer_enabled": False, "timer_active": False, "recreate": False}
+    results = {}
+    for action, field, accepted, positive in (
+        ("is-enabled", "timer_enabled", {"enabled", "disabled"}, "enabled"),
+        ("is-active", "timer_active", {"active", "inactive", "failed"}, "active"),
+    ):
+        result = subprocess.run(["systemctl", action, TIMER.name], capture_output=True,
+                                text=True, timeout=30, check=False)
+        answer = result.stdout.strip()
+        if answer not in accepted:
+            raise ValueError("Unable to establish prior policy timer state")
+        results[field] = answer == positive
+    results["recreate"] = False
+    return results
+
+
+def _runtime_journal(snapshot: bytes, runtime: dict) -> bytes:
+    data = json.loads(snapshot)
+    data["runtime_recovery"] = runtime
+    return (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def _stop_policy_units() -> None:
+    if checked_regular(TIMER) is not None:
+        run(["systemctl", "stop", TIMER.name])
+    if checked_regular(SERVICE) is not None:
+        run(["systemctl", "stop", SERVICE.name])
+
+
+def _restore_timer_runtime(runtime: dict) -> None:
+    run(["systemctl", "daemon-reload"])
+    if checked_regular(TIMER) is not None:
+        if runtime["timer_enabled"] and runtime["timer_active"]:
+            run(["systemctl", "enable", "--now", TIMER.name])
+        else:
+            run(["systemctl", "enable" if runtime["timer_enabled"] else "disable", TIMER.name])
+            run(["systemctl", "start" if runtime["timer_active"] else "stop", TIMER.name])
+
+
+def _runtime_restore(root: Path, payload: bytes) -> None:
+    data = json.loads(payload)
+    runtime = data.get("runtime_recovery")
+    if (not isinstance(runtime, dict) or set(runtime) !=
+            {"timer_enabled", "timer_active", "recreate"}
+            or any(type(value) is not bool for value in runtime.values())):
+        raise ValueError("Invalid runtime recovery metadata")
+    # Refuse to discard foreign Rspamd changes made since the journal.
+    raw = data["files"]["config"]
+    prior = base64.b64decode(raw, validate=True).decode("utf-8") if raw else ""
+    current_bytes = checked_regular(root / "data/conf/rspamd/rspamd.conf.local")
+    current = current_bytes.decode("utf-8") if current_bytes is not None else ""
+    def unrelated(config):
+        if config.count(BEGIN) != config.count(END) or config.count(BEGIN) > 1:
+            raise ValueError("Conflicting managed config during runtime recovery")
+        if BEGIN in config:
+            first, rest = config.split(BEGIN, 1)
+            _, last = rest.split(END, 1)
+            return (first + last).rstrip()
+        return config.rstrip()
+    if unrelated(prior) != unrelated(current):
+        raise ValueError("Unrelated Rspamd configuration changed; refusing runtime recovery")
+    _stop_policy_units()
+    if checked_regular(TIMER) is not None and data["files"]["timer"] is None:
+        run(["systemctl", "disable", TIMER.name])
+    # Never overwrite the old Mailcow-owned policy. A previously active
+    # external snapshot remains authoritative even if it was refreshed.
+    retain = ("policy",)
+    if data["files"].get("override") is not None:
+        retain += ("external-policy",)
+    _restore_snapshot(root, payload, retain=retain)
+    if runtime["recreate"]:
+        run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+             "rspamd-mailcow"], root)
+        run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
+        state = load_state()
+        if state and state.get("override_hash"):
+            _verify_active_mount(root, state["override_hash"])
+    _restore_timer_runtime(runtime)
+
+
 def recover(root: Path) -> None:
     """Explicit, operator-owned recovery after interruption; never implicit."""
     payload = checked_regular(JOURNAL)
     if payload is None:
         raise ValueError("No interrupted Mailcow transaction to recover")
-    _restore_snapshot(root, payload)
+    data = json.loads(payload)
+    if "runtime_recovery" in data:
+        _runtime_restore(root, payload)
+    else:
+        _restore_snapshot(root, payload)
     JOURNAL.unlink()
-    print("Pre-transaction files restored; validate Rspamd and SMTP before reactivation")
+    print("Pre-transaction state restored; validate Rspamd and SMTP before acceptance")
 
 
 def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
@@ -600,6 +686,8 @@ def status(root: Path, *, allow_legacy_migration: bool = False) -> None:
     _verify_mount_helper(state)
     if state.get("override_hash"):
         _check_mount_plan(root, state)
+        if state.get("activation_status") == "configured-unverified":
+            _verify_active_mount(root, state["override_hash"])
     if state.get("update_backup_sha256"):
         backup = checked_regular(UPDATE_BACKUP)
         if backup is None or not hmac.compare_digest(
@@ -921,16 +1009,31 @@ def _systemd_available() -> bool:
     return shutil.which("systemctl") is not None and Path("/run/systemd/system").is_dir()
 
 
+def _verify_active_mount(root: Path, recorded_sha: str) -> None:
+    mount.plan_override(root, recorded_sha=recorded_sha)
+    project = mount.verify_effective_config(mount.effective_config(root))
+    mount.verify_running(root, project=project)
+    # Mailcow's supported Rspamd image runs workers as _rspamd. A root-only
+    # readability check would not prove the actual worker can read policy.
+    target = mount.POLICY_TARGET + "/" + mount.POLICY_FILENAME
+    run(["docker", "compose", "exec", "-T", "--user", "_rspamd", "rspamd-mailcow",
+         "sh", "-c", 'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
+         "osw-policy-check", target, mount.POLICY_TARGET], root)
+
+
 def activate(root: Path) -> None:
     _require_no_pending_transaction()
-    status(root)
+    status(root, allow_legacy_migration=True)
     if not _systemd_available():
         raise ValueError("Automatic synchronization requires a systemd timer; configure an equivalent root cron job manually")
     state = load_state()
+    if not state.get("mount_hash"):
+        raise ValueError("Prepare a verified mount-aware adapter release before activation")
+    _check_mount_plan(root, state)
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
         raise ValueError("Mailcow directory contains unsupported systemd path characters")
+    destination = mount.ensure_policy_directory()
     url = state["engine_url"].removesuffix(ENGINE_SUFFIX) + "/api/v1/mail/domain-policy"
-    destination = root / "data/conf/rspamd" / POLICY_REL
     service = ("[Unit]\nDescription=OpenSigWeave authenticated domain policy synchronization\n"
                "[Service]\nType=oneshot\nUser=root\nExecStart=/usr/bin/python3 "
                + str(RUNTIME / "sync_domain_policy.py") + " --url " + url
@@ -939,49 +1042,79 @@ def activate(root: Path) -> None:
     timer = ("[Unit]\nDescription=OpenSigWeave domain policy synchronization timer\n"
              "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nPersistent=true\n"
              "[Install]\nWantedBy=timers.target\n")
-    for target, content in ((SERVICE, service), (TIMER, timer)):
+    for target, label in ((SERVICE, "service_hash"), (TIMER, "timer_hash")):
         old = checked_regular(target)
-        if old is not None and b"OpenSigWeave" not in old:
-            raise ValueError("Refusing to overwrite an unrelated systemd unit")
+        if old is not None and not state.get(label):
+            raise ValueError("Refusing to overwrite an untracked systemd unit")
+    previous_mount = state.get("override_hash")
+    if (previous_mount and state.get("activation_status") == "configured-unverified"
+            and checked_regular(SERVICE) == service.encode()
+            and checked_regular(TIMER) == timer.encode()):
+        _verify_active_mount(root, previous_mount)
+        # The timer and manual sync use atomic replacement; no container
+        # restart is needed to refresh a directory-mounted snapshot.
+        sync_policy(root, state["engine_url"], external=True)
+        print("Already activated; policy refreshed without container recreation")
+        return
     before = _snapshot(root)
-    atomic(JOURNAL, before, 0o600)
+    runtime = _timer_runtime()
+    journal = _runtime_journal(before, runtime)
+    atomic(JOURNAL, journal, 0o600)
     restart_attempted = False
     try:
-        # Validate policy and config *before* any running-service change. The
-        # active Milter is not inferred solely from this static configtest.
-        sync_policy(root, state["engine_url"])
-        run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
-             "--output", str(destination)])
+        # Validate old config syntax before touching the running service.
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest"], root)
-        run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "sh", "-c",
-             "test -r /etc/rspamd/local.d/opensigweave-policy/policy.json && "
-             "test -r /etc/rspamd/lua/opensigweave_domain_policy.lua && "
-             "test -r /etc/rspamd/plugins.d/opensigweave.lua"], root)
+        _stop_policy_units()
+        # A fresh authenticated fetch is mandatory. The old policy is not
+        # copied or chowned, and remains available to the old runtime.
+        sync_policy(root, state["engine_url"], external=True)
+        run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
+             "--output", str(destination)])
+        override_sha = mount.publish_override(root, recorded_sha=previous_mount)
+        path = root / "data/conf/rspamd/rspamd.conf.local"
+        original = checked_regular(path).decode("utf-8")
+        _, old = split_config(original, state)
+        if not old:
+            raise ValueError("Managed Rspamd block missing before activation")
+        new = managed_block(state["engine_url"], _key(), state.get("failure_policy", "enabled"),
+                            state.get("adapter_settings"), external=True)
+        if old != new:
+            # Replace only the precise managed block, preserving all other bytes.
+            atomic(path, original.replace(old, new, 1).encode(), 0o600)
         for target, content in ((SERVICE, service), (TIMER, timer)):
             atomic(target, content.encode(), 0o644)
+        # Journal intent before the first potentially irreversible Docker
+        # operation; recovery reconciles both file and runtime state.
+        runtime["recreate"] = True
+        journal = _runtime_journal(before, runtime)
+        atomic(JOURNAL, journal, 0o600)
         restart_attempted = True
-        run(["docker", "compose", "restart", "rspamd-mailcow"], root)
+        run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+             "rspamd-mailcow"], root)
+        _verify_active_mount(root, override_sha)
+        run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+             "rspamadm", "configtest"], root)
         run(["systemctl", "daemon-reload"])
         run(["systemctl", "enable", "--now", TIMER.name])
+        state["override_hash"] = override_sha
         state["activation_status"] = "configured-unverified"
         state["service_hash"] = digest(service.encode())
         state["timer_hash"] = digest(timer.encode())
         atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
     except Exception:
         if restart_attempted:
-            # A restart may already have taken effect. Automatic file rollback
-            # here would create an unknown runtime/config split. Leave the
-            # journal and require explicit recovery plus SMTP retesting.
+            # Keep the durable pre-operation checkpoint until explicit
+            # recover reconciles the effective Compose project and timer.
             state["activation_status"] = "uncertain"
             atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
         else:
-            _restore_snapshot(root, before)
+            _runtime_restore(root, journal)
             JOURNAL.unlink()
         raise
     else:
         JOURNAL.unlink()
-    print("Rspamd restarted and policy timer configured; SMTP acceptance is NOT verified.")
+    print("Rspamd recreated with verified read-only policy directory; SMTP acceptance is NOT verified.")
     print("Send and inspect a real authenticated SMTP message in an approved test environment.")
 
 
@@ -1003,6 +1136,8 @@ def rollback_update(root: Path) -> None:
     prior_state = json.loads(base64.b64decode(prior_state_blob, validate=True))
     if prior_state.get("root") != str(root):
         raise ValueError("Checkpoint refers to a different Mailcow installation")
+    if bool(prior_state.get("override_hash")) != bool(state.get("override_hash")):
+        raise ValueError("Rollback across policy layouts requires verified migration recovery; current policy retained")
     old_config = base64.b64decode(prior["files"]["config"], validate=True).decode("utf-8")
     current_config = (root / "data/conf/rspamd/rspamd.conf.local").read_text()
     old_rest, _ = split_config(old_config, prior_state, key=_key())
@@ -1015,11 +1150,17 @@ def rollback_update(root: Path) -> None:
     try:
         # Preserve current trusted policy and Engine key across version
         # rollback. The snapshot contains only OpenSigWeave-owned paths.
-        _restore_snapshot(root, archive, retain=("policy", "key"))
+        _restore_snapshot(root, archive, retain=("policy", "key", "external-policy"))
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest"], root)
         restart_attempted = True
-        run(["docker", "compose", "restart", "rspamd-mailcow"], root)
+        if state.get("override_hash"):
+            run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+                 "rspamd-mailcow"], root)
+            _verify_active_mount(root, prior_state["override_hash"])
+            run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
+        else:
+            run(["docker", "compose", "restart", "rspamd-mailcow"], root)
         if _systemd_available():
             # Reload restored timer definitions. Never leave a newly enabled
             # timer pointing at a unit removed by the managed rollback.
@@ -1049,6 +1190,8 @@ def rollback(root: Path) -> None:
     state = load_state()
     if not state or state["root"] != str(root):
         raise ValueError("No matching managed installation")
+    if state.get("override_hash"):
+        raise ValueError("External-policy uninstall requires the migration-aware rollback operation; no files changed")
     # Rollback also works if a local policy snapshot was damaged.
     for src, rel in FILES.items():
         current = checked_regular(root / "data/conf/rspamd" / rel)
@@ -1147,6 +1290,10 @@ def main(argv=None) -> int:
             state = load_state()
             if not state or state["root"] != str(root):
                 raise ValueError("Mailcow integration not installed")
+            _verify_mount_helper(state)
+            if state.get("override_hash"):
+                _check_mount_plan(root, state)
+                mount.ensure_policy_directory()
             sync_policy(root, state["engine_url"])
         elif args.action == "rollback-update":
             rollback_update(root)

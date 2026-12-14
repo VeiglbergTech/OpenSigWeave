@@ -1,32 +1,31 @@
 # External policy mount — implementation checkpoint (Prompt 02)
 
-This is the first implementation checkpoint, not a completed migration.
 See [universal adapter lifecycle](UNIVERSAL_ADAPTER_LIFECYCLE.md).
 
-The new scripts/mailcow_policy_mount.py provides root-owned directory checks,
-an exclusive canonical docker-compose.override.yml creation, effective Compose
-JSON validation, conflict detection, managed override hash verification,
-and running-container mount verification. It does not modify original
-Mailcow files, auto-adopt existing overrides or log interpolated Compose
-configuration. The policy mount is a directory bind with read_only true
-and create_host_path false.
+The mount helper now participates in the pinned seven-file distribution.
+The existing prepare stage checks the default Compose project and conflicts,
+retains the old policy layout, and records the helper hash. Activation
+fetches an authenticated policy into the external root-owned directory,
+journals the existing timer state, stops the old units, creates the
+OSW-owned canonical override, updates only the managed Rspamd block and
+timer, and recreates only rspamd-mailcow. It checks the actual mounted
+directory, project identity, Rspamd configuration and worker read-only
+access. Repeated activation with intact state refreshes policy without
+container recreation. Old Mailcow policy bytes are retained. Owner drift
+is not treated as evidence of policy validity.
 
-Only the canonical docker-compose.yml layout without a foreign override
-is supported by this primitive. Any other layout is refused rather than
-overwritten. Mailcow documents this override name; its current upstream
-update.sh uses ordinary Compose config/down/pull/up calls. This is source
-evidence, not a real update/recreate acceptance test.
+The new journal records runtime recreation intent and recover restores
+the prior files, reconciles the container and reinstates timer state.
+An old untrusted policy is neither copied nor chowned. The original
+snapshot schema remains readable. New same-layout update rollback retains
+the active external policy instead of restoring stale policy bytes.
 
-No existing installer path has been switched yet. Before activating this
-feature, the existing prepare/activate/rollback/recover transaction must
-incorporate the override and its ownership digest, legacy/current policy
-paths, durable migration journal, timer stop/start coordination, authenticated
-fetch of the new policy, and actual container recreation and verification.
-An old Mailcow-owned policy must not be reclassified as trusted simply by
-copying or chowning it. Use a fresh authenticated fetch when prior ownership
-is not trusted. Preserve the old policy and rollback compatibility.
-
-Next implementation checkpoint: wire these primitives into the pinned
-installer distribution and installer state/transaction schema with backward
-compatibility; extend test_mailcow_setup.py and perform isolated Compose
-fixture checks. No live acceptance or production readiness is claimed.
+**Remaining gates:** complete migration-aware explicit uninstall and
+rollback from external to legacy layout; currently these operations
+refuse rather than perform an unsafe rollback. Same-layout rollback
+runtime recovery also needs full fault-injection coverage. Confirm the
+default override on a real Mailcow update/recreation, directory atomic
+visibility and runtime ownership, and actual fail-open/fail-closed
+SMTP. These are not established by fixture tests. No live server changes
+or release publication have been performed. Existing foreign overrides
+are refused, not overwritten.

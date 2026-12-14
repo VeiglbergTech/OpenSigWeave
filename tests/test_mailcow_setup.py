@@ -19,6 +19,7 @@ class MailcowSetupTests(unittest.TestCase):
         (self.conf / "local.d").mkdir()
         self.config_path = self.conf / "rspamd.conf.local"
         self.config_path.write_text('foo { enabled = true; }\n', encoding="utf-8")
+        (self.root / "docker-compose.yml").write_text("services: {}\n")
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
                      "scripts/mailcow_setup.py", setup.MOUNT_HELPER):
@@ -43,14 +44,41 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "LEGACY_BACKUP", base / "etc/legacy-backup.json"),
             patch.object(setup, "TIMER", base / "etc/opensigweave-mailcow-policy.timer"),
             patch.object(setup, "_key", return_value="k" * 40),
-            patch.object(setup, "sync_policy"),
+            patch.object(setup, "sync_policy", side_effect=self._sync_fixture),
             patch.object(setup, "run"),
             patch.object(setup.mount, "POLICY_DIRECTORY", base / "external-policy"),
-            patch.object(setup, "_check_mount_plan"),
+            patch.object(setup.mount, "_trusted_directory"),
+            patch.object(setup.mount, "_protected_regular", side_effect=setup.checked_regular),
+            patch.object(setup.mount, "effective_config", side_effect=self._effective_config),
+            patch.object(setup.mount, "ensure_policy_directory", side_effect=self._ensure_policy_directory),
+            patch.object(setup.mount, "verify_running"),
+            patch.object(setup, "_timer_runtime", side_effect=lambda: {
+                "timer_enabled": setup.TIMER.exists(), "timer_active": setup.TIMER.exists(),
+                "recreate": False}),
         ]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
+
+    def _sync_fixture(self, root, url, *, dry_run=False, external=None):
+        if not dry_run:
+            if external is None:
+                external = bool((setup.load_state() or {}).get("override_hash"))
+            path = (setup.mount.POLICY_DIRECTORY / "policy.json" if external
+                    else self.conf / setup.POLICY_REL)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"verified-policy-fixture")
+
+    def _effective_config(self, root):
+        volumes = []
+        if (root / setup.mount.OVERRIDE_NAME).exists():
+            volumes = [{"type": "bind", "source": str(setup.mount.POLICY_DIRECTORY),
+                        "target": setup.mount.POLICY_TARGET, "read_only": True}]
+        return {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": volumes}}}
+
+    def _ensure_policy_directory(self):
+        setup.mount.POLICY_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        return setup.mount.POLICY_DIRECTORY / "policy.json"
 
     def _set_revision(self, revision, *, change_files=False):
         if change_files:
@@ -698,7 +726,7 @@ class MailcowSetupTests(unittest.TestCase):
         policy.write_bytes(b"verified-existing-policy")
         self._set_revision("b" * 40)
         calls = []
-        def mock_sync(_root, _url, *, dry_run=False):
+        def mock_sync(_root, _url, *, dry_run=False, external=None):
             calls.append(dry_run)
             if not dry_run:
                 policy.write_bytes(b"new-synced-policy")
@@ -710,22 +738,60 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_explicit_activation_performs_first_policy_write(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
-        policy = self.conf / setup.POLICY_REL
-        mock_calls = []
-        def mock_sync(_root, _url, *, dry_run=False):
-            mock_calls.append(dry_run)
-            if not dry_run:
-                policy.parent.mkdir(parents=True, exist_ok=True)
-                policy.write_bytes(b"activated-policy")
+        old_policy = self.conf / setup.POLICY_REL
+        new_policy = setup.mount.POLICY_DIRECTORY / "policy.json"
+        calls = []
+        def mock_sync(root, engine, *, dry_run=False, external=None):
+            calls.append((dry_run, external))
+            self._sync_fixture(root, engine, dry_run=dry_run, external=external)
         with patch.object(setup, "sync_policy", side_effect=mock_sync), \
              patch.object(setup, "_systemd_available", return_value=True):
             setup.prepare(self.root, self.source, "a" * 40, url)
-            self.assertFalse(policy.exists(), "Prepare must not alter active policy")
+            self.assertFalse(old_policy.exists(), "Prepare must not alter active policy")
+            self.assertFalse(new_policy.exists())
             setup.activate(self.root)
-        self.assertEqual(mock_calls, [True, False])
-        self.assertEqual(policy.read_bytes(), b"activated-policy")
+        self.assertEqual(calls, [(True, None), (False, True)])
+        self.assertFalse(old_policy.exists())
+        self.assertEqual(new_policy.read_bytes(), b"verified-policy-fixture")
+        self.assertIn('domain_policy_file = "/etc/opensigweave-policy/policy.json";',
+                      self.config_path.read_text())
+        self.assertIn(str(new_policy), setup.SERVICE.read_text())
+        override = self.root / setup.mount.OVERRIDE_NAME
+        self.assertEqual(override.read_bytes(), setup.mount.override_bytes())
+        self.assertEqual(setup.load_state()["override_hash"], setup.digest(override.read_bytes()))
         self.assertEqual(setup.load_state()["activation_status"], "configured-unverified")
+        self.assertIn(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+                       "rspamd-mailcow"], [x.args[0] for x in setup.run.call_args_list])
 
+    def test_migration_retains_old_policy_and_repeated_activation_is_noop(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        legacy = self.conf / setup.POLICY_REL
+        legacy.write_bytes(b"original-legacy-policy")
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+            self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+            setup.run.reset_mock()
+            setup.activate(self.root)
+        self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+        self.assertNotIn("--force-recreate", " ".join(
+            " ".join(x.args[0]) for x in setup.run.call_args_list))
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_external_fetch_failure_retains_original_legacy_policy(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        old = self.config_path.read_bytes()
+        legacy = self.conf / setup.POLICY_REL
+        legacy.write_bytes(b"original-legacy-policy")
+        with patch.object(setup, "_systemd_available", return_value=True), \
+             patch.object(setup, "sync_policy", side_effect=RuntimeError("controlled API failure")):
+            with self.assertRaisesRegex(RuntimeError, "API failure"):
+                setup.activate(self.root)
+        self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+        self.assertEqual(self.config_path.read_bytes(), old)
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertFalse(setup.JOURNAL.exists())
 
     def test_failed_activation_after_restart_is_unknown_until_recovery(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
@@ -743,6 +809,7 @@ class MailcowSetupTests(unittest.TestCase):
             setup.status(self.root)
         setup.recover(self.root)
         self.assertEqual(setup.load_state()["activation_status"], "prepared")
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
         self.assertFalse(setup.JOURNAL.exists())
 
     def test_failed_managed_rollback_after_restart_can_recover_new_revision(self):
@@ -791,10 +858,9 @@ class MailcowSetupTests(unittest.TestCase):
     def test_rollback_update_reloads_systemd_timer_definition(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         policy = self.conf / setup.POLICY_REL
-        def mock_sync(_root, _url, *, dry_run=False):
+        def mock_sync(_root, _url, *, dry_run=False, external=None):
             if not dry_run:
-                policy.parent.mkdir(parents=True, exist_ok=True)
-                policy.write_bytes(b"controlled-valid-policy-fixture")
+                self._sync_fixture(_root, _url, dry_run=dry_run, external=external)
         with patch.object(setup, "sync_policy", side_effect=mock_sync), \
              patch.object(setup, "_systemd_available", return_value=True):
             setup.prepare(self.root, self.source, "a" * 40, url)
