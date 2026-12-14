@@ -28,6 +28,11 @@ Explicit uninstall removes only proven managed resources and restores
 reviewed manual configuration; if legacy policy is involved it must
 be equivalent and trusted. Keys and historical backups remain local.
 
+CI also includes a disposable real Docker Compose mount smoke using the
+already-pinned PostgreSQL Alpine image with a simulated legacy ownership
+rewrite. It exercises worker access, root write refusal, restart, recreation,
+and atomic policy replacement without a restart; it is not actual Rspamd.
+
 Remaining acceptance: GitHub CI on exact commit, actual default override
 inclusion during real Mailcow update/recreation, directory atomic
 visibility and runtime ownership, and fail-open/fail-closed SMTP on

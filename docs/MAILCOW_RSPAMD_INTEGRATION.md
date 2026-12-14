@@ -43,10 +43,10 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
 2. On the Mailcow host, open a terminal **inside the existing Mailcow Compose
    checkout directory** (not necessarily /opt/mailcow-dockerized).
    Copy the **first** terminal block from the UI. It checks the published
-   GitHub Release tag against the exact image revision, downloads **six small
+   GitHub Release tag against the exact image revision, downloads **seven small
    files** only from that immutable revision and independently validates the
    SHA-256 digest of every file before running the installer. The bootstrap
-   writes a private source manifest binding the six files to that revision;
+   writes a private source manifest binding the seven files to that revision;
    `mailcow_setup.py prepare` and `diff` reject missing or changed manifests.
    A pre-prepare **hash-only diff** is printed without displaying the Engine
    key or the complete configuration. An interactive `PREPARE` confirmation
@@ -70,6 +70,9 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    untracked policy snapshot on a first managed installation is refused
    rather than overwritten; already managed installations validate the
    current snapshot with the verified existing sync helper before updating.
+   If a Mailcow restart changed the legacy policy owner, the old bytes are
+   untrusted and remain untouched; migration requires a fresh authenticated
+   snapshot in the new protected store before switching the runtime.
    It installs four Lua modules and manages only a delimited section of the
    existing Mailcow rspamd.conf.local, leaving unrelated sections unchanged.
    For an existing **unmanaged** OpenSigWeave section, the installer refuses
@@ -92,9 +95,12 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
    an independent Postfix proof Milter. That extra Milter is **not required**
    by Issue #14 under the revised Mailcow architecture.
    It checks rspamadm configtest before returning success.
-5. Copy the **second** terminal block. It repeats validation, restarts only
-   rspamd-mailcow, installs/enables a root-owned systemd timer to sync policy
-   every five minutes and prints an explicit **SMTP still untested** notice.
+5. Copy the **second** terminal block. It repeats validation, fetches the
+   authenticated policy into the external store, installs the managed override,
+   recreates only rspamd-mailcow if activation changes, verifies the actual
+   read-only bind and worker access, and enables the root-owned systemd timer
+   to sync policy every five minutes. It prints an explicit **SMTP still
+   untested** notice. Repeated intact activation needs no recreation.
    A host without systemd needs an equivalent root cron job and does not
    silently report activation successful. No public controller port is needed.
 
@@ -103,14 +109,17 @@ data/conf/rspamd/plugins.d/opensigweave.lua,
 data/conf/rspamd/lua/opensigweave_mime.lua,
 data/conf/rspamd/lua/opensigweave_cid.lua and
 data/conf/rspamd/lua/opensigweave_domain_policy.lua.
-Mailcow mounts local.d, plugins.d and lua individually, so the protected policy
-snapshot is deliberately inside local.d/opensigweave-policy/.
-The installation also creates a local
-data/conf/rspamd/local.d/opensigweave-policy/policy.json snapshot, a protected
-engine-key file, a root-managed installation state and a host-side Python
-synchronization helper/systemd timer. It does **not** overwrite
-rspamd.local.lua, Mailcow's Docker Compose, Postfix, networks, port mappings or
-unrelated Rspamd filters.
+The policy snapshot is now stored under
+`/var/lib/opensigweave-adapter/policy/policy.json` (root-owned directory 0755,
+file 0644). The OSW-owned `docker-compose.override.yml` binds the entire
+directory read-only at `/etc/opensigweave-policy/`. Ordinary Compose config
+must include this mount; the installer refuses foreign/ambiguous overrides
+rather than overwriting them. The historical Mailcow-local policy is retained
+during migration, never chowned or copied into the trusted new store.
+The installation also creates a protected engine-key file, root-managed
+installation state, host-side Python synchronization/mount helpers and timer.
+It does **not** overwrite rspamd.local.lua, Mailcow's original Docker Compose,
+Postfix, networks, port mappings or unrelated Rspamd filters.
 
 The standard setup intentionally retains inline_images = "external", as CID
 signature-image rewriting remains an **experimental opt-in**. Enable CID only
@@ -149,8 +158,12 @@ sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback-updat
 
 The return-to-previous operation verifies managed file hashes and the
 checkpoint, refuses a changed unrelated Rspamd section, runs
-`rspamadm configtest`, restarts **only** `rspamd-mailcow` and reloads the
-managed systemd timer definition when systemd is available. Activation records
+`rspamadm configtest`, recreates **only** `rspamd-mailcow` when the external
+layout is involved and reloads the managed systemd timer. Cross-layout rollback
+requires the same Engine and a trusted equivalent legacy policy before and
+after recreation; otherwise it stops or retains the recovery journal. The
+mount-aware management runtime remains installed on a cross-layout rollback.
+Activation records
 SHA-256 digests of the managed systemd service and timer; subsequent status,
 activation and update checks refuse silently overwriting locally modified
 units. The adapter's `activation_status=configured-unverified` is never
@@ -163,21 +176,25 @@ sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py rollback --mai
 ~~~
 
 It first checks managed file hashes and refuses administrator edits.
-The protected engine secret and last-known-good local domain snapshot are
-retained for deliberate operator cleanup, not silently deleted.
+The protected engine secret and historical backups are retained. The explicit
+successful external-layout uninstall removes the OSW mount and its active
+snapshot, preserving the old Mailcow-local policy. Restoring an adopted manual
+policy requires a trusted equivalent snapshot; a failed uninstall preserves
+the recovery journal and the last valid external snapshot.
 
-**Crash recovery:** Each prepare/activate/rollback-update writes a root-only
+**Crash recovery:** Each prepare/activate/rollback-update and external-layout
+uninstall writes a root-only
 `transaction-pending.json` before changing managed files. A process
 interruption leaves the journal in place; `status`, `prepare`, `sync` and
 `activate` refuse to present the installation as healthy. Inspect the
 environment and explicitly run
 `sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py recover --mailcow-root "$PWD"`
-to restore the pre-transaction files. If a failure occurred after a Rspamd
-restart was attempted, recovery of disk files **does not restore the already
-running process**. Validate `rspamadm configtest`, restart the Rspamd
-container if appropriate, inspect the timer and independently repeat the
-approved authenticated SMTP/DKIM tests. Recovery does not falsely mark an
-installation as SMTP-accepted. Do not recover an actively running transaction
+to restore the pre-transaction files. The mount-aware runtime journal also
+records recreation intent and previous timer state; recovery reconciles the
+container, checks the effective/live mount and restores the timer. Old
+pre-mount journals restore disk files only; validate and restart separately
+if needed. Independently repeat the approved authenticated SMTP/DKIM tests.
+Recovery does not falsely mark an installation as SMTP-accepted. Do not recover an actively running transaction
 or delete a journal just to silence an error. Serialize administrator
 operations; do not invoke competing installation commands.
 
