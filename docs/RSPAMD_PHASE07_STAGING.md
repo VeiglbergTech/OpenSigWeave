@@ -100,7 +100,7 @@ authorize beta/main promotion or a production limit increase.
 
 ## 4. CI and reproducibility
 
-Workflow: [rspamd-phase07-preflight.yml](../.github/workflows/rspamd-phase07-preflight.yml)
+Current coverage: [consolidated CI tests workflow](../.github/workflows/tests.yml), including `tests/test_phase07_mailcow_preflight.py`.
 
 The workflow tests the real managed installer and the read-only preflight
 against disposable filesystem fixtures and a mocked Docker command runner.

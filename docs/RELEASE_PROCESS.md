@@ -35,7 +35,7 @@ version bump, main promotion, Git tag creation or Release publication is automat
    **explicit maintainer approval**. Publishing workflow never touches branches.
 3. Wait until **main push** Tests and Security scan succeed for that same SHA.
 4. The maintainer creates and pushes a tag like `2026.11-alpha` referencing
-   the current main HEAD. The [GHCR workflow](../.github/workflows/publish-ghcr.yml)
+   the current main HEAD. The [GHCR workflow](../.github/workflows/release.yml)
    starts automatically. It rechecks the current main SHA, both successful
    main push workflows and the exact tag format before any Docker build.
 5. The workflow uses only `[self-hosted, linux, x64]`, builds one Docker image,
