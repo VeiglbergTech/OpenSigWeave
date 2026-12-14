@@ -876,6 +876,91 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual(setup.load_state()["revision"], "a" * 40)
 
 
+    def test_external_rollback_retains_latest_policy_and_recovers_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.activate(self.root)
+            self._set_revision("b" * 40, change_files=True)
+            setup.prepare(self.root, self.source, "b" * 40, url)
+            setup.activate(self.root)
+            target = setup.mount.POLICY_DIRECTORY / "policy.json"
+            target.write_bytes(b"latest-authenticated-policy")
+            def fail_recreate(args, cwd=None):
+                if "--force-recreate" in args:
+                    raise RuntimeError("controlled recreate failure")
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "recreate failure"):
+                    setup.rollback_update(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            setup.recover(self.root)
+            self.assertEqual(setup.load_state()["revision"], "b" * 40)
+            self.assertEqual(target.read_bytes(), b"latest-authenticated-policy")
+            self.assertFalse(setup.JOURNAL.exists())
+            setup.rollback_update(self.root)
+            self.assertEqual(setup.load_state()["revision"], "a" * 40)
+            self.assertEqual(target.read_bytes(), b"latest-authenticated-policy")
+
+    def test_external_uninstall_removes_only_owned_override_and_preserves_legacy_bytes(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        base = (self.root / "docker-compose.yml").read_bytes()
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            old_policy = self.conf / setup.POLICY_REL
+            old_policy.write_bytes(b"prior-policy")
+            setup.activate(self.root)
+            setup.rollback(self.root)
+        self.assertIsNone(setup.load_state())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertFalse(setup.TIMER.exists())
+        self.assertFalse(setup.SERVICE.exists())
+        self.assertFalse((setup.mount.POLICY_DIRECTORY / "policy.json").exists())
+        self.assertEqual(old_policy.read_bytes(), b"prior-policy")
+        self.assertEqual((self.root / "docker-compose.yml").read_bytes(), base)
+        self.assertIn("foo { enabled = true; }", self.config_path.read_text())
+        self.assertNotIn(setup.BEGIN, self.config_path.read_text())
+
+    def test_external_uninstall_recreate_failure_is_recoverable(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.activate(self.root)
+            def fail_recreate(args, cwd=None):
+                if "--force-recreate" in args:
+                    raise RuntimeError("controlled uninstall failure")
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "uninstall failure"):
+                    setup.rollback(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            setup.recover(self.root)
+        self.assertTrue(setup.load_state()["override_hash"])
+        self.assertTrue((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertTrue(setup.TIMER.exists())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIn(setup.BEGIN, self.config_path.read_text())
+
+    def test_legacy_rollback_policy_must_be_equivalent_and_trusted(self):
+        from core.domain_failure_policy import build_snapshot
+        from types import SimpleNamespace
+        legacy = self.conf / setup.POLICY_REL
+        legacy.parent.mkdir()
+        target = self._ensure_policy_directory()
+        rows = [SimpleNamespace(domain_name="example.test", is_active=True,
+                                signature_required=True)]
+        snapshot = build_snapshot(rows)
+        raw = setup.json.dumps(snapshot).encode()
+        legacy.write_bytes(raw)
+        target.write_bytes(raw)
+        setup._require_equivalent_legacy_policy(self.root)
+        with patch.object(setup, "_legacy_policy_untrusted", return_value=True):
+            with self.assertRaisesRegex(ValueError, "not trusted"):
+                setup._require_equivalent_legacy_policy(self.root)
+        rows[0].signature_required = False
+        legacy.write_bytes(setup.json.dumps(build_snapshot(rows)).encode())
+        with self.assertRaisesRegex(ValueError, "differs"):
+            setup._require_equivalent_legacy_policy(self.root)
+
     def test_managed_unit_drift_blocks_status_activation_and_update(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         setup.prepare(self.root, self.source, "a" * 40, url)

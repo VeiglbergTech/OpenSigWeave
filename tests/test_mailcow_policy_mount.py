@@ -56,6 +56,24 @@ class PolicyMountTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mount.verify_live_container(container, project="foreign")
 
+    def test_removed_mount_must_be_absent_in_effective_and_live_config(self):
+        empty = self.config()
+        empty["services"][mount.SERVICE]["volumes"] = []
+        self.assertEqual(mount.verify_effective_config(empty, required=False), "mailcow")
+        with self.assertRaises(ValueError):
+            mount.verify_effective_config(self.config(), required=False)
+        container = {
+            "Config": {"Labels": {"com.docker.compose.project": "mailcow",
+                                   "com.docker.compose.service": mount.SERVICE}},
+            "State": {"Running": True},
+            "Mounts": [],
+        }
+        mount.verify_live_container(container, project="mailcow", required=False)
+        container["Mounts"] = [{"Type": "bind", "Source": str(mount.POLICY_DIRECTORY),
+                                 "Destination": mount.POLICY_TARGET, "RW": False}]
+        with self.assertRaises(ValueError):
+            mount.verify_live_container(container, project="mailcow", required=False)
+
     def test_override_only_mounts_directory_not_secret(self):
         raw = mount.override_bytes()
         self.assertIn(str(mount.POLICY_DIRECTORY).encode(), raw)

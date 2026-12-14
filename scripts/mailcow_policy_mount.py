@@ -187,7 +187,7 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     return project
 
 
-def verify_live_container(container: dict, *, project: str) -> None:
+def verify_live_container(container: dict, *, project: str, required: bool = True) -> None:
     """Check docker inspect JSON for the actual running container."""
     config = container.get("Config") or {}
     labels = config.get("Labels") or {}
@@ -197,7 +197,7 @@ def verify_live_container(container: dict, *, project: str) -> None:
             or labels.get("com.docker.compose.service") != SERVICE
             or (container.get("HostConfig") or {}).get("Privileged")):
         raise ValueError("Unexpected running Rspamd container identity")
-    verify_mounts(container.get("Mounts"), live=True)
+    verify_mounts(container.get("Mounts"), live=True, required=required)
 
 
 def _fsync_directory(path: Path) -> None:
@@ -256,7 +256,7 @@ def publish_override(root: Path, *, recorded_sha: str | None = None) -> str:
     return expected
 
 
-def verify_running(root: Path, *, project: str) -> None:
+def verify_running(root: Path, *, project: str, required: bool = True) -> None:
     """Verify the actual Compose service, without logging inspect secrets."""
     try:
         ids = subprocess.run(
@@ -272,6 +272,6 @@ def verify_running(root: Path, *, project: str) -> None:
         records = json.loads(result.stdout)
         if not isinstance(records, list) or len(records) != 1:
             raise ValueError("Unexpected running container inventory")
-        verify_live_container(records[0], project=project)
+        verify_live_container(records[0], project=project, required=required)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         raise ValueError("Running Rspamd policy mount could not be verified") from None
