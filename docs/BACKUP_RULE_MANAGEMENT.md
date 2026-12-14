@@ -126,7 +126,7 @@ archives support the following safe offline preparation command, run in a
 trusted environment with Python dependencies and `age` installed:
 
 ```bash
-python backup_cli.py restore-staging \
+python -m backup_cli restore-staging \
   /safe/offhost/opensigweave-<rule-id>-<run-id>.age \
   --identity /safe/offhost/age-identity.txt \
   --target-dir /safe/new-recovery-directory
@@ -144,18 +144,20 @@ images and sign-in before changing live routing. **Automated creation of a
 running Compose instance from application-profile archives is UNTESTED /
 NOT IMPLEMENTED.** The CLI intentionally does not claim to do that.
 
-Older host-created **full** `.age` archives retain their legacy
-`backup_cli.py restore` path for isolated fresh deployment. Do not delete
-these archives, age identities, legacy tooling or host service until the
-container-native workflow and a real restore have passed acceptance testing.
-The optional `compose.backup-control.yaml` is **not needed** by the new
-workflow. **Disable the legacy backup timer before enabling native scheduled
-backups**, to prevent overlapping snapshots. Do not delete the legacy backup
-service or any verified legacy archives yet. Remove the override from the
-Compose invocation, recreate the app, configure age recovery settings, run a
-manual test, inspect and download the ciphertext, and test a recovery on a
-different isolated host. After the new recovery has been accepted, stop and
-remove the obsolete host operator service and legacy systemd definitions.
+The former root-owned host operator, optional Compose overlay and
+host-side Docker image/Compose snapshot engine are **retired and removed from
+the source**. This does not automatically stop an operator that was already
+installed using systemd. Before upgrading an older installation, explicitly
+inspect/disable the historical operator and timer, remove any old backup
+overlay from the active Compose configuration, and rehearse a new encrypted
+application backup and isolated staging extraction.
+
+**Do not delete historical encrypted full archives or their age identities.**
+Those archives use a different profile and are not restorable with the
+current `restore-staging` command. Migration/recovery of old full backups
+requires a separately retained previous release in an isolated offline
+environment. See [BACKUP_RESTORE_DESIGN.md](BACKUP_RESTORE_DESIGN.md)
+and [CROSS_HOST_RESTORE_DRILL.md](CROSS_HOST_RESTORE_DRILL.md).
 
 ## Updates with optional pre-update backup
 
@@ -188,10 +190,11 @@ cross-host recovery procedure is not yet automated or acceptance-tested.
 ## Verification
 
 - `python -m unittest tests.test_backup_engine tests.test_backup_rules tests.test_backup_locations`
-- `python -m unittest tests.test_backup_encryption tests.test_backup_archive tests.test_backup_restore`
+- `python -m unittest tests.test_backup_encryption tests.test_backup_archive tests.test_release2_backup_recovery`
 - `python -m unittest tests.test_deployment_manager`
-- GitHub Actions `Tests` workflow includes old full-archive Docker integration.
-  **This is not a live SMB or cross-host recovery test of the new archive profile.**
+- GitHub Actions `Tests` exercises container-native age encryption, retained
+  backup verification and isolated staging recovery in disposable Docker.
+  **This is not a live SMB or cross-host cold recovery test.**
 
 **Known limits:** Long snapshot pauses, out-of-process data writers, SMB
 reconnect under real packet loss, cold recovery to fresh services, and

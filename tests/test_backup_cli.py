@@ -1,3 +1,5 @@
+"""Regression coverage for current container-native backup CLI and retired host verbs."""
+import argparse
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,49 +9,38 @@ import backup_cli
 
 
 class BackupCliTests(unittest.TestCase):
-    def test_cli_supports_legacy_and_native_container_backup_commands(self):
-        import argparse
-
-        parser = backup_cli.build_parser()
-        command_actions = [
-            action for action in parser._actions
+    def test_only_container_backup_and_safe_archive_commands_remain(self):
+        actions = [
+            action for action in backup_cli.build_parser()._actions
             if isinstance(action, argparse._SubParsersAction)
         ]
-        self.assertEqual(len(command_actions), 1)
+        self.assertEqual(len(actions), 1)
         self.assertEqual(
-            set(command_actions[0].choices),
-            {"create", "restore", "package", "verify", "decrypt", "prune",
-             "create-application", "verify-application", "restore-staging", "preupdate"},
+            set(actions[0].choices),
+            {"preupdate", "create-application", "verify-application",
+             "restore-staging", "verify", "decrypt"},
         )
+        self.assertFalse({"create", "restore", "package", "prune"} & set(actions[0].choices))
 
-    def test_backup_prune_is_dry_run_by_default(self):
-        args = backup_cli.build_parser().parse_args([
-            "prune", "--directory", "/backup", "--identity", "/keys/backup.txt",
-        ])
-        self.assertFalse(args.apply)
-        args = backup_cli.build_parser().parse_args([
-            "prune", "--directory", "/backup", "--identity", "/keys/backup.txt", "--apply",
-        ])
-        self.assertTrue(args.apply)
-        args = backup_cli.build_parser().parse_args([
-            "prune", "--directory", "/backup", "--identity", "/keys/backup.txt",
-            "--restore-proof", "/isolated/restore/.opensigweave-restore-proof.json",
-            "--apply",
-        ])
-        self.assertEqual(args.restore_proof.name, ".opensigweave-restore-proof.json")
+    def test_preupdate_check_is_read_only(self):
+        with patch("backup_cli.detect", return_value={"status": "not_configured"}) as detect:
+            self.assertEqual(backup_cli.main(["preupdate", "--check"]), 0)
+            detect.assert_called_once_with("")
 
-    def test_package_requires_existing_staging_directory(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            missing = Path(temporary) / "missing"
-            result = backup_cli.main([
-                "package",
-                "--staging", str(missing),
-                "--output", str(Path(temporary) / "backup.age"),
-                "--recipient", "age1example",
-            ])
-            self.assertEqual(result, 2)
+    def test_staging_recovery_never_invokes_a_docker_host_operator(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source, key, destination = root / "backup.age", root / "key", root / "restore"
+            with patch("backup_cli.restore_application_to_new_directory") as restore:
+                self.assertEqual(
+                    backup_cli.main([
+                        "restore-staging", str(source),
+                        "--identity", str(key), "--target-dir", str(destination),
+                    ]), 0,
+                )
+                restore.assert_called_once_with(source, key, destination)
 
-    def test_verify_reports_file_count(self):
+    def test_verify_reports_archive_file_count(self):
         with patch(
             "backup_cli.decrypt_and_verify_archive",
             return_value={
@@ -57,16 +48,15 @@ class BackupCliTests(unittest.TestCase):
                 "format_version": 1,
                 "files": [{"path": "data/file", "size_bytes": 1, "sha256": "0" * 64}],
             },
-        ):
+        ) as verify:
             with tempfile.TemporaryDirectory() as temporary:
-                backup = Path(temporary) / "backup.age"
-                backup.write_bytes(b"ciphertext")
-                identity = Path(temporary) / "identity"
-                identity.write_text("identity", encoding="utf-8")
+                archive, key = Path(temporary) / "backup.age", Path(temporary) / "key"
+                archive.write_bytes(b"ciphertext")
+                key.write_text("identity")
                 self.assertEqual(
-                    backup_cli.main(["verify", str(backup), "--identity", str(identity)]),
-                    0,
+                    backup_cli.main(["verify", str(archive), "--identity", str(key)]), 0,
                 )
+                verify.assert_called_once()
 
 
 if __name__ == "__main__":

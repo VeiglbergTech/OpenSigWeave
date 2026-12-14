@@ -45,6 +45,9 @@ remain stable until an independently tested migration is available.
 - [Rspamd beta live acceptance](RSPAMD_BETA_LIVE_ACCEPTANCE_2026-12-13.md)
 - [Implementation progress](IMPLEMENTATION_PROGRESS.md)
 
+The [retired Vue experiment decision](FRONTEND_ARCHITECTURE_EVALUATION.md)
+retains historical comparison evidence, not runnable Vue source.
+
 Further design notes, UI audits, performance baselines, and historical
 release evidence remain in this directory. They are not all current
 implementation instructions: read their dated caveats before relying on them.

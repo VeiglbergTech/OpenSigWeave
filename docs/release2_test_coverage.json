@@ -302,7 +302,7 @@
       "test_type": "docker-integration",
       "environment": "disposable Docker Compose PostgreSQL, age-generated CI-only keys",
       "automated_checks": [
-        "tests/docker_backup_restore_e2e.sh",
+        "tests/application_backup_recovery_e2e.sh",
         "tests/test_release2_backup_recovery.py",
         "tests/test_backup_encryption.py"
       ],

@@ -20,7 +20,7 @@ is [release2_test_coverage.json](release2_test_coverage.json) (schema 1).
 | Independent fixture interpretation | Python BytesParser on Lua-produced raw MIME, exact attachment/CID, placement and idempotence; corruption/mutation rejection and explicit block of optimized Python validators | `tests.yml` |
 | Mailcow host installer/config | Synthetic `postconf` listener policies, protected offline policies and managed installer/rollback states | `tests.yml` (NO real Mailcow daemon) |
 | App, browser and database | Disposable PostgreSQL + Docker Compose, /readyz, HTTP authorization, static bundles, Playwright/CKEditor and both themes, restart persistence | `tests.yml` |
-| Recovery | Offline migration fixtures, age-encrypted backup and real fresh restore in **disposable** Docker; checks against foreign volumes and corrupt manifests | `tests.yml` |
+| Recovery | Offline migration fixtures, real age-encrypted application backup and **isolated staging extraction** in disposable Docker; wrong key, corruption and existing-target guards | `tests.yml` |
 | Security/CI provenance | Bandit, pip-audit, CKEditor npm audit, Gitleaks history, Trivy filesystem and image with unfixed CVEs, SBOM, CodeQL Python/JS and open finding gate | `security.yml`; exact-SHA `dev` push required |
 | Conditional adapter compatibility | Real *disposable* standalone Postfix/PyMilter protocol and end-to-end integration when cumulative Postfix source differs from beta; no second Mailcow Milter obligation | `postfix-milter-compat.yml` |
 | Bounded performance | One/two Uvicorn workers on disposable PostgreSQL, bounded requests, errors never ignored; Engine and web baselines are advisory | `backend-benchmark.yml` (conditional exact-SHA), `benchmark.yml`, `web-benchmark.yml` |

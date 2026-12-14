@@ -30,27 +30,27 @@
 cd /opt/opensigweave
 git rev-parse HEAD
 docker compose ps
-python3 backup_cli.py create \
-  --project-dir /opt/opensigweave \
-  --output /backup/opensigweave-pre-v2026.11.age \
-  --recipient 'age1REPLACE_WITH_YOUR_PUBLIC_AGE_RECIPIENT' \
-  --identity /media/offline/age-identity.txt
-python3 backup_cli.py verify /backup/opensigweave-pre-v2026.11.age \
-  --identity /media/offline/age-identity.txt
+# Existing configured Backup Rules and the running container are authoritative:
+docker compose exec -T opensigweave python -m backup_cli preupdate --check
+# A manual encrypted Backup Rule plus separately exported recovery identity
+# must be tested before relying on recovery.
 ```
 
-The example recipient above is intentionally a **placeholder**, not a working encryption key. Create and safely store your own age key pair. The backup CLI requires Docker and `age` installed on the operator host. Read [backup/restore design](BACKUP_RESTORE_DESIGN.md), including consistency restrictions and retention.
+The previous host-side `backup_cli.py create/restore` Docker-image snapshot
+engine has been retired. Use Backup Rules to create an application-profile
+archive; verify and extract it only into new offline staging. Do not lose old
+encrypted full backups or their corresponding identities. The replacement
+archive does **not** contain the image, Compose, `.env` or native TLS
+certificate/private key: protect them separately. See
+[backup and restore design](BACKUP_RESTORE_DESIGN.md) and
+[the cross-host drill](CROSS_HOST_RESTORE_DRILL.md).
 
 **Preferred automatic path:** `./update.sh --check`, `--prefetch`,
 `--dry-run`, then `./update.sh` (with `--approve-breaking` only after
-review). `--dry-run` refuses an unavailable/non-fast-forward target and asks
-for `--prefetch`; it cannot claim compatibility from an unverified diff.
-For a Git-based main installation, prefetch uses the exact selected published
-tag, not an independently advancing main branch HEAD. Its backup decision
-and journal behavior are described in
-[INSTALL_UPDATE.md](INSTALL_UPDATE.md). The manual `backup_cli.py create`
-command below is a separate legacy full-archive workflow, not a prerequisite
-for installing or running updates.
+review). Its backup decision and journal behavior are described in
+[INSTALL_UPDATE.md](INSTALL_UPDATE.md). A source update does not remove
+already-installed historical systemd units: inspect and explicitly disable
+them and remove the obsolete host-backup Compose overlay before migrating.
 
 ## 2. Breaking changes and data migration
 
