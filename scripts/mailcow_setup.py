@@ -601,8 +601,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             metadata = SECRET.stat()
             if (os.geteuid() == 0 and metadata.st_uid != 0) or stat.S_IMODE(metadata.st_mode) != 0o600:
                 raise ValueError("Existing Engine key must be root-owned with mode 0600")
-            if not hmac.compare_digest(preexisting_engine_key,
-                                       (legacy["engine_api_key"] + "\n").encode("utf-8")):
+            expected_key = legacy["engine_api_key"].encode("utf-8")
+            if not (hmac.compare_digest(preexisting_engine_key, expected_key) or
+                    hmac.compare_digest(preexisting_engine_key, expected_key + b"\n")):
                 raise ValueError("Existing Engine key differs from unmanaged Rspamd configuration")
         policy_path = root / "data/conf/rspamd" / POLICY_REL
         existing_policy = checked_regular(policy_path)
