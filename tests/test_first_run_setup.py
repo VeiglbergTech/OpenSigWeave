@@ -17,13 +17,14 @@ os.environ["LOCAL_ADMIN_EMAIL"] = "admin@example.org"
 os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("correct horse battery staple")
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import main
+import rate_limiter
 from database import Base
-from models import LocalAdminDB, SystemSetupDB
+from models import LocalAdminDB, RateLimitBucketDB, SystemSetupDB
 
 
 class BrowserBootstrapTests(unittest.TestCase):
@@ -32,6 +33,8 @@ class BrowserBootstrapTests(unittest.TestCase):
             "sqlite://", connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
+        # unittest runs addCleanup even if setUp or a test raises.
+        self.addCleanup(self.engine.dispose)
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
 
@@ -40,28 +43,30 @@ class BrowserBootstrapTests(unittest.TestCase):
                 yield session
 
         self.previous = main.app.dependency_overrides.get(main.get_db)
+        self.addCleanup(self._restore_db_dependency)
         main.app.dependency_overrides[main.get_db] = db_override
         self.client = TestClient(main.app, base_url="https://app.example.org",
                                  follow_redirects=False)
+        self.addCleanup(self.client.close)
         self.token = "local-web-setup-secret-token-" + "x" * 48
         self.patches = [
             patch.object(main, "SessionLocal", self.Session),
+            # Keep the actual rate-limit middleware active, but point its
+            # separately imported engine at the same per-test SQLite fixture.
+            patch.object(rate_limiter, "engine", self.engine),
             patch.object(main, "LOCAL_ADMIN_CONFIGURED", False),
             patch.object(main, "LOCAL_ADMIN_BOOTSTRAP_HASH",
                          hashlib.sha256(self.token.encode()).hexdigest()),
         ]
         for item in self.patches:
             item.start()
+            self.addCleanup(item.stop)
 
-    def tearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
+    def _restore_db_dependency(self):
         if self.previous is None:
             main.app.dependency_overrides.pop(main.get_db, None)
         else:
             main.app.dependency_overrides[main.get_db] = self.previous
-        self.client.close()
-        self.engine.dispose()
 
     def csrf(self, response):
         match = re.search(r'name="csrf_token" value="([^"]+)"', response.text)
@@ -90,7 +95,41 @@ class BrowserBootstrapTests(unittest.TestCase):
                          "A trusted HTTPS reverse proxy remains supported")
 
     def test_setup_token_required_and_one_time(self):
-        self.assertEqual(self.client.get("/login").headers.get("location"), "/setup")
+        login = self.client.get("/login")
+        if (login.status_code, login.headers.get("location")) != (303, "/setup"):
+            # CI-safe diagnostic: no raw identities, cookies, credentials or hash keys.
+            import hmac
+
+            with self.Session() as session:
+                local_admin_exists = session.get(LocalAdminDB, 1) is not None
+                bootstrap_pending = main._web_admin_setup_pending(session)
+            limiter_database = rate_limiter.engine.url
+            try:
+                digest = hmac.new(
+                    rate_limiter._rate_limit_hash_key(),
+                    b"login:testclient",
+                    hashlib.sha256,
+                ).hexdigest()
+                with rate_limiter.engine.connect() as connection:
+                    bucket = connection.execute(
+                        select(RateLimitBucketDB.request_count, RateLimitBucketDB.window_start)
+                        .where(RateLimitBucketDB.bucket_key == digest)
+                    ).first()
+                bucket_state = ("missing" if bucket is None else
+                                f"count={bucket.request_count}, window_start={bucket.window_start}")
+            except Exception as exc:
+                bucket_state = f"unavailable ({type(exc).__name__})"
+            self.fail(
+                f"Expected /login HTTP 303 -> /setup; actual status={login.status_code}, "
+                f"location={login.headers.get('location')!r}, "
+                f"retry_after={login.headers.get('retry-after')!r}, "
+                f"response_type={login.headers.get('content-type')!r}, "
+                f"configured={main.LOCAL_ADMIN_CONFIGURED}, "
+                f"bootstrap_hash_set={bool(main.LOCAL_ADMIN_BOOTSTRAP_HASH)}, "
+                f"bootstrap_pending={bootstrap_pending}, local_admin_exists={local_admin_exists}, "
+                f"rate_db_dialect={limiter_database.get_backend_name()}, "
+                f"rate_db_name={limiter_database.database!r}, rate_bucket={bucket_state}"
+            )
         start = self.client.get("/setup")
         self.assertEqual(start.status_code, 200)
         fields = {
@@ -113,6 +152,99 @@ class BrowserBootstrapTests(unittest.TestCase):
             self.assertEqual(admin.email, "newadmin@example.org")
             self.assertNotEqual(admin.password_hash, fields["password"])
         self.assertEqual(self.client.get("/setup").headers.get("location"), "/login")
+        # A second unauthenticated browser cannot reuse the bootstrap token,
+        # even if it supplies the original (now invalidated) form fields.
+        replay_client = TestClient(main.app, base_url="https://app.example.org",
+                                   follow_redirects=False)
+        try:
+            self.assertEqual(replay_client.post("/setup", data=fields).status_code, 404)
+        finally:
+            replay_client.close()
+        with self.Session() as session:
+            self.assertEqual(session.get(LocalAdminDB, 1).email, "newadmin@example.org")
+
+    def test_login_rate_limit_enforces_ten_requests(self):
+        for _ in range(10):
+            response = self.client.get("/login")
+            self.assertEqual((response.status_code, response.headers.get("location")),
+                             (303, "/setup"))
+        blocked = self.client.get("/login")
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIsNone(blocked.headers.get("location"))
+        self.assertEqual(blocked.json(), {"detail": "Too many requests"})
+        self.assertGreaterEqual(int(blocked.headers["retry-after"]), 1)
+        self.assertLessEqual(int(blocked.headers["retry-after"]), 300)
+        # Rate limiting /login must not disable the secure setup endpoint.
+        self.assertEqual(self.client.get("/setup").status_code, 200)
+
+    def test_login_rate_limit_fails_closed_on_database_error(self):
+        # A separate, deliberately uninitialized database makes the real
+        # middleware's SQL insert fail without mocking out request protection.
+        inaccessible_engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        self.addCleanup(inaccessible_engine.dispose)
+        with patch.object(rate_limiter, "engine", inaccessible_engine):
+            response = self.client.get("/login")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers.get("retry-after"), "5")
+        self.assertEqual(response.json(), {
+            "detail": "Request protection is temporarily unavailable"
+        })
+        restored = self.client.get("/login")
+        self.assertEqual((restored.status_code, restored.headers.get("location")),
+                         (303, "/setup"))
+
+    def test_login_rate_limit_state_is_isolated_across_databases(self):
+        def count(bind):
+            with bind.connect() as connection:
+                return connection.execute(
+                    select(RateLimitBucketDB.request_count)
+                ).scalar_one_or_none()
+
+        self.assertIsNone(count(self.engine))
+        for _ in range(10):
+            self.assertEqual(self.client.get("/login").status_code, 303)
+        self.assertEqual(count(self.engine), 10)
+
+        another_engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        self.addCleanup(another_engine.dispose)
+        RateLimitBucketDB.__table__.create(another_engine)
+        with patch.object(rate_limiter, "engine", another_engine):
+            response = self.client.get("/login")
+            self.assertEqual((response.status_code, response.headers.get("location")),
+                             (303, "/setup"))
+            self.assertEqual(count(another_engine), 1)
+        self.assertEqual(count(self.engine), 10)
+        self.assertEqual(self.client.get("/login").status_code, 429)
+
+    def test_existing_database_admin_blocks_second_bootstrap(self):
+        with self.Session() as session:
+            session.add(LocalAdminDB(
+                id=1, email="existing@example.org",
+                password_hash=hash_local_admin_password("another correct horse battery"),
+            ))
+            session.commit()
+        with self.Session() as session:
+            self.assertFalse(main._web_admin_setup_pending(session))
+        response = self.client.get("/login")
+        self.assertEqual(response.status_code, 200)
+        denied = self.client.get("/setup")
+        self.assertEqual((denied.status_code, denied.headers.get("location")),
+                         (303, "/login"))
+        retry = self.client.post("/setup", data={
+            "setup_token": self.token,
+            "email": "newadmin@example.org",
+            "password": "another correct horse battery",
+            "confirm_password": "another correct horse battery",
+        })
+        self.assertEqual(retry.status_code, 404)
+        with self.Session() as session:
+            self.assertEqual(session.get(LocalAdminDB, 1).email, "existing@example.org")
 
     def test_local_admin_keeps_administration_without_personal_user_role(self):
         # A local recovery administrator does not receive User automatically.
