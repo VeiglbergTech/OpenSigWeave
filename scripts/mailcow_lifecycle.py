@@ -186,6 +186,7 @@ def _remove_uninstall_inventory(ctx: Context) -> None:
 class MailcowLifecycle:
     def __init__(self):
         self._provisioning_key: str | None = None
+        self._compatibility_facts: dict | None = None
 
     @staticmethod
     def _validate_key(value: str) -> str:
@@ -358,6 +359,7 @@ class MailcowLifecycle:
         return result.stdout.strip()
 
     def compatibility(self, ctx: Context, engine_url: str | None) -> dict:
+        self._compatibility_facts = None
         if __package__:
             from . import adapter_package as pkg
         else:
@@ -414,6 +416,7 @@ class MailcowLifecycle:
                       "compose": compose, "mailcow": mailcow, "rspamd": match.group(1),
                       "engine_version": engine["engine_version"]}
             pkg._profile(result, evidence=False)
+            self._compatibility_facts = result.copy()
             return result
         except (OSError, ValueError, UnicodeError, KeyError, TypeError, IndexError,
                 subprocess.SubprocessError):
@@ -560,6 +563,8 @@ class MailcowLifecycle:
                 import sync_domain_policy as sync
             state = self._state(ctx)
             candidate = {"result": "failed", "scope": "exact" if exact else "latest"}
+            if self._compatibility_facts is not None:
+                candidate["profile"] = self._compatibility_facts.copy()
             if package is not None:
                 m = package.manifest
                 candidate.update(result="verified", version=m["adapter_version"],

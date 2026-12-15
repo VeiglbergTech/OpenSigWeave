@@ -155,44 +155,54 @@ def probe(server: str, url: str, *, fetch=None, password: str | None = None) -> 
 
 
 def adapter_instructions(server: str, engine_url: str = "",
-                         failure_policy: str = "enabled", *, bootstrap=None) -> dict[str, object]:
+                         failure_policy: str = "enabled", *, bootstrap=None, selection=None) -> dict[str, object]:
     """Admin-only copy instruction, no remote access or credential material."""
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
     if server == "mailcow_rspamd":
-        from core.adapter_bootstrap_settings import read_settings
+        from core.adapter_release_selection import resolve_release
         from scripts.adapter_package import PackageError
 
+        selected = selection if selection is not None else resolve_release()
         commands = ""
         release_id = None
         issue = ""
         try:
-            settings = read_settings(bootstrap)
-            if not settings.ready:
-                issue = ("Save the Mailcow directory, release channel, exact published adapter "
-                         "version and independently confirmed bootstrap/publisher fingerprints. "
-                         "No installation command is available until these are configured.")
+            settings = selected.effective_settings(bootstrap)
+            if not selected.verified:
+                issue = {
+                    "engine_identity_unavailable": "This Engine build has no supported release identity.",
+                    "publisher_unconfigured": "The trusted adapter publisher key has not been configured on this Engine.",
+                    "publisher_invalid": "The independently configured publisher public key or fingerprint is invalid.",
+                    "no_published_release": "No signed adapter release has been published for this Engine channel yet.",
+                    "no_compatible_release": "No authenticated adapter release matches the current Engine and known host profile.",
+                    "discovery_unavailable": "Adapter release discovery is temporarily unavailable; refresh to retry.",
+                    "checking": "Adapter release discovery is in progress; refresh to check again.",
+                    "not_checked": "Refresh the release information before copying a command.",
+                }.get(selected.status, "Adapter release metadata could not be verified; installation is blocked.")
+            elif not settings.root:
+                issue = "Save the Mailcow directory to generate the install / update command."
             elif not engine_url:
                 issue = "Save a valid Engine HTTPS endpoint first."
             else:
                 commands = settings.render(engine_url, failure_policy)
-                release_id = ("adapter-mailcow-rspamd-" + settings.version + "-" + settings.channel)
+                release_id = selected.public()["release_id"]
         except (ValueError, PackageError, TypeError):
-            issue = "Invalid saved bootstrap settings. Review and save the approved release configuration."
+            issue = "Invalid saved host settings. Review and save the Mailcow directory."
         return {
             "supported": True, "title": "Mailcow / Rspamd",
             "description": issue or (
-                "Copy the single verified bootstrap command and run it on the Mailcow host. "
-                "The host checks the approved bootstrap SHA-256, pinned publisher, signed release, "
-                "compatibility and local installation state. It asks for explicit approval and "
-                "prompts for an Engine key only if needed. No installation or update runs from this page. "
-                "The pins are administrator-attested; publication, compatibility and SMTP delivery "
-                "are not verified by OpenSigWeave's web interface."
+                "The newest compatible signed release was selected automatically for this Engine. "
+                "Copy the verified command and run it on the Mailcow host. The host independently "
+                "verifies the bootstrap, publisher, complete package, exact compatibility profile "
+                "and anti-rollback state before applying changes. Explicit approval is required. "
+                "The Engine key is requested only if needed. No SMTP delivery is verified."
             ),
             "commands": commands, "verify": "", "config": "",
             "release_id": release_id,
             "distribution": "signed_bootstrap",
-            "approval_source": "administrator_attestation" if commands else None,
+            "approval_source": "verified_release_metadata" if commands else None,
+            "valid_until": selected.valid_until if commands else None,
             "smtp_verified": False,
         }
     if server == "rspamd":

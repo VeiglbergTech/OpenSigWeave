@@ -28,9 +28,13 @@ class CandidateEvidence(BaseModel):
     revision: str | None = Field(default=None, pattern=COMMIT, min_length=40, max_length=40)
     manifest_sha256: str | None = Field(default=None, pattern=HEX64, min_length=64, max_length=64)
     expires_at: int | None = Field(default=None, gt=0, le=2**53-1)
+    profile: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def coherent(self):
+        if self.profile is not None:
+            from scripts.adapter_package import _profile
+            _profile(self.profile, evidence=False)
         values = (self.version, self.revision, self.manifest_sha256, self.expires_at)
         if self.result == "verified" and not all(values):
             raise ValueError("Verified candidate requires exact release evidence")
@@ -121,7 +125,30 @@ def receive(previous, report: AdapterStatusReport, *, expected_root: str, now: i
             "last_sync_result": sync_result, "candidate_check": check}, "accepted"
 
 
-def summarize(stored, approved, *, now: int) -> dict:
+def current_host_profile(stored, root: str, *, now: int) -> dict | None:
+    """Fresh, bound self-report may narrow selection, never establish trust."""
+    try:
+        if not stored or not root or stored.get("conflict"):
+            return None
+        r = AdapterStatusReport.model_validate(stored["report"])
+        received = stored["received_at"]
+        if (type(received) is not int or not -CLOCK_SKEW <= now-received <= STALE_SECONDS
+                or r.root_sha256 != root_digest(root) or r.integrity != "verified"):
+            return None
+        check = stored["candidate_check"]
+        candidate = CandidateEvidence.model_validate(check["candidate"])
+        checked = check["checked_at"]
+        if (type(checked) is not int or not -CLOCK_SKEW <= now-checked <= STALE_SECONDS
+                or check["binding"] != [r.channel, r.revision, r.version, r.manifest_sha256, r.publisher_key_id]
+                or (candidate.expires_at is not None and candidate.expires_at <= now)):
+            return None
+        return candidate.profile
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def summarize(stored, approved, *, now: int, selected_manifest: str | None = None,
+              selected_revision: str | None = None) -> dict:
     result = {"status": "not_reported", "evidence": "host_self_reported", "smtp_verified": False,
               "compatibility": "not_currently_verified", "update_available": None,
               "update_status": "unknown", "installed_adapter_version": None,
@@ -174,7 +201,9 @@ def summarize(stored, approved, *, now: int) -> dict:
                     if r.version:
                         result["candidate_update_available"] = _version(candidate.version) > _version(r.version)
                     if (settings.has_identity and settings.version == candidate.version
-                            and settings.channel == r.channel and settings.publisher_key_id == r.publisher_key_id):
+                            and settings.channel == r.channel and settings.publisher_key_id == r.publisher_key_id
+                            and (selected_manifest is None or candidate.manifest_sha256 == selected_manifest)
+                            and (selected_revision is None or candidate.revision == selected_revision)):
                         result["compatibility"] = "host_reported_candidate_compatible"
             else:
                 result["candidate_check_status"] = "stale"
