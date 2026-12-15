@@ -12,12 +12,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from core.domain_failure_policy import build_snapshot
 from scripts import mailcow_policy_mount as mount
+from scripts import mailcow_setup as setup
 from scripts import sync_domain_policy as sync
 
 IMAGE = "postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
@@ -30,6 +32,39 @@ def compose(root: Path, *args: str, check: bool = True):
     )
 
 
+def verify_global_manager_launcher(base: Path) -> None:
+    """Run the actual generated launcher with real management modules."""
+    runtime = base / "manager-runtime"
+    runtime.mkdir(mode=0o755)
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("osw_adapter.py", "mailcow_lifecycle.py", "mailcow_setup.py",
+                 "mailcow_policy_mount.py", "adapter_lock.py", "sync_domain_policy.py"):
+        target = runtime / name
+        shutil.copyfile(scripts / name, target)
+        target.chmod(0o644)
+    launcher = base / "osw-adapter"
+    # The only fixture substitution is the install location. Exercise the
+    # identical production shebang, ownership checks and module loading.
+    launcher.write_bytes(setup.launcher_bytes().replace(
+        b"/usr/local/lib/opensigweave-mailcow", str(runtime).encode()))
+    launcher.chmod(0o755)
+    poison = base / "poison"
+    poison.mkdir()
+    (poison / "osw_adapter.py").write_text("raise RuntimeError('untrusted PYTHONPATH')\n")
+    env = dict(os.environ, PYTHONPATH=str(poison))
+    report = subprocess.run([str(launcher), "version", "--json"], env=env,
+                            cwd=poison, capture_output=True, text=True, check=True, timeout=15)
+    result = json.loads(report.stdout)
+    assert result["supported_adapters"] == ["mailcow_rspamd"]
+    assert result["manager_version"] and result["smtp_verified"] is False
+    # An unsafe sibling must be rejected before importing anything.
+    (runtime / "mailcow_lifecycle.py").chmod(0o666)
+    denied = subprocess.run([str(launcher), "version", "--json"], env=env,
+                            capture_output=True, text=True, timeout=15)
+    assert denied.returncode == 5
+    print("Isolated global manager launcher smoke passed")
+
+
 def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Run this disposable CI test as root")
@@ -38,6 +73,7 @@ def main() -> None:
         os.environ.pop(key, None)
     with tempfile.TemporaryDirectory(prefix="osw-policy-smoke-", dir="/var/lib") as name:
         base = Path(name)
+        verify_global_manager_launcher(base)
         # A non-root worker inside the bind needs traversal of the mounted
         # directory, not access to the host fixture's private parent.
         root = base / "mailcow"

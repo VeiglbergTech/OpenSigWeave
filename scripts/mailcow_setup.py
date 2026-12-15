@@ -445,6 +445,7 @@ raise SystemExit(main())
 
 def _verify_managed_launcher(state: dict) -> None:
     if state.get("launcher_hash"):
+        mount._trusted_directory(LAUNCHER.parent)
         content = mount._protected_regular(LAUNCHER)
         if (content is None or content != launcher_bytes()
                 or digest(content) != state["launcher_hash"]
@@ -460,6 +461,8 @@ def _manager_assets() -> tuple:
 
 
 def _verify_mount_helper(state: dict) -> None:
+    if state.get("manager_hash"):
+        mount._trusted_directory(RUNTIME)
     for label, name, description in (
         ("mount_hash", "mailcow_policy_mount.py", "policy mount helper"),
         ("lock_hash", "adapter_lock.py", "lifecycle lock helper"),
@@ -971,7 +974,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 or (previous.get("installer_hash")
                     and digest(values["scripts/mailcow_setup.py"]) != previous["installer_hash"])):
             raise ValueError("Release content hashes changed without changing pinned revision")
-    key = legacy["engine_api_key"] if legacy else _key()
+    key = legacy["engine_api_key"] if legacy else _key(create=previous is None)
     if len(key) < 32 or "\n" in key or "\r" in key:
         raise ValueError("Invalid saved ENGINE_API_KEY")
     # Explicit adoption preserves the entire legacy configuration and module

@@ -94,6 +94,21 @@ class MailcowSetupTests(unittest.TestCase):
                                         for name in files}}),
             encoding="utf-8")
 
+    def test_generic_backend_rejects_unprotected_candidate(self):
+        from scripts.mailcow_lifecycle import MailcowLifecycle
+        from scripts.osw_adapter import Candidate, LifecycleError, Exit
+        backend = MailcowLifecycle()
+        candidate = Candidate(self.source, "a" * 40)
+        backend.verify_source(candidate)
+        with patch.object(setup.mount, "_trusted_directory",
+                          side_effect=ValueError("unsafe nested directory")):
+            with self.assertRaises(LifecycleError) as ctx:
+                backend.verify_source(candidate)
+        self.assertEqual(ctx.exception.code, Exit.INTEGRITY)
+        with patch.object(setup.mount, "_protected_regular", return_value=None):
+            with self.assertRaises(LifecycleError):
+                backend.verify_source(candidate)
+
     def test_global_launcher_installed_and_foreign_launcher_refused(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         setup.LAUNCHER.write_bytes(b"foreign program")

@@ -109,6 +109,17 @@ class MailcowLifecycle:
 
     def verify_source(self, candidate: Candidate) -> None:
         try:
+            # The source directory alone being protected is insufficient:
+            # every nested parent and artifact must be protected as well.
+            names = (*setup.FILES, "scripts/sync_domain_policy.py",
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER,
+                     setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER,
+                     ".opensigweave-mailcow-source.json")
+            for name in names:
+                path = candidate.source / name
+                setup.mount._trusted_directory(path.parent)
+                if setup.mount._protected_regular(path) is None:
+                    raise ValueError("Missing protected release artifact")
             setup._assert_source(candidate.source, candidate.revision)
         except (OSError, ValueError, UnicodeError):
             raise LifecycleError(Exit.INTEGRITY, "PINNED_SOURCE_VALIDATION_FAILED") from None
@@ -140,6 +151,7 @@ class MailcowLifecycle:
 
     def apply(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
               adopt: bool, failure_policy: str | None) -> None:
+        self.verify_source(candidate)
         url = self._url(ctx, engine_url)
         if setup.load_state():
             _safe_key()
@@ -153,6 +165,7 @@ class MailcowLifecycle:
 
     def repair(self, ctx: Context, candidate: Candidate) -> None:
         """Restore only absent, hash-proven immutable files; never overwrite drift."""
+        self.verify_source(candidate)
         state = self._state(ctx)
         if state["revision"] != candidate.revision:
             raise LifecycleError(Exit.CONFLICT, "REPAIR_REQUIRES_INSTALLED_REVISION")

@@ -44,4 +44,7 @@ must not be invoked concurrently. If recovering an interrupted initial
 migration before the new launcher is installed, invoke recover using the
 same verified source installer. The local package ordering is not trusted
 yet; phase 04 implements signed package metadata and distribution.
-CI and real Mailcow acceptance remain separate gates.
+The disposable root-run CI smoke also executes the actual generated launcher
+with real runtime files and a hostile PYTHONPATH, then verifies rejection of
+an unsafe writable runtime module. CI and real Mailcow acceptance remain
+separate gates.
