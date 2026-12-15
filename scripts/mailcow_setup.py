@@ -78,7 +78,84 @@ def run(args: list[str], cwd: Path | None = None) -> None:
     subprocess.run(args, cwd=cwd, check=True, **options)
 
 
+def _control_reference(path: Path) -> Path | None:
+    if STORAGE_ROOT is None:
+        return None
+    if path == LAUNCHER:
+        return STORAGE_ROOT / "bin/osw-adapter"
+    if path in (SERVICE, TIMER):
+        return STORAGE_ROOT / "systemd" / path.name
+    if path == STORAGE_ROOT.parents[2] / mount.OVERRIDE_NAME:
+        return STORAGE_ROOT / "compose" / mount.OVERRIDE_NAME
+    return None
+
+
+def protected_managed_file(path: Path) -> bytes | None:
+    target = _control_reference(path)
+    return (mount.read_reference(path, target) if target is not None
+            else mount._protected_regular(path))
+
+
+def remove_managed_file(path: Path, *, missing_ok: bool = False) -> None:
+    target = _control_reference(path)
+    if target is not None:
+        mount.remove_reference(path, target, missing_ok=missing_ok)
+    else:
+        path.unlink(missing_ok=missing_ok)
+
+
+def adapter_file(root: Path, rel: str) -> Path:
+    return ((STORAGE_ROOT / "rspamd") if STORAGE_ROOT is not None else
+            (root / "data/conf/rspamd")) / rel
+
+
+def rspamd_references(root: Path) -> list[str]:
+    """Inventory only exact relative links; never follow foreign Rspamd paths."""
+    if STORAGE_ROOT is None:
+        return []
+    found = []
+    for rel in FILES.values():
+        link = root / "data/conf/rspamd" / rel
+        _safe_parents(link)
+        if os.path.lexists(link):
+            expected = os.path.relpath(adapter_file(root, rel), link.parent)
+            if not link.is_symlink() or os.readlink(link) != expected:
+                raise ValueError("Foreign Rspamd adapter reference")
+            found.append(rel)
+    return sorted(found)
+
+
+def set_rspamd_references(root: Path, names: list[str]) -> None:
+    if STORAGE_ROOT is None:
+        if names:
+            raise ValueError("Central Rspamd references require local storage")
+        return
+    if len(set(names)) != len(names) or not set(names) <= set(FILES.values()):
+        raise ValueError("Invalid Rspamd reference inventory")
+    existing = rspamd_references(root)
+    for rel in FILES.values():
+        link = root / "data/conf/rspamd" / rel
+        if rel in existing and rel not in names:
+            link.unlink()
+            mount._fsync_directory(link.parent)
+        elif rel in names and rel not in existing:
+            target = adapter_file(root, rel)
+            if checked_regular(target) is None:
+                raise ValueError("Central Rspamd module is absent")
+            link.parent.mkdir(parents=True, exist_ok=True)
+            _safe_parents(link)
+            os.symlink(os.path.relpath(target, link.parent), link)
+            mount._fsync_directory(link.parent)
+
+
 def checked_regular(path: Path) -> bytes | None:
+    if _control_reference(path) is not None:
+        return protected_managed_file(path)
+    if STORAGE_ROOT is not None and path.is_relative_to(STORAGE_ROOT):
+        if not os.path.lexists(path):
+            return None
+        mount._trusted_directory(path.parent)
+        return mount._protected_regular(path)
     try:
         meta = path.lstat()
     except FileNotFoundError:
@@ -100,6 +177,15 @@ def _safe_parents(path: Path) -> None:
 
 def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
     _safe_parents(path)
+    target = _control_reference(path)
+    if target is not None:
+        checked_regular(path)
+        if not os.path.lexists(path):
+            mount.create_reference(path, target)
+        atomic(target, data, mode)
+        return
+    if STORAGE_ROOT is not None and path.is_relative_to(STORAGE_ROOT):
+        mount._trusted_directory(path.parent, create=True)
     checked_regular(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".osw-stage-", dir=path.parent)
@@ -170,12 +256,28 @@ def configure_storage(root: Path, *, fresh: bool = False) -> bool:
         if os.path.lexists(base):
             raise ValueError("Both legacy and local adapter storage exist; explicit migration required")
         return False
-    if not os.path.lexists(base) and not fresh:
-        return False
+    if not os.path.lexists(base):
+        if not fresh:
+            return False
+        # Older manually installed Lua/policy resources need legacy adoption,
+        # not implicit replacement by a second set of references.
+        rspamd = root / "data/conf/rspamd"
+        if any(os.path.lexists(rspamd / rel) for rel in (*FILES.values(), POLICY_REL)):
+            return False
+        current = checked_regular(rspamd / "rspamd.conf.local") or b""
+        if BEGIN.encode() in current or re.search(rb"(?m)^\s*opensigweave\s*\{", current):
+            return False
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
         raise ValueError("Unsupported Mailcow storage path")
-    mount._trusted_directory(base, create=fresh)
+    if os.path.lexists(LAUNCHER):
+        content = mount.read_reference(LAUNCHER, base / "bin/osw-adapter")
+        if content is None:
+            if not os.path.lexists(base / "private/transaction-pending.json"):
+                raise ValueError("Untracked global launcher reference")
+        elif content != launcher_bytes(runtime=base / "runtime") or stat.S_IMODE(LAUNCHER.stat().st_mode) != 0o755:
+            raise ValueError("Global launcher belongs to another installation")
     pkg, distribution, trust = manager._signed_modules()
+    mount._trusted_directory(base, create=fresh)
     STORAGE_ROOT = base
     RUNTIME = base / "runtime"
     SECRET = base / "private/engine.key"
@@ -192,6 +294,9 @@ def configure_storage(root: Path, *, fresh: bool = False) -> bool:
     distribution.RELEASES = base / "releases"
     distribution.INSTALLED_RELEASE = base / "private/installed-release.json"
     mount.POLICY_DIRECTORY = base / "policy"
+    mount.STORAGE_ROOT = base
+    mount.RSPAMD_DIRECTORY = base / "rspamd"
+    mount.OVERRIDE_SOURCE = base / "compose" / mount.OVERRIDE_NAME
     if fresh:
         for folder in (base / "private", base / "config", base / "trust"):
             manager._secure_dir(folder, create=True, private=True)
@@ -486,7 +591,7 @@ def _legacy_policy_untrusted(root: Path) -> bool:
     return os.geteuid() == 0 and (directory.st_uid != 0 or info.st_uid != 0)
 
 
-def launcher_bytes() -> bytes:
+def launcher_bytes(*, runtime: Path | None = None) -> bytes:
     # Isolated Python ignores PYTHONPATH, user site packages and the working
     # directory. Check all runtime files and ancestors before importing.
     content = b"""#!/usr/bin/python3 -IB
@@ -513,18 +618,18 @@ sys.path.insert(0, str(runtime))
 from osw_adapter import main
 raise SystemExit(main())
 """
-    if STORAGE_ROOT is not None:
-        content = content.replace(b'"/usr/local/lib/opensigweave-mailcow"', json.dumps(str(RUNTIME)).encode("ascii"))
+    if runtime is not None or STORAGE_ROOT is not None:
+        content = content.replace(b'"/usr/local/lib/opensigweave-mailcow"', json.dumps(str(runtime or RUNTIME)).encode("ascii"))
     return content
 
 
 def _verify_managed_launcher(state: dict) -> None:
     if state.get("launcher_hash"):
         mount._trusted_directory(LAUNCHER.parent)
-        content = mount._protected_regular(LAUNCHER)
+        content = protected_managed_file(LAUNCHER)
         if (content is None or content != launcher_bytes()
                 or digest(content) != state["launcher_hash"]
-                or stat.S_IMODE(LAUNCHER.lstat().st_mode) != 0o755):
+                or stat.S_IMODE(LAUNCHER.stat().st_mode) != 0o755):
             raise ValueError("Missing or modified global adapter launcher")
 
 
@@ -589,7 +694,7 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
     base = root / "data/conf/rspamd"
     return {
         "config": base / "rspamd.conf.local",
-        **{"adapter:" + src: base / rel for src, rel in FILES.items()},
+        **{"adapter:" + src: adapter_file(root, rel) for src, rel in FILES.items()},
         "policy": base / POLICY_REL,
         "runtime:sync": RUNTIME / "sync_domain_policy.py",
         "runtime:installer": RUNTIME / "mailcow_setup.py",
@@ -620,18 +725,29 @@ def _snapshot(root: Path) -> bytes:
         # Never copy its bytes into trusted storage or replace its ownership.
         contents = None if label == "policy" and preserve_legacy else checked_regular(path)
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    return (json.dumps({"version": 5, "root": str(root), "files": entries,
-                        "preserve_legacy_policy": preserve_legacy},
-                       sort_keys=True, separators=(",", ":")) + "\n").encode()
+    snapshot = {"version": 5 if STORAGE_ROOT is None else 6,
+                "root": str(root), "files": entries,
+                "preserve_legacy_policy": preserve_legacy}
+    if STORAGE_ROOT is not None:
+        snapshot["rspamd_references"] = rspamd_references(root)
+    return (json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
 def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (),
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
     paths = _transaction_paths(root)
-    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4, 5):
+    if (not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4, 5, 6)
+            or (data["version"] == 6) != (STORAGE_ROOT is not None)):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
+    if data["version"] == 6:
+        required.add("rspamd_references")
+        refs = data.get("rspamd_references")
+        if (not isinstance(refs, list) or not all(isinstance(item, str) for item in refs)
+                or len(set(refs)) != len(refs) or not set(refs) <= set(FILES.values())):
+            raise ValueError("Invalid central Rspamd recovery references")
+        rspamd_references(root)
     if data["version"] < 5:
         for name in ("runtime:package", "runtime:distribution", "runtime:trust"):
             paths.pop(name)
@@ -673,7 +789,8 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                 if (raw is not None and raw != expected) or (current is not None and current != expected):
                     raise ValueError("Foreign or changed Compose override; refusing recovery")
                 if raw is not None or current is not None:
-                    mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None)
+                    mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
+                                        allow_pending_reference=STORAGE_ROOT is not None)
         records[label] = raw
     if validate_only:
         return
@@ -682,18 +799,23 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
             continue
         raw = records[label]
         if label == "override":
+            if STORAGE_ROOT is not None:
+                mount.restore_pending_override(root, raw)
+                continue
             if raw is None and path.exists():
                 mount.remove_owned_override(root, digest(mount.override_bytes()))
             elif raw is not None and not path.exists():
                 mount._create_exclusive(path, raw)
             continue
         if raw is None:
-            path.unlink(missing_ok=True)
+            remove_managed_file(path, missing_ok=True)
         else:
             mode = (0o600 if label in {"config", "state", "key", "legacy",
                                       "update-backup"} else
                     0o755 if label in ("runtime:installer", "launcher") else 0o644)
             atomic(path, raw, mode)
+    if data["version"] == 6:
+        set_rspamd_references(root, data["rspamd_references"])
 
 
 def _require_no_pending_transaction() -> None:
@@ -855,7 +977,7 @@ def diff(root: Path, source: Path, revision: str) -> None:
         print("No managed state; manual legacy adoption requires explicit review")
     _check_mount_plan(root, previous)
     for src, rel in FILES.items():
-        old = checked_regular(root / "data/conf/rspamd" / rel)
+        old = checked_regular(adapter_file(root, rel))
         new = values[src]
         print(f"{rel}: " + ("unchanged" if old == new else
                            f"change sha256 {digest(old) if old else 'absent'} -> {digest(new)}"))
@@ -896,8 +1018,10 @@ def status(root: Path, *, allow_legacy_migration: bool = False) -> None:
         if backup is None or not hmac.compare_digest(
                 digest(backup), state["update_backup_sha256"]):
             raise ValueError("Managed update rollback checkpoint missing or modified")
+    if STORAGE_ROOT is not None and rspamd_references(root) != (sorted(FILES.values()) if state.get("override_hash") else []):
+        raise ValueError("Incomplete Rspamd adapter reference inventory")
     for source, rel in FILES.items():
-        current = checked_regular(root / "data/conf/rspamd" / rel)
+        current = checked_regular(adapter_file(root, rel))
         if current is None or digest(current) != state["files"][source]:
             raise ValueError("Missing or modified Rspamd adapter: " + rel)
     helper = checked_regular(RUNTIME / "sync_domain_policy.py")
@@ -937,6 +1061,12 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     url = engine_url(url)
     policy_was_requested = failure_policy is not None
     previous = load_state()
+    if STORAGE_ROOT is not None:
+        if adopt_unmanaged:
+            raise ValueError("Manual adoption requires legacy layout until migration is supported")
+        expected_refs = sorted(FILES.values()) if previous and previous.get("override_hash") else []
+        if rspamd_references(root) != expected_refs:
+            raise ValueError("Unexpected Rspamd references before prepare")
     if adopt_unmanaged and previous is not None:
         raise ValueError("Unmanaged adoption is only possible before managed installation")
     if failure_policy is None:
@@ -1049,7 +1179,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     if increasing and (explicit_capacity_change or adopting_increased) and not confirm_isolated_capacity_test:
         raise ValueError("Increased Mailcow limits require explicit isolated staging acknowledgment")
     for src, rel in FILES.items():
-        target = root / "data/conf/rspamd" / rel
+        target = adapter_file(root, rel)
         existing = checked_regular(target)
         if previous:
             if existing is None or digest(existing) != previous["files"][src]:
@@ -1135,10 +1265,12 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Untracked manager runtime; explicit recovery required")
         if previous and revision == previous["revision"] and previous.get(label) != digest(values[name]):
             raise ValueError("Manager content changed without changing pinned revision")
-    launcher = mount._protected_regular(LAUNCHER)
+    launcher = protected_managed_file(LAUNCHER)
     if launcher is not None and (launcher != launcher_bytes()
-            or stat.S_IMODE(LAUNCHER.lstat().st_mode) != 0o755):
+            or stat.S_IMODE(LAUNCHER.stat().st_mode) != 0o755):
         raise ValueError("Foreign or modified global adapter launcher")
+    if STORAGE_ROOT is not None and launcher is None and os.path.lexists(LAUNCHER):
+        raise ValueError("Untracked dangling launcher reference")
     if previous and previous.get("launcher_hash") and launcher is None:
         raise ValueError("Missing managed global adapter launcher")
     # Same-revision, intact and unchanged preparation is a true no-op:
@@ -1207,11 +1339,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         conf_mode = stat.S_IMODE(conf_path.stat().st_mode) if raw_conf is not None else 0o644
         backup = {str(conf_path): raw_conf}
         for src, rel in FILES.items():
-            path = root / "data/conf/rspamd" / rel
+            path = adapter_file(root, rel)
             backup[str(path)] = checked_regular(path)
         try:
             for src, rel in FILES.items():
-                atomic(root / "data/conf/rspamd" / rel, values[src], 0o644)
+                atomic(adapter_file(root, rel), values[src], 0o644)
             # Config contains the secret: prevent ordinary host users from reading it.
             atomic(conf_path, new_config.encode(), 0o600)
             atomic(RUNTIME / "mailcow_setup.py", values["scripts/mailcow_setup.py"], 0o755)
@@ -1219,7 +1351,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 atomic(path, values[name], mode)
             if launcher is None:
                 # Publish exclusively: do not replace a path created after preflight.
-                mount._create_exclusive(LAUNCHER, launcher_bytes(), mode=0o755)
+                if STORAGE_ROOT is not None:
+                    atomic(LAUNCHER, launcher_bytes(), 0o755)
+                else:
+                    mount._create_exclusive(LAUNCHER, launcher_bytes(), mode=0o755)
             next_state = {
                 "root": str(root), "revision": revision, "engine_url": url,
                 "failure_policy": failure_policy,
@@ -1301,6 +1436,13 @@ def _verify_active_mount(root: Path, recorded_sha: str) -> None:
     run(["docker", "compose", "exec", "-T", "--user", "_rspamd", "rspamd-mailcow",
          "sh", "-c", 'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
          "osw-policy-check", target, mount.POLICY_TARGET], root)
+    if STORAGE_ROOT is not None:
+        if rspamd_references(root) != sorted(FILES.values()):
+            raise ValueError("Missing Rspamd module reference")
+        for rel in FILES.values():
+            run(["docker", "compose", "exec", "-T", "--user", "_rspamd", "rspamd-mailcow",
+                 "sh", "-c", 'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
+                 "osw-module-check", "/etc/rspamd/" + rel, mount.RSPAMD_TARGET], root)
 
 
 def _verify_no_active_mount(root: Path) -> None:
@@ -1373,6 +1515,8 @@ def activate(root: Path) -> None:
         run([sys.executable, str(RUNTIME / "sync_domain_policy.py"), "--status",
              "--output", str(destination)])
         override_sha = mount.publish_override(root, recorded_sha=previous_mount)
+        if STORAGE_ROOT is not None:
+            set_rspamd_references(root, sorted(FILES.values()))
         path = root / "data/conf/rspamd/rspamd.conf.local"
         original = checked_regular(path).decode("utf-8")
         _, old = split_config(original, state)
@@ -1553,7 +1697,7 @@ def rollback(root: Path) -> None:
         _verify_mount_helper(state)
         _check_mount_plan(root, state)
     for src, rel in FILES.items():
-        current = checked_regular(root / "data/conf/rspamd" / rel)
+        current = checked_regular(adapter_file(root, rel))
         if current is None or digest(current) != state["files"][src]:
             raise ValueError("Locally modified adapter; refusing rollback: " + rel)
     path = root / "data/conf/rspamd/rspamd.conf.local"
@@ -1595,7 +1739,7 @@ def rollback(root: Path) -> None:
     run(["docker", "compose", "restart", "rspamd-mailcow"], root)
     if backup_payload is None:
         for src, rel in FILES.items():
-            (root / "data/conf/rspamd" / rel).unlink()
+            adapter_file(root, rel).unlink()
     STATE.unlink()
     UPDATE_BACKUP.unlink(missing_ok=True)
     print("Managed adapter rolled back; restored legacy files where available.")
@@ -1629,10 +1773,12 @@ def _rollback_external(root: Path, state: dict, raw: str, old: str,
         else:
             path = root / "data/conf/rspamd/rspamd.conf.local"
             atomic(path, raw.replace(old, "", 1).encode(), 0o600)
+            if STORAGE_ROOT is not None:
+                set_rspamd_references(root, [])
             for rel in FILES.values():
-                (root / "data/conf/rspamd" / rel).unlink()
+                adapter_file(root, rel).unlink()
         for path in (TIMER, SERVICE):
-            path.unlink(missing_ok=True)
+            remove_managed_file(path, missing_ok=True)
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest"], root)
         runtime["recreate"] = True
         journal = _runtime_journal(before, runtime)

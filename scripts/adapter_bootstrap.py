@@ -116,7 +116,7 @@ def main():
                 "DOCKER_CONFIG", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME",
                 "COMPOSE_PROFILES", "COMPOSE_PATH_SEPARATOR"}:
             os.environ.pop(name, None)
-    base = Path("/var/lib/opensigweave-adapter/bootstrap")
+    base = Path("/run/opensigweave-adapter-bootstrap")
     try:
         protected_dir(base)
         with tempfile.TemporaryDirectory(prefix="verified-", dir=base) as name:

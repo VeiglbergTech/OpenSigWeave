@@ -636,6 +636,8 @@ def main(argv=None, *, backends=None) -> int:
                     import mailcow_setup as setup
                 installed_root = setup.installed_storage_root(__file__)
                 if installed_root is not None:
+                    if args.root and Path(args.root).resolve(strict=True) != installed_root:
+                        raise LifecycleError(Exit.CONFLICT, "DIFFERENT_MAILSERVER_ROOT")
                     setup.configure_storage(installed_root)
                 elif args.root:
                     root = Path(args.root).resolve(strict=True)

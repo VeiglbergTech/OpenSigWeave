@@ -62,8 +62,8 @@ def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
     if not config or config["root"] != str(ctx.root) or config["adapter"] != ctx.adapter:
         raise ValueError("Unbound adapter storage")
     setup.mount._trusted_directory(setup.LAUNCHER.parent)
-    if (setup.mount._protected_regular(setup.LAUNCHER) != setup.launcher_bytes()
-            or stat.S_IMODE(setup.LAUNCHER.lstat().st_mode) != 0o755):
+    if (setup.protected_managed_file(setup.LAUNCHER) != setup.launcher_bytes()
+            or stat.S_IMODE(setup.LAUNCHER.stat().st_mode) != 0o755):
         raise ValueError("Global adapter launcher ownership not verified")
     if os.path.lexists(setup.JOURNAL) or os.path.lexists(setup.LEGACY_BACKUP):
         raise ValueError("Pending transaction or adopted legacy integration requires explicit review")
@@ -77,6 +77,9 @@ def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
         *(setup.RUNTIME / Path(name).name for name in pkg.ASSETS if name.startswith("scripts/")),
     }
     if setup.STORAGE_ROOT is not None:
+        fixed.update(setup.adapter_file(ctx.root, rel) for rel in setup.FILES.values())
+        fixed.update(setup._control_reference(path) for path in
+                     (setup.LAUNCHER, setup.SERVICE, setup.TIMER, ctx.root / setup.mount.OVERRIDE_NAME))
         if setup.STORAGE_ROOT != ctx.root / "data/conf/osw-adapter":
             raise ValueError("Different Mailcow storage root")
         roots = (setup.STORAGE_ROOT,)
@@ -157,19 +160,22 @@ def _remove_uninstall_inventory(ctx: Context) -> None:
     # Retain the launcher/config/runtime until the data deletion succeeds.
     def order(path):
         return (2 if path == manager.CONFIG else 1 if path.is_relative_to(setup.RUNTIME) else 0, str(path))
+    launcher_target = setup._control_reference(setup.LAUNCHER)
     for path in sorted(files, key=order):
+        if path == launcher_target:
+            continue
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
             raise ValueError("Adapter storage changed during uninstall")
         path.unlink()
         setup.mount._fsync_directory(path.parent)
+    if setup.protected_managed_file(setup.LAUNCHER) != setup.launcher_bytes():
+        raise ValueError("Global adapter launcher changed during uninstall")
+    setup.remove_managed_file(setup.LAUNCHER)
+    setup.mount._fsync_directory(setup.LAUNCHER.parent)
     for path in sorted(directories, key=lambda p: len(p.parts), reverse=True):
         path.rmdir()
         setup.mount._fsync_directory(path.parent)
-    if setup.mount._protected_regular(setup.LAUNCHER) != setup.launcher_bytes():
-        raise ValueError("Global adapter launcher changed during uninstall")
-    setup.LAUNCHER.unlink()
-    setup.mount._fsync_directory(setup.LAUNCHER.parent)
 
 
 class MailcowLifecycle:
@@ -450,7 +456,7 @@ class MailcowLifecycle:
         if config is None or setup.split_config(config.decode(), state, key=_safe_key())[1] is None:
             raise LifecycleError(Exit.INTEGRITY, "REPAIR_CONFIG_NOT_TRUSTED")
         values = setup._assert_source(candidate.source, candidate.revision)
-        entries = [(ctx.root / "data/conf/rspamd" / rel, name, state["files"][name], 0o644)
+        entries = [(setup.adapter_file(ctx.root, rel), name, state["files"][name], 0o644)
                    for name, rel in setup.FILES.items()]
         for path, name, label, mode in (
             (setup.RUNTIME / "sync_domain_policy.py", "scripts/sync_domain_policy.py", "sync_hash", 0o644),
@@ -478,7 +484,9 @@ class MailcowLifecycle:
                 raise LifecycleError(Exit.INTEGRITY, "LOCAL_LAUNCHER_MODIFIED_REPAIR_REFUSED")
             if launcher is None:
                 missing.append((setup.LAUNCHER, expected, 0o755))
-        if not missing:
+        missing_refs = (setup.STORAGE_ROOT is not None and state.get("override_hash") and
+                        setup.rspamd_references(ctx.root) != sorted(setup.FILES.values()))
+        if not missing and not missing_refs:
             raise LifecycleError(Exit.CONFLICT, "NO_REPAIRABLE_MISSING_IMMUTABLE_FILES")
         before = setup._snapshot(ctx.root)
         setup.atomic(setup.JOURNAL, before, 0o600)
@@ -486,10 +494,12 @@ class MailcowLifecycle:
             for path, data, mode in missing:
                 if setup.checked_regular(path) is not None:
                     raise LifecycleError(Exit.CONFLICT, "REPAIR_TARGET_APPEARED")
-                if path == setup.LAUNCHER:
+                if path == setup.LAUNCHER and setup.STORAGE_ROOT is None:
                     setup.mount._create_exclusive(path, data, mode=mode)
                 else:
                     setup.atomic(path, data, mode)
+            if missing_refs:
+                setup.set_rspamd_references(ctx.root, sorted(setup.FILES.values()))
             setup.run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
                        "rspamadm", "configtest"], ctx.root)
             import json
