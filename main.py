@@ -1741,9 +1741,9 @@ def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = He
     if not ENGINE_API_KEY or not hmac.compare_digest(
             (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    from core.adapter_manifest import build_manifest
+    from core.adapter_build_manifest import load_build_manifest
     try:
-        manifest = build_manifest()
+        manifest = load_build_manifest()
     except (OSError, ValueError):
         raise HTTPException(status_code=503, detail="Adapter source inventory unavailable") from None
     response.headers["Cache-Control"] = "no-store, private"

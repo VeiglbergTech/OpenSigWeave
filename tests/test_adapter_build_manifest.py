@@ -1,0 +1,70 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from core import adapter_manifest as source
+from core import adapter_build_manifest as build
+
+
+class AdapterBuildManifestTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.record = self.root / "manifest.json"
+        for name in source.FILES:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        env = patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12-beta", "OSW_RELEASE_SHA": "a" * 40})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def load(self):
+        return build.load_build_manifest(self.record, self.root, owner=os.getuid())
+
+    def test_build_roundtrip(self):
+        self.assertTrue(build.write_build_manifest(self.record, self.root))
+        self.assertEqual(self.load(), source.build_manifest(self.root))
+        with self.assertRaises(FileExistsError):
+            build.write_build_manifest(self.record, self.root)
+
+    def test_source_change_rejected(self):
+        build.write_build_manifest(self.record, self.root)
+        (self.root / source.FILES[0]).write_bytes(b"modified")
+        with self.assertRaisesRegex(ValueError, "BUILD_MANIFEST_MISMATCH"):
+            self.load()
+
+    def test_runtime_identity_change_rejected(self):
+        build.write_build_manifest(self.record, self.root)
+        for key, value in (("OSW_RELEASE_SHA", "b" * 40), ("OSW_RELEASE_TAG", "2026.12")):
+            with patch.dict(os.environ, {key: value}), self.assertRaisesRegex(ValueError, "BUILD_MANIFEST_MISMATCH"):
+                self.load()
+
+    def test_missing_or_symlink_rejected(self):
+        with self.assertRaises(OSError):
+            self.load()
+        self.record.symlink_to(self.root / source.FILES[0])
+        with self.assertRaises(OSError):
+            self.load()
+
+    def test_writable_or_modified_record_rejected(self):
+        build.write_build_manifest(self.record, self.root)
+        self.record.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "UNSAFE_BUILD_MANIFEST"):
+            self.load()
+        self.record.write_bytes(b"{}\n")
+        self.record.chmod(0o444)
+        with self.assertRaisesRegex(ValueError, "BUILD_MANIFEST_MISMATCH"):
+            self.load()
+
+    def test_unversioned_build_not_eligible(self):
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": ""}):
+            self.assertFalse(build.write_build_manifest(self.record, self.root))
+        self.assertFalse(self.record.exists())
+
+    def test_release_build_requires_exact_revision(self):
+        with patch.dict(os.environ, {"OSW_RELEASE_SHA": "beta"}), self.assertRaises(ValueError):
+            build.write_build_manifest(self.record, self.root)

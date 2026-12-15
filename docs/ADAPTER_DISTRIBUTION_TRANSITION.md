@@ -13,8 +13,19 @@ the channel must remain unchanged and compatibility must still be checked.
 
 The authenticated Engine manifest endpoint is intended for the new host
 lifecycle only. The inventory is explicitly installable=false until the
-verified shell bootstrap, build-time integrity binding, and host compatibility
-checks are implemented. It is not a production release or acceptance proof.
+verified shell bootstrap and host compatibility checks are implemented. It is not a production release or acceptance proof.
+
+## Build-time integrity
+
+The Docker build writes the canonical inventory to the root-owned, read-only
+/usr/local/share/opensigweave/adapter-manifest.json outside the application's
+writable tree. Supported stable and beta builds must have an exact source
+revision. Alpha and unversioned builds do not generate release inventory.
+The authenticated endpoint checks the frozen record against current Engine
+identity and local source bytes, and returns HTTP 503 on missing or inconsistent
+metadata. It never regenerates the trusted record at runtime. The existing
+protected Engine build provenance remains the trust boundary; this record
+does not independently attest the checkout or claim host compatibility.
 
 ## Transition inventory
 

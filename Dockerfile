@@ -60,6 +60,11 @@ RUN groupadd --gid 10001 opensigweave \
     && chown -R 10001:10001 /app /data \
     && chmod 0700 /app/backups /app/tls
 
+# Freeze the adapter inventory outside the application user's writable tree.
+# Unversioned/dev and alpha builds do not acquire a release manifest.
+RUN install -d -o root -g root -m 0755 /usr/local/share/opensigweave \
+    && python -m core.adapter_build_manifest
+
 USER 10001:10001
 
 EXPOSE 8085 8443
