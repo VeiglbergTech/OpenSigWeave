@@ -34,11 +34,32 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(dist.latest_version("stable"), "9.0.0")
 
     def test_latest_does_not_fall_back_if_selected_release_verification_fails(self):
-        with patch.object(dist, "latest_version", return_value="0.10.0"), \
-             patch.object(dist, "fetch_release", side_effect=pkg.PackageError("INVALID_SIGNATURE")) as fetch:
+        facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
+                     "255", "2.40.0", "fixture-mailcow", "4.2.3", "2026.12-beta")))
+        with patch.object(dist, "published_versions", return_value=["0.10.0", "0.9.0"]), \
+             patch.object(dist, "fetch_release_metadata", side_effect=pkg.PackageError("INVALID_SIGNATURE")) as fetch:
             with self.assertRaisesRegex(pkg.PackageError, "INVALID_SIGNATURE"):
-                dist.fetch_latest("beta", public_key=b"", pinned_key_id="a"*64, detected={})
-            fetch.assert_called_once_with("0.10.0", "beta", public_key=b"", pinned_key_id="a"*64, detected={})
+                dist.fetch_latest("beta", public_key=b"", pinned_key_id="a"*64, detected=facts)
+            fetch.assert_called_once_with("0.10.0", "beta", public_key=b"", pinned_key_id="a"*64, now=None)
+
+    def test_select_latest_authentic_engine_and_host_compatible_release(self):
+        facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
+                     "255", "2.40.0", "fixture-mailcow", "4.2.3", "2026.12-beta")))
+        def metadata(version, channel, **kwargs):
+            row = dict(facts)
+            if version == "0.3.0":
+                row["engine_version"] = "2027.01-beta"
+            if version == "0.2.0":
+                row["rspamd"] = "4.3.0"
+            return dist.VerifiedReleaseMetadata({"adapter_version": version,
+                       "compatibility": {"profiles": [row]}}, b"", b"", ("", 1, ""))
+        options = dict(public_key=b"", pinned_key_id="a"*64, engine_version=facts["engine_version"])
+        with patch.object(dist, "published_versions", return_value=["0.3.0", "0.2.0", "0.1.0"]), \
+             patch.object(dist, "fetch_release_metadata", side_effect=metadata):
+            self.assertEqual(dist.select_compatible_manifest("beta", **options).manifest["adapter_version"], "0.2.0")
+            self.assertEqual(dist.select_compatible_manifest("beta", detected=facts, **options).manifest["adapter_version"], "0.1.0")
+            with self.assertRaisesRegex(pkg.PackageError, "NO_COMPATIBLE"):
+                dist.select_compatible_manifest("beta", **dict(options, engine_version="2025.01-beta"))
 
     def test_invalid_or_duplicate_channel_rows_block_discovery(self):
         for rows in ([self.release_row("0.1.0", prerelease=False)],

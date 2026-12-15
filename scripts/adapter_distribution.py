@@ -5,7 +5,10 @@ must supply a separately trusted public key and detected compatibility facts.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+from dataclasses import dataclass
 from http.client import HTTPSConnection
+import time
 import json
 import os
 from pathlib import Path
@@ -30,6 +33,18 @@ TRUST_STATE = Path("/etc/opensigweave-adapter/trust/accepted-releases.json")
 RELEASES = Path("/usr/local/lib/opensigweave-adapter/releases")
 INSTALLED_RELEASE = Path("/var/lib/opensigweave-adapter/private/installed-release.json")
 MAX_RELEASE_PAGES = 20
+MAX_COMPATIBILITY_CANDIDATES = 12
+DISCOVERY_DEADLINE: ContextVar[float | None] = ContextVar("adapter_discovery_deadline", default=None)
+
+
+def _remaining_timeout() -> float:
+    deadline = DISCOVERY_DEADLINE.get()
+    if deadline is None:
+        return 20
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise pkg.PackageError("RELEASE_DISCOVERY_TIMEOUT")
+    return min(20, remaining)
 
 
 def _url(value: str, *, allowed: set[str] | frozenset[str]):
@@ -54,7 +69,7 @@ def download(url: str, *, limit: int, asset: bool = False) -> bytes:
     for hop in range(4):
         allowed = initial if hop == 0 else REDIRECT_HOSTS
         p = _url(url, allowed=allowed)
-        connection = HTTPSConnection(p.hostname, timeout=20)
+        connection = HTTPSConnection(p.hostname, timeout=_remaining_timeout())
         try:
             path = p.path + ("?" + p.query if p.query else "")
             connection.request("GET", path, headers={
@@ -79,6 +94,7 @@ def download(url: str, *, limit: int, asset: bool = False) -> bytes:
             if length is not None and (not length.isdecimal() or int(length) > limit):
                 raise pkg.PackageError("DOWNLOAD_SIZE_LIMIT")
             data = response.read(limit + 1)
+            _remaining_timeout()
             if len(data) > limit or (length is not None and len(data) != int(length)):
                 raise pkg.PackageError("DOWNLOAD_SIZE_MISMATCH")
             return data
@@ -114,12 +130,8 @@ def _release_page(page: int) -> list:
         raise pkg.PackageError("INVALID_GITHUB_RELEASE_LIST") from None
 
 
-def latest_version(channel: str) -> str:
-    """Discover the highest published independent version, not Engine latest.
-
-    This listing is only a discovery hint. fetch_release must authenticate
-    the selected version, and failure must never fall back to an older one.
-    """
+def published_versions(channel: str) -> list[str]:
+    """Descending numeric versions; listing is discovery only, never trust."""
     if channel not in pkg.CHANNELS:
         raise pkg.PackageError("CHANNEL_MISMATCH")
     versions = set()
@@ -145,11 +157,20 @@ def latest_version(channel: str) -> str:
         raise pkg.PackageError("RELEASE_LIST_LIMIT_REACHED")
     if not versions:
         raise pkg.PackageError("NO_PUBLISHED_ADAPTER_RELEASE")
-    return max(versions, key=_version)
+    return sorted(versions, key=_version, reverse=True)
 
 
-def fetch_latest(channel: str, **kwargs) -> pkg.VerifiedPackage:
-    return fetch_release(latest_version(channel), channel, **kwargs)
+def latest_version(channel: str) -> str:
+    return published_versions(channel)[0]
+
+
+def fetch_latest(channel: str, *, public_key: bytes, pinned_key_id: str,
+                 detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
+    pkg._profile(detected, evidence=False)
+    selected = select_compatible_manifest(channel, public_key=public_key, pinned_key_id=pinned_key_id,
+                                          engine_version=detected["engine_version"], detected=detected, now=now)
+    return _fetch_archive(selected, public_key=public_key, pinned_key_id=pinned_key_id,
+                          detected=detected, now=now)
 
 
 def _tag_commit(identity: str) -> str:
@@ -170,8 +191,25 @@ def _tag_commit(identity: str) -> str:
     return obj["sha"]
 
 
-def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_id: str,
-                  detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
+@dataclass(frozen=True)
+class VerifiedReleaseMetadata:
+    manifest: dict
+    raw: bytes
+    signature: bytes
+    archive_asset: tuple[str, int, str]
+
+
+def _asset_bytes(asset: tuple[str, int, str]) -> bytes:
+    url, size, sha = asset
+    data = download(url, limit=size, asset=True)
+    if len(data) != size or pkg.digest(data) != sha:
+        raise pkg.PackageError("GITHUB_ASSET_DIGEST_MISMATCH")
+    return data
+
+
+def fetch_release_metadata(version: str, channel: str, *, public_key: bytes, pinned_key_id: str,
+                           now: int | None = None) -> VerifiedReleaseMetadata:
+    """Authenticate published metadata without downloading or executing the archive."""
     identity = pkg.release_id(version, channel)
     row = _api("/releases/tags/" + quote(identity, safe=""))
     if (row.get("tag_name") != identity or row.get("draft") is not False
@@ -204,14 +242,8 @@ def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_i
     if set(selected) != set(expected):
         raise pkg.PackageError("REQUIRED_RELEASE_ASSET_MISSING")
 
-    def get(suffix: str) -> bytes:
-        url, size, sha = selected[identity + suffix]
-        data = download(url, limit=size, asset=True)
-        if len(data) != size or pkg.digest(data) != sha:
-            raise pkg.PackageError("GITHUB_ASSET_DIGEST_MISMATCH")
-        return data
-
-    raw, signature = get(".manifest.json"), get(".manifest.sig")
+    raw = _asset_bytes(selected[identity + ".manifest.json"])
+    signature = _asset_bytes(selected[identity + ".manifest.sig"])
     # Reject bad signature/identity/compatibility before the larger download.
     pkg.verify_signature(raw, signature, public_key, pinned_key_id)
     m = pkg.decode(raw)
@@ -220,20 +252,61 @@ def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_i
         raise pkg.PackageError("SIGNED_RELEASE_PROVENANCE_MISMATCH")
     if not pkg._match(pkg.SHA256, m["compatibility"].get("live_acceptance_sha256")):
         raise pkg.PackageError("SIGNED_LIVE_ACCEPTANCE_REQUIRED")
-    pkg.require_compatible(m, detected)
     bootstrap = m.get("bootstrap")
     if (not isinstance(bootstrap, dict) or selected[identity + ".bootstrap.py"][1:]
             != (bootstrap["size"], bootstrap["sha256"])):
         raise pkg.PackageError("SIGNED_BOOTSTRAP_METADATA_MISMATCH")
     if selected[identity + ".tar.gz"][1:] != (m["archive"]["size"], m["archive"]["sha256"]):
         raise pkg.PackageError("SIGNED_ARCHIVE_METADATA_MISMATCH")
-    archive = get(".tar.gz")
-    # Recheck the tag after download; no execution from a moving ref.
     if _tag_commit(identity) != revision:
         raise pkg.PackageError("RELEASE_TAG_CHANGED")
-    return pkg.verify(raw, signature, archive, public_key=public_key,
-                      pinned_key_id=pinned_key_id, channel=channel,
-                      release=identity, detected=detected, now=now)
+    return VerifiedReleaseMetadata(m, raw, signature, selected[identity + ".tar.gz"])
+
+
+def select_compatible_manifest(channel: str, *, public_key: bytes, pinned_key_id: str,
+                               engine_version: str, detected: dict | None = None,
+                               now: int | None = None) -> VerifiedReleaseMetadata:
+    """Skip only authentic, unexpired, incompatible releases; never trust a bad newer release."""
+    if not pkg._match(pkg.ENGINE, engine_version):
+        raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_UNAVAILABLE")
+    if detected is not None:
+        pkg._profile(detected, evidence=False)
+        if detected["engine_version"] != engine_version:
+            raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_MISMATCH")
+    versions = published_versions(channel)
+    for version in versions[:MAX_COMPATIBILITY_CANDIDATES]:
+        release = fetch_release_metadata(version, channel, public_key=public_key,
+                                         pinned_key_id=pinned_key_id, now=now)
+        profiles = release.manifest["compatibility"]["profiles"]
+        if not any(row["engine_version"] == engine_version for row in profiles):
+            continue
+        if detected is not None and not any(
+                all(row[k] == detected[k] for k in pkg.PROFILE_FIELDS) for row in profiles):
+            continue
+        return release
+    if len(versions) > MAX_COMPATIBILITY_CANDIDATES:
+        raise pkg.PackageError("COMPATIBILITY_SEARCH_LIMIT_REACHED")
+    raise pkg.PackageError("NO_COMPATIBLE_ADAPTER_RELEASE")
+
+
+def _fetch_archive(release: VerifiedReleaseMetadata, *, public_key: bytes, pinned_key_id: str,
+                   detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
+    m = release.manifest
+    pkg.require_compatible(m, detected)
+    archive = _asset_bytes(release.archive_asset)
+    if _tag_commit(m["release_id"]) != m["source_commit"]:
+        raise pkg.PackageError("RELEASE_TAG_CHANGED")
+    return pkg.verify(release.raw, release.signature, archive, public_key=public_key,
+                      pinned_key_id=pinned_key_id, channel=m["channel"],
+                      release=m["release_id"], detected=detected, now=now)
+
+
+def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_id: str,
+                  detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
+    release = fetch_release_metadata(version, channel, public_key=public_key,
+                                     pinned_key_id=pinned_key_id, now=now)
+    return _fetch_archive(release, public_key=public_key, pinned_key_id=pinned_key_id,
+                          detected=detected, now=now)
 
 
 def _version(version: str) -> tuple[int, ...]:
