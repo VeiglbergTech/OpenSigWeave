@@ -38,6 +38,7 @@ READ_ROUTES = {
     "/api/admin/signature-groups": Capability.GROUP_READ,
     "/api/admin/rules": Capability.RULE_READ,
     "/api/admin/system-status": Capability.SYSTEM_STATUS,
+    "/api/admin/mail-adapter-setup": Capability.ADMIN_READ,
     "/api/admin/backups/history": Capability.BACKUP,
     "/api/admin/identity-providers": Capability.PROVIDER_CONFIG,
     "/domains/": Capability.ADMIN_READ,
@@ -142,6 +143,51 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
                         self.assertNotEqual(response.status_code, 403, response.text[:300])
                     else:
                         self.assertIn(response.status_code, {401, 403}, response.text[:300])
+
+    def test_bootstrap_settings_require_full_admin_csrf_and_independent_approval(self):
+        path = "/api/admin/mail-adapter-setup"
+        payload = {"mail_server": "mailcow_rspamd",
+                   "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+                   "bootstrap": {"root": "/opt/mailcow", "channel": "beta", "version": "0.1.0",
+                                 "bootstrap_sha256": "a"*64, "publisher_key_id": "b"*64}}
+        csrf = {"X-CSRF-Token": "matrix-csrf"}
+        for role in ROLE_ORDER:
+            if role == Role.ADMINISTRATOR:
+                continue
+            self.login({role})
+            self.assertIn(self.client.put(path, json=payload, headers=csrf).status_code, {401, 403})
+        self.login({Role.ADMINISTRATOR})
+        self.assertEqual(self.client.put(path, json=payload).status_code, 403)
+        self.assertEqual(self.client.put(path, json=payload, headers=csrf).status_code, 422)
+        self.assertEqual(self.client.get(path).json()["instructions"]["commands"], "")
+        approved = dict(payload, bootstrap_pins_confirmed=True)
+        response = self.client.put(path, json=approved, headers=csrf)
+        self.assertEqual(response.status_code, 200, response.text[:300])
+        data = response.json()
+        self.assertEqual(data["bootstrap"]["root"], "/opt/mailcow")
+        self.assertTrue(data["instructions"]["commands"])
+        self.assertFalse(data["instructions"]["smtp_verified"])
+        self.assertFalse(data["setup_completed"])
+        self.assertEqual(data["instructions"]["verify"], "")
+        self.assertEqual(self.client.get(path).json()["instructions"]["commands"],
+                         data["instructions"]["commands"])
+        old_client = {"mail_server": "mailcow_rspamd", "engine_url": payload["engine_url"],
+                      "failure_policy": "disabled"}
+        saved = self.client.put(path, json=old_client, headers=csrf)
+        self.assertEqual(saved.status_code, 200, saved.text[:300])
+        self.assertEqual(saved.json()["bootstrap"], data["bootstrap"])
+        self.assertEqual(saved.json()["failure_policy"], "disabled")
+        changed = dict(payload, bootstrap=dict(payload["bootstrap"], channel="stable"))
+        self.assertEqual(self.client.put(path, json=changed, headers=csrf).status_code, 422)
+        self.assertEqual(self.client.get(path).json()["bootstrap"]["channel"], "beta")
+        invalid = dict(approved, bootstrap=dict(payload["bootstrap"], root="/opt/../foreign"))
+        self.assertEqual(self.client.put(path, json=invalid, headers=csrf).status_code, 422)
+        self.login({Role.AUDITOR})
+        self.assertIn(self.client.get(path).status_code, {401, 403})
+        status = self.client.get("/api/admin/system-status")
+        self.assertEqual(status.status_code, 200)
+        self.assertNotIn("bootstrap_sha256", status.text)
+        self.assertNotIn("publisher_key_id", status.text)
 
     def test_backup_admin_cannot_export_sensitive_components_or_edit_providers(self):
         self.login({Role.BACKUP_ADMINISTRATOR})

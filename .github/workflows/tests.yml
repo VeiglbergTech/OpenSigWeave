@@ -71,6 +71,7 @@ jobs:
         run: |
           node tests/identity_management_smoke.cjs
           node tests/identity_provider_editor_smoke.cjs
+          node tests/adapter_setup_ui_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n install.sh generate_config.sh update.sh

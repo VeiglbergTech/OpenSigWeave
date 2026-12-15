@@ -389,7 +389,7 @@ class MailAdapterSystemSettings(BaseModel):
     engine_url: str = Field(default="", max_length=512)
     # Omitted by older clients; never overwrite existing release approval implicitly.
     bootstrap: Optional[BootstrapSettings] = None
-    bootstrap_pins_confirmed: bool = False
+    bootstrap_pins_confirmed: bool = Field(default=False, strict=True)
 
     @field_validator("engine_url")
     @classmethod

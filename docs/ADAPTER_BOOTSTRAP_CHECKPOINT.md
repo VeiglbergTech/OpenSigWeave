@@ -34,8 +34,10 @@ independent SHA-256 check, private temporary staging and an inherited
 terminal for masked key entry. The command contains no Engine key and
 does not implicitly approve installation or adoption.
 
-Phase 06 will integrate approved bootstrap identity and command generation
-into Configure Mailserver. The approved bootstrap hash must come from an
+Phase 06 integrates the approved bootstrap identity and command generation
+into Configure Mailserver. The administration API stores only non-secret
+settings, requires independent pin confirmation, and never executes the
+command. The clipboard action is available only for saved settings. The approved bootstrap hash must come from an
 independent trusted release approval, not solely from the download origin.
 No release published, no live host changes, no beta promotion.
 

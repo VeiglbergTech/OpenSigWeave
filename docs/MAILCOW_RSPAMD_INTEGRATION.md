@@ -545,3 +545,25 @@ compare actual installed policy content with the expected version. The reported
 sync timestamp. Use the existing systemd policy-sync service/timer status to
 review recent execution. No public controller port or SMTP dependency is added.
 See [Operational diagnostics](OPERATIONS_DIAGNOSTICS.md).
+
+## Signed adapter bootstrap in Configure Mailserver
+
+The new Configure Mailserver panel saves the desired Mailcow directory,
+Engine HTTPS endpoint, failure policy, release channel, independent adapter
+SemVer, publicly approved bootstrap and publisher SHA-256 fingerprints,
+and the explicitly selected host action. Pins must be obtained from an
+independent trusted publisher approval and confirmed before saving a
+changed release identity. They are public, not credentials. The Engine
+version alone does not authorize an adapter package. Unconfigured or
+invalid release identity provides no install command and no old raw-source
+fallback. See [Independent adapter release procedure](ADAPTER_RELEASE_PROCESS.md).
+
+Copy the single verified install/update command after saving the settings.
+The host verifies the bootstrap before running it, checks the signed
+adapter release and local compatibility, and requests approval. The page
+cannot run a shell, provision a host, change Mailcow or attest SMTP/DKIM.
+No API key is present in the copied command; the host uses its existing
+protected key or asks for masked input. Local repair and recovery remain
+explicit CLI operations. Settings are persisted in the existing system
+setup row and do not imply activation. Use a real isolated acceptance test
+before production deployment.

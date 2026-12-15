@@ -40,6 +40,7 @@ remain stable until an independently tested migration is available.
 - [CI architecture and promotion guarantees](CI_ARCHITECTURE.md)
 - [Release process](RELEASE_PROCESS.md)
 - [Independent adapter release procedure](ADAPTER_RELEASE_PROCESS.md)
+- [Verified adapter bootstrap](ADAPTER_BOOTSTRAP_CHECKPOINT.md)
 
 ## Release status and evidence
 - [Current Release-2 documentation status and blockers](RELEASE_2_DOCUMENTATION_STATUS.md)

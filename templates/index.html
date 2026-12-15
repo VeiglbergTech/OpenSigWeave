@@ -1185,6 +1185,7 @@
               <p x-show="mailServer === 'mailcow_rspamd'" class="text-xs text-gray-400">Mailcow system mails: authenticated user submissions may be eligible. Auto-generated service mail requires an explicit Mailcow-host sender allowlist. DSN/bounces, automatic replies, inbound mail and bypassed services are not signed. Adapter connection status does not prove that any system mail was signed. See docs/MAILCOW_SYSTEM_MAILS.md.</p>
               <div x-show="!adapterSetupCompleted || adapterReconfigureOpen" x-cloak class="space-y-4 border-t border-gray-700 pt-4">
                 <p x-show="!adapterSetupCompleted" class="text-sm text-amber-300" role="status">Integration not yet verified. Save the settings, configure your mail server, then make one authenticated adapter request. Saving or checking Rspamd modules alone cannot verify the connection.</p>
+                <fieldset :disabled="adapterSettingsBusy" class="space-y-4 min-w-0">
                 <div class="grid md:grid-cols-2 gap-4">
                   <label class="block text-sm">Mail server / adapter
                     <select x-model="mailServer" class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
@@ -1212,6 +1213,61 @@
                   </label>
                   <p class="text-xs text-gray-400">When OpenSigWeave is unavailable: Enabled requests SMTP 4xx for domains with Signature required On, and permits unsigned mail for confirmed Off domains. Unknown or invalid offline policies reject as a precaution. Disabled permits unsigned mail for all domains. This is the desired configuration only: save here, then apply the generated Mailcow installation steps on the mail server. This page cannot verify the current effective Mailcow setting.</p>
                 </div>
+                <div x-show="mailServer === 'mailcow_rspamd'" class="space-y-3 border border-gray-700 rounded-lg p-3 min-w-0">
+                  <h4 class="text-base font-semibold">Configure Mailserver – signed adapter release</h4>
+                  <p class="text-xs text-gray-400">Choose the exact independently approved adapter release. This is separate from the Engine version. Copy the SHA-256 values from the trusted release approval, not solely from the download location. These public fingerprints are not API keys.</p>
+                  <div class="grid md:grid-cols-2 gap-4">
+                    <label class="block text-sm">Mailcow Compose directory
+                      <input id="osw-mailcow-root" type="text" x-model.trim="bootstrap.root" maxlength="512"
+                             placeholder="/opt/mailcow-dockerized" autocomplete="off"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                    </label>
+                    <label class="block text-sm">Adapter release channel
+                      <select id="osw-adapter-channel" x-model="bootstrap.channel" @change="resetBootstrapConfirmation()"
+                              class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                        <option value="">Choose a release channel</option>
+                        <option value="stable">Stable</option>
+                        <option value="beta">Beta</option>
+                      </select>
+                    </label>
+                    <label class="block text-sm">Exact adapter version (SemVer)
+                      <input id="osw-adapter-version" type="text" x-model.trim="bootstrap.version" @input="resetBootstrapConfirmation()"
+                             maxlength="32" autocomplete="off" placeholder="0.1.0"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                    </label>
+                    <label class="block text-sm">Requested operation
+                      <select id="osw-adapter-operation" x-model="bootstrap.action"
+                              class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
+                        <option value="auto">Auto-detect installation or update</option>
+                        <option value="install">Install</option>
+                        <option value="update">Update</option>
+                      </select>
+                    </label>
+                    <label class="block text-sm min-w-0">Approved bootstrap SHA-256
+                      <input id="osw-adapter-bootstrap-sha" type="text" x-model.trim="bootstrap.bootstrap_sha256" @input="resetBootstrapConfirmation()"
+                             maxlength="64" autocomplete="off" spellcheck="false"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2 font-mono text-xs">
+                    </label>
+                    <label class="block text-sm min-w-0">Publisher Ed25519 public-key SHA-256
+                      <input id="osw-adapter-publisher-sha" type="text" x-model.trim="bootstrap.publisher_key_id" @input="resetBootstrapConfirmation()"
+                             maxlength="64" autocomplete="off" spellcheck="false"
+                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2 font-mono text-xs">
+                    </label>
+                  </div>
+                  <label x-show="bootstrapApprovalRequired" class="flex items-start gap-3 text-sm text-amber-300">
+                    <input id="osw-adapter-pin-approval" type="checkbox" x-model="bootstrapPinsConfirmed">
+                    <span>I independently verified this exact release and both fingerprints through the trusted publisher approval.</span>
+                  </label>
+                  <label class="flex items-start gap-3 text-sm">
+                    <input type="checkbox" x-model="bootstrap.adopt_unmanaged">
+                    <span>Explicitly allow adoption of an existing manually installed adapter (only when migrating).</span>
+                  </label>
+                  <label class="flex items-start gap-3 text-sm">
+                    <input type="checkbox" x-model="bootstrap.switch_channel">
+                    <span>Explicitly request a release-channel switch (only when switching channels).</span>
+                  </label>
+                  <p class="text-xs text-gray-400">The Mailcow host still requires explicit approval. For first installation, paste the Engine key only into the masked host terminal prompt; never into this page. Existing protected keys are reused. Damaged or interrupted installations require an explicit local repair or recovery.</p>
+                </div>
                 <div class="space-y-3 border border-gray-700 rounded-lg p-3">
                   <label class="flex items-center gap-3 text-sm">
                     <input type="checkbox" class="osw-switch" role="switch" x-model="monitoringEnabled">
@@ -1237,28 +1293,25 @@
                             x-text="adapterChecking ? 'Checking…' : 'Check advanced modules'">Check advanced modules</button>
                   </div>
                 </div>
+                </fieldset>
                 <div class="flex flex-wrap gap-3 items-center">
-                  <button type="button" @click="saveAdapterSettings()" :disabled="savingAdapterSettings || loadingAdapterSettings"
+                  <button type="button" @click="saveAdapterSettings()" :disabled="adapterSettingsBusy || (bootstrapApprovalRequired && !bootstrapPinsConfirmed)"
                           class="osw-button" x-text="savingAdapterSettings ? 'Saving…' : 'Save mail-server settings'">Save mail-server settings</button>
                 </div>
                 <p x-show="adapterSettingsError" x-text="adapterSettingsError" role="alert" class="text-sm text-red-300"></p>
                 <div class="border-t border-gray-700 pt-4 space-y-3">
                   <h4 class="text-base font-semibold" x-text="adapterInstructions.title || 'Integration instructions'"></h4>
                   <p class="text-sm text-gray-300" x-text="adapterInstructions.description || 'Save the mail-server selection to view installation instructions.'"></p>
-                  <div x-show="adapterInstructions.commands" class="space-y-2">
-                    <h5 class="font-semibold text-sm">1. Verify and prepare Mailcow (masked API key prompt)</h5>
-                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.commands"></code></pre>
-                    <button type="button" @click="copyAdapterCommands()" class="osw-button osw-button--secondary">Copy installation commands</button>
-                  </div>
-                  <div x-show="adapterInstructions.config" class="space-y-2">
-                    <h5 class="font-semibold text-sm">2. Add to existing Rspamd configuration</h5>
-                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.config"></code></pre>
-                    <button type="button" @click="copyAdapterConfig()" class="osw-button osw-button--secondary">Copy Rspamd configuration</button>
-                    <p class="text-xs text-amber-300">Never paste the Engine API key into this page. The Mailcow host securely prompts for it in the first terminal block.</p>
-                  </div>
-                  <div x-show="adapterInstructions.verify" class="space-y-2">
-                    <h5 class="font-semibold text-sm">2. Validate, activate and enable policy synchronization</h5>
-                    <pre class="overflow-x-auto rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code x-text="adapterInstructions.verify"></code></pre>
+                  <p x-show="adapterSettingsDirty" class="text-sm text-amber-300" role="status">Save the changed settings before copying a new command.</p>
+                  <div x-show="adapterCommandsReady" x-cloak class="space-y-2 min-w-0">
+                    <h5 class="font-semibold text-sm">Verified install / update command</h5>
+                    <p class="text-xs text-gray-400">Selected release: <span class="font-mono break-all" x-text="adapterInstructions.release_id || ''"></span>. Run on the Mailcow host, not on the Engine server unless they are the same host.</p>
+                    <button id="osw-copy-adapter-command" type="button" @click="copyAdapterCommands()" :disabled="!adapterCommandsReady"
+                            class="osw-button osw-button--secondary">Copy install / update command</button>
+                    <details class="rounded border border-gray-700 p-3">
+                      <summary class="cursor-pointer text-sm">Show exact command / copy manually</summary>
+                      <pre class="mt-2 overflow-auto max-h-64 rounded bg-gray-950 border border-gray-700 p-3 text-xs select-text"><code id="osw-adapter-command" x-text="adapterInstructions.commands"></code></pre>
+                    </details>
                   </div>
                   <p class="text-xs text-gray-400">Mailcow's local domain snapshot is used only while Failure Policy is Enabled. Signature required is configured per domain. Saving a setting here does not update the mail server; run and verify the host instructions. Rspamd/Milter outages are outside this policy. Verify a received test message and DKIM separately.</p>
                 </div>

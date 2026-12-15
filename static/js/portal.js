@@ -3266,6 +3266,65 @@ function systemStatusManager() {
         adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
+        bootstrap: { root: "", channel: "", version: "", bootstrap_sha256: "",
+            publisher_key_id: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
+        bootstrapPinsConfirmed: false, savedAdapterForm: "", savedBootstrapIdentity: "",
+        get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
+        bootstrapIdentity() {
+            return JSON.stringify([this.bootstrap.channel, this.bootstrap.version,
+                this.bootstrap.bootstrap_sha256, this.bootstrap.publisher_key_id]);
+        },
+        adapterFormPayload() {
+            const payload = {
+                mail_server: this.mailServer, failure_policy: this.failurePolicy,
+                monitoring_enabled: this.monitoringEnabled,
+                monitoring_interval: Number(this.monitoringInterval),
+                controller_url: this.controllerUrl, engine_url: this.engineUrl
+            };
+            if (this.mailServer === "mailcow_rspamd") {
+                payload.bootstrap = {
+                    root: this.bootstrap.root, channel: this.bootstrap.channel,
+                    version: this.bootstrap.version, bootstrap_sha256: this.bootstrap.bootstrap_sha256,
+                    publisher_key_id: this.bootstrap.publisher_key_id, action: this.bootstrap.action,
+                    adopt_unmanaged: this.bootstrap.adopt_unmanaged, switch_channel: this.bootstrap.switch_channel
+                };
+            }
+            return payload;
+        },
+        get bootstrapApprovalRequired() {
+            return this.mailServer === "mailcow_rspamd" &&
+                Boolean(this.bootstrap.version || this.bootstrap.bootstrap_sha256 || this.bootstrap.publisher_key_id) &&
+                this.bootstrapIdentity() !== this.savedBootstrapIdentity;
+        },
+        get adapterSettingsDirty() {
+            return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
+        },
+        get adapterCommandsReady() {
+            return !this.adapterSettingsBusy && !this.adapterSettingsDirty &&
+                typeof this.adapterInstructions.commands === "string" && Boolean(this.adapterInstructions.commands);
+        },
+        resetBootstrapConfirmation() { this.bootstrapPinsConfirmed = false; },
+        applyAdapterConfiguration(data) {
+            this.mailServer = data.mail_server;
+            this.failurePolicy = data.failure_policy || "enabled";
+            this.engineUrl = data.engine_url || (window.location.protocol === "https:"
+                ? window.location.origin + "/api/v1/engine/signatures/" : "");
+            this.monitoringEnabled = !!data.monitoring_enabled;
+            this.monitoringInterval = data.monitoring_interval;
+            this.controllerUrl = data.controller_url || "";
+            const boot = data.bootstrap || {};
+            this.bootstrap = {
+                root: boot.root || "", channel: boot.channel || "", version: boot.version || "",
+                bootstrap_sha256: boot.bootstrap_sha256 || "", publisher_key_id: boot.publisher_key_id || "",
+                action: boot.action || "auto", adopt_unmanaged: !!boot.adopt_unmanaged,
+                switch_channel: !!boot.switch_channel
+            };
+            this.bootstrapPinsConfirmed = false;
+            this.savedBootstrapIdentity = this.bootstrapIdentity();
+            this.savedAdapterForm = JSON.stringify(this.adapterFormPayload());
+            this.adapterInstructions = data.instructions || {};
+            this.setAdapterMonitorState(data);
+        },
         lastAuthenticatedAt: null, lastMonitorStatus: "not_checked", lastMonitorAt: null,
         statusClock: Date.now(), relativeClockTimer: null,
         get mailServerDisplayName() {
@@ -3387,7 +3446,7 @@ function systemStatusManager() {
             return true;
         },
         async loadAdapterSettings() {
-            if (this.loadingAdapterSettings) return;
+            if (this.loadingAdapterSettings || this.savingAdapterSettings) return;
             this.loadingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3396,18 +3455,11 @@ function systemStatusManager() {
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.detail || "Failed to fetch adapter configuration");
-                this.mailServer = data.mail_server;
-                this.failurePolicy = data.failure_policy || "enabled";
-                this.engineUrl = data.engine_url || (window.location.protocol === "https:"
-                    ? window.location.origin + "/api/v1/engine/signatures/" : "");
-                this.monitoringEnabled = !!data.monitoring_enabled;
-                this.monitoringInterval = data.monitoring_interval;
-                this.controllerUrl = data.controller_url || "";
-                this.setAdapterMonitorState(data);
-                this.adapterInstructions = data.instructions || {};
+                this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
                 return true;
             } catch (error) {
+                this.adapterInstructions = {};
                 this.adapterSettingsError = error instanceof Error ? error.message : "Adapter settings unavailable";
                 return false;
             } finally {
@@ -3415,32 +3467,31 @@ function systemStatusManager() {
             }
         },
         async saveAdapterSettings() {
-            if (this.savingAdapterSettings) return;
+            if (this.adapterSettingsBusy) return;
+            if (this.bootstrapApprovalRequired && !this.bootstrapPinsConfirmed) {
+                this.adapterSettingsError = "Independently verify and confirm the release fingerprints before saving.";
+                return false;
+            }
+            const payload = this.adapterFormPayload();
+            if (payload.bootstrap) payload.bootstrap_pins_confirmed = this.bootstrapPinsConfirmed;
             this.savingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
                     method: "PUT", headers: { "Content-Type": "application/json" },
-                    credentials: "same-origin",
-                    body: JSON.stringify({
-                        mail_server: this.mailServer,
-                        failure_policy: this.failurePolicy,
-                        monitoring_enabled: this.monitoringEnabled,
-                        monitoring_interval: Number(this.monitoringInterval),
-                        controller_url: this.controllerUrl,
-                        engine_url: this.engineUrl
-                    })
+                    credentials: "same-origin", cache: "no-store",
+                    body: JSON.stringify(payload)
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
-                this.engineUrl = data.engine_url || this.engineUrl;
-                this.failurePolicy = data.failure_policy || this.failurePolicy;
-                this.adapterInstructions = data.instructions || {};
-                this.setAdapterMonitorState(data);
+                this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
-                notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
+                notify("Mail-server settings saved in OpenSigWeave. Run the verified command on the host if available; SMTP signing is not yet verified.");
+                return true;
             } catch (error) {
+                this.adapterInstructions = {};
                 this.adapterSettingsError = error instanceof Error ? error.message : "Failed to save settings";
                 notify("Mail-server settings were not saved.", "error");
+                return false;
             } finally {
                 this.savingAdapterSettings = false;
             }
@@ -3467,22 +3518,16 @@ function systemStatusManager() {
                 this.adapterChecking = false;
             }
         },
-        async copyAdapterConfig() {
-            if (!this.adapterInstructions.config) return;
-            try {
-                await navigator.clipboard.writeText(this.adapterInstructions.config);
-                notify("Rspamd configuration copied.");
-            } catch (_error) {
-                notify("Clipboard unavailable; select and copy the configuration manually.", "error");
-            }
-        },
         async copyAdapterCommands() {
-            if (!this.adapterInstructions.commands) return;
+            if (!this.adapterCommandsReady) return false;
+            const command = this.adapterInstructions.commands;
             try {
-                await navigator.clipboard.writeText(this.adapterInstructions.commands);
-                notify("Server instructions copied.");
+                await navigator.clipboard.writeText(command);
+                notify("Verified host command copied.");
+                return true;
             } catch (_error) {
-                notify("Clipboard unavailable; select and copy the commands manually.", "error");
+                notify("Clipboard unavailable; select and copy the command manually.", "error");
+                return false;
             }
         },
         refresh() {
@@ -3527,9 +3572,15 @@ function systemStatusManager() {
                 ? new Date(alerts.generated_at * 1000).toLocaleString() : "—";
             this.alertIncidents = Array.isArray(alerts.incidents) ? alerts.incidents : [];
             const adapter = data.mail_adapter || {};
-            if (adapter.mail_server && this.mailServer !== adapter.mail_server) {
-                // A concurrent administrator changed the configuration.
-                void this.loadAdapterSettings();
+            if (adapter.mail_server && this.mailServer !== adapter.mail_server &&
+                    document.body.dataset.canManageSystem === "true" && !this.adapterSettingsBusy) {
+                // A concurrent administrator may have changed the configuration.
+                // Do not discard unsaved fields or leave a stale copy action enabled.
+                if (this.adapterSettingsDirty) {
+                    this.adapterInstructions = {};
+                } else {
+                    void this.loadAdapterSettings();
+                }
             }
             this.setAdapterMonitorState(adapter);
             this.records = Object.entries(data.counts || {}).filter(([key]) => key !== "versions").map(([key, count]) => ({
