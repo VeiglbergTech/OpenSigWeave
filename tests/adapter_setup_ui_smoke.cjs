@@ -14,10 +14,10 @@ const approved = {
   mail_server: "mailcow_rspamd", failure_policy: "enabled",
   monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
   engine_url: "https://engine.example.test/api/v1/engine/signatures/",
-  bootstrap: { root: "/opt/mailcow", channel: "beta", version: "0.1.0",
-    bootstrap_sha256: "a".repeat(64), publisher_key_id: "b".repeat(64),
-    action: "auto", adopt_unmanaged: false, switch_channel: false },
-  instructions: { commands: "one exact\nverified command", release_id: "fixture" }
+  bootstrap: { root: "/opt/mailcow", action: "auto", adopt_unmanaged: false, switch_channel: false },
+  release_selection: { engine_version:"2026.12-beta", channel:"beta", version:"0.1.0",
+    signature_verified:true, valid_until: Math.floor(Date.now()/1000)+300, compatibility_scope:"engine_only" },
+  instructions: { commands: "one exact\nverified command", release_id: "fixture", valid_until: Math.floor(Date.now()/1000)+300 }
 };
 let data = structuredClone(approved);
 const context = {
@@ -29,7 +29,8 @@ const context = {
     calls.push(opts);
     if (opts.method === "PUT") {
       const body = JSON.parse(opts.body);
-      data = { ...data, ...body, instructions: { commands: body.mail_server === "mailcow_rspamd" ? "new exact\nverified command" : "" } };
+      data = { ...data, ...body, instructions: { commands: body.mail_server === "mailcow_rspamd" ? "new exact\nverified command" : "", valid_until: Math.floor(Date.now()/1000)+300 } };
+      if (body.mail_server !== "mailcow_rspamd") data.release_selection = null;
     }
     return { ok: true, json: async () => structuredClone(data) };
   }
@@ -47,26 +48,33 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   assert.equal(ui.adapterCommandsReady, false);
   assert.equal(await ui.copyAdapterCommands(), false);
   assert.equal(copied.length, 1);
-  ui.bootstrap.version = "0.2.0";
-  ui.resetBootstrapConfirmation();
-  assert.equal(ui.bootstrapApprovalRequired, true);
-  assert.equal(await ui.saveAdapterSettings(), false);
-  assert.equal(calls.length, 1);
-  ui.bootstrapPinsConfirmed = true;
+  assert.equal(ui.selectedEngineVersion, "2026.12-beta");
+  assert.equal(ui.selectedAdapterVersion, "0.1.0");
+  assert.equal(ui.selectedAdapterVerification, "Signature verified");
   assert.equal(await ui.saveAdapterSettings(), true);
   const payload = JSON.parse(calls.at(-1).body);
   assert.match(notices.at(-1).message, /Apply the generated server steps; SMTP signing is not yet verified\./);
-  assert.equal(payload.bootstrap_pins_confirmed, true);
-  assert.equal(payload.bootstrap.version, "0.2.0");
   assert.equal(payload.bootstrap.root, "/opt/mailcow-other");
-  assert.equal(ui.bootstrapPinsConfirmed, false);
+  assert.equal("version" in payload.bootstrap, false);
+  assert.equal("channel" in payload.bootstrap, false);
+  assert.equal("bootstrap_sha256" in payload.bootstrap, false);
+  assert.equal("publisher_key_id" in payload.bootstrap, false);
+  assert.equal("bootstrap_pins_confirmed" in payload, false);
   assert.equal(ui.adapterSettingsDirty, false);
   assert.equal(await ui.copyAdapterCommands(), true);
   assert.deepEqual(copied, [approved.instructions.commands, "new exact\nverified command"]);
   ui.failurePolicy = "disabled";
   assert.equal(ui.adapterCommandsReady, false);
   assert.equal(await ui.saveAdapterSettings(), true);
-  assert.equal(JSON.parse(calls.at(-1).body).bootstrap_pins_confirmed, false);
+  ui.adapterInstructions.valid_until = 1;
+  assert.equal(ui.adapterCommandsReady, false);
+  assert.equal(await ui.copyAdapterCommands(), false);
+  assert.equal(await ui.loadAdapterSettings(), true);
+  data.instructions.commands = "changed verified command";
+  assert.equal(await ui.copyAdapterCommands(), false);
+  assert.equal(copied.length, 2);
+  assert.equal(await ui.copyAdapterCommands(), true);
+  assert.equal(copied.at(-1), "changed verified command");
   ui.mailServer = "stalwart";
   assert.equal(ui.adapterCommandsReady, false);
   assert.equal("bootstrap" in ui.adapterFormPayload(), false);
@@ -97,5 +105,6 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   assert.match(template, /id="osw-adapter-command" x-text="adapterInstructions.commands"/);
   assert.doesNotMatch(template, /x-html="adapterInstructions/);
   assert.doesNotMatch(template, /copyAdapterConfig\(\)/);
-  console.log("Adapter setup UI: saved-state pin approval and exact clipboard PASS");
+  assert.doesNotMatch(template, /x-model(?:\.trim)?="bootstrap\.(?:version|channel|bootstrap_sha256|publisher_key_id)"/);
+  console.log("Adapter setup UI: automatic signed selection, saved-state and exact clipboard PASS");
 })().catch(error => { console.error(error); process.exitCode = 1; });

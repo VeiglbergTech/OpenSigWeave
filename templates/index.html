@@ -1245,24 +1245,11 @@
                 </div>
                 <div x-show="mailServer === 'mailcow_rspamd'" class="space-y-3 border border-gray-700 rounded-lg p-3 min-w-0">
                   <h4 class="text-base font-semibold">Configure Mailserver – signed adapter release</h4>
-                  <p class="text-xs text-gray-400">Choose the exact independently approved adapter release. This is separate from the Engine version. Copy the SHA-256 values from the trusted release approval, not solely from the download location. These public fingerprints are not API keys.</p>
+                  <p class="text-xs text-gray-400">The Engine automatically selects the newest compatible release in its own channel using independently trusted, signed release metadata. No manual version or fingerprint selection is needed.</p>
                   <div class="grid md:grid-cols-2 gap-4">
                     <label class="block text-sm">Mailcow Compose directory
                       <input id="osw-mailcow-root" type="text" x-model.trim="bootstrap.root" maxlength="512"
                              placeholder="/opt/mailcow-dockerized" autocomplete="off"
-                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
-                    </label>
-                    <label class="block text-sm">Adapter release channel
-                      <select id="osw-adapter-channel" x-model="bootstrap.channel" @change="resetBootstrapConfirmation()"
-                              class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
-                        <option value="">Choose a release channel</option>
-                        <option value="stable">Stable</option>
-                        <option value="beta">Beta</option>
-                      </select>
-                    </label>
-                    <label class="block text-sm">Exact adapter version (SemVer)
-                      <input id="osw-adapter-version" type="text" x-model.trim="bootstrap.version" @input="resetBootstrapConfirmation()"
-                             maxlength="32" autocomplete="off" placeholder="0.1.0"
                              class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2">
                     </label>
                     <label class="block text-sm">Requested operation
@@ -1273,21 +1260,16 @@
                         <option value="update">Update</option>
                       </select>
                     </label>
-                    <label class="block text-sm min-w-0">Approved bootstrap SHA-256
-                      <input id="osw-adapter-bootstrap-sha" type="text" x-model.trim="bootstrap.bootstrap_sha256" @input="resetBootstrapConfirmation()"
-                             maxlength="64" autocomplete="off" spellcheck="false"
-                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2 font-mono text-xs">
-                    </label>
-                    <label class="block text-sm min-w-0">Publisher Ed25519 public-key SHA-256
-                      <input id="osw-adapter-publisher-sha" type="text" x-model.trim="bootstrap.publisher_key_id" @input="resetBootstrapConfirmation()"
-                             maxlength="64" autocomplete="off" spellcheck="false"
-                             class="mt-1 w-full rounded bg-gray-900 border border-gray-600 px-3 py-2 font-mono text-xs">
-                    </label>
                   </div>
-                  <label x-show="bootstrapApprovalRequired" class="flex items-start gap-3 text-sm text-amber-300">
-                    <input id="osw-adapter-pin-approval" type="checkbox" class="osw-switch" role="switch" x-model="bootstrapPinsConfirmed">
-                    <span>I independently verified this exact release and both fingerprints through the trusted publisher approval.</span>
-                  </label>
+                  <dl class="grid md:grid-cols-2 gap-3 text-sm rounded border border-gray-700 p-3">
+                    <div><dt class="text-gray-400">Engine version</dt><dd id="osw-engine-release" x-text="selectedEngineVersion"></dd></div>
+                    <div><dt class="text-gray-400">Compatible adapter version</dt><dd id="osw-adapter-version" x-text="selectedAdapterVersion"></dd></div>
+                    <div><dt class="text-gray-400">Release channel (automatic)</dt><dd id="osw-adapter-channel" x-text="selectedAdapterChannel"></dd></div>
+                    <div><dt class="text-gray-400">Release signature</dt><dd id="osw-adapter-release-verification" x-text="selectedAdapterVerification"></dd></div>
+                  </dl>
+                  <p class="text-xs text-gray-400" x-text="selectedCompatibilityScope"></p>
+                  <button type="button" class="osw-button osw-button--secondary"
+                          @click="loadAdapterSettings()" :disabled="adapterSettingsBusy || adapterSettingsDirty">Refresh compatible release</button>
                   <label class="flex items-start gap-3 text-sm">
                     <input type="checkbox" class="osw-switch" role="switch" x-model="bootstrap.adopt_unmanaged">
                     <span>Explicitly allow adoption of an existing manually installed adapter (only when migrating).</span>
@@ -1329,7 +1311,7 @@
                 </label>
                 </fieldset>
                 <div class="flex flex-wrap gap-3 items-center">
-                  <button type="button" @click="saveAdapterSettings()" :disabled="adapterSettingsBusy || (bootstrapApprovalRequired && !bootstrapPinsConfirmed)"
+                  <button type="button" @click="saveAdapterSettings()" :disabled="adapterSettingsBusy"
                           class="osw-button" x-text="savingAdapterSettings ? 'Saving…' : 'Save mail-server settings'">Save mail-server settings</button>
                 </div>
                 <p x-show="adapterSettingsError" x-text="adapterSettingsError" role="alert" class="text-sm text-red-300"></p>
@@ -1337,6 +1319,7 @@
                   <h4 class="text-base font-semibold" x-text="adapterInstructions.title || 'Integration instructions'"></h4>
                   <p class="text-sm text-gray-300" x-text="adapterInstructions.description || 'Save the mail-server selection to view installation instructions.'"></p>
                   <p x-show="adapterSettingsDirty" class="text-sm text-amber-300" role="status">Save the changed settings before copying a new command.</p>
+                  <p x-show="!adapterSettingsDirty && releaseSelection.signature_verified && !adapterCommandsReady && !adapterSettingsBusy" class="text-xs text-gray-400">Refresh release information if its verification has expired. If the reported host state blocks the command, review the details above.</p>
                   <div x-show="adapterCommandsReady" x-cloak class="space-y-2 min-w-0">
                     <h5 class="font-semibold text-sm">Verified install / update command</h5>
                     <p class="text-xs text-gray-400">Selected release: <span class="font-mono break-all" x-text="adapterInstructions.release_id || ''"></span>. Run on the Mailcow host, not on the Engine server unless they are the same host.</p>
