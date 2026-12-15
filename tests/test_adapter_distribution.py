@@ -19,6 +19,53 @@ def package(version="0.1.0", sequence=1, channel="beta", fingerprint="a"):
 
 
 class DistributionTests(unittest.TestCase):
+    @staticmethod
+    def release_row(version, channel="beta", **changes):
+        return dict({"tag_name": pkg.release_id(version, channel), "draft": False,
+                     "prerelease": channel == "beta", "published_at": "fixture"}, **changes)
+
+    def test_latest_uses_semver_and_channel_not_engine_release_order(self):
+        rows = [self.release_row("0.9.0"), self.release_row("0.10.0"),
+                self.release_row("9.0.0", "stable"),
+                self.release_row("10.0.0", draft=True),
+                {"tag_name": "2026.12-beta"}]
+        with patch.object(dist, "_release_page", return_value=rows):
+            self.assertEqual(dist.latest_version("beta"), "0.10.0")
+            self.assertEqual(dist.latest_version("stable"), "9.0.0")
+
+    def test_latest_does_not_fall_back_if_selected_release_verification_fails(self):
+        with patch.object(dist, "latest_version", return_value="0.10.0"), \
+             patch.object(dist, "fetch_release", side_effect=pkg.PackageError("INVALID_SIGNATURE")) as fetch:
+            with self.assertRaisesRegex(pkg.PackageError, "INVALID_SIGNATURE"):
+                dist.fetch_latest("beta", public_key=b"", pinned_key_id="a"*64, detected={})
+            fetch.assert_called_once_with("0.10.0", "beta", public_key=b"", pinned_key_id="a"*64, detected={})
+
+    def test_invalid_or_duplicate_channel_rows_block_discovery(self):
+        for rows in ([self.release_row("0.1.0", prerelease=False)],
+                     [self.release_row("0.1.0"), self.release_row("0.1.0")]):
+            with patch.object(dist, "_release_page", return_value=rows):
+                with self.assertRaises(pkg.PackageError):
+                    dist.latest_version("beta")
+
+    def test_installed_receipt_is_not_acceptance_history_and_requires_matching_state(self):
+        from scripts.osw_adapter import Context, Discovery
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "receipt.json"
+            ctx = Context("mailcow_rspamd", Path("/opt/mailcow"), "beta")
+            state = Discovery("managed", "b"*40, integrity="verified")
+            with patch.object(dist, "INSTALLED_RELEASE", path), \
+                 patch.object(dist.manager, "_read_private", side_effect=lambda p, **kw: p.read_bytes() if p.exists() else None), \
+                 patch.object(dist.manager, "_write_private", side_effect=lambda p, data, **kw: p.write_bytes(data)), \
+                 patch.object(dist.manager, "_fsync_dir"):
+                self.assertIsNone(dist.update_status(package(), ctx, state)["update_available"])
+                dist.record_installed(package(), ctx, state)
+                self.assertFalse(dist.update_status(package(), ctx, state)["update_available"])
+                self.assertTrue(dist.update_status(package("0.2.0", 2), ctx, state)["update_available"])
+                self.assertIsNone(dist.installed_receipt(ctx, Discovery("managed", "a"*40, integrity="verified")))
+                self.assertIsNone(dist.installed_receipt(ctx, Discovery("damaged", "b"*40, integrity="failed")))
+                dist.forget_installed_receipt()
+                self.assertFalse(path.exists())
+
     def test_release_order_and_channel_independence(self):
         history = {"schema_version": 1, "channels": {
             "beta": {"sequence": 3, "version": "0.3.0", "manifest_sha256": "a"*64},

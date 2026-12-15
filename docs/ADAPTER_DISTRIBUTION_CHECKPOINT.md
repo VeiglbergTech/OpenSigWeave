@@ -56,7 +56,12 @@ are uploaded into a draft, verified by digest, then published without
 changing the Engine's latest release. No automated tag creation or release
 from PRs. See ADAPTER_RELEASE_PROCESS.md for operator prerequisites.
 
-Exact release selection is supported; automatic channel head discovery is
-not yet implemented.
+Exact release selection and bounded automatic channel-head discovery are
+supported. With publisher trust configured, check and update select the
+highest SemVer published in the configured channel unless an exact
+--release-version is supplied. No fallback on a failed newest release.
+A separate local installed-release receipt is written only after verified
+activation; acceptance history alone cannot claim installation. Local
+rollback/uninstall discard the receipt but retain the high-water mark.
 Production signer and independent root approval are operator prerequisites.
 No live tests, release publication, or beta promotion.

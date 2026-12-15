@@ -245,6 +245,8 @@ def verify_draft(token: str, tag: str, channel: str, payloads: dict[str, bytes])
 
 def publish(token: str, tag: str, revision: str, expected_archive: str,
             expected_acceptance: str) -> None:
+    # Remove the secret before any Git/GitHub subprocess is started.
+    key = os.environ.pop("OSW_ADAPTER_SIGNING_KEY", "")
     facts = source_gate(token, tag, revision)
     require_new_release(token, tag)
     if os.environ.get("OSW_ADAPTER_RELEASE_ENABLED") != "true":
@@ -268,7 +270,6 @@ def publish(token: str, tag: str, revision: str, expected_archive: str,
                              acceptance_sha256=evidence_digest)
     if not pkg._match(pkg.SHA256, expected_archive) or pkg.digest(archive) != expected_archive:
         raise GateError("APPROVED_ARCHIVE_DIGEST_MISMATCH")
-    key = os.environ.pop("OSW_ADAPTER_SIGNING_KEY", "")
     if not key or len(key) > 8192:
         raise GateError("PRODUCTION_SIGNING_KEY_REQUIRED")
     with tempfile.TemporaryDirectory(prefix="osw-release-", dir=os.environ.get("RUNNER_TEMP")) as name:

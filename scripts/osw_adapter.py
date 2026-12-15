@@ -263,9 +263,12 @@ def _signed_candidate(args, ctx, backend):
     try:
         publisher = trust.require()
         facts = backend.compatibility(ctx, args.engine_url)
-        package = dist.fetch_release(args.release_version, ctx.channel,
-                                     public_key=publisher.public_key,
-                                     pinned_key_id=publisher.key_id, detected=facts)
+        options = {"public_key": publisher.public_key,
+                   "pinned_key_id": publisher.key_id, "detected": facts}
+        if args.release_version:
+            package = dist.fetch_release(args.release_version, ctx.channel, **options)
+        else:
+            package = dist.fetch_latest(ctx.channel, **options)
         dist.check_order(package, dist.read_history())
         return pkg, dist, package
     except pkg.PackageError as exc:
@@ -359,7 +362,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--channel", choices=CHANNELS)
     p.add_argument("--source", type=Path)
     p.add_argument("--revision")
-    p.add_argument("--release-version", help="Exact independently signed adapter SemVer release")
+    p.add_argument("--release-version", help="Exact signed adapter SemVer (default: newest in the configured channel)")
     p.add_argument("--publisher-key", type=Path)
     p.add_argument("--publisher-key-id")
     p.add_argument("--rotation-manifest", type=Path)
@@ -385,8 +388,12 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     if args.release_version and (action not in ("install", "update", "check", "repair")
                                  or args.source or args.revision or args.confirm_unordered_revision):
         raise LifecycleError(Exit.INPUT, "SIGNED_RELEASE_OPTIONS_CONFLICT")
-    if publisher_trust_exists() and not args.release_version and action in ("install", "update", "repair"):
+    trusted = publisher_trust_exists()
+    if trusted and action in ("install", "update", "repair", "check") and (
+            args.source is not None or args.revision is not None or args.confirm_unordered_revision):
         raise LifecycleError(Exit.INTEGRITY, "SIGNED_RELEASE_REQUIRED")
+    if trusted and action == "repair" and not args.release_version:
+        raise LifecycleError(Exit.INPUT, "EXACT_SIGNED_RELEASE_REQUIRED_FOR_REPAIR")
     if args.json and action not in READ_ACTIONS:
         raise LifecycleError(Exit.INPUT, "JSON_READ_COMMANDS_ONLY")
     if action not in ("install", "update") and (
@@ -418,16 +425,19 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     state = backend.discover(ctx)
     if action in READ_ACTIONS:
         if action == "check":
-            if publisher_trust_exists() and (args.source is not None or args.revision is not None):
-                raise LifecycleError(Exit.INTEGRITY, "SIGNED_RELEASE_REQUIRED")
-            if args.release_version:
-                _, _, package = _signed_candidate(args, ctx, backend)
+            if args.release_version or trusted:
+                pkg, dist, package = _signed_candidate(args, ctx, backend)
                 m = package.manifest
+                try:
+                    status = dist.update_status(package, ctx, state)
+                except pkg.PackageError as exc:
+                    raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
                 return _report(action, ctx, state, candidate_revision=m["source_commit"],
                                candidate_version=m["adapter_version"],
                                candidate_differs=m["source_commit"] != state.revision,
-                               update_available=None, version_order_verified=True,
-                               distribution="signed_github_release", publisher_signature_verified=True)
+                               version_order_verified=True,
+                               distribution="signed_github_release", publisher_signature_verified=True,
+                               **status)
             candidate = _candidate(args)
             if candidate:
                 backend.verify_source(candidate)
@@ -449,7 +459,7 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     if action in ("install", "update"):
         if not channel:
             raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
-        signed = _signed_candidate(args, ctx, backend) if args.release_version else None
+        signed = _signed_candidate(args, ctx, backend) if args.release_version or trusted else None
         if signed:
             pkg, dist, package = signed
             try:
@@ -501,6 +511,11 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
                                  "POST_ACTIVATION_VERIFICATION_FAILED")
         if changing_channel:
             save_config(ctx)
+        if signed:
+            try:
+                dist.record_installed(package, ctx, final)
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")
@@ -525,6 +540,11 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
             except pkg.PackageError as exc:
                 raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
         backend.repair(ctx, candidate)
+        if signed:
+            try:
+                dist.record_installed(package, ctx, backend.discover(ctx))
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
     elif action == "recover":
         if state.state != "interrupted":
             raise LifecycleError(Exit.CONFLICT, "NO_INTERRUPTED_TRANSACTION")
@@ -551,6 +571,12 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         if state.state not in ("managed", "migration_required", "damaged"):
             raise LifecycleError(Exit.CONFLICT, "MANAGED_INSTALLATION_REQUIRED")
         _approve(args, action=action)
+        if trusted and action in ("rollback", "uninstall"):
+            pkg, dist, _ = _signed_modules()
+            try:
+                dist.forget_installed_receipt()
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
         getattr(backend, action)(ctx)
     else:
         raise LifecycleError(Exit.INPUT, "UNSUPPORTED_ACTION")

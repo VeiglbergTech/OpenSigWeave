@@ -145,6 +145,7 @@ class ManagerTests(unittest.TestCase):
         verifier, distribution = Mock(), Mock()
         verifier.PackageError = pkg.PackageError
         distribution.stage.return_value = self.root
+        distribution.update_status.return_value = {"update_available": None, "installed_adapter_version": None}
         order = []
         distribution.accept.side_effect = lambda value: order.append("accepted")
         original_apply = self.fake.apply
@@ -155,7 +156,7 @@ class ManagerTests(unittest.TestCase):
              patch.object(manager, "_signed_candidate", return_value=(verifier, distribution, release)), \
              patch.object(self.fake, "compatibility", create=True, return_value={"fixture": True}), \
              patch.object(self.fake, "apply", side_effect=apply):
-            code, output = self.run_cli("check", "--json", "--release-version", "0.2.0")
+            code, output = self.run_cli("check", "--json")
             self.assertEqual(code, 0)
             self.assertTrue(json.loads(output)["publisher_signature_verified"])
             distribution.accept.assert_not_called()
@@ -164,8 +165,9 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(self.run_cli("update", "--release-version", "0.2.0")[0],
                                  manager.Exit.PENDING)
             distribution.accept.assert_not_called()
-            self.assertEqual(self.run_cli("update", "--release-version", "0.2.0", "--yes")[0], 0)
+            self.assertEqual(self.run_cli("update", "--yes")[0], 0)
             self.assertEqual(order, ["accepted", "applied"])
+            distribution.record_installed.assert_called_once()
             self.assertEqual(self.fake.state.revision, "b" * 40)
 
     def test_signed_update_stops_before_apply_when_revalidation_fails(self):

@@ -74,3 +74,16 @@ ASCII escaping, one trailing newline), e.g. locally:
 No production signer, live receipt or public adapter release is provisioned
 by development CI. Expired metadata cannot authorize a new installation;
 an already-installed adapter is not disabled just because metadata expires.
+
+## Host-side selection
+
+With independently pinned publisher trust and an existing protected Engine
+key, `sudo osw-adapter check --json` selects the newest adapter release in
+the configured channel. `sudo osw-adapter update` performs the explicit
+review/approval flow; no unattended installation is scheduled. An exact
+`--release-version` remains supported and is required for repair. The
+latest selection is not GitHub's Engine latest alias. A failure to verify
+the selected package never falls back to an older one. The installed
+release receipt is distinct from the anti-downgrade acceptance history;
+older installations or a local rollback may correctly report an unknown
+installed adapter version until a new signed install is verified.

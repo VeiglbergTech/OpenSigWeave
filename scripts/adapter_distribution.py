@@ -28,6 +28,8 @@ REDIRECT_HOSTS = frozenset({"release-assets.githubusercontent.com", "objects.git
 MAX_API = 512 * 1024
 TRUST_STATE = Path("/etc/opensigweave-adapter/trust/accepted-releases.json")
 RELEASES = Path("/usr/local/lib/opensigweave-adapter/releases")
+INSTALLED_RELEASE = Path("/var/lib/opensigweave-adapter/private/installed-release.json")
+MAX_RELEASE_PAGES = 20
 
 
 def _url(value: str, *, allowed: set[str] | frozenset[str]):
@@ -100,6 +102,56 @@ def _api(path: str) -> dict:
         raise pkg.PackageError("INVALID_GITHUB_RESPONSE") from None
 
 
+def _release_page(page: int) -> list:
+    try:
+        # Keep each API response bounded even for releases with many assets.
+        raw = download(API + f"/releases?per_page=30&page={page}", limit=MAX_API)
+        rows = json.loads(raw, object_pairs_hook=pkg._unique)
+        if not isinstance(rows, list) or len(rows) > 30:
+            raise ValueError
+        return rows
+    except (ValueError, UnicodeError, RecursionError):
+        raise pkg.PackageError("INVALID_GITHUB_RELEASE_LIST") from None
+
+
+def latest_version(channel: str) -> str:
+    """Discover the highest published independent version, not Engine latest.
+
+    This listing is only a discovery hint. fetch_release must authenticate
+    the selected version, and failure must never fall back to an older one.
+    """
+    if channel not in pkg.CHANNELS:
+        raise pkg.PackageError("CHANNEL_MISMATCH")
+    versions = set()
+    pattern = re.compile(r"adapter-mailcow-rspamd-([0-9]+\.[0-9]+\.[0-9]+)-(stable|beta)\Z")
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        rows = _release_page(page)
+        for row in rows:
+            if not isinstance(row, dict):
+                raise pkg.PackageError("INVALID_GITHUB_RELEASE_LIST")
+            tag = row.get("tag_name")
+            match = pattern.fullmatch(tag) if isinstance(tag, str) else None
+            if not match or match.group(2) != channel or row.get("draft") is True:
+                continue
+            version = match.group(1)
+            if (not pkg._match(pkg.SEMVER, version) or row.get("draft") is not False
+                    or row.get("prerelease") is not (channel == "beta")
+                    or not row.get("published_at") or version in versions):
+                raise pkg.PackageError("INVALID_CHANNEL_RELEASE_METADATA")
+            versions.add(version)
+        if len(rows) < 30:
+            break
+    else:
+        raise pkg.PackageError("RELEASE_LIST_LIMIT_REACHED")
+    if not versions:
+        raise pkg.PackageError("NO_PUBLISHED_ADAPTER_RELEASE")
+    return max(versions, key=_version)
+
+
+def fetch_latest(channel: str, **kwargs) -> pkg.VerifiedPackage:
+    return fetch_release(latest_version(channel), channel, **kwargs)
+
+
 def _tag_commit(identity: str) -> str:
     row = _api("/git/ref/tags/" + quote(identity, safe="")) 
     obj = row.get("object")
@@ -165,6 +217,8 @@ def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_i
     pkg.validate_manifest(m, now=now, expected_channel=channel, expected_release=identity)
     if m["source_commit"] != revision or m["key_id"] != pinned_key_id:
         raise pkg.PackageError("SIGNED_RELEASE_PROVENANCE_MISMATCH")
+    if not pkg._match(pkg.SHA256, m["compatibility"].get("live_acceptance_sha256")):
+        raise pkg.PackageError("SIGNED_LIVE_ACCEPTANCE_REQUIRED")
     pkg.require_compatible(m, detected)
     if selected[identity + ".tar.gz"][1:] != (m["archive"]["size"], m["archive"]["sha256"]):
         raise pkg.PackageError("SIGNED_ARCHIVE_METADATA_MISMATCH")
@@ -236,6 +290,64 @@ def accept(package: pkg.VerifiedPackage) -> bool:
         }
         manager._write_private(TRUST_STATE, pkg.canonical(history))
         return True
+
+
+def installed_receipt(ctx, state) -> dict | None:
+    """Report only a receipt that matches the current verified installation.
+
+    Acceptance history alone is not proof of installation. A crash or
+    local rollback can leave a stale receipt; never use it as live evidence.
+    """
+    raw = manager._read_private(INSTALLED_RELEASE, limit=pkg.MAX_MANIFEST)
+    if raw is None:
+        return None
+    try:
+        row = pkg.decode(raw)
+        if (set(row) != {"schema_version", "root", "channel", "version", "sequence",
+                         "revision", "manifest_sha256"}
+                or type(row["schema_version"]) is not int or row["schema_version"] != 1
+                or not isinstance(row["root"], str) or not Path(row["root"]).is_absolute()
+                or row["channel"] not in pkg.CHANNELS
+                or not pkg._match(pkg.SEMVER, row["version"])
+                or not pkg._integer(row["sequence"], 1)
+                or not pkg._match(pkg.COMMIT, row["revision"])
+                or not pkg._match(pkg.SHA256, row["manifest_sha256"])):
+            raise ValueError
+        if (state.integrity != "verified" or row["root"] != str(ctx.root)
+                or row["channel"] != ctx.channel or row["revision"] != state.revision):
+            return None
+        return row
+    except (ValueError, TypeError, UnicodeError):
+        raise pkg.PackageError("INVALID_INSTALLED_RELEASE_RECEIPT") from None
+
+
+def record_installed(package: pkg.VerifiedPackage, ctx, state) -> None:
+    m = package.manifest
+    if (state.integrity != "verified" or state.revision != m["source_commit"]
+            or ctx.channel != m["channel"]):
+        raise pkg.PackageError("SIGNED_RELEASE_INSTALLATION_NOT_VERIFIED")
+    row = {"schema_version": 1, "root": str(ctx.root), "channel": m["channel"],
+           "version": m["adapter_version"], "sequence": m["sequence"],
+           "revision": m["source_commit"], "manifest_sha256": package.manifest_sha256}
+    manager._write_private(INSTALLED_RELEASE, pkg.canonical(row))
+
+
+def forget_installed_receipt() -> None:
+    # Called before explicit local rollback/uninstall. A failed operation
+    # may lose the receipt, never the trusted release high-water mark.
+    raw = manager._read_private(INSTALLED_RELEASE, limit=pkg.MAX_MANIFEST)
+    if raw is not None:
+        INSTALLED_RELEASE.unlink()
+        manager._fsync_dir(INSTALLED_RELEASE.parent)
+
+
+def update_status(package: pkg.VerifiedPackage, ctx, state) -> dict:
+    receipt = installed_receipt(ctx, state)
+    m = package.manifest
+    return {"installed_adapter_version": receipt["version"] if receipt else None,
+            "update_available": (_version(m["adapter_version"]) > _version(receipt["version"])
+                                 if receipt else None),
+            "installed_release_identity_verified": receipt is not None}
 
 
 def _check_staged(root: Path, expected: dict[str, bytes]) -> None:
