@@ -460,7 +460,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   field.dispatchEvent(new window.Event("input", { bubbles: true }));
   await tick();
   assert.equal(commandButton.disabled, false, "Saved settings and verified metadata permit copying");
-  adapterController.applyAdapterConfiguration({...approvedAdapter,
+  Alpine.$data(fixture).applyAdapterConfiguration({...approvedAdapter,
     release_selection: {engine_version:"2026.12-beta", channel:"beta", signature_verified:false},
     instructions: {commands:""}});
   await tick();
