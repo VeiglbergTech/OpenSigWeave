@@ -46,9 +46,17 @@ The existing launcher's bytes are retained for rollback compatibility;
 the new siblings are checked before importing. A rollback predating the
 signed manager retains its compatible management runtime.
 
-Remaining phase 04 work: validate compatibility evidence and implement
-the stable/main and beta/beta signing/publication gate in the existing
-release workflow. Exact release selection is supported; automatic channel
-head discovery is not yet implemented.
+The existing release.yml now has a manual independent adapter gate and a
+separate signing/publication job. The immutable adapter tag must already
+exist at the exact current protected main (stable) or beta (beta) commit;
+exact push CI and all mandatory test jobs must be successful. The signer
+rechecks those gates after environment approval, compares the independently
+built archive digest and requires an approved live acceptance receipt. Assets
+are uploaded into a draft, verified by digest, then published without
+changing the Engine's latest release. No automated tag creation or release
+from PRs. See ADAPTER_RELEASE_PROCESS.md for operator prerequisites.
+
+Exact release selection is supported; automatic channel head discovery is
+not yet implemented.
 Production signer and independent root approval are operator prerequisites.
 No live tests, release publication, or beta promotion.

@@ -158,11 +158,14 @@ def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str 
                 or not _match(SHA256, row["sha256"]) or row["mode"] != 0o644):
             raise PackageError("INVALID_FILE_METADATA")
     c = m["compatibility"]
-    if (not isinstance(c, dict) or set(c) != {"engine_api", "policy_read", "policy_write", "profiles"}
+    if (not isinstance(c, dict) or (not {"engine_api", "policy_read", "policy_write", "profiles"} <= set(c)
+                or set(c) - {"engine_api", "policy_read", "policy_write", "profiles", "live_acceptance_sha256"})
             or c["engine_api"] != "v1" or c["policy_read"] != ["v1", "v2"]
             or c["policy_write"] != "v2" or not isinstance(c["profiles"], list)
             or not 1 <= len(c["profiles"]) <= 64):
         raise PackageError("INVALID_COMPATIBILITY_CONTRACT")
+    if "live_acceptance_sha256" in c and not _match(SHA256, c["live_acceptance_sha256"]):
+        raise PackageError("INVALID_LIVE_ACCEPTANCE_DIGEST")
     seen = set()
     for profile in c["profiles"]:
         _profile(profile, evidence=True)
@@ -281,7 +284,7 @@ def archive_bytes(files: dict[str, bytes]) -> bytes:
 
 def build(source: Path, *, adapter_version: str, manager_version: str, channel: str,
           revision: str, sequence: int, issued_at: int, expires_at: int,
-          key_id: str, profiles: list[dict]) -> tuple[bytes, bytes]:
+          key_id: str, profiles: list[dict], acceptance_sha256: str | None = None) -> tuple[bytes, bytes]:
     files = {}
     for name in ASSETS:
         path = source / name
@@ -302,6 +305,8 @@ def build(source: Path, *, adapter_version: str, manager_version: str, channel: 
         "compatibility": {"engine_api": "v1", "policy_read": ["v1", "v2"],
                           "policy_write": "v2", "profiles": profiles},
     }
+    if acceptance_sha256 is not None:
+        m["compatibility"]["live_acceptance_sha256"] = acceptance_sha256
     validate_manifest(m, now=issued_at)
     raw = canonical(m)
     if len(raw) > MAX_MANIFEST:
