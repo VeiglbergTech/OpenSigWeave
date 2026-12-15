@@ -1255,15 +1255,15 @@
                     </label>
                   </div>
                   <label x-show="bootstrapApprovalRequired" class="flex items-start gap-3 text-sm text-amber-300">
-                    <input id="osw-adapter-pin-approval" type="checkbox" x-model="bootstrapPinsConfirmed">
+                    <input id="osw-adapter-pin-approval" type="checkbox" class="osw-switch" role="switch" x-model="bootstrapPinsConfirmed">
                     <span>I independently verified this exact release and both fingerprints through the trusted publisher approval.</span>
                   </label>
                   <label class="flex items-start gap-3 text-sm">
-                    <input type="checkbox" x-model="bootstrap.adopt_unmanaged">
+                    <input type="checkbox" class="osw-switch" role="switch" x-model="bootstrap.adopt_unmanaged">
                     <span>Explicitly allow adoption of an existing manually installed adapter (only when migrating).</span>
                   </label>
                   <label class="flex items-start gap-3 text-sm">
-                    <input type="checkbox" x-model="bootstrap.switch_channel">
+                    <input type="checkbox" class="osw-switch" role="switch" x-model="bootstrap.switch_channel">
                     <span>Explicitly request a release-channel switch (only when switching channels).</span>
                   </label>
                   <p class="text-xs text-gray-400">The Mailcow host still requires explicit approval. For first installation, paste the Engine key only into the masked host terminal prompt; never into this page. Existing protected keys are reused. Damaged or interrupted installations require an explicit local repair or recovery.</p>
