@@ -189,7 +189,9 @@ proven, journaled migration path with rollback and verified cleanup. Unknown,
 mixed, altered or unsupported layouts are refused. The new host lifecycle
 does not install or execute legacy management components. Centrally validated
 MIME/CID settings participate in the desired revision and migration checks.
-The previous source-level legacy UI/command/status dependencies remain for
-the transition and regression coverage. The manifest remains installable=false
+The old host programs and publisher are excluded from the Engine image;
+CI injects them only into its isolated historical regression container.
+The previous source-level legacy UI/command/status compatibility dependencies
+remain for the transition, with historical fixtures retained for regression. The manifest remains installable=false
 pending live Mailcow acceptance and the UI replacement; the earlier phase
 handoff is historical.

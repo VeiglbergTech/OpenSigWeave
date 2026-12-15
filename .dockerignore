@@ -29,3 +29,16 @@ backups
 
 .admin-recovery-credentials
 .admin-setup-token
+
+# Retired Mailcow host lifecycle: historical regression fixtures only.
+scripts/adapter_bootstrap.py
+scripts/adapter_distribution.py
+scripts/adapter_lock.py
+scripts/adapter_publisher.py
+scripts/adapter_trust.py
+scripts/mailcow_lifecycle.py
+scripts/mailcow_policy_mount.py
+scripts/mailcow_setup.py
+scripts/osw_adapter.py
+scripts/sync_domain_policy.py
+scripts/adapter_publisher.json

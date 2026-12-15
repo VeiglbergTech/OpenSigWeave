@@ -118,8 +118,11 @@ the old files, references, configuration and timer. After successful activation
 and verification, the owned quarantine is removed, with recoverable cleanup.
 Foreign files or references are never deleted to make migration succeed.
 
-The old implementation remains in the source tree for legacy compatibility
-and regression coverage; the new host lifecycle does not execute it.
+The old host implementation is excluded from the Engine Docker build and
+is retained in source only for historical regression coverage. The CI
+checks that the ten retired programs and publisher file are absent in the
+regular Engine image. Only the disposable networkless legacy test container
+receives explicit fixture copies. The new host lifecycle does not execute them.
 
 ## Runtime/API boundary and evidence
 
@@ -173,12 +176,17 @@ time independently.
 
 Keep the manifest non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated. Source-level legacy command/status dependencies and
-historical regression fixtures still require cleanup with the phase-4 UI
-and API replacement. No protected-branch merge or beta promotion is authorized.
+have been validated. Source-level historical fixtures and legacy API/UI compatibility modules
+remain pending the phase-4 replacement. These fixtures are not new runtime
+components and must not be used for installation. No protected-branch merge or beta promotion is authorized.
 
 Local evidence for the migration and runtime change: 27 targeted Python
 tests passed using real filesystem transactions and simulated Engine,
 Docker and systemd interactions; Bash syntax validation passed. The previous
 runtime commit passed full repository CI, including the Lua controller fixture.
 The combined API integration and migration changes require fresh CI.
+
+CI baseline `2931c9a4009f6e54b28872bf91ae879cc1b8b618`: both PR workflows passed, 1,320 Python tests,
+the Lua controller fixture and all six legacy migration tests. The image
+exclusion change requires a fresh CI run. Live mailserver acceptance is
+not implied by those results.

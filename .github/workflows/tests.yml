@@ -246,8 +246,17 @@ jobs:
           python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
+          # Retired host programs must not be shipped in the Engine image.
+          # Explicitly inject them only into the isolated historical regression.
+          legacy_files=(scripts/adapter_bootstrap.py scripts/adapter_distribution.py scripts/adapter_lock.py scripts/adapter_publisher.py scripts/adapter_trust.py scripts/mailcow_lifecycle.py scripts/mailcow_policy_mount.py scripts/mailcow_setup.py scripts/osw_adapter.py scripts/sync_domain_policy.py)
+          docker compose exec -T opensigweave sh -ec '
+            for path do test ! -e "$path"; done
+            test ! -e scripts/adapter_publisher.json
+            test -f scripts/osw-adapter.sh
+            test -f rspamd/opensigweave_runtime.lua
+          ' sh "${legacy_files[@]}"
           # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
-          tar cf - tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py |
+          tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py |
             docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
               --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
               -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
