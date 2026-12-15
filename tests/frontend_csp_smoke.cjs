@@ -413,6 +413,54 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.doesNotMatch(template, /x-data="\{ showHtml: false \}"/);
   assert.doesNotMatch(template, /document\.getElementById\(/);
   assert.doesNotMatch(template, /https:\/\/cdn\.jsdelivr\.net\/npm\/@alpinejs/);
+  // Exercise the real Configure Mailserver markup with the CSP evaluator.
+  // This is a DOM-only fixture: the API and clipboard are mocked and the
+  // component's real network/timer initialization is not invoked.
+  const adapterController = vm.runInNewContext("systemStatusManager()", signatureContext);
+  const approvedAdapter = {
+    mail_server: "mailcow_rspamd", failure_policy: "enabled",
+    monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
+    engine_url: "https://engine.example.test/api/v1/engine/signatures/",
+    bootstrap: { root: "/opt/mailcow", channel: "beta", version: "0.1.0",
+      bootstrap_sha256: "a".repeat(64), publisher_key_id: "b".repeat(64),
+      action: "auto", adopt_unmanaged: false, switch_channel: false },
+    instructions: { commands: "fixture exact command", release_id: "fixture" }
+  };
+  delete adapterController.init;
+  delete adapterController.destroy;
+  adapterController.applyAdapterConfiguration(approvedAdapter);
+  Alpine.data("adapterCspFixture", () => adapterController);
+  const adapterDom = new JSDOM(template);
+  const originalField = adapterDom.window.document.getElementById("osw-mailcow-root");
+  const originalCommand = adapterDom.window.document.getElementById("osw-copy-adapter-command");
+  assert.ok(originalField && originalCommand);
+  const fixture = document.createElement("section");
+  fixture.setAttribute("x-data", "adapterCspFixture");
+  fixture.innerHTML = originalField.closest("fieldset").outerHTML +
+    originalCommand.closest("[x-show]").outerHTML;
+  document.body.appendChild(fixture);
+  await tick();
+  await tick();
+  const field = fixture.querySelector("#osw-mailcow-root");
+  const commandButton = fixture.querySelector("#osw-copy-adapter-command");
+  const versionField = fixture.querySelector("#osw-adapter-version");
+  const approval = fixture.querySelector("#osw-adapter-pin-approval");
+  assert.equal(field.value, "/opt/mailcow");
+  assert.equal(commandButton.disabled, false);
+  assert.equal(fixture.querySelector("#osw-adapter-command").textContent, "fixture exact command");
+  field.value = "/opt/another-mailcow";
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await tick();
+  assert.equal(commandButton.disabled, true, "Unsaved host path must disable the real CSP copy button");
+  versionField.value = "0.2.0";
+  versionField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await tick();
+  assert.notEqual(approval.closest("label").style.display, "none",
+    "A different release identity requires independent confirmation");
+  assert.equal(approval.checked, false);
+  fixture.remove();
+  adapterDom.window.close();
+
   const templateDom = new JSDOM(template);
   const directiveAttributes = [...templateDom.window.document.querySelectorAll("*")]
     .flatMap(element => [...element.attributes])
