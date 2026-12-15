@@ -24,8 +24,17 @@ prepare restores prior secret presence/absence. No secret is passed in
 argv or output. Old manual installers retain their legacy behavior before
 publisher trust is provisioned.
 
-Remaining: attach the generated bootstrap to the gated adapter release,
-bind its digest to the signed manifest and produce the short verified
-download command. Phase 06 will integrate approved bootstrap identity
-and command generation into Configure Mailserver. No release published,
-no live host changes, no beta promotion.
+The release job builds the bootstrap from the same exact approved source,
+binds its SHA-256 and size to the signed manifest, and publishes it as
+the fourth verified asset. It reports the bootstrap hash and publisher
+pin for independent administrator approval. The command builder in
+adapter_bootstrap_command.py generates one shell-quoted sudo command,
+with a bounded standard-library downloader, fixed HTTPS origins,
+independent SHA-256 check, private temporary staging and an inherited
+terminal for masked key entry. The command contains no Engine key and
+does not implicitly approve installation or adoption.
+
+Phase 06 will integrate approved bootstrap identity and command generation
+into Configure Mailserver. The approved bootstrap hash must come from an
+independent trusted release approval, not solely from the download origin.
+No release published, no live host changes, no beta promotion.

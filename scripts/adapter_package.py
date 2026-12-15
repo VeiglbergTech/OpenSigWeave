@@ -126,7 +126,7 @@ def _profile(profile: object, *, evidence: bool) -> None:
 
 def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str | None = None,
                       expected_release: str | None = None) -> None:
-    if not isinstance(m, dict) or set(m) != MANIFEST_FIELDS:
+    if not isinstance(m, dict) or not MANIFEST_FIELDS <= set(m) or set(m) - MANIFEST_FIELDS - {"bootstrap"}:
         raise PackageError("MANIFEST_SCHEMA_MISMATCH")
     if (type(m["schema_version"]) is not int or m["schema_version"] != SCHEMA
             or m["repository"] != REPOSITORY or m["adapter_type"] != ADAPTER
@@ -149,6 +149,13 @@ def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str 
             or a["name"] != identity + ".tar.gz"
             or not _integer(a["size"], 1, MAX_ARCHIVE) or not _match(SHA256, a["sha256"])):
         raise PackageError("INVALID_ARCHIVE_METADATA")
+    if "bootstrap" in m:
+        boot = m["bootstrap"]
+        if (not isinstance(boot, dict) or set(boot) != {"name", "size", "sha256"}
+                or boot["name"] != identity + ".bootstrap.py"
+                or not _integer(boot["size"], 1, 2 * 1024 * 1024)
+                or not _match(SHA256, boot["sha256"])):
+            raise PackageError("INVALID_BOOTSTRAP_METADATA")
     files = m["files"]
     if not isinstance(files, list) or len(files) != len(ASSETS):
         raise PackageError("INVALID_FILE_INVENTORY")

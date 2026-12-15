@@ -180,7 +180,8 @@ def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_i
     revision = _tag_commit(identity)
     expected = {identity + ".manifest.json": pkg.MAX_MANIFEST,
                 identity + ".manifest.sig": 64,
-                identity + ".tar.gz": pkg.MAX_ARCHIVE}
+                identity + ".tar.gz": pkg.MAX_ARCHIVE,
+                identity + ".bootstrap.py": 2 * 1024 * 1024}
     assets = row.get("assets")
     if not isinstance(assets, list) or len(assets) > 128:
         raise pkg.PackageError("INVALID_RELEASE_ASSET_LIST")
@@ -220,6 +221,10 @@ def fetch_release(version: str, channel: str, *, public_key: bytes, pinned_key_i
     if not pkg._match(pkg.SHA256, m["compatibility"].get("live_acceptance_sha256")):
         raise pkg.PackageError("SIGNED_LIVE_ACCEPTANCE_REQUIRED")
     pkg.require_compatible(m, detected)
+    bootstrap = m.get("bootstrap")
+    if (not isinstance(bootstrap, dict) or selected[identity + ".bootstrap.py"][1:]
+            != (bootstrap["size"], bootstrap["sha256"])):
+        raise pkg.PackageError("SIGNED_BOOTSTRAP_METADATA_MISMATCH")
     if selected[identity + ".tar.gz"][1:] != (m["archive"]["size"], m["archive"]["sha256"]):
         raise pkg.PackageError("SIGNED_ARCHIVE_METADATA_MISMATCH")
     archive = get(".tar.gz")

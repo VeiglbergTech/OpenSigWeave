@@ -63,7 +63,7 @@ ASCII escaping, one trailing newline), e.g. locally:
    adapter_acceptance_sha256. No new workflow is needed.
 4. The read-only gate verifies branch, tag, CI and deterministic archive.
    The protected signing job rechecks them, signs with the pinned key,
-   uploads all three assets to a draft, checks their GitHub SHA-256
+   uploads all four assets to a draft, checks their GitHub SHA-256
    digests and publishes the draft. It never uses --clobber and sets
    latest=false, so Engine releases retain their existing latest behavior.
 5. On a partial upload or failed post-upload gate, leave the draft
@@ -87,3 +87,10 @@ the selected package never falls back to an older one. The installed
 release receipt is distinct from the anti-downgrade acceptance history;
 older installations or a local rollback may correctly report an unknown
 installed adapter version until a new signed install is verified.
+
+The fourth asset is the generated `<adapter-release-id>.bootstrap.py`.
+The signed manifest binds its size and SHA-256. The release job reports
+the independently approved bootstrap digest and publisher key fingerprint.
+Use those pins from trusted release approval to generate the copy command;
+do not obtain a bootstrap and its only trust pin from the same untrusted
+response. No private signing key is contained in the bootstrap.

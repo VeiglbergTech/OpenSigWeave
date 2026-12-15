@@ -19,6 +19,7 @@ import time
 from urllib.parse import quote
 
 from scripts import adapter_package as pkg
+from scripts import adapter_bootstrap as bootstrap
 from scripts.release_tags import github_get
 
 TAG = re.compile(r"adapter-mailcow-rspamd-([0-9]+\.[0-9]+\.[0-9]+)-(stable|beta)\Z")
@@ -280,17 +281,26 @@ def publish(token: str, tag: str, revision: str, expected_archive: str,
             with os.fdopen(fd, "wb") as stream:
                 stream.write(key.encode("ascii"))
             del key
+            public = pkg._openssl("pkey", "-in", str(key_path), "-pubout")
+            bootstrap_bytes = bootstrap.build(Path.cwd(), version=facts["version"],
+                                              channel=facts["channel"], public_key=public,
+                                              key_id=expected_key)
+            manifest = pkg.decode(raw)
+            manifest["bootstrap"] = {"name": tag + ".bootstrap.py",
+                                     "size": len(bootstrap_bytes),
+                                     "sha256": pkg.digest(bootstrap_bytes)}
+            pkg.validate_manifest(manifest)
+            raw = pkg.canonical(manifest)
             signature, actual_id = pkg.sign_manifest(raw, key_path)
             if actual_id != expected_key:
                 raise GateError("PRODUCTION_SIGNING_KEY_MISMATCH")
-            public = pkg._openssl("pkey", "-in", str(key_path), "-pubout")
             pkg.verify(raw, signature, archive, public_key=public, pinned_key_id=expected_key,
                        channel=facts["channel"], release=tag,
                        detected={field: profiles[0][field] for field in pkg.PROFILE_FIELDS})
         finally:
             key_path.unlink(missing_ok=True)
         payloads = {tag + ".manifest.json": raw, tag + ".manifest.sig": signature,
-                    tag + ".tar.gz": archive}
+                    tag + ".tar.gz": archive, tag + ".bootstrap.py": bootstrap_bytes}
         for filename, data in payloads.items():
             (temp / filename).write_bytes(data)
         if source_gate(token, tag, revision) != facts:
@@ -323,6 +333,8 @@ def publish(token: str, tag: str, revision: str, expected_archive: str,
                 or not row.get("published_at")):
             raise GateError("PUBLICATION_STATE_UNCONFIRMED")
         print("Published signed adapter release " + tag + " manifest_sha256=" + pkg.digest(raw))
+        print("Approved bootstrap SHA-256: " + pkg.digest(bootstrap_bytes))
+        print("Publisher key SHA-256: " + expected_key)
 
 
 def main(argv=None) -> int:

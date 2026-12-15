@@ -37,6 +37,7 @@ def _quiet():
 
 def _safe_key() -> str:
     setup._safe_parents(setup.SECRET)
+    setup.mount._trusted_directory(setup.SECRET.parent)
     try:
         info = setup.SECRET.lstat()
     except FileNotFoundError:

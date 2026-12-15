@@ -1,10 +1,12 @@
 """Deterministic bootstrap generation and state routing, no host mutation."""
 import subprocess
+import shlex
 from pathlib import Path
 import tempfile
 import unittest
 
 from scripts import adapter_bootstrap as boot
+from scripts import adapter_bootstrap_command as commands
 from scripts import adapter_package as pkg
 from scripts import adapter_trust as trust
 
@@ -47,6 +49,25 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("INDEPENDENT_PUBLISHER_PIN_MISMATCH", result.stderr)
         with self.assertRaises(pkg.PackageError):
             self.build(key_id="0"*64)
+
+    def test_command_is_exactly_quoted_and_requires_independent_pins(self):
+        params = dict(version="0.1.0", channel="beta", bootstrap_sha256="a"*64,
+                      publisher_key_id=self.pin,
+                      engine_url="https://engine.example.test/api/v1/engine/signatures/",
+                      root="/opt/mailcow test'; touch /tmp/unwanted")
+        result = commands.command(**params)
+        argv = shlex.split(result)
+        self.assertEqual(argv[:4], ["sudo", "/usr/bin/python3", "-IB", "-c"])
+        self.assertEqual(argv[argv.index("--mailserver-root")+1], params["root"])
+        self.assertIn("adapter-mailcow-rspamd-0.1.0-beta.bootstrap.py", argv[5])
+        self.assertIn("Bootstrap SHA-256 mismatch", argv[4])
+        self.assertNotIn("--yes", argv)
+        self.assertNotIn("--key-file", argv)
+        for changes in ({"bootstrap_sha256": "bad"}, {"publisher_key_id": "bad"},
+                        {"engine_url": "https://user:password@example.test/api/v1/engine/signatures/"},
+                        {"root": "/opt/../foreign"}):
+            with self.assertRaises(pkg.PackageError):
+                commands.command(**dict(params, **changes))
 
     def test_auto_routes_and_never_automatically_repairs_or_recovers(self):
         namespace = {"__name__": "fixture"}

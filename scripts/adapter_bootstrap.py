@@ -105,7 +105,9 @@ def main():
         return fail("ROOT_REQUIRED", 2)
     if not sys.flags.isolated or not sys.dont_write_bytecode:
         return fail("RUN_WITH_ISOLATED_PYTHON_IB", 2)
-    os.umask(0o077)
+    # Private staging is explicitly 0700; Mailcow policy directories must
+    # retain their intended traversable modes during activation.
+    os.umask(0o022)
     # Do not execute Git, Docker or systemctl from user-controlled paths.
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     for name in tuple(os.environ):
@@ -120,12 +122,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="verified-", dir=base) as name:
             root = Path(name)
             for filename, encoded, sha256 in MODULE_DATA:
-                if not re.fullmatch(r"[a-z_]+\\.py", filename):
+                if not re.fullmatch(r"[a-z_]+\.py", filename):
                     raise ValueError("invalid embedded module name")
                 data = base64.b64decode(encoded, validate=True)
                 if hashlib.sha256(data).hexdigest() != sha256:
                     raise ValueError("invalid embedded module digest")
                 with (root / filename).open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
                     stream.write(data)
             sys.path.insert(0, str(root))
             import osw_adapter as manager
