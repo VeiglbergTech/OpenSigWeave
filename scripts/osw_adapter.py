@@ -378,12 +378,16 @@ def parser() -> argparse.ArgumentParser:
                    help="Legacy only: explicitly accept an unordered local revision before publisher trust is configured")
     p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
     p.add_argument("--json", action="store_true", help="JSON for read-only commands")
+    p.add_argument("--report-status", action="store_true",
+                   help="Explicitly report a signed check result to the configured Engine; no installation")
     return p
 
 
 def _execute(args, backends: dict[str, Adapter]) -> dict:
     config = read_config()
     action = args.action
+    if args.report_status and action != "check":
+        raise LifecycleError(Exit.INPUT, "STATUS_REPORT_REQUIRES_SIGNED_CHECK")
     if action in ("trust-init", "trust-rotate"):
         return _trust_command(args)
     if any((args.publisher_key, args.publisher_key_id, args.rotation_manifest, args.rotation_signature)):
@@ -392,6 +396,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
                                  or args.source or args.revision or args.confirm_unordered_revision):
         raise LifecycleError(Exit.INPUT, "SIGNED_RELEASE_OPTIONS_CONFLICT")
     trusted = publisher_trust_exists()
+    if args.report_status and not trusted:
+        raise LifecycleError(Exit.INPUT, "STATUS_REPORT_REQUIRES_PINNED_PUBLISHER")
     if args.key_file and (action != "install" or not (trusted or args.release_version)):
         raise LifecycleError(Exit.INPUT, "KEY_FILE_REQUIRES_SIGNED_INSTALL")
     if trusted and action in ("install", "update", "repair", "check") and (
@@ -431,12 +437,19 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     if action in READ_ACTIONS:
         if action == "check":
             if args.release_version or trusted:
-                pkg, dist, package = _signed_candidate(args, ctx, backend)
+                try:
+                    pkg, dist, package = _signed_candidate(args, ctx, backend)
+                except LifecycleError:
+                    if args.report_status:
+                        backend.report_candidate(ctx, None, exact=bool(args.release_version))
+                    raise
                 m = package.manifest
                 try:
                     status = dist.update_status(package, ctx, state)
                 except pkg.PackageError as exc:
                     raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+                if args.report_status:
+                    status["host_report_sent"] = backend.report_candidate(ctx, package, exact=bool(args.release_version))
                 return _report(action, ctx, state, candidate_revision=m["source_commit"],
                                candidate_version=m["adapter_version"],
                                candidate_differs=m["source_commit"] != state.revision,

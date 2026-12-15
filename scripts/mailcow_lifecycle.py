@@ -391,6 +391,26 @@ class MailcowLifecycle:
         _safe_key()
         self._call(setup.rollback, ctx)
 
+    def report_candidate(self, ctx: Context, package, *, exact: bool) -> bool:
+        """Explicit outbound diagnostics only; never installs a release."""
+        try:
+            if __package__:
+                from . import sync_domain_policy as sync
+            else:
+                import sync_domain_policy as sync
+            state = self._state(ctx)
+            candidate = {"result": "failed", "scope": "exact" if exact else "latest"}
+            if package is not None:
+                m = package.manifest
+                candidate.update(result="verified", version=m["adapter_version"],
+                                 revision=m["source_commit"], manifest_sha256=package.manifest_sha256,
+                                 expires_at=m["expires_at"])
+            url = state["engine_url"].removesuffix(setup.ENGINE_SUFFIX) + "/api/v1/mail/domain-policy"
+            return sync.report_host_status(url, _safe_key(), setup._policy_path(ctx.root, state),
+                                           sync_success=None, candidate=candidate)
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError, LifecycleError):
+            return False
+
     def sync(self, ctx: Context) -> None:
         state = self._state(ctx)
         if self.discover(ctx).integrity != "verified":

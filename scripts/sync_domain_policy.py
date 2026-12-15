@@ -265,7 +265,9 @@ def _status_runtime_preflight() -> None:
             raise ValueError("status runtime integrity mismatch")
 
 
-def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bool) -> dict | None:
+def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bool | None,
+                         candidate: dict | None = None) -> dict | None:
+    observed_at = int(time.time())
     _status_runtime_preflight()
     if __package__:
         from . import osw_adapter as manager, mailcow_setup as setup, mailcow_lifecycle
@@ -312,7 +314,7 @@ def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bo
         "schema_version": 1, "adapter": "mailcow_rspamd",
         "installation_id": installation_id,
         "root_sha256": hashlib.sha256(str(ctx.root).encode("utf-8")).hexdigest(),
-        "observed_at": int(time.time()), "manager_version": manager.VERSION,
+        "observed_at": observed_at, "manager_version": manager.VERSION,
         "channel": ctx.channel, "state": discovery.state, "integrity": discovery.integrity,
         "activation": discovery.activation if discovery.activation in
             ("prepared", "configured-unverified", "uncertain") else None,
@@ -320,23 +322,27 @@ def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bo
         "version": receipt["version"] if receipt else None,
         "manifest_sha256": receipt["manifest_sha256"] if receipt else None,
         "policy_version": policy_version,
-        "sync_result": "success" if sync_success and policy_version else "failed",
+        "sync_result": ("not_checked" if sync_success is None else
+                        "success" if sync_success and policy_version else "failed"),
+        "candidate": candidate,
         "publisher_key_id": publisher.key_id if publisher else None,
     }
 
 
-def report_host_status(policy_url: str, api_key: str, destination: Path, *, sync_success: bool) -> None:
-    """Best-effort normal timer heartbeat; never changes the policy result."""
+def report_host_status(policy_url: str, api_key: str, destination: Path, *,
+                       sync_success: bool | None, candidate: dict | None = None) -> bool:
+    """Best-effort timer heartbeat or explicit read-only candidate check report."""
     if destination != STATUS_DESTINATION:
-        return
+        return False
     try:
         parsed = urlsplit(policy_url)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.query or parsed.fragment or parsed.path != "/api/v1/mail/domain-policy"):
             raise ValueError("invalid status origin")
-        report = _collect_host_status(policy_url, destination, sync_success=sync_success)
+        report = _collect_host_status(policy_url, destination, sync_success=sync_success,
+                                      candidate=candidate)
         if report is None:
-            return
+            return False
         url = policy_url.removesuffix("/api/v1/mail/domain-policy") + "/api/v1/engine/adapter-status"
         data = _encode(report)
         if len(data) > 4096:
@@ -354,9 +360,11 @@ def report_host_status(policy_url: str, api_key: str, destination: Path, *, sync
             result = json.loads(raw, object_pairs_hook=strict_object)
             if result.get("status") != "accepted":
                 raise ValueError("status report not accepted")
+        return True
     except Exception:
         # A diagnostics outage must never make authenticated policy sync fail.
         print("Adapter status report unavailable; policy synchronization result unchanged", file=sys.stderr)
+        return False
 
 
 def main(argv=None) -> int:
