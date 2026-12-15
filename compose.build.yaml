@@ -6,6 +6,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        OSW_RELEASE_TAG: ${OSW_BUILD_TAG:-}
+        OSW_RELEASE_SHA: ${OSW_BUILD_REVISION:-}
       labels:
         org.opencontainers.image.revision: ${OSW_BUILD_REVISION:-unverified}
     # The updater builds explicitly. One-off Alembic runs reuse that image.

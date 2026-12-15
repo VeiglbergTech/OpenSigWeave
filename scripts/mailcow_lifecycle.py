@@ -561,6 +561,9 @@ class MailcowLifecycle:
                 from . import sync_domain_policy as sync
             else:
                 import sync_domain_policy as sync
+            if setup.STORAGE_ROOT is not None:
+                # The verified bootstrap runs from a private staging directory.
+                sync.configure_status_storage(setup.STORAGE_ROOT)
             state = self._state(ctx)
             candidate = {"result": "failed", "scope": "exact" if exact else "latest"}
             if self._compatibility_facts is not None:

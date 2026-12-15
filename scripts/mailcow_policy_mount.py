@@ -51,7 +51,7 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
             raise ValueError("Unsafe external policy or Compose directory")
 
 
-def _protected_regular(path: Path) -> bytes | None:
+def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
     """Read only a protected, single-link regular file, with bounded size."""
     try:
         meta = path.lstat()
@@ -59,7 +59,7 @@ def _protected_regular(path: Path) -> bytes | None:
         return None
     if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
             or meta.st_uid != 0 or meta.st_mode & 0o022
-            or meta.st_size > 1024 * 1024):
+            or meta.st_size > limit):
         raise ValueError("Unsafe or unexpected managed policy/override file")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -68,8 +68,8 @@ def _protected_regular(path: Path) -> bytes | None:
                 or opened.st_nlink != 1 or opened.st_uid != 0
                 or not stat.S_ISREG(opened.st_mode) or opened.st_mode & 0o022):
             raise ValueError("Managed file changed during validation")
-        content = stream.read(1024 * 1024 + 1)
-    if len(content) > 1024 * 1024:
+        content = stream.read(limit + 1)
+    if len(content) > limit:
         raise ValueError("Managed file exceeds size limit")
     return content
 

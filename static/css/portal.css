@@ -2054,3 +2054,11 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
         flex: 1 1 100%;
     }
 }
+
+[aria-labelledby="mail-adapter-config-title"] [aria-invalid="true"] {
+    outline: 2px solid #f87171;
+    outline-offset: 3px;
+}
+html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-invalid="true"] {
+    outline-color: #b91c1c;
+}

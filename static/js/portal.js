@@ -3263,12 +3263,50 @@ function systemStatusManager() {
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
         loadingAdapterSettings: false, savingAdapterSettings: false,
+        adapterFieldErrors: {}, adapterSaved: false,
         adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
         bootstrap: { root: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
-        releaseSelection: {}, savedAdapterForm: "",
+        releaseSelection: {}, nextReleaseRefresh: Infinity, savedAdapterForm: "",
         hostReport: {}, resetHostBinding: false,
+        get adapterConfigurationStatus() {
+            if (this.adapterSettingsDirty) return "Unsaved changes";
+            if (this.mailServer === "unconfigured") return "Select a mail server";
+            return this.adapterSaved ? "Configuration saved successfully." : "Configuration saved";
+        },
+        get adapterInstallation() {
+            const report = this.hostReport;
+            if (report.status === "stale") return "Status outdated. Check the policy timer and Engine connection.";
+            if (report.status !== "reported") return report.status === "not_reported" || !report.status
+                ? "Adapter has not reported its status yet." : this.hostReportStatus;
+            if (report.integrity !== "verified") return "Integrity issue reported. Check the installation locally.";
+            return report.installation_state === "managed" ? "Installed (host report)" : this.hostReportStatus;
+        },
+        get adapterUpdate() {
+            if (this.adapterSettingsDirty) return "Save changes to check compatibility.";
+            if (this.hostReport.status !== "reported") return "Waiting for a current host report.";
+            if (this.hostReport.update_status === "approved_update_candidate") return "Adapter update is available. Verify compatibility on the host.";
+            if (this.hostReport.update_status === "approved_version_matches") return "Reported version is up to date.";
+            return this.hostReport.update_status === "unknown" ? "Waiting for release and version information." : this.hostUpdateStatus;
+        },
+        adapterInvalid(field) { return !!this.adapterFieldErrors[field]; },
+        adapterFailure(response, data) {
+            const errors = Array.isArray(data.errors) ? data.errors : [];
+            this.adapterFieldErrors = Object.fromEntries(errors.map(item => [item.field, item.message]));
+            if (errors.length) {
+                this.$nextTick(() => {
+                    const first = this.$el.querySelector('[aria-invalid="true"]');
+                    if (first) first.focus();
+                });
+            }
+            return typeof data.detail === "string" ? data.detail : ({
+                401: "Sign in again to manage the mail server.",
+                403: "Administrator access and a current security token are required.",
+                413: "Settings are too large. Shorten the addresses or directory.",
+                422: "Review the mail server fields and try again."
+            })[response.status] || "Server unavailable. Retry shortly.";
+        },
         get hostReportStatus() {
             return ({ reported: "Reported by host", stale: "Outdated report",
                 host_conflict: "Conflicting installations", configuration_changed: "Configuration changed",
@@ -3335,7 +3373,7 @@ function systemStatusManager() {
         },
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
         get selectedEngineVersion() { return this.releaseSelection.engine_version || "Unavailable"; },
-        get selectedAdapterVersion() { return this.releaseSelection.version || "No compatible release"; },
+        get selectedAdapterVersion() { return this.releaseSelection.version || "Awaiting verified release"; },
         get selectedAdapterChannel() { return this.releaseSelection.channel || "Unavailable"; },
         get selectedAdapterVerification() {
             return this.releaseSelection.signature_verified && Number(this.releaseSelection.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now())
@@ -3371,6 +3409,7 @@ function systemStatusManager() {
                 typeof this.adapterInstructions.commands === "string" && Boolean(this.adapterInstructions.commands);
         },
         applyAdapterConfiguration(data) {
+            this.adapterFieldErrors = {};
             this.mailServer = data.mail_server;
             this.failurePolicy = data.failure_policy || "enabled";
             this.engineUrl = data.engine_url || (window.location.protocol === "https:"
@@ -3384,6 +3423,8 @@ function systemStatusManager() {
                 switch_channel: !!boot.switch_channel
             };
             this.releaseSelection = data.release_selection || {};
+            this.nextReleaseRefresh = Number(this.releaseSelection.valid_until || 0) * 1000 ||
+                Date.now() + (this.releaseSelection.status === "checking" ? 30000 : 300000);
             this.resetHostBinding = false;
             this.hostReport = data.host_report || {};
             this.savedAdapterForm = JSON.stringify(this.adapterFormPayload());
@@ -3478,6 +3519,9 @@ function systemStatusManager() {
             // Update labels locally; no HTTP polling, full page refresh or extra service.
             const updateRelativeLabels = () => {
                 this.statusClock = Date.now();
+                if (this.mailServer === "mailcow_rspamd" && !this.adapterSettingsDirty &&
+                        !this.resetHostBinding && !this.adapterSettingsError && !document.hidden &&
+                        this.statusClock >= this.nextReleaseRefresh) void this.loadAdapterSettings();
                 this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
             };
             this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
@@ -3519,13 +3563,14 @@ function systemStatusManager() {
                     credentials: "same-origin", cache: "no-store"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Failed to fetch adapter configuration");
+                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
                 return true;
             } catch (error) {
                 this.adapterInstructions = {};
-                this.adapterSettingsError = error instanceof Error ? error.message : "Adapter settings unavailable";
+                this.adapterSettingsError = error instanceof TypeError
+                    ? "Network error. Retry loading the saved settings." : error.message;
                 return false;
             } finally {
                 this.loadingAdapterSettings = false;
@@ -3535,6 +3580,7 @@ function systemStatusManager() {
             if (this.adapterSettingsBusy) return;
             const payload = this.adapterFormPayload();
             if (this.resetHostBinding) payload.reset_adapter_status = true;
+            this.adapterSaved = false;
             this.savingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3543,10 +3589,15 @@ function systemStatusManager() {
                     body: JSON.stringify(payload)
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
+                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
+                this.adapterSaved = true;
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
-                if (this.adapterInstructions.commands) {
+                if (this.releaseSelection.status === "not_checked") {
+                    notify("Configuration saved successfully. Checking compatible releases.");
+                    this.savingAdapterSettings = false;
+                    await this.loadAdapterSettings();
+                } else if (this.adapterInstructions.commands) {
                     notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
                 } else {
                     notify("Mail-server settings saved in OpenSigWeave. No approved host command is available; SMTP signing is not yet verified.");
@@ -3554,7 +3605,8 @@ function systemStatusManager() {
                 return true;
             } catch (error) {
                 this.adapterInstructions = {};
-                this.adapterSettingsError = error instanceof Error ? error.message : "Failed to save settings";
+                this.adapterSettingsError = error instanceof TypeError
+                    ? "Network error. Check your connection and retry." : error.message;
                 notify("Mail-server settings were not saved.", "error");
                 return false;
             } finally {

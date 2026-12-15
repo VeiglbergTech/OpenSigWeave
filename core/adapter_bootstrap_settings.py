@@ -1,9 +1,4 @@
-"""Non-secret, administrator-approved adapter bootstrap settings.
-
-The release identity and both hashes are explicitly attested by an
-administrator. This is not a network lookup or live compatibility proof.
-The host verifies the independently pinned bootstrap and signed package.
-"""
+"""Mailcow host preferences and ephemeral verified release settings."""
 from __future__ import annotations
 
 from pathlib import PurePosixPath
@@ -30,6 +25,8 @@ class BootstrapSettings(BaseModel):
     @field_validator("root")
     @classmethod
     def validate_root(cls, value: str) -> str:
+        if value and not value.startswith("//"):
+            value = value.rstrip("/") or "/"
         # Match the actual supported Mailcow activation/systemd path contract.
         if value and (not re.fullmatch(r"/[A-Za-z0-9_./-]+", value)
                       or value.startswith("//") or ".." in PurePosixPath(value).parts
@@ -105,3 +102,11 @@ def approved_change(previous, requested: BootstrapSettings, *, confirmed: bool) 
     if requested.has_identity and requested.identity != old.identity and not confirmed:
         raise ValueError("Independently verify and confirm the release and both fingerprints before saving")
     return requested.model_dump()
+
+def host_settings(value) -> BootstrapSettings:
+    """Migrate only stored host preferences, even with partial legacy pins."""
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in {
+            "version", "channel", "bootstrap_sha256", "publisher_key_id", "bootstrap_pins_confirmed"
+        }}
+    return read_settings(value)

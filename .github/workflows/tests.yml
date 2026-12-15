@@ -200,9 +200,11 @@ jobs:
       - name: Install application and Playwright test dependencies
         run: |
           python -m pip install -r requirements.txt
-          npm install --no-save --package-lock=false playwright@1.65.2
+          npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
       - name: Install only Chromium headless shell on the runner
         run: npx playwright install --with-deps --only-shell chromium
+      - name: Exercise mail server setup over HTTPS in Chromium
+        run: python tests/adapter_browser.py
       - name: Test standalone Docker stack and browser end-to-end
         timeout-minutes: 20
         run: |
@@ -242,6 +244,12 @@ jobs:
           python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
+          # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
+          tar cf - tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py |
+            docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
+              --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
+              -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
+              "$(docker compose images -q opensigweave)" sh -ec 'tar xf -; python tests/adapter_distribution_smoke.py'
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
           # The temporary key exists only for the CI environment.
           age_pair="$(docker compose exec -T opensigweave age-keygen)"

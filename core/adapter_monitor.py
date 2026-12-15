@@ -171,15 +171,15 @@ def adapter_instructions(server: str, engine_url: str = "",
             settings = selected.effective_settings(bootstrap)
             if not selected.verified:
                 issue = {
-                    "engine_identity_unavailable": "This Engine build has no supported release identity.",
-                    "publisher_unconfigured": "The trusted adapter publisher key has not been configured on this Engine.",
-                    "publisher_invalid": "The independently configured publisher public key or fingerprint is invalid.",
-                    "no_published_release": "No signed adapter release has been published for this Engine channel yet.",
-                    "no_compatible_release": "No authenticated adapter release matches the current Engine and known host profile.",
+                    "engine_identity_unavailable": "This Engine build has no supported release identity. Install a tagged stable image or rebuild the protected beta with the current updater.",
+                    "publisher_unconfigured": "The trusted adapter publisher key has not been configured on this Engine. Request a publisher-enabled build from the maintainer.",
+                    "publisher_invalid": "The independently configured publisher public key or fingerprint is invalid. Ask the maintainer to verify the Engine trust anchor.",
+                    "no_published_release": "No signed adapter release has been published for this Engine channel yet. Wait for publication, then refresh.",
+                    "no_compatible_release": "No authenticated adapter release matches the current Engine and known host profile. Ask the maintainer for a matching tested release.",
                     "discovery_unavailable": "Adapter release discovery is temporarily unavailable; refresh to retry.",
                     "checking": "Adapter release discovery is in progress; refresh to check again.",
                     "not_checked": "Refresh the release information before copying a command.",
-                }.get(selected.status, "Adapter release metadata could not be verified; installation is blocked.")
+                }.get(selected.status, "Adapter release metadata could not be verified; ask the maintainer to verify the signed assets before retrying.")
             elif not settings.root:
                 issue = "Save the Mailcow directory to generate the install / update command."
             elif not engine_url:

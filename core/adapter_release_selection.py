@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 
+from scripts.adapter_publisher import bundled_publisher
 from core.adapter_bootstrap_settings import BootstrapSettings, read_settings
 from scripts import adapter_distribution as distribution, adapter_package as pkg
 
@@ -57,7 +58,7 @@ class ReleaseSelection:
                 "release_id": pkg.release_id(self.version, self.channel) if self.verified else None}
 
 
-def _identity() -> tuple[str, str, str]:
+def engine_identity() -> tuple[str, str, str]:
     version = os.environ.get("OSW_RELEASE_TAG", "").strip()
     revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
     if not pkg._match(pkg.ENGINE, version) or not pkg._match(pkg.COMMIT, revision):
@@ -70,6 +71,8 @@ def _trust_material() -> tuple[bytes, str]:
     # deployment settings, not a per-adapter web setting or downloaded key.
     encoded = os.environ.get("OSW_ADAPTER_PUBLISHER_PUBLIC_KEY_B64", "").strip()
     fingerprint = os.environ.get("OSW_ADAPTER_PUBLISHER_KEY_ID", "").strip()
+    if not encoded and not fingerprint:
+        return bundled_publisher()
     if not encoded or not fingerprint:
         raise pkg.PackageError("PUBLISHER_TRUST_NOT_CONFIGURED")
     if len(encoded) > 10924 or not pkg._match(pkg.SHA256, fingerprint):
@@ -85,7 +88,7 @@ def _trust_material() -> tuple[bytes, str]:
 
 def resolve_release(*, detected: dict | None = None, allow_network: bool = True) -> ReleaseSelection:
     global _cache
-    version, revision, channel = _identity()
+    version, revision, channel = engine_identity()
     if not version:
         return ReleaseSelection("engine_identity_unavailable")
     scope = "engine_only"

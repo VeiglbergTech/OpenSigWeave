@@ -37,6 +37,7 @@ class ReleaseSelectionTests(unittest.TestCase):
                      "255", "2.40.0", "b"*40, "4.2.3", "2026.12-beta")))
         self.rows = {}
         self.assets = {}
+        self.real_page = dist._release_page
         self.fetch = stack.enter_context(patch.object(dist, "download", side_effect=self.download))
         stack.enter_context(patch.object(dist, "_release_page",
                             side_effect=lambda page: list(self.rows.values()) if page == 1 else []))
@@ -81,6 +82,31 @@ class ReleaseSelectionTests(unittest.TestCase):
         data = self.assets[url]
         self.assertLessEqual(len(data), limit)
         return data
+
+    def test_transport_failure_is_distinct_from_invalid_signature_and_cached(self):
+        # Exercise the actual JSON pagination error boundary.
+        with patch.object(dist, "_release_page", self.real_page):
+            self.fetch.side_effect = pkg.PackageError("GITHUB_DOWNLOAD_UNAVAILABLE")
+            for _ in range(2):
+                self.assertEqual(resolver.resolve_release().status, "discovery_unavailable")
+            self.fetch.assert_called_once()
+
+    def test_bundled_key_requires_canonical_public_bytes_and_matching_pin(self):
+        from scripts import adapter_publisher
+        path = self.root / "publisher.json"
+        with patch.object(adapter_publisher, "PUBLISHER_FILE", path), patch.dict(os.environ,
+                {"OSW_ADAPTER_PUBLISHER_KEY_ID": "", "OSW_ADAPTER_PUBLISHER_PUBLIC_KEY_B64": ""}):
+            self.assertEqual(resolver.resolve_release().status, "publisher_unconfigured")
+            def write(data, pin):
+                path.write_bytes(pkg.canonical({"public_key_pem_b64": base64.b64encode(data).decode(),
+                                                "key_id": pin}))
+            write(self.public, "e"*64)
+            self.assertEqual(resolver.resolve_release().status, "publisher_invalid")
+            write(self.public + b"extra", self.pin)
+            self.assertEqual(resolver.resolve_release().status, "publisher_invalid")
+            write(self.public, self.pin)
+            self.publish("0.1.0")
+            self.assertTrue(resolver.resolve_release().verified)
 
     def test_select_latest_compatible_without_downloading_archive_or_bootstrap(self):
         self.publish("0.3.0", facts=dict(self.facts, engine_version="2027.01-beta"))

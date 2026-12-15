@@ -52,8 +52,10 @@ from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
 from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
-from core.adapter_bootstrap_settings import BootstrapSettings, read_settings
-from core.adapter_release_selection import resolve_release
+from fastapi.exceptions import RequestValidationError
+from core import adapter_setup_errors as setup_errors
+from core.adapter_bootstrap_settings import BootstrapSettings, host_settings
+from core.adapter_release_selection import engine_identity, resolve_release
 from core.adapter_status import current_host_profile
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status, summarize as summarize_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
@@ -410,7 +412,8 @@ class MailAdapterSystemSettings(BaseModel):
                 {"", "/api/v1/engine/signatures"}):
             raise ValueError("Use an HTTPS OpenSigWeave URL without credentials or query parameters")
         try:
-            _ = parts.port
+            if parts.port == 0 or parts.netloc.endswith(":"):
+                raise ValueError
         except ValueError:
             raise ValueError("Invalid engine URL port") from None
         return f"https://{parts.netloc}/api/v1/engine/signatures/"
@@ -437,6 +440,9 @@ class SignatureScheduleRequest(NoLegacySignatureSelectionRequest):
 
 # 3. FastAPI App Initialization
 app = FastAPI(title="OpenSigWeave API", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+app.add_exception_handler(RequestValidationError, setup_errors.validation)
 
 
 @app.on_event("startup")
@@ -616,6 +622,8 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
             expected = request.session.get("csrf_token")
             supplied = request.headers.get("X-CSRF-Token", "")
             if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+                if request.url.path == setup_errors.PATH:
+                    return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
                 return JSONResponse({"detail": "CSRF validation failed"}, status_code=403)
         return await call_next(request)
 
@@ -731,6 +739,22 @@ app.add_middleware(
 app.add_middleware(CSRFProtectionMiddleware)
 app.add_middleware(ManagedSessionGuardMiddleware)
 app.add_middleware(BrowserSessionPolicyGuardMiddleware)
+class AdapterSetupGuard(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        if request.url.path != setup_errors.PATH:
+            return await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            return setup_errors.unexpected(exc)
+        if response.status_code == 401:
+            return setup_errors.error("session_expired", "Sign in again to manage the mail server.", 401)
+        if response.status_code == 503:
+            return setup_errors.error("session_unavailable", "Session verification unavailable. Retry shortly.", 503)
+        return response
+
+
+app.add_middleware(AdapterSetupGuard)
 app.add_middleware(
     BrowserSessionMiddleware,
     secret_key=session_secret,
@@ -1695,10 +1719,8 @@ def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str]
     """Minimal authenticated release facts for adapter compatibility checks."""
     if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
-    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
-    if (not re.fullmatch(r"20[0-9]{2}\.(?:0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?", tag)
-            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+    tag, revision, _ = engine_identity()
+    if not tag:
         raise HTTPException(status_code=503, detail="Verified release identity unavailable")
     response.headers["Cache-Control"] = "no-store, private"
     return {"schema_version": 1, "engine_version": tag, "source_commit": revision,
@@ -1726,7 +1748,7 @@ async def report_adapter_status(request: Request, response: Response,
         if row is None or row.mail_server != "mailcow_rspamd":
             raise HTTPException(status_code=409, detail="Mailcow adapter not configured")
         try:
-            settings = read_settings(row.adapter_bootstrap)
+            settings = host_settings(row.adapter_bootstrap)
             record, status = receive_adapter_status(row.adapter_status_report, report,
                                                      expected_root=settings.root,
                                                      now=int(datetime.now(timezone.utc).timestamp()))
@@ -2531,7 +2553,7 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
 def _selected_adapter_release(row, *, allow_network: bool):
     stored = row.adapter_bootstrap if row is not None else None
     try:
-        settings = read_settings(stored).without_release()
+        settings = host_settings(stored).without_release()
     except ValueError:
         settings = BootstrapSettings()
     reported = row.adapter_status_report if row is not None else None
@@ -2547,9 +2569,9 @@ def _selected_adapter_release(row, *, allow_network: bool):
     return settings, selection, summary
 
 
-def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
+def _admin_adapter_configuration(row: SystemSetupDB | None, *, allow_network=True) -> dict:
     result = _public_system_settings(row)
-    settings, selection, summary = _selected_adapter_release(row, allow_network=True)
+    settings, selection, summary = _selected_adapter_release(row, allow_network=allow_network)
     result["bootstrap"] = settings.model_dump()
     result["release_selection"] = selection.public() if selection is not None else None
     instructions = adapter_instructions(result["mail_server"], result["engine_url"],
@@ -2568,7 +2590,7 @@ def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
 @app.get("/api/admin/mail-adapter-setup")
 def get_mail_adapter_setup(request: Request, response: Response, db: Session = Depends(get_db)):
     if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+        return setup_errors.error("forbidden", "Administrator access is required.", 403)
     response.headers["Cache-Control"] = "no-store, private"
     return _admin_adapter_configuration(db.get(SystemSetupDB, 1))
 
@@ -2577,31 +2599,38 @@ def get_mail_adapter_setup(request: Request, response: Response, db: Session = D
 def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request, response: Response,
                             db: Session = Depends(get_db)):
     if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+        return setup_errors.error("forbidden", "Administrator access is required.", 403)
     row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
     previous_bootstrap = row.adapter_bootstrap if row is not None else None
     next_bootstrap = previous_bootstrap
     if payload.bootstrap is not None:
         if payload.mail_server != "mailcow_rspamd":
-            raise HTTPException(status_code=422, detail="Bootstrap settings require Mailcow / Rspamd")
+            return setup_errors.invalid([setup_errors.field_error("mail_server", message="Select Mailcow / Rspamd for bootstrap settings.")])
         if payload.bootstrap.has_identity or payload.bootstrap.channel or payload.bootstrap_pins_confirmed:
-            raise HTTPException(status_code=422, detail="Adapter release identity is selected automatically by the Engine")
+            return setup_errors.invalid([setup_errors.field_error("bootstrap", "automatic_release", "Reload the form. The Engine selects the release automatically.")])
+        errors = []
+        if not payload.engine_url:
+            errors.append(setup_errors.field_error("engine_url", "required"))
+        if not payload.bootstrap.root:
+            errors.append(setup_errors.field_error("bootstrap.root", "required"))
+        if errors:
+            return setup_errors.invalid(errors)
         next_bootstrap = payload.bootstrap.without_release().model_dump()
     elif payload.mail_server != "mailcow_rspamd":
         next_bootstrap = None
     elif previous_bootstrap is not None:
         try:
-            next_bootstrap = read_settings(previous_bootstrap).without_release().model_dump()
+            next_bootstrap = host_settings(previous_bootstrap).without_release().model_dump()
         except ValueError:
-            next_bootstrap = None
+            return setup_errors.invalid([setup_errors.field_error("bootstrap")])
     if row is None:
         row = SystemSetupDB(id=1)
         db.add(row)
     # A release-version change must not erase the last observed installation.
     # A root, server type or endpoint change invalidates that host binding.
     try:
-        old_root = read_settings(previous_bootstrap).root
-        new_root = read_settings(next_bootstrap).root
+        old_root = host_settings(previous_bootstrap).root
+        new_root = host_settings(next_bootstrap).root
     except ValueError:
         old_root, new_root = None, ""
     if (payload.reset_adapter_status or old_root != new_root or row.mail_server != payload.mail_server
@@ -2631,7 +2660,7 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     if changed_adapter:
         reset_activity_cache()
     response.headers["Cache-Control"] = "no-store, private"
-    return _admin_adapter_configuration(row)
+    return _admin_adapter_configuration(row, allow_network=False)
 
 
 @app.post("/api/admin/mail-adapter-check")

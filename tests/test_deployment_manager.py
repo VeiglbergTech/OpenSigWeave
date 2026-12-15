@@ -606,6 +606,8 @@ class BetaImageAndMigrationTests(unittest.TestCase):
         revision = "a" * 40
         def docker(*args):
             if args[:2] == ("image", "inspect"):
+                if "Config.Env" in args[3]:
+                    return f"OSW_RELEASE_TAG={update.BETA_ENGINE_TAG}\nOSW_RELEASE_SHA={revision}"
                 return revision if "Config.Labels" in args[3] else "sha256:expected"
             return "sha256:expected"
         with patch.object(update, "docker", side_effect=docker), \

@@ -12,7 +12,7 @@ import re
 import sys
 
 from deploy_common import (
-    ROOT, DeploymentError, check_migration, compose, current_channel,
+    ROOT, BETA_ENGINE_TAG, DeploymentError, check_migration, compose, current_channel,
     current_sha, docker, exclusive_lock, git, healthcheck, info, ok, parse_env,
     pristine, remote_sha, run, service_state, system_checks, validate_config, warn,
     verify_release_image, verify_running_release_container, bundle_mode,
@@ -490,7 +490,10 @@ def beta_image_current(revision: str) -> bool:
             '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
             BETA_LOCAL_IMAGE,
         )
-        if label.strip() != revision:
+        identity = docker("image", "inspect", "--format",
+                          '{{range .Config.Env}}{{println .}}{{end}}', BETA_LOCAL_IMAGE).splitlines()
+        if (label.strip() != revision or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in identity
+                or "OSW_RELEASE_SHA=" + revision not in identity):
             return False
         image_id = docker("image", "inspect", "--format", "{{.Id}}", BETA_LOCAL_IMAGE).strip()
         container_id = compose("ps", "-q", "opensigweave").strip()
@@ -642,6 +645,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
         else:
             info("Building unreleased development image")
             os.environ["OSW_BUILD_REVISION"] = fetched
+            os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG if channel == "beta" else ""
             try:
                 compose("build", "--pull", "opensigweave", timeout=3600)
                 if channel == "beta":
@@ -657,6 +661,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                         )
             finally:
                 os.environ.pop("OSW_BUILD_REVISION", None)
+                os.environ.pop("OSW_BUILD_TAG", None)
         write_update_journal(channel=channel, installed=installed, target=fetched,
                              backup=backup, stage="migration")
         info("Stopping application to serialize Alembic migration")

@@ -90,6 +90,9 @@ jobs:
           if not main_matches_sha(os.environ['GH_TOKEN'], os.environ['REVISION']):
               raise SystemExit('Release blocked: main advanced during approval')
           PY
+      - name: Require reviewed adapter publisher in beta and stable Engine images
+        if: needs.verify.outputs.alias != 'alpha'
+        run: python3 -c 'from scripts.adapter_publisher import bundled_publisher; bundled_publisher()'
       - name: Build and publish exact version plus matching channel alias
         shell: bash
         env:
@@ -369,6 +372,10 @@ jobs:
           ref: ${{ needs.verify_adapter.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Match the protected signing pin to the reviewed Engine trust anchor
+        env:
+          OSW_ADAPTER_PUBLISHER_KEY_ID: ${{ vars.OSW_ADAPTER_PUBLISHER_KEY_ID }}
+        run: python3 -m scripts.adapter_publisher
       - name: Reconfirm gates, reviewed live acceptance, sign and publish complete draft
         env:
           GH_TOKEN: ${{ github.token }}
