@@ -132,6 +132,100 @@ class ShellLifecycleTests(unittest.TestCase):
             return self.run_action("install", "--engine-url", self.engine, "--key-stdin", "--commit", self.manifest["source_commit"],
                                    "--channel", "beta", "--engine-version", "2026.12-beta", "--script-sha256", self.manifest["files"][-1]["sha256"])
 
+    def test_repeated_install_and_reinstall_after_full_removal(self):
+        self.install()
+        first_id = self.life.state()["installation_id"]
+        self.install()
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.assertEqual(self.activate.call_count, 1)
+        self.run_action("uninstall")
+        self.install()
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.run_action("uninstall", "--all")
+        self.assertFalse(self.life.store.exists())
+        self.root_script.write_bytes(self.assets[self.s.SCRIPT])
+        self.root_script.chmod(0o700)
+        self.install()
+        self.assertNotEqual(self.life.state()["installation_id"], first_id)
+        self.assertTrue(self.life.state()["active"])
+
+    def test_install_transport_auth_and_compatibility_failures_are_nonmutating(self):
+        from urllib.error import HTTPError, URLError
+        original = self.life.read("reference")
+        for marker, failure in (
+                ("/adapter-manifest", URLError("unreachable engine")),
+                ("/adapter-manifest", HTTPError(self.engine, 401, "Unauthorized", {}, None)),
+                ("https://raw.githubusercontent.com/", URLError("unreachable GitHub")),
+                ("/compatibility", None)):
+            with self.subTest(marker=marker, failure=type(failure).__name__):
+                def faulty(url, limit, key=None):
+                    if marker in url:
+                        if failure is not None:
+                            raise failure
+                        result = self.s.strict_json(self.response(url, limit, key))
+                        result["engine_api"] = "incompatible"
+                        return self.s.canonical(result)
+                    return self.response(url, limit, key)
+                self.fetch.side_effect = faulty
+                with self.assertRaises((OSError, self.s.Refused)):
+                    self.install()
+                self.assertEqual(self.life.read("reference"), original)
+                self.assertFalse(self.life.store.exists())
+                self.activate.assert_not_called()
+        self.fetch.side_effect = self.response
+
+    def test_wrong_root_invalid_settings_and_lock_refuse_without_activation(self):
+        invalid = copy.deepcopy(self.settings)
+        invalid["settings"]["mailcow_root"] = str(self.root / "wrong")
+        invalid["config_revision"] = self.s.sha(self.s.canonical(invalid["settings"]))
+        original = self.settings
+        self.settings = invalid
+        with self.assertRaises(self.s.Refused):
+            self.install()
+        self.settings = original
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.s.fcntl.flock(fd, self.s.fcntl.LOCK_EX | self.s.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(self.s.Refused, "Another adapter operation"):
+                self.install()
+        finally:
+            os.close(fd)
+        self.activate.assert_not_called()
+        self.assertFalse(self.life.store.exists())
+
+    def test_sync_repairs_only_protected_admin_snapshot(self):
+        self.install()
+        path = self.life.paths["policy"]
+        for corrupt in (True, False):
+            with self.subTest(corrupt=corrupt):
+                if corrupt:
+                    path.write_bytes(b"invalid")
+                else:
+                    path.unlink()
+                with self.assertRaises((ValueError, self.s.Refused, OSError)):
+                    self.run_action("verify")
+                self.fetch.reset_mock()
+                self.run_action("sync")
+                self.assertEqual(path.read_bytes(), self.s.canonical(self.policy))
+                self.assertFalse(any("adapter-manifest" in call.args[0] or call.args[0].startswith("https://raw.")
+                                     for call in self.fetch.call_args_list))
+                self.assertEqual(self.activate.call_count, 1)
+        path.unlink()
+        self.fetch.side_effect = OSError("Engine unavailable")
+        with self.assertRaises(OSError):
+            self.run_action("sync")
+        self.assertFalse(path.exists())
+        payload = self.reports.call_args.args[2]
+        self.assertEqual(payload["integrity"], "failed")
+        self.assertEqual(payload["last_sync_result"], "failed")
+        self.assertIsNone(payload["policy_version"])
+        self.fetch.side_effect = self.response
+        path.symlink_to(self.life.paths["credentials"])
+        before = self.life.paths["credentials"].read_bytes()
+        with self.assertRaises((OSError, self.s.Refused)):
+            self.run_action("sync")
+        self.assertEqual(self.life.paths["credentials"].read_bytes(), before)
+
     def test_shell_help_and_inventory_agree(self):
         result = subprocess.run(["bash", str(SCRIPT), "help"], capture_output=True, text=True, check=True)
         self.assertIn("uninstall", result.stdout)

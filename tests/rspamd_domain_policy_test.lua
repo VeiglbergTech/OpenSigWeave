@@ -51,8 +51,21 @@ io.open = function(path, mode)
     return admin_open(path, mode)
 end
 assert(policy.must_tempfail(t, 'disabled', opts), 'corrupt runtime must not revive older Off')
+io.open = function(path, mode)
+    if path == opts.domain_policy_runtime_file then
+        return {read=function() return 'OSW_POLICY_FIXTURE' end, close=function() end}
+    end
+    return nil, 'missing', 2
+end
+assert(policy.must_tempfail(t, 'disabled', opts), 'missing admin anchor must not revive an old runtime Off')
 io.open = admin_open
 opts.domain_policy_runtime_file = nil
+local canonical = '{"format":"opensigweave-domain-policy-v2","generated_at":900,"policy_version":"'
+    .. fixture.policy_version .. '","domains":{"example.test":false,"sub.example.test":true}}'
+assert(policy.decode_snapshot(canonical, true), 'fresh exact canonical snapshot')
+assert(not policy.decode_snapshot(canonical .. '\n', true), 'noncanonical fresh response refused')
+assert(not policy.decode_snapshot(canonical:gsub('"generated_at":900', '"generated_at":900,"generated_at":900'), true),
+    'duplicate fields refused even with permissive parser')
 local required = {get_user=t.get_user, get_from=function() return {{addr='tester@sub.example.test'}} end}
 assert(policy.must_tempfail(required, 'enabled', opts), 'Enabled must reject required domain')
 assert(policy.must_tempfail(required, 'disabled', opts), 'domain On overrides global Disabled')

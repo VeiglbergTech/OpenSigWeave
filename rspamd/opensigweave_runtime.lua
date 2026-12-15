@@ -75,8 +75,17 @@ function M.register(config, options, policy)
             local ok, started = pcall(http.request, {url=base .. "/api/v1/engine/adapter-status",
                 config=cfg, ev_base=ev_base, method="POST", body=body, timeout=10,
                 max_size=4096, no_ssl_verify=false, headers={["X-Engine-Key"]=options.engine_api_key,
-                ["Content-Type"]="application/json"}, callback=function(err, code)
-                    if err or code ~= 200 then logger.warnx(cfg, "OpenSigWeave: runtime status delivery failed") end
+                ["Content-Type"]="application/json"}, callback=function(err, code, body)
+                    local accepted = false
+                    if not err and code == 200 and body then
+                        local ok, value = pcall(function()
+                            local parser = ucl.parser()
+                            if not parser:parse_string(tostring(body)) then return nil end
+                            return parser:get_object()
+                        end)
+                        accepted = ok and type(value) == "table" and value.status == "accepted"
+                    end
+                    if not accepted then logger.warnx(cfg, "OpenSigWeave: runtime status delivery failed or host binding rejected") end
                     complete()
                 end})
             if not ok or not started then complete() end

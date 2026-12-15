@@ -2,8 +2,10 @@
 
 PR #57 introduces `scripts/osw-adapter.sh` as the sole new administrative
 entry point. The Engine's immutable build inventory now includes the script
-and five Lua files (including the controller runtime). The Engine still publishes
-`installable: false`; do not attempt production installation from this draft.
+and five Lua files (including the controller runtime). Normal builds publish
+`installable: false`. Only an explicitly opted-in, isolated beta acceptance
+image may freeze `installable: true` at build time. This is not a production
+release or approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
 
 ## Host contract and prerequisites
 
@@ -75,7 +77,7 @@ module/config mounts and the administrative policy directory are read-only.
 Only the nested runtime cache is writable. The script discovers the image's
 _rspamd UID/GID and version, creates a restricted cache directory, and
 checks read/write access in the active container. Real-image behavior still
-requires live confirmation before installable manifests are enabled.
+requires live confirmation before production manifests may be enabled.
 
 A nonblocking lock on the Mailcow root directory serializes operations
 without introducing a global lock file. Candidate files are staged in
@@ -174,9 +176,9 @@ time independently.
 
 ## Remaining acceptance blockers
 
-Keep the manifest non-installable until actual Mailcow/Rspamd/Compose
+Keep normal production manifests non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated. Historical distribution programs remain solely as regression fixtures and
+have been validated. Explicit acceptance builds are a separate local test-only opt-in. Historical distribution programs remain solely as regression fixtures and
 are excluded from the Engine image. Legacy report parsing is retained only
 for migration; it never certifies the current lifecycle. No protected-branch merge or beta promotion is authorized.
 
@@ -218,6 +220,48 @@ The System Status tab has eight compact evidence rows. Missing or stale host
 reports are Unknown, not Online, and a previous integrity scan does not become
 a new scan on heartbeat. Advanced Diagnostics is collapsed by default and
 shows revisions, hashes, report timestamps and detailed evidence. Installation
-and update remain blocked while `installable: false`; the eligible-target
-path, including initial copy before the first host report, is covered by test
-fixtures. Live SMTP, DKIM and Mailcow acceptance remain phase-5 gates.
+and update remain blocked while `installable: false`; an opt-in beta acceptance
+image exposes the eligible-target path even before the first host report, with
+a test-only warning. The build flag is not an environment switch at runtime.
+Live SMTP, DKIM and Mailcow acceptance remain gates. After a successful full
+uninstall, explicitly reset the host binding in Configuration before reinstalling
+and accepting a new installation ID; do not reset a binding to hide a conflict.
+
+## Final file inventory
+
+```text
+MAILCOW_ROOT/
+├── osw-adapter.sh
+├── docker-compose.override.yml    # owned mount block; preserve foreign content
+└── data/conf/
+    ├── rspamd/rspamd.conf.local   # one managed include
+    └── osw-adapter/
+        ├── .gitignore
+        ├── adapter.conf          # root-only credentials
+        ├── state.json
+        ├── active/
+        │   ├── manifest.json
+        │   ├── settings.json
+        │   ├── opensigweave.conf  # root-only UCL, mounted read-only
+        │   ├── scripts/osw-adapter.sh
+        │   └── rspamd/
+        │       ├── opensigweave.lua
+        │       ├── opensigweave_cid.lua
+        │       ├── opensigweave_domain_policy.lua
+        │       ├── opensigweave_mime.lua
+        │       └── opensigweave_runtime.lua
+        ├── policy/
+        │   ├── policy.json        # administrative snapshot
+        │   └── runtime/policy.json # controller cache when populated
+        ├── rollback/              # optional previous manifest/settings/source bytes
+        └── transaction.json      # present only during/recovering a transaction
+```
+
+Temporary candidate and migration quarantine paths are not additional services.
+The shell `status` command reports the administrative snapshot's policy version;
+use the periodic host evidence and runtime cache version to assess the actual
+controller-synchronized version. No command proves SMTP delivery or DKIM.
+
+### Recover a damaged administrative policy snapshot
+
+If the protected administrative snapshot is missing or corrupt, the runtime refuses to use a worker cache as an independent exemption anchor. Run `osw-adapter.sh sync` with an available authenticated Engine to restore a verified snapshot without changing software. Unsafe ownership, symlinks, or other integrity violations still require operator investigation; sync does not override them. An unsuccessful repair must not report a valid policy or verified integrity.

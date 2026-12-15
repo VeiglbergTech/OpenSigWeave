@@ -824,12 +824,17 @@ class Lifecycle:
         require(re.fullmatch(r"[!-~]{32,4096}", data["key"]), "Invalid stored Engine key")
         return data
 
-    def verify(self, state, credentials):
+    def verify(self, state, credentials, *, repair_policy=False):
         manifest, settings = self.load("active")
         validate_settings(settings, self.root, credentials["engine_url"])
         require(self.read("script") == self.files("active")[SCRIPT], "Local management script integrity mismatch")
         require(regular(self.paths["ucl"], MAX_JSON, private=True) == ucl(settings, credentials["key"], manifest, state), "Local Rspamd configuration integrity mismatch")
-        validate_policy(strict_json(regular(self.paths["policy"], MAX_JSON)), fresh=False)
+        if repair_policy:
+            # Repair only a protected administrative snapshot, never a foreign path.
+            if os.path.lexists(self.paths["policy"]):
+                regular(self.paths["policy"], MAX_JSON, allow_empty=True)
+        else:
+            validate_policy(strict_json(regular(self.paths["policy"], MAX_JSON)), fresh=False)
         self.reference(state["active"])
         self.base_override(state["active"])
         self.config(state["active"])
@@ -1388,7 +1393,8 @@ def report_action(action, state, manifest, settings, credentials, policy=None, s
                "engine_version": manifest["engine_version"], "channel": manifest["channel"],
                "rspamd_version": state["rspamd_version"],
                "applied_config_revision": settings["config_revision"] if active else None,
-               "integrity": "verified" if active else "unknown", "integrity_checked_at": observed if active else None,
+               "integrity": ("verified" if policy is not None else "failed") if active else "unknown",
+               "integrity_checked_at": observed if active else None,
                "compatibility": "host_preflight_passed" if active else "unknown", "last_sync_result": sync_result,
                "policy_version": policy["policy_version"] if policy else None,
                "last_successful_sync_at": observed if sync_result == "success" else None}
@@ -1521,7 +1527,7 @@ def main(script, argv):
             life.base_override(False)
             life.verify_live(life.config(False), False)
         credentials = life.credentials() if state is not None else None
-        manifest, settings = life.verify(state, credentials) if state is not None else (None, None)
+        manifest, settings = life.verify(state, credentials, repair_policy=args.action == "sync") if state is not None else (None, None)
         if active:
             life.verify_live(life.config(True), True)
         if args.action in ("status", "verify"):
@@ -1571,10 +1577,14 @@ def main(script, argv):
         if args.action == "sync":
             require(active, "Install the adapter before synchronizing")
             try:
+                prior_policy = validate_policy(strict_json(life.read("policy")), fresh=False)
+            except (Refused, OSError, ValueError, TypeError, KeyError):
+                prior_policy = None
+            try:
                 desired, policy = fetch_settings(root, credentials["engine_url"], credentials["key"])
             except (Refused, OSError, ValueError, TypeError, KeyError):
                 report_action("sync", state, manifest, settings, credentials,
-                              validate_policy(strict_json(life.read("policy")), fresh=False), "failed")
+                              prior_policy, "failed")
                 raise
             # Never fetch or change software in sync. Keep the prior software
             # rollback generation untouched, and restore config on failure.
@@ -1587,7 +1597,7 @@ def main(script, argv):
             except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                 if not os.path.lexists(life.journal):
                     report_action("sync", state, manifest, settings, credentials,
-                                  validate_policy(strict_json(life.read("policy")), fresh=False), "failed")
+                                  prior_policy, "failed")
                 raise
             report_action("sync", refreshed, manifest, desired, credentials, policy, "success")
             print("Administrative configuration and policy synchronized; SMTP unverified")

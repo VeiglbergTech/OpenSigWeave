@@ -37,7 +37,7 @@ class AdapterManagementTests(unittest.TestCase):
         options, reason = command_options(self.desired, self.target, {}, key_available=True)
         self.assertEqual(set(options), set(ACTIONS))
         self.assertTrue(all(options.values()))
-        self.assertFalse(reason)
+        self.assertIn("not approved for production", reason)
         for target, report in ((dict(self.target, installable=False), {}), (None, {}),
                                (self.target, {"status": "host_conflict"}),
                                (self.target, {"update_status": "channel_mismatch"})):

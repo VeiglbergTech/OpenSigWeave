@@ -31,6 +31,21 @@ class AdapterBuildManifestTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             build.write_build_manifest(self.record, self.root)
 
+    def test_acceptance_is_explicit_frozen_and_beta_only(self):
+        with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "1"}):
+            build.write_build_manifest(self.record, self.root)
+            self.assertFalse(self.load()["installable"])
+        self.record.unlink()
+        build.write_build_manifest(self.record, self.root, acceptance=True)
+        self.assertTrue(self.load()["installable"])
+        with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "0"}):
+            self.assertTrue(self.load()["installable"])
+        self.record.unlink()
+        for tag in ("2026.12", "", "2026.12-alpha"):
+            with patch.dict(os.environ, {"OSW_RELEASE_TAG": tag}), self.assertRaises(ValueError):
+                build.write_build_manifest(self.record, self.root, acceptance=True)
+        self.assertFalse(self.record.exists())
+
     def test_source_change_rejected(self):
         build.write_build_manifest(self.record, self.root)
         (self.root / source.FILES[0]).write_bytes(b"modified")

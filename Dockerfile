@@ -17,6 +17,8 @@ FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7acca
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
+# Explicit local-only acceptance opt-in; deliberately not an ENV variable.
+ARG OSW_ADAPTER_ACCEPTANCE_BUILD=0
 ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     OSW_RELEASE_SHA=${OSW_RELEASE_SHA}
 
@@ -63,7 +65,11 @@ RUN groupadd --gid 10001 opensigweave \
 # Freeze the adapter inventory outside the application user's writable tree.
 # Unversioned/dev and alpha builds do not acquire a release manifest.
 RUN install -d -o root -g root -m 0755 /usr/local/share/opensigweave \
-    && python -m core.adapter_build_manifest
+    && case "$OSW_ADAPTER_ACCEPTANCE_BUILD" in \
+         0) python -m core.adapter_build_manifest ;; \
+         1) python -m core.adapter_build_manifest --acceptance ;; \
+         *) echo "Invalid adapter acceptance build mode" >&2; exit 1 ;; \
+       esac
 
 USER 10001:10001
 

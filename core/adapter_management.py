@@ -98,7 +98,7 @@ def command_options(desired, target, report, *, key_available: bool):
         return options, "The Engine credential is unavailable."
     options["install"] = True
     options["update"] = True
-    return options, ""
+    return options, "Isolated beta acceptance build — not approved for production."
 
 
 def local_command(root, action):

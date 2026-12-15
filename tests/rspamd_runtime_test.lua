@@ -1,6 +1,7 @@
 -- Real callback logic, simulated Rspamd worker/HTTP/filesystem interfaces.
 local source = arg[1] or "rspamd/opensigweave_runtime.lua"
 local requests, on_load, periodic, writes, status_body = {}, nil, nil, {}, nil
+local warnings = 0
 local now = 1800000000
 local CACHE = "/etc/opensigweave-policy/runtime/policy.json"
 local ADMIN = "/etc/opensigweave-policy/policy.json"
@@ -9,8 +10,10 @@ package.loaded.rspamd_http = {request=function(opts) requests[#requests+1] = opt
 package.loaded.rspamd_util = {get_time=function() return now end, random_hex=function(n) return string.rep("b",n) end,
     create_file=function(path,mode) assert(path:sub(1,#CACHE)==CACHE and mode==384); return 42 end,
     close_file=function(fd) assert(fd==42); return true end}
-package.loaded.rspamd_logger = {errx=function() end, warnx=function() end}
-package.loaded.ucl = {to_format=function(body) status_body = body; return "fixture" end}
+package.loaded.rspamd_logger = {errx=function() end, warnx=function() warnings=warnings+1 end}
+package.loaded.ucl = {to_format=function(body) status_body = body; return "fixture" end,
+    parser=function() local value; return {parse_string=function(_, body) value=body; return true end,
+        get_object=function() return {status=value} end} end}
 local config = {add_on_load=function(_, fn) on_load=fn end,
     add_periodic=function(_, ev, interval, fn) assert(ev == "ev" and interval == 30); periodic=fn end}
 local options = {policy_sync_interval_seconds=30, api_url="https://engine.example.test/api/v1/engine/signatures/",
@@ -41,7 +44,8 @@ requests[1].callback(nil,200,"valid")
 assert(#writes==1 and #requests==2 and status_body.last_sync_result=="success" and status_body.integrity=="unknown")
 assert(status_body.policy_version==string.rep("f",64) and status_body.last_successful_sync_at==now*1000)
 assert(periodic() and #requests==2)
-requests[2].callback(nil,200)
+requests[2].callback(nil,200,"accepted")
+assert(warnings==0)
 now=now+30
 assert(periodic() and #requests==3)
 requests[3].callback("outage",503,nil)
@@ -51,6 +55,16 @@ now=now+30
 assert(periodic() and #requests==5)
 requests[5].callback(nil,200,"valid")
 assert(#writes==2 and status_body.last_sync_result=="success")
-requests[6].callback(nil,200)
+local before=warnings
+requests[6].callback(nil,200,"host_conflict")
+assert(warnings==before+1)
+-- Recreated primary controller starts a new independent cycle; invalid policy
+-- never replaces the last known good file.
+on_load(config,"ev",{is_primary_controller=function() return true end})
+now=now+30
+assert(periodic() and #requests==7)
+requests[7].callback(nil,200,"invalid")
+assert(#writes==2 and status_body.last_sync_result=="failed")
+requests[8].callback(nil,200,"accepted")
 io.open, os.rename, os.remove=original_open,original_rename,original_remove
 print("Primary controller, no overlap, policy refresh, heartbeat and recovery PASS")

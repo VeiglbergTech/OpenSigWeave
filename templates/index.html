@@ -1238,9 +1238,9 @@
                         <textarea x-model="systemSenders" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.system_mail_senders')" aria-describedby="adapter-errors" rows="3" maxlength="16384" class="osw-adapter-field"></textarea>
                       </label>
                     </div>
-                    <label x-show="hostReport.status === 'host_conflict' || hostReport.status === 'invalid_evidence'" class="flex items-start gap-3 text-sm">
+                    <label x-show="hostReport.status === 'host_conflict' || hostReport.status === 'invalid_evidence' || hostReport.installation_state === 'uninstalled'" class="flex items-start gap-3 text-sm">
                       <input type="checkbox" class="osw-switch" role="switch" x-model="resetHostBinding" :aria-invalid="adapterInvalid('reset_adapter_status')">
-                      Reset the host binding on save after reviewing conflicting installations.
+                      Reset the host binding on save after reviewing conflicting installations or completing a full uninstall.
                     </label>
                     <p class="text-sm" x-show="mailServer === 'mailcow_rspamd'">Saved settings are applied on the host by sync, install or update.</p>
                   </section>

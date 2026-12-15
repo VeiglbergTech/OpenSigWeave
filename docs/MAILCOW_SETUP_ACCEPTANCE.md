@@ -1,164 +1,223 @@
-# Mailcow setup and WAL-TEST-01 acceptance
+# PR #57 — WAL-TEST-01 Mailcow acceptance runbook
 
-> The independent release/publication steps below are historical during PR #57's
-> [Engine-owned distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md).
-> Do not run those steps. The new lifecycle needs a revised live runbook;
-> the existing mailflow and security acceptance requirements remain mandatory.
+**NO-GO for production. No live result recorded.** This runbook is for the
+maintainer of the isolated WAL-TEST-01 lab, with an independently restorable
+Mailcow/Engine snapshot, disposable accounts/domains and controlled recipients.
+The earlier signed-package procedure is [archived](https://github.com/VeiglbergTech/OpenSigWeave/blob/d3815496b4c669097fbf81bb1d25930d5c769bd3/docs/MAILCOW_SETUP_ACCEPTANCE.md).
+No merge, beta promotion, tag, independent release, publisher key or new
+resident service is needed. Stop on any unexpected state. Never run these
+destructive tests against live production mail.
 
-**Live results pending.** Use disposable accounts, an isolated mail route and
-a controlled external recipient. Record UTC times, Git SHAs, run IDs and
-sanitized results. Keep credentials, raw messages, addresses and local logs
-out of GitHub. Stop on any unexpected state. Never change branch protections.
+## A. Build the exact PR source before merging
 
-## Reproduction on dev e06945a
-
-| Check | Observation and impact | Repair |
-|---|---|---|
-| Save Mailcow with an HTTPS origin and `/opt/mailcow-dockerized/` | HTTP 422 on `bootstrap.root`. The same path without the last slash worked. | Normalize the trailing slash. Retain the absolute-path and traversal checks. |
-| Also submit `http://rspamd:11334` with monitoring off | The hidden controller still failed private literal IP validation. The portal discarded both error locations and FastAPI echoed raw input. | Keep SSRF checks, show rejected controls and safe messages, preserve edits. |
-| Compare the UI string with WAL | This revision used "Invalid settings". The exact message "Invalid configuration" and the original WAL payload could not be established. | Record the status, error codes, field names and reference only on the next live attempt. |
-| Save during cold discovery | The previous PUT waited for GitHub after commit. JSON handlers reclassified transport failures as invalid metadata. | Use cached evidence on PUT and a separate GET. Preserve network errors and refresh expired evidence. |
-| Inspect the beta source build overlay and PR #55 resolver | The image lacked both required build arguments. An unversioned build cannot select a channel. An incomplete legacy pin set could discard the host root. | Pass the beta identity on install and update. Read host preferences independently of obsolete pins. |
-| Check published assets and trust | At inspection only 2026.11-alpha was listed, no adapter tag or assets. Only ghcr-release appeared in the environment list. Variable inventory was unavailable. | Require reviewed public material and matching signing pin. No test key ships. |
-| Run signed 0.9.0 → 0.10.0 in the disposable host | Installation completed without an immediate report. Activation on update rejected its own journal above 1 MiB. Checkpoints recursively embedded older backups. | Report after the verified receipt. Keep one previous release, preserve the complete transaction journal and bound aggregate sizes separately. |
-
-Existing 0027/0028 JSON columns need no schema change. Settings reads ignore
-obsolete channel, version, confirmation and pins. A successful save persists
-cleaned host preferences. Invalid stored URLs are hidden for review. A change
-to the endpoint, root or server invalidates the old host binding. A stale
-report proves neither absence nor a working installation. A conflict requires
-manual review before using the reset checkbox. A signed local receipt, a
-host self-report, a successful policy fetch and SMTP evidence are distinct.
-
-## Acceptance order
-
-1. Preserve a verified restorable Engine and Mailcow backup and capture the
-   current configuration, host status and file ownership privately. Verify the
-   intended Compose project. Never test a destructive lifecycle on a production
-   host. Use the existing beta checkout on WAL-TEST-01 only after protected
-   promotion. Before that, use the isolated CI rehearsal for this draft.
-2. Run `./update.sh --version`, `./update.sh --beta --dry-run` and
-   `./update.sh --beta`. Review critical paths and backup gates. Do not bypass
-   them. An older updater can perform the first build without the new tag.
-   Run the updated `./update.sh --beta` again if the identity check below fails.
-   For a fresh, separate beta rehearsal use `./install.sh --channel beta --disposable-rehearsal`.
-3. From the Engine checkout, verify the running image using the same Compose
-   files/project as the installation. Include the native HTTPS overlay if used.
+Use the complete reviewed 40-character PR head SHA from GitHub after the
+final CI and CodeQL check. Do not substitute a branch name, moving beta
+tag or an unverified local tree. Perform on a separate Engine test host
+or isolated Engine project, using a distinct HTTPS hostname and port.
 
 ```bash
 set -euo pipefail
-test "$(git branch --show-current)" = beta
-docker compose -f compose.yaml -f compose.build.yaml exec -T opensigweave \
-  python - "$(git rev-parse HEAD)" <<'PY'
+umask 077
+read -r -p "Reviewed PR #57 SHA (40 lowercase hex): " SHA
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+LAB="$(mktemp -d "$HOME/osw-pr57-acceptance.XXXXXXXX")"
+git clone --no-checkout https://github.com/VeiglbergTech/OpenSigWeave.git "$LAB/src"
+cd "$LAB/src"
+git fetch origin refs/pull/57/head
+test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+git checkout --detach "$SHA"
+test "$(git rev-parse HEAD)" = "$SHA"
+test -z "$(git status --porcelain --untracked-files=all)"
+IMAGE="opensigweave-pr57-acceptance:$SHA"
+docker build --build-arg OSW_RELEASE_TAG=2026.12-beta \
+  --build-arg OSW_RELEASE_SHA="$SHA" \
+  --build-arg OSW_ADAPTER_ACCEPTANCE_BUILD=1 \
+  --label "org.opencontainers.image.revision=$SHA" \
+  -t "$IMAGE" .
+docker image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+```
+
+The explicit build-only flag makes the frozen root-owned manifest eligible
+for an isolated beta test. Ordinary builds omit the flag (default 0); no
+runtime environment flag, admin setting or CI bypass enables installation.
+Never publish or use this test image as a production release.
+
+Generate fresh configuration using the existing config manager; never copy
+production keys or databases into the lab. Choose the separate test hostname
+and local reverse-proxy bind/port in the interactive setup. The proxy must
+provide a trusted certificate and the exact trusted proxy CIDR; do not disable
+certificate validation. See [installation and HTTPS](INSTALL_UPDATE.md).
+
+```bash
+read -r -p "Isolated Engine HTTPS hostname: " HOST
+read -r -p "Trusted immediate reverse-proxy CIDR: " PROXY_CIDR
+read -r -p "Disposable admin email: " ADMIN_EMAIL
+./generate_config.sh --hostname "$HOST" --allowed-hosts "$HOST" \
+  --trusted-proxy-cidrs "$PROXY_CIDR" --admin-email "$ADMIN_EMAIL"
+./generate_config.sh --check
+printf 'services:\n  opensigweave:\n    image: %s\n    pull_policy: never\n' "$IMAGE" > "$LAB/acceptance.yaml"
+docker compose -p osw-pr57-acceptance -f compose.yaml -f "$LAB/acceptance.yaml" config --quiet
+docker compose -p osw-pr57-acceptance -f compose.yaml -f "$LAB/acceptance.yaml" up -d --wait
+docker compose -p osw-pr57-acceptance -f compose.yaml -f "$LAB/acceptance.yaml" \
+  exec -T opensigweave python - "$SHA" <<'PY'
 import sys
-from core.adapter_release_selection import engine_identity, resolve_release
-from scripts.adapter_publisher import bundled_publisher
-from scripts.deploy_common import BETA_ENGINE_TAG
-if engine_identity() != (BETA_ENGINE_TAG, sys.argv[1], "beta"):
-    sys.exit("Wrong running beta identity")
-bundled_publisher()
-s = resolve_release()
-print(s.status, s.engine_version, s.channel, s.version, s.compatibility_scope)
-if not s.verified:
-    sys.exit("Distribution pending or blocked. Repeat after protected publication.")
+from core.adapter_build_manifest import load_build_manifest
+from core.adapter_manifest import engine_identity
+m = load_build_manifest()
+assert engine_identity() == ("2026.12-beta", sys.argv[1], "beta")
+assert m["source_commit"] == sys.argv[1] and m["installable"] is True
+assert len(m["files"]) == 6
+print(m["source_commit"], m["content_sha256"], m["channel"], len(m["files"]))
 PY
 ```
 
-4. Independently of publication, log in at `/admin/system`. Compare the migrated
-   HTTPS endpoint, root, Failure Policy and monitoring preferences. Save a path
-   with a trailing slash. Reload and verify persisted settings. Test a bad path
-   and HTTP Engine address together. Expect two highlighted errors and no
-   loss of edits. Correct and save. Test a second time during a controlled
-   discovery outage. A verified cached selection may last up to five minutes.
-5. The first signed release needs prior real acceptance of the exact source
-   under the existing protected release procedure. On an isolated pre-release
-   clone use the independently verified pinned-source manager procedure in
-   [the manager checkpoint](ADAPTER_MANAGER_CHECKPOINT.md). Never replace an
-   existing signed host with an unsigned source or claim this establishes
-   production distribution. Complete the matrix below on that source before
-   signing. Repeat with the official artifacts after publication. If the
-   protected branch, signer or evidence is unavailable, record the remaining
-   gates as blocked.
-6. On the signed path verify the latest compatible version, beta channel and
-   Engine-only scope before any report. Copy to a trusted Mailcow terminal.
-   Inspect the exact multiline command, root and HTTPS origin. Confirm the
-   trust and install prompts, entering the Engine key only at masked input.
-   The exact local profile must match. A mismatch must stop before activation.
-   Keep the signed downloader intact. Never pipe unchecked network bytes to a shell.
+Complete browser setup at the test HTTPS origin using the private one-time
+setup token. Record SHA, image ID, manifest content digest, CI run IDs, UTC
+clock and test project. The immutable image binds source bytes and revision;
+do not change source or mount replacement manifest files. For the default
+build gate, build a second local image with the same tag/SHA arguments but
+without the acceptance flag and verify its manifest has installable=false.
 
-## Host verification
+## B. Baseline and install on WAL-TEST-01
 
-On the isolated Mailcow host set `MAILCOW` to its absolute Compose directory
-and `OSW` to a trusted checkout of the tested revision. Use the actual Failure
-Policy. Run the following after install, repeat invocation and update.
+Use a disposable actual Mailcow host or isolated VM snapshot; the shell
+requires root-owned canonical Docker Compose paths and Rspamd 4.2.3
+(including package suffixes). Verify running image digest, time
+synchronization, trusted CA and HTTPS reachability. Export privately a
+restorable snapshot of the Engine and the full Mailcow configuration/data.
+Do not start a second production mail route or change inbound port 25.
 
 ```bash
-set -euo pipefail
+read -r -p "Canonical isolated Mailcow root: " MAILCOW
 cd "$MAILCOW"
-sudo osw-adapter status --json
-sudo osw-adapter verify --json
-sudo systemctl is-enabled opensigweave-mailcow-policy.timer
-sudo systemctl is-active opensigweave-mailcow-policy.timer
-sudo systemctl start opensigweave-mailcow-policy.service
+test "$(pwd -P)" = "$MAILCOW"
+sudo docker compose config --quiet
+sudo docker compose exec -T rspamd-mailcow rspamd --version
 sudo docker compose exec -T rspamd-mailcow rspamadm configtest
-sudo python3 "$OSW/scripts/check_mailcow_modules.py" --mailcow-dir "$MAILCOW" --policy enabled --json
-sudo osw-adapter check --report-status --json | python3 -c '
-import json,sys
-r=json.load(sys.stdin)
-if not (r.get("integrity")=="verified" and r.get("host_report_sent") and
-        r.get("publisher_signature_verified") and r.get("installed_release_identity_verified")):
-    sys.exit("Host verification incomplete")
-print(r["installed_adapter_version"],r["candidate_version"],r["update_available"])'
+sudo sha256sum docker-compose.yml mailcow.conf
+sudo stat -c '%a %u %g %n' data/conf/rspamd/rspamd.conf.local
 ```
 
-Verify central storage under `data/conf/osw-adapter`, read-only mounts, no
-private material in Git and no unrelated Compose or Rspamd changes. Existing
-global layouts remain managed in place. For unmanaged adoption verify the
-original endpoint, key and failure policy before authorizing adoption. Clear
-the migration option after use. Mixed layouts, unexpected links and modified
-files require reconciliation. Do not move or merge trust stores by hand.
+Record private hashes of any pre-existing override/reference and foreign
+mounts. For a managed legacy installation, record its old local verification
+and timer state before migration. Unknown/mixed/adopted layouts or cross-
+filesystem quarantine are hard stops, not permission to remove anything.
 
-Check immediate and subsequent five-minute reports in Advanced Diagnostics.
-Compare Engine receipt and host observation times and the local policy digest.
-Repeat after separate Engine and adapter service restarts. Confirm stale status
-after more than 15 minutes without reports, then fresh status after recovery.
-Publish a newer approved compatible version through the protected process,
-refresh and repeat the same command flow. Confirm repeated application causes
-no unnecessary recreation. Exercise interrupted recovery and rollback on a
-snapshot clone. Never lower the accepted version floor. After a successful
-rollback the installed receipt may be unknown. On the disposable clone only,
-test `sudo osw-adapter uninstall --all`, inspect removal and preservation of
-unrelated configuration, reset the reviewed old binding and reinstall.
-
-## Mail flow matrix
-
-Use unique test markers and compare received raw source with sent fixtures.
-Keep each case pending until independently observed.
-
-| Case | Expected evidence |
-|---|---|
-| New SOGo plain text and HTML, multipart alternative | One intended signature in each eligible body, valid charset and transfer encoding |
-| Reply and forward, including nested quotes | Correct placement before quoted material, no new duplicate on repeated processing |
-| Related CID images, mixed attachments and non-ASCII names | References resolve and decoded original attachment SHA-256 values match |
-| Rotation across multiple messages | Selected signatures follow the configured policy, one insertion per eligible body |
-| Signed or encrypted content | Protected MIME content remains intact |
-| Required and optional domains, normal service | Correct policy for each domain and final recipient DKIM pass after injection |
-| Engine unavailable with Failure Policy enabled | Required and uncertain policies return temporary 4xx at DATA end. Confirmed optional domain can deliver unsigned. No false success or duplicate delivery |
-| Engine restored | Successful policy sync, new host report, successful retry, signature once and recipient DKIM pass |
-
-In a maintenance window on the isolated stack, stop only the Engine service,
-then restart it even if a probe fails. Separately from SOGo, run this SMTP
-probe with controlled addresses. Set `EXPECT` to `temporary-reject` for the
-required-domain outage and `accepted` for normal delivery and the confirmed
-optional domain. Inspect the recipient and Postfix queue independently.
+In **Admin → System → Mailserver → Configuration** choose Mailcow / Rspamd,
+save the canonical root and exact trusted Engine HTTPS endpoint, select the
+test failure policy and default 30-second sync interval. Save a valid config
+before copying **Install**, even if the host has not reported. The command
+must contain the exact SHA and script hash and only the clipboard receives
+the full API key. Run it in a protected interactive shell on WAL-TEST-01:
+disable shell history for the session, protect the clipboard and any sudo I/O
+recording; never post the command, key or raw logs to GitHub. Do not manually
+rewrite the command or use a mutable GitHub URL. Clear the clipboard afterward.
 
 ```bash
-python3 scripts/probe_mailcow_submission.py --confirm-isolated-test \
-  --host "$SMTP_HOST" --port 587 --tls starttls --username "$TEST_LOGIN" \
-  --sender "$TEST_SENDER" --recipient "$TEST_RECIPIENT" --expect "$EXPECT"
+sudo "$MAILCOW/osw-adapter.sh" status
+sudo "$MAILCOW/osw-adapter.sh" verify
+sudo find "$MAILCOW/data/conf/osw-adapter" -maxdepth 4 -printf '%m %u %g %p\n'
+sudo docker compose exec -T rspamd-mailcow rspamadm configtest
+CID="$(sudo docker compose ps -q rspamd-mailcow)"
+sudo docker inspect "$CID" --format '{{range .Mounts}}{{println .Destination .RW}}{{end}}'
+sudo sha256sum docker-compose.yml mailcow.conf
 ```
 
-Archive sanitized evidence separately for each exact host profile and revision.
-Use [the release procedure](ADAPTER_RELEASE_PROCESS.md) for the operator receipt,
-review, immutable tag and protected dispatch. No synthetic result may populate
-a live check.
+Inspect exactly five read-only Lua mounts, the read-only managed UCL and
+administrative policy directory, and the sole writable runtime cache. Never
+dump the UCL or credential file. Confirm credentials/state/journals are
+root-only and the cache belongs to the actual non-root Rspamd worker. Compare
+foreign configuration/mounts to the baseline. Verify no legacy global
+launcher, service, timer or cron was installed; after proven migration check
+only the owned old entries were removed. The installed source/content digest
+must match the Engine target. System Status must distinguish host-reported
+integrity, compatibility and config from independently verified mail flow.
+
+## C. Live acceptance matrix (record PASS / FAIL / NOT RUN, not assumptions)
+
+| ID | Action | Required evidence |
+| --- | --- | --- |
+| W01 | Initial copied Install; repeat same command | Exact manifest hashes, one integration reference, one installed ID, no unnecessary recreate |
+| W02 | Files, mounts, permissions and status as above | Effective and live mount checks, no credential output, no additional resident service |
+| W03 | Create/change a disposable domain policy; wait at least three 30-second intervals without running sync | Controller requests observed in sanitized access logs, one primary writer, no overlap, actual runtime policy_version and Engine acknowledgment |
+| W04 | Change saved interval or CID mode without sync | UI Out of sync; active settings unchanged; dynamic policy still updates |
+| W05 | Run sudo "$MAILCOW/osw-adapter.sh" sync | Applied revision matches desired; Synchronized; no GitHub software downloads |
+| W06 | SOGo new plain, HTML, multipart/alternative and nested mixed/related | Intended signature once, valid parsed MIME and charset/transfer encoding |
+| W07 | SOGo replies and forwards, existing signatures, repeated message processing and rotation | Signature only in new eligible content, quoted history unchanged, no unintended duplication; multiple sends rotate correctly |
+| W08 | CID image and binary attachment, signed/encrypted MIME | Content-ID references resolve, original attachment SHA-256 matches; unsupported signed/encrypted mail unchanged |
+| W09 | Independent recipient verifies final raw messages | Recipient Authentication-Results / trusted independent DKIM verification passes; no post-DKIM rewrite |
+| W10 | Set global Disabled with one required On and one optional Off domain; verify both policies acknowledged | Normal signed delivery; authorized aliases only, spoof and inbound tests separate |
+| W11 | Stop only the disposable Engine; send both domains, check actual SMTP DATA/EOM and queue | Required On gets temporary 4xx, no acceptance/queue; known Off allowed unchanged; unknown/corrupt/missing policy fails closed |
+| W12 | Restart Rspamd during outage; legacy v1 expiry and durable v2 cases on disposable snapshot | Existing v2 Off stays valid with global Disabled; expired v1 Off cannot authorize; global Enabled always tempfails technical errors |
+| W13 | Restore Engine; test invalid credentials/TLS or unreachable Engine in isolated route then recover | No unverified data replaced policy; status goes stale/Unknown then fresh, signatures/DKIM valid again |
+| W14 | Manual update against same acceptance image | No changed software or unnecessary Rspamd recreate; config sync only if changed |
+| W15 | Rebuild separate second reviewed exact PR SHA with different adapter content and same beta compatibility; explicit update | Verified downloads, self-update, one previous generation, correct mounts and SMTP/DKIM after update |
+| W16 | Explicit rollback; controlled interruption and activation failure on disposable VM snapshot | Prior bytes, runtime and credentials preserved; no unsigned intermediate; recovery journal retained if foreign edits prevent recovery |
+| W17 | Normal uninstall | Owned mounts/reference absent, original foreign settings unchanged, script/credentials retained; no signatures expected in lab |
+| W18 | Reinstall normally, then uninstall --all | Initial ID retained on normal reinstall; full removal deletes only owned inventory and script |
+| W19 | Reset Engine host binding after confirming full removal; copy Install again | New ID accepted, complete signature/DKIM check; no abandoned old process |
+| W20 | Proven local and global managed legacy layouts, including deliberate migration failure on restored snapshots | Quarantine journal, verified original timer rollback on failure, old owned runtime removed only on success |
+| W21 | Real multiworker Rspamd; inspect runtime cache digest and restart/reload | All workers agree on acknowledged current policy, rejected host binding is logged, no overlapping cycles |
+
+W15–W16 need a second genuine reviewed source commit supporting acceptance
+mode and a distinct adapter digest. Do not invent a SHA, alter downloaded
+files, force a rollback with no previous generation or create a release to
+satisfy this case. If only one acceptance-capable commit exists, W14 can
+run now and W15–W16 remain blocked until a second candidate is available.
+Fixture update/rollback tests are not a substitute.
+
+Perform W11–W13 only on the disposable project. On the Engine host use the
+same explicit Compose project/files from section A and stop/start only the
+opensigweave service (not production or PostgreSQL). Compare the reported
+policy digest with actual root-protected cache metadata; shell status shows
+the admin snapshot, whereas periodic status reports the effective cache.
+Do not infer SMTP acceptance from logs alone. Inspect the SMTP response and
+queue plus controlled recipient raw message. For W12 do not change the live
+host clock; use a separate restored lab snapshot for expiry fixtures.
+The policy contract deliberately preserves durable v2 exemptions; a newer
+unreceived required decision is not acknowledged and cannot revoke an old
+trusted Off exemption during a partition. Stop if that risk is unacceptable.
+
+The lifecycle commands for W14–W19 are:
+
+```bash
+sudo "$MAILCOW/osw-adapter.sh" update
+sudo "$MAILCOW/osw-adapter.sh" verify
+# Only after a verified different-content update:
+sudo "$MAILCOW/osw-adapter.sh" rollback
+sudo "$MAILCOW/osw-adapter.sh" verify
+sudo "$MAILCOW/osw-adapter.sh" uninstall
+# Reinstall from Configuration or use the retained installed script.
+sudo "$MAILCOW/osw-adapter.sh" install
+sudo "$MAILCOW/osw-adapter.sh" uninstall --all
+test ! -e "$MAILCOW/osw-adapter.sh"
+test ! -e "$MAILCOW/data/conf/osw-adapter"
+sudo docker compose config --quiet
+sudo docker compose exec -T rspamd-mailcow rspamadm configtest
+sudo sha256sum docker-compose.yml mailcow.conf
+```
+
+Run these in order only at their individual matrix steps. After full removal
+review the uninstalled evidence and explicitly reset host binding on save.
+Then copy a fresh Install command from the current approved acceptance image.
+If status delivery failed, review conflict/manual reset before accepting the
+new host; never clear a binding simply to hide conflicting installations.
+
+## D. Security and release decision
+
+Record all W01–W21 outcomes with UTC timestamps, exact source and content
+hashes, image digest, Rspamd version, sanitized error IDs, receipt and host
+clock timestamps, actual SMTP response classes and recipient DKIM result.
+Keep credentials, raw private messages, database contents, personal
+addresses, full Compose config and secrets out of the PR. Restore the
+isolated snapshots or cleanly remove the dedicated test project after review;
+do not run a broad volume prune or remove foreign resources.
+
+A failed or NOT RUN mandatory case is a blocker. A successful CI workflow,
+a host self-report, matching manifest, SMTP success and recipient DKIM pass
+are different forms of evidence. A complete Rspamd/Milter bypass remains an
+explicit architecture risk; no second mandatory enforcement plane is
+silently introduced. Reconfirm exact head, all required CI including CodeQL,
+review findings and branch policy. The maintainer must separately approve
+production eligibility and merging. No automatic release, no promotion or
+protected branch write is authorized by this runbook.

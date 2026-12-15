@@ -1,6 +1,6 @@
 # OpenSigWeave adapter architecture
 
-> **PR #57 staging:** [Engine-owned Mailcow shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md) replaces the independent signed-package manager and timer for the new integration. Existing release documentation is retained for migration; the draft is not installation-approved.
+> **PR #57 staging:** [Engine-owned Mailcow shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md) replaces the independent signed-package manager and timer for the new integration. Historical release documentation is retained by immutable reference for migration. Only explicitly opted-in local beta acceptance builds are eligible for testing; production remains blocked.
 
 > **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
 
@@ -72,8 +72,8 @@ The legacy `GET /api/signature/{email}` endpoint remains an alias for existing R
 
 The Mailcow/Rspamd adapter supports an opt-in, locally synchronized,
 domain-specific outage policy. Its source of truth is the authenticated
-OpenSigWeave API; its *offline* decisions are made from an atomic, bounded-lifetime
-mailserver-local snapshot. An unknown domain never inherits a parent-domain
+OpenSigWeave API; its *offline* decisions are made from an atomic, protected
+mailserver-local snapshot. V2 preserves trusted durable exemptions while legacy v1 has an expiry. An unknown domain never inherits a parent-domain
 exemption. This currently applies to the **Rspamd** adapter only; other
 mailserver adapters must implement and test the same offline contract before
 claiming equivalent behavior. See
@@ -143,9 +143,10 @@ different Docker networks, or run on separate hosts: configure a reachable
 HTTPS engine URL and trusted TLS certificate and the matching existing API
 key. No additional Compose service, published Rspamd controller port, Docker
 socket or monitoring plugin is required. OpenSigWeave's Admin → System screen
-offers the minimal Rspamd files and a copyable configuration template.
-Pin the Rspamd files to the same *tested* commit as the engine before enabling
-production mail. Reconfiguring the mail adapter or engine URL requires a fresh
+offers copyable commands from the immutable Engine manifest; the shell verifies
+individual files and pins them to the exact tested source. The controller
+refreshes policy without installing new software. Production eligibility
+requires separate live acceptance and maintainer approval. Reconfiguring the mail adapter or engine URL requires a fresh
 authenticated request; enabling advanced monitoring does not reset verification.
 
 ## Release gates

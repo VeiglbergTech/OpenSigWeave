@@ -71,7 +71,14 @@ async function test() {
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedCommand);
     const command = await page.evaluate(() => navigator.clipboard.readText());
     assert.ok(command === expectedCommand && command.includes(key), "clipboard must contain the complete returned command");
-    assert.ok(command.includes("/scripts/osw-adapter.sh") && command.includes("raw.githubusercontent.com"));
+    // Parse the actual bootstrap URL, not a substring that also matches a
+    // hostile origin. The test target is an exact immutable source commit.
+    const urlMatch = command.match(/opener\.open\(['"](https:[^'"\r\n]+)['"], timeout=30\)/);
+    assert.ok(urlMatch, "verified bootstrap download URL missing");
+    const download = new URL(urlMatch[1]);
+    assert.equal(download.origin, "https://raw.githubusercontent.com");
+    assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/scripts/osw-adapter.sh");
+    assert.equal(download.username + download.password + download.search + download.hash, "");
     assert.ok(!(await box.textContent()).includes(key), "secret must not be rendered");
     assert.equal(await box.locator("[data-action]").count(),8);
     await root.fill("/opt/unsaved");

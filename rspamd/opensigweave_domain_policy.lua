@@ -134,13 +134,17 @@ end
 function M.read_current(admin_path, runtime_path)
     local admin = read_snapshot(admin_path)
     if runtime_path == nil then return admin end
+    -- A missing/corrupt administrative anchor cannot establish whether an
+    -- old worker exemption predates a newer required configuration. Refuse
+    -- the exemption until a valid admin snapshot is restored by sync.
+    if not admin then return nil end
     local runtime, state = read_snapshot(runtime_path)
     -- Never revive an old Off policy after a newer cache became corrupt.
     if state == "invalid" then return nil end
     -- Separate writer paths prevent an administrative rollback from racing a
     -- controller cache write. Equal generation times prefer the admin sync.
     if runtime and runtime.format == "opensigweave-domain-policy-v2"
-        and (not admin or runtime.generated_at > admin.generated_at) then return runtime end
+        and runtime.generated_at > admin.generated_at then return runtime end
     return admin
 end
 
