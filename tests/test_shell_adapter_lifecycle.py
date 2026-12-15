@@ -60,10 +60,15 @@ class ShellLifecycleTests(unittest.TestCase):
         self.real_config = self.s.Lifecycle.config
         self.real_verify_live = self.s.Lifecycle.verify_live
         self.activate = stack.enter_context(patch.object(self.s.Lifecycle, "activate"))
+        self.delta = stack.enter_context(patch.object(self.s.Lifecycle, "validate_override_delta"))
         stack.enter_context(patch.object(self.s.Lifecycle, "config", return_value="mailcow"))
         stack.enter_context(patch.object(self.s.Lifecycle, "verify_live"))
         stack.enter_context(patch.object(self.s, "preflight"))
+        self.worker = {"worker_uid": os.getuid(), "worker_gid": os.getgid(), "rspamd_version": "4.2.3"}
+        stack.enter_context(patch.object(self.s, "worker_identity", return_value=self.worker))
+        self.reports = stack.enter_context(patch.object(self.s, "post_report"))
         self.life = self.s.Lifecycle(self.root)
+        self.life.worker = self.worker
         self.key = secrets.token_hex(32)
         self.engine = "https://engine.example.test/api/v1/engine/signatures/"
         self.assets = {path: (path.encode() + b"\n") for path in self.s.FILES}
@@ -170,6 +175,54 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertFalse(self.life.store.exists())
         self.assertFalse(self.root_script.exists())
         self.assertTrue((self.root / "docker-compose.yml").exists())
+
+    def test_foreign_override_preserved_on_uninstall_and_full_removal(self):
+        original = b"services:\n  rspamd-mailcow:\n    environment:\n      EXAMPLE: value\n    volumes:\n      - /srv/example:/example:ro\n  postfix-mailcow:\n    restart: always\n"
+        path = self.life.paths["override"]
+        path.write_bytes(original)
+        path.chmod(0o640)
+        self.install()
+        self.assertIn(self.s.OVERRIDE_BEGIN.encode(), path.read_bytes())
+        self.assertEqual(self.life.base_override(True), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        updated = path.read_bytes().replace(b"EXAMPLE: value", b"EXAMPLE: changed")
+        path.write_bytes(updated)
+        self.run_action("uninstall", "--all")
+        self.assertEqual(path.read_bytes(), original.replace(b"EXAMPLE: value", b"EXAMPLE: changed"))
+        self.assertFalse(self.life.store.exists())
+        self.assertEqual(self.delta.call_count, 2)
+
+    def test_override_ambiguous_format_is_refused_without_changes(self):
+        original = b"services: {rspamd-mailcow: {volumes: []}}\n"
+        path = self.life.paths["override"]
+        path.write_bytes(original)
+        with self.assertRaises(self.s.Refused):
+            self.install()
+        self.assertEqual(path.read_bytes(), original)
+        self.activate.assert_not_called()
+
+    def test_runtime_cache_and_admin_report_contract(self):
+        from core.adapter_runtime import RuntimeReport
+        self.install()
+        report = RuntimeReport.model_validate(self.reports.call_args.args[2])
+        self.assertEqual(report.event, "install")
+        self.assertEqual(report.last_sync_result, "success")
+        self.assertEqual(report.applied_config_revision, self.settings["config_revision"])
+        self.assertEqual(stat.S_IMODE(self.life.runtime_cache.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.life.runtime_cache.parent.stat().st_mode), 0o755)
+        mounts = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+        self.assertTrue(next(m for m in mounts if m["target"] == "/etc/opensigweave-policy")["read_only"])
+        self.assertFalse(next(m for m in mounts if m["target"] == "/etc/opensigweave-policy/runtime")["read_only"])
+        cache = self.life.runtime_cache / "policy.json"
+        cache.write_bytes(self.s.canonical(self.policy))
+        cache.chmod(0o600)
+        self.run_action("sync")
+        self.assertTrue(cache.exists())
+        self.run_action("verify")
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).event, "verify")
+        self.run_action("uninstall", "--all")
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).installation_state, "uninstalled")
+        self.assertFalse(cache.exists())
 
     def test_failed_activation_automatically_restores_prior_generation(self):
         self.install()

@@ -169,3 +169,23 @@ administrative commands, local transaction layout, tests and remaining live
 activation gates. The shell script is now part of the frozen source manifest.
 The previous phase-1 handoff above records the earlier baseline; it is not a
 claim that the remaining legacy migration or runtime work has been accepted.
+
+## Phase 2/3 integrated runtime update
+
+The immutable inventory now includes the shell and five Lua modules.
+The configuration and status API contracts described above are implemented,
+with v2 host status timestamps in UTC epoch milliseconds, a separate Engine
+receipt time, and explicit unknown or stale evidence. The shell consumes
+the desired configuration, posts administrative status, and preserves
+supported foreign Compose override content. The new primary-controller
+runtime refreshes only dynamic policy and sends a heartbeat. The static
+mounts and administrative policy snapshot are read-only; the separate
+worker-owned runtime cache is writable.
+
+See [Shell adapter lifecycle](MAILCOW_SHELL_LIFECYCLE.md) for the updated
+contract, source-level Rspamd compatibility evidence and test scope.
+Migration of a running legacy host and removal of legacy runtime components
+remain blocked on a safe, ownership-proven migration path. The earlier
+phase handoff is historical, not evidence that these remaining tasks have
+been completed. The manifest remains installable=false. Live Mailcow
+acceptance remains outstanding.

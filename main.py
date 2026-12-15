@@ -57,6 +57,7 @@ from core import adapter_setup_errors as setup_errors
 from core.adapter_bootstrap_settings import BootstrapSettings, host_settings
 from core.adapter_release_selection import engine_identity, resolve_release
 from core.adapter_status import current_host_profile
+from core.adapter_runtime import RuntimeReport, desired_config, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status, summarize as summarize_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -1750,6 +1751,30 @@ def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = He
     return manifest
 
 
+def _desired_mailcow_config(row):
+    """The database is the sole source of desired settings."""
+    if row is None or row.mail_server != "mailcow_rspamd":
+        raise ValueError("Mailcow adapter not configured")
+    settings = host_settings(row.adapter_bootstrap)
+    return desired_config(settings.root, MailAdapterSystemSettings.validate_engine_url(row.engine_url or ""),
+                          row.failure_policy or "enabled", settings.policy_sync_interval_seconds)
+
+
+@app.get("/api/v1/engine/adapter-config")
+def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Header(None),
+                          db: Session = Depends(get_db)):
+    """Read desired configuration only; never return the shared API key."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(
+            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        config = _desired_mailcow_config(db.get(SystemSetupDB, 1))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=409, detail="Mailcow configuration incomplete or invalid") from None
+    response.headers["Cache-Control"] = "no-store, private"
+    return config
+
+
 @app.post("/api/v1/engine/adapter-status")
 async def report_adapter_status(request: Request, response: Response,
                                 x_engine_key: Optional[str] = Header(None),
@@ -1759,11 +1784,13 @@ async def report_adapter_status(request: Request, response: Response,
         raise HTTPException(status_code=401, detail="Unauthorized")
     # Authenticate before parsing and never echo invalid report values.
     try:
-        from scripts.adapter_package import _unique
         raw = await request.body()
         if len(raw) > 4096:
             raise ValueError("report too large")
-        report = AdapterStatusReport.model_validate(json.loads(raw, object_pairs_hook=_unique))
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+        if not isinstance(value, dict):
+            raise ValueError("invalid report")
+        report = (RuntimeReport if value.get("schema_version") == 2 else AdapterStatusReport).model_validate(value)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise HTTPException(status_code=422, detail="Invalid adapter status report") from None
     def persist():
@@ -1772,9 +1799,15 @@ async def report_adapter_status(request: Request, response: Response,
             raise HTTPException(status_code=409, detail="Mailcow adapter not configured")
         try:
             settings = host_settings(row.adapter_bootstrap)
-            record, status = receive_adapter_status(row.adapter_status_report, report,
-                                                     expected_root=settings.root,
-                                                     now=int(datetime.now(timezone.utc).timestamp()))
+            now = datetime.now(timezone.utc).timestamp()
+            if isinstance(report, RuntimeReport):
+                record, status = receive_runtime(row.adapter_status_report, report,
+                                                  expected_root=settings.root, now_ms=int(now * 1000))
+            else:
+                if is_runtime_record(row.adapter_status_report):
+                    raise ValueError("Legacy reports cannot replace runtime evidence")
+                record, status = receive_adapter_status(row.adapter_status_report, report,
+                                                         expected_root=settings.root, now=int(now))
         except (ValueError, TypeError, KeyError, AttributeError):
             raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock") from None
         row.adapter_status_report = record
@@ -2602,6 +2635,12 @@ def _selected_adapter_release(row, *, allow_network: bool):
     summary = summarize_adapter_status(reported, effective.model_dump(), now=now,
         selected_manifest=selection.manifest_sha256 or None,
         selected_revision=selection.source_commit or None)
+    if is_runtime_record(reported):
+        try:
+            desired = _desired_mailcow_config(row)
+        except (ValueError, TypeError, AttributeError):
+            desired = None
+        summary.update(summarize_runtime(reported, desired, selection, now_ms=now * 1000))
     return settings, selection, summary
 
 
@@ -2630,6 +2669,12 @@ def _admin_adapter_configuration(row: SystemSetupDB | None, *, allow_network=Tru
         instructions.update(commands="", approval_source=None, valid_until=None, description=reason)
     result["instructions"] = instructions
     result["host_report"] = summary
+    try:
+        desired = _desired_mailcow_config(row)
+    except (ValueError, TypeError, AttributeError):
+        desired = None
+    result["desired_config_revision"] = desired["config_revision"] if desired else None
+    result["applied_config_revision"] = summary.get("applied_config_revision")
     return result
 
 @app.get("/api/admin/mail-adapter-setup")
@@ -2663,6 +2708,12 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
         if errors:
             return setup_errors.invalid(errors)
         next_bootstrap = payload.bootstrap.without_release().model_dump()
+        # Older clients omit the new interval; do not silently reset it.
+        if "policy_sync_interval_seconds" not in payload.bootstrap.model_fields_set and previous_bootstrap is not None:
+            try:
+                next_bootstrap["policy_sync_interval_seconds"] = host_settings(previous_bootstrap).policy_sync_interval_seconds
+            except ValueError:
+                return setup_errors.invalid([setup_errors.field_error("bootstrap")])
     elif payload.mail_server != "mailcow_rspamd":
         next_bootstrap = None
     elif previous_bootstrap is not None:

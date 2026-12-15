@@ -21,6 +21,7 @@ class BootstrapSettings(BaseModel):
     action: Literal["auto", "install", "update"] = "auto"
     adopt_unmanaged: bool = False
     switch_channel: bool = False
+    policy_sync_interval_seconds: int = Field(default=30, ge=30, le=3600)
 
     @field_validator("root")
     @classmethod
@@ -74,7 +75,8 @@ class BootstrapSettings(BaseModel):
         """Preserve desired host settings, never browser/database-provided trust."""
         return BootstrapSettings(root=self.root, action=self.action,
                                  adopt_unmanaged=self.adopt_unmanaged,
-                                 switch_channel=self.switch_channel)
+                                 switch_channel=self.switch_channel,
+                                 policy_sync_interval_seconds=self.policy_sync_interval_seconds)
 
     def render(self, engine_url: str, failure_policy: str) -> str:
         if not self.ready:

@@ -299,6 +299,54 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             self.assertEqual(denied.status_code, 503)
             self.assertNotIn("private diagnostic", denied.text)
 
+    def test_runtime_config_and_status_are_separate_and_authenticated(self):
+        import secrets
+        from core.adapter_runtime import digest
+        from core.adapter_release_selection import ReleaseSelection
+        admin = "/api/admin/mail-adapter-setup"
+        config_path = "/api/v1/engine/adapter-config"
+        status_path = "/api/v1/engine/adapter-status"
+        csrf = {"X-CSRF-Token": "matrix-csrf"}
+        self.login({Role.ADMINISTRATOR})
+        payload = {"mail_server": "mailcow_rspamd", "engine_url": "https://engine.example.test",
+                   "bootstrap": {"root": "/opt/mailcow/", "policy_sync_interval_seconds": 60}}
+        target = ReleaseSelection("manifest_ready", "2026.12-beta", "beta", "f"*40, "e"*64, True)
+        with patch.object(main, "resolve_release", return_value=target), patch.object(main, "ENGINE_API_KEY", secrets.token_hex(32)):
+            headers = {"X-Engine-Key": main.ENGINE_API_KEY}
+            self.assertEqual(self.client.get(config_path).status_code, 401)
+            saved = self.client.put(admin, json=payload, headers=csrf)
+            self.assertEqual(saved.status_code, 200, saved.text[:300])
+            result = self.client.get(config_path, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            config = result.json()
+            self.assertEqual(config["settings"]["mailcow_root"], "/opt/mailcow")
+            self.assertEqual(config["settings"]["policy_sync_interval_seconds"], 60)
+            self.assertNotIn(main.ENGINE_API_KEY, result.text)
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            self.assertEqual(saved.json()["desired_config_revision"], config["config_revision"])
+            now = int(time.time() * 1000)
+            report = {"schema_version": 2, "adapter": "mailcow_rspamd", "installation_id": "a"*32,
+                      "root_sha256": digest(b"/opt/mailcow"), "observed_at": now,
+                      "installation_state": "installed", "source_commit": "f"*40, "content_sha256": "e"*64,
+                      "engine_version": "2026.12-beta", "channel": "beta",
+                      "applied_config_revision": config["config_revision"], "event": "heartbeat"}
+            self.client.cookies.clear()
+            self.assertEqual(self.client.post(status_path, json=report).status_code, 401)
+            self.assertEqual(self.client.post(status_path, json=report, headers=headers).status_code, 200)
+            self.assertEqual(self.client.post(status_path, json=report, headers=headers).status_code, 409)
+            self.login({Role.ADMINISTRATOR})
+            status = self.client.get(admin).json()["host_report"]
+            self.assertEqual(status["configuration_status"], "synchronized")
+            self.assertFalse(status["smtp_verified"])
+            self.assertFalse(status["update_available"])
+            changed = dict(payload, failure_policy="disabled", bootstrap={"root": "/opt/mailcow"})
+            self.assertEqual(self.client.put(admin, json=changed, headers=csrf).status_code, 200)
+            self.assertEqual(self.client.get(config_path, headers=headers).json()["settings"]["policy_sync_interval_seconds"], 60)
+            self.assertEqual(self.client.get(admin).json()["host_report"]["configuration_status"], "out_of_sync")
+            self.login({Role.AUDITOR})
+            self.assertEqual(self.client.get(config_path).status_code, 401)
+            self.assertIn(self.client.put(admin, json=payload, headers=csrf).status_code, (401, 403))
+
     def test_backup_admin_cannot_export_sensitive_components_or_edit_providers(self):
         self.login({Role.BACKUP_ADMINISTRATOR})
         self.assertEqual(self.client.get(

@@ -37,6 +37,22 @@ fixture = {format='opensigweave-domain-policy-v2',generated_at=900,
     domains={['example.test']=false, ['sub.example.test']=true}}
 assert(policy.must_tempfail(t, 'enabled', opts), 'global Enabled rejects even verified Off')
 assert(not policy.must_tempfail(t, 'disabled', opts), 'Off independent of global mode')
+local admin_open = io.open
+opts.domain_policy_runtime_file = '/tmp/osw-runtime-fixture.json'
+io.open = function(path, mode)
+    if path == opts.domain_policy_runtime_file then return nil, 'missing', 2 end
+    return admin_open(path, mode)
+end
+assert(not policy.must_tempfail(t, 'disabled', opts), 'missing runtime uses verified admin policy')
+io.open = function(path, mode)
+    if path == opts.domain_policy_runtime_file then
+        return {read=function() return nil end, close=function() end}
+    end
+    return admin_open(path, mode)
+end
+assert(policy.must_tempfail(t, 'disabled', opts), 'corrupt runtime must not revive older Off')
+io.open = admin_open
+opts.domain_policy_runtime_file = nil
 local required = {get_user=t.get_user, get_from=function() return {{addr='tester@sub.example.test'}} end}
 assert(policy.must_tempfail(required, 'enabled', opts), 'Enabled must reject required domain')
 assert(policy.must_tempfail(required, 'disabled', opts), 'domain On overrides global Disabled')

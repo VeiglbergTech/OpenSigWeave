@@ -110,6 +110,8 @@ jobs:
           lua5.1 tests/rspamd_guard_test.lua
           lua5.1 tests/rspamd_limits_test.lua
           lua5.1 tests/rspamd_domain_policy_test.lua
+          luac5.1 -p rspamd/opensigweave_runtime.lua tests/rspamd_runtime_test.lua
+          lua5.1 tests/rspamd_runtime_test.lua
           lua5.1 tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_mime_text_views_test.lua
           lua5.1 tests/rspamd_multipart_test.lua > /tmp/opensigweave-multipart-test.eml

@@ -26,7 +26,8 @@ from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, HTTP
 REPOSITORY = "VeiglbergTech/OpenSigWeave"
 SCRIPT = "scripts/osw-adapter.sh"
 FILES = ("rspamd/opensigweave.lua", "rspamd/opensigweave_cid.lua",
-         "rspamd/opensigweave_domain_policy.lua", "rspamd/opensigweave_mime.lua", SCRIPT)
+         "rspamd/opensigweave_domain_policy.lua", "rspamd/opensigweave_mime.lua",
+         "rspamd/opensigweave_runtime.lua", SCRIPT)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
@@ -205,14 +206,27 @@ def compose(root, *args):
     return result.stdout
 
 
+def worker_identity(root):
+    version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
+    match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
+    require(match is not None, "Unable to determine installed Rspamd version")
+    uid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
+    gid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
+    require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
+            "Cannot determine non-root Rspamd worker identity")
+    return {"worker_uid": int(uid), "worker_gid": int(gid), "rspamd_version": match.group(1)}
+
+
 def preflight(root):
     regular(root / "docker-compose.yml")
     regular(root / "mailcow.conf", allow_empty=True)
     trusted_directory(root / "data/conf/rspamd")
     regular(root / "data/conf/rspamd/rspamd.conf.local", allow_empty=True)
     for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
-                 "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"):
-        require(not os.path.lexists(root / name), "Existing Compose override or alternate base requires migration review; untouched")
+                 "compose.override.yaml", "docker-compose.override.yaml"):
+        require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
+    if os.path.lexists(root / "docker-compose.override.yml"):
+        regular(root / "docker-compose.override.yml", allow_empty=True)
     config = strict_json(compose(root, "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd Compose service")
@@ -231,9 +245,12 @@ MODULE_TARGETS = {
     FILES[1]: "/etc/rspamd/lua/opensigweave_cid.lua",
     FILES[2]: "/etc/rspamd/lua/opensigweave_domain_policy.lua",
     FILES[3]: "/etc/rspamd/lua/opensigweave_mime.lua",
+    FILES[4]: "/etc/rspamd/lua/opensigweave_runtime.lua",
 }
 LIMIT_JOURNAL = 32 * 1024 * 1024
 IGNORE = b"# OpenSigWeave shell adapter private data\n*\n"
+OVERRIDE_BEGIN = "# BEGIN OpenSigWeave shell compose mounts"
+OVERRIDE_END = "# END OpenSigWeave shell compose mounts"
 
 
 def atomic(path, data, mode=0o600):
@@ -312,11 +329,22 @@ def fetch_settings(root, engine, key):
     return settings, policy
 
 
-def ucl(settings, key):
+def ucl(settings, key, manifest, state):
     s = settings["settings"]
+    runtime = {"runtime_installation_id": state["installation_id"],
+               "runtime_root_sha256": sha(s["mailcow_root"].encode("utf-8")),
+               "runtime_source_commit": manifest["source_commit"],
+               "runtime_content_sha256": manifest["content_sha256"],
+               "runtime_config_revision": settings["config_revision"],
+               "runtime_engine_version": manifest["engine_version"],
+               "runtime_channel": manifest["channel"],
+               "runtime_rspamd_version": state["rspamd_version"],
+               "domain_policy_runtime_file": "/etc/opensigweave-policy/runtime/policy.json"}
     return ("opensigweave {\n  api_url = " + json.dumps(s["engine_url"]) + ";\n  engine_api_key = " + json.dumps(key)
             + ";\n  failure_policy = " + json.dumps(s["failure_policy"]) + ";\n  domain_policy_file = \"/etc/opensigweave-policy/policy.json\";\n"
-            + "  policy_sync_interval_seconds = " + str(s["policy_sync_interval_seconds"]) + ";\n}\n").encode()
+            + "  policy_sync_interval_seconds = " + str(s["policy_sync_interval_seconds"]) + ";\n"
+            + "".join("  " + name + " = " + json.dumps(value) + ";\n" for name, value in runtime.items())
+            + "}\n").encode()
 
 
 class Lifecycle:
@@ -324,6 +352,8 @@ class Lifecycle:
         self.root = root
         self.store = root / "data/conf/osw-adapter"
         self.journal = self.store / "transaction.json"
+        self.worker = None
+        self.runtime_cache = self.store / "policy/runtime"
         self.paths = {"script": root / "osw-adapter.sh", "reference": root / "data/conf/rspamd/rspamd.conf.local",
                       "override": root / "docker-compose.override.yml", "ignore": self.store / ".gitignore",
                       "credentials": self.store / "adapter.conf", "state": self.store / "state.json",
@@ -356,11 +386,190 @@ class Lifecycle:
                             "read_only": True, "bind": {"create_host_path": False}})
         volumes.append({"type": "bind", "source": str(self.paths["ucl"]), "target": "/etc/osw-adapter/opensigweave.conf",
                         "read_only": True, "bind": {"create_host_path": False}})
-        # Phase 3 must establish the actual worker's restricted write ownership
-        # before enabling installable manifests. No private credentials mounted.
+        # Independent writer paths: admin snapshot read-only; only the
+        # dedicated worker cache is writable. Neither exposes credentials.
         volumes.append({"type": "bind", "source": str(self.store / "policy"), "target": "/etc/opensigweave-policy",
+                        "read_only": True, "bind": {"create_host_path": False}})
+        volumes.append({"type": "bind", "source": str(self.runtime_cache), "target": "/etc/opensigweave-policy/runtime",
                         "read_only": False, "bind": {"create_host_path": False}})
         return canonical({"services": {"rspamd-mailcow": {"volumes": volumes}}}) + b"\n"
+
+    def override_block(self, indent, kind):
+        # Insert a strictly bounded YAML block into an existing block-style
+        # override. Existing bytes are neither parsed and reserialized nor
+        # removed. Compose itself validates the resulting semantic delta.
+        prefix = " " * indent
+        lines = [prefix + OVERRIDE_BEGIN]
+        if kind == "services":
+            lines.append(prefix + "services:")
+            prefix += "  "
+        if kind in ("services", "service"):
+            lines.append(prefix + "rspamd-mailcow:")
+            prefix += "  "
+        if kind in ("services", "service", "volumes"):
+            lines.append(prefix + "volumes:")
+            prefix += "  "
+        for volume in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]:
+            lines.append(prefix + "- " + canonical(volume).decode("ascii"))
+        lines.append(" " * indent + OVERRIDE_END)
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    def combined_override(self, original):
+        if original is None:
+            return self.override()
+        require(len(original) <= MAX_FILE and (not original or original.endswith(b"\n"))
+                and b"\r" not in original and b"\t" not in original,
+                "Unsupported override formatting; preserve the file and review manually")
+        raw = original.decode("utf-8")
+        require(OVERRIDE_BEGIN not in raw and OVERRIDE_END not in raw,
+                "Untracked managed Compose markers")
+        # Support ordinary block mapping/list YAML with fixed indentation.
+        # Reject flow maps, aliases, !override, duplicate keys and ambiguous
+        # nesting rather than guessing how to merge a foreign file.
+        lines = raw.splitlines(keepends=True)
+        def significant(i):
+            return bool(lines[i].strip()) and not lines[i].lstrip().startswith("#")
+        def level(i):
+            return len(lines[i]) - len(lines[i].lstrip(" "))
+        def end_of(start, limit, indent):
+            return next((i for i in range(start + 1, limit) if significant(i) and level(i) <= indent), limit)
+        def key_at(start, end, indent, name):
+            pattern = re.compile(r"^" + " " * indent + re.escape(name) + r"\s*:")
+            hits = [i for i in range(start, end) if significant(i) and pattern.match(lines[i])]
+            require(len(hits) <= 1, "Ambiguous duplicate override key")
+            if hits:
+                require(re.fullmatch(r" " * indent + re.escape(name) + r": *?(?:#.*)?\n", lines[hits[0]]) is not None,
+                        "Unsupported flow or tagged override key; untouched")
+                return hits[0]
+            return None
+        require(not any(significant(i) and level(i) == 0 and not re.match(r"^[A-Za-z0-9_.-]+:", lines[i])
+                        for i in range(len(lines))), "Unsupported override document syntax; untouched")
+        service_map = key_at(0, len(lines), 0, "services")
+        if service_map is None:
+            where, indent, kind = len(lines), 0, "services"
+        else:
+            map_end = end_of(service_map, len(lines), 0)
+            require(all(level(i) >= 2 for i in range(service_map+1, map_end) if significant(i)),
+                    "Unsupported services indentation")
+            service = key_at(service_map+1, map_end, 2, "rspamd-mailcow")
+            if service is None:
+                where, indent, kind = map_end, 2, "service"
+            else:
+                service_end = end_of(service, map_end, 2)
+                require(all(level(i) >= 4 for i in range(service+1, service_end) if significant(i)),
+                        "Unsupported Rspamd override indentation")
+                volumes = key_at(service+1, service_end, 4, "volumes")
+                if volumes is None:
+                    where, indent, kind = service_end, 4, "volumes"
+                else:
+                    volume_end = end_of(volumes, service_end, 4)
+                    require(all(level(i) >= 6 and (level(i) != 6 or lines[i].startswith("      - "))
+                                for i in range(volumes+1, volume_end) if significant(i)), "Unsupported override volume list")
+                    where, indent, kind = volume_end, 6, "items"
+        return ("".join(lines[:where]).encode("utf-8") + self.override_block(indent, kind)
+                + "".join(lines[where:]).encode("utf-8"))
+
+    def base_override(self, active):
+        raw = self.read("override")
+        if not active:
+            require(raw is None or (OVERRIDE_BEGIN.encode() not in raw and OVERRIDE_END.encode() not in raw),
+                    "Untracked managed Compose markers")
+            return raw
+        if raw == self.override():
+            return None
+        require(raw is not None, "Changed Compose override")
+        # Strip only an exact generated block, preserving edits elsewhere.
+        require(raw.count(OVERRIDE_BEGIN.encode()) == raw.count(OVERRIDE_END.encode()) == 1,
+                "Changed Compose override")
+        for indent, kind in ((0,"services"),(2,"service"),(4,"volumes"),(6,"items")):
+            block = self.override_block(indent, kind)
+            if raw.count(block) == 1:
+                return raw.replace(block, b"", 1)
+        raise Refused("Changed Compose override; managed block no longer matches")
+
+    def validate_override_delta(self, previous, proposed, old_active, new_active):
+        # Ask Compose to resolve the actual candidate in a temporary file
+        # before mutating the existing override. Compare every non-OSW field.
+        if previous is None and not old_active:
+            return
+        baseline = strict_json(compose(self.root, "config", "--format", "json"))
+        with tempfile.NamedTemporaryFile(dir=self.root, prefix=".osw-compose-", suffix=".yml") as candidate:
+            args = ["-f", "docker-compose.yml"]
+            if proposed is not None:
+                candidate.write(proposed)
+                candidate.flush()
+                args += ["-f", candidate.name]
+            result = strict_json(compose(self.root, *args, "config", "--format", "json"))
+        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
+        def remove_managed(value, active):
+            service = value.get("services", {}).get("rspamd-mailcow")
+            require(isinstance(service, dict), "Missing Rspamd service in override preflight")
+            rows = service.get("volumes", [])
+            found = set()
+            kept = []
+            for row in rows:
+                target = row.get("target")
+                if target not in expected:
+                    kept.append(row)
+                    continue
+                wanted = expected[target]
+                require(active and target not in found and row.get("type") == "bind"
+                        and row.get("source") == wanted["source"] and row.get("read_only", False) == wanted["read_only"],
+                        "Foreign Compose override conflicts with adapter mounts")
+                found.add(target)
+            require(found == (set(expected) if active else set()), "Candidate override mount mismatch")
+            if kept:
+                service["volumes"] = kept
+            else:
+                service.pop("volumes", None)
+            return value
+        require(remove_managed(baseline, old_active) == remove_managed(result, new_active),
+                "Compose override would change unrelated configuration; untouched")
+
+    def prepare_runtime(self):
+        require(self.worker is not None, "Rspamd worker identity unavailable")
+        parent = self.runtime_cache.parent
+        ensure_directory(parent)
+        parent.chmod(0o755)
+        if not os.path.lexists(self.runtime_cache):
+            self.runtime_cache.mkdir(mode=0o700)
+            os.chown(self.runtime_cache, self.worker["worker_uid"], self.worker["worker_gid"])
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        self.check_runtime()
+
+    def check_runtime(self):
+        trusted_directory(self.runtime_cache.parent)
+        info = self.runtime_cache.lstat()
+        require(self.worker is not None and stat.S_ISDIR(info.st_mode)
+                and (info.st_uid, info.st_gid) == (self.worker["worker_uid"], self.worker["worker_gid"])
+                and stat.S_IMODE(info.st_mode) == 0o700, "Unsafe Rspamd policy cache ownership")
+
+    def runtime_files(self):
+        if not os.path.lexists(self.runtime_cache):
+            return []
+        self.check_runtime()
+        result = []
+        for path in self.runtime_cache.iterdir():
+            require(re.fullmatch(r"policy\.json(?:\.[a-f0-9]{32}\.tmp)?", path.name),
+                    "Unexpected runtime cache file; no deletion permitted")
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == self.worker["worker_uid"]
+                    and info.st_nlink == 1 and not info.st_mode & 0o022 and info.st_size <= MAX_JSON,
+                    "Unsafe runtime cache file")
+            result.append(path)
+        return result
+
+    def clear_runtime(self):
+        # Called only after the runtime mounts have been removed or before
+        # the initial transaction has ever been activated.
+        for path in self.runtime_files():
+            path.unlink()
+        if os.path.lexists(self.runtime_cache):
+            self.runtime_cache.rmdir()
 
     def reference(self, active):
         data = self.read("reference") or b""
@@ -426,6 +635,10 @@ class Lifecycle:
         compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
         compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         self.verify_live(project, active)
+        if active:
+            identity = str(self.worker["worker_uid"]) + ":" + str(self.worker["worker_gid"])
+            compose(self.root, "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
+                    "test -r /etc/opensigweave-policy/policy.json && test -w /etc/opensigweave-policy/runtime && test ! -w /etc/opensigweave-policy/policy.json")
 
     def verify_live(self, project, active):
         ids = compose(self.root, "ps", "-q", "rspamd-mailcow").decode().split()
@@ -471,7 +684,7 @@ class Lifecycle:
         for name, data in changes.items():
             before = self.read(name)
             mode = stat.S_IMODE(self.paths[name].stat().st_mode) if before is not None else self.mode(name)
-            if before != data or (data is not None and name != "reference" and mode != self.mode(name)):
+            if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
                 rows[name] = {"before": encoded(before), "after": encoded(data), "mode": mode}
         if not rows:
             return
@@ -480,15 +693,18 @@ class Lifecycle:
         require(len(raw) <= LIMIT_JOURNAL, "Transaction exceeds recovery budget")
         atomic(self.journal, raw)
         try:
+            if new_active:
+                self.prepare_runtime()
             for name, row in rows.items():
                 require(self.read(name) == (None if row["before"] is None else base64.b64decode(row["before"])),
                         "Managed file changed during transaction")
-                self.put(name, changes[name], row["mode"] if name == "reference" else None)
+                self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None)
             if recreate:
                 self.activate(new_active)
         except BaseException:
             self.recover()
             if self.read("state") is None and self.read("ignore") is None:
+                self.clear_runtime()
                 self.check_inventory()
                 if not any(p.is_file() for p in self.store.rglob("*")):
                     self.remove_empty_directories()
@@ -532,7 +748,10 @@ class Lifecycle:
         known = {p for p in self.paths.values() if self.store in p.parents}
         known_dirs = {d for p in known for d in p.parents if self.store in d.parents}
         if self.store.exists():
+            runtime_files = set(self.runtime_files())
             for path in self.store.rglob("*"):
+                if path == self.runtime_cache or path in runtime_files:
+                    continue
                 if path in known:
                     regular(path, LIMIT_JOURNAL, allow_empty=True)
                 else:
@@ -549,9 +768,16 @@ class Lifecycle:
     def state(self):
         if not os.path.lexists(self.store):
             return None
+        if not any(self.store.iterdir()):
+            return None
         require(self.read("ignore") == IGNORE, "Unrecognized local adapter storage; review required")
         state = strict_json(regular(self.paths["state"], MAX_JSON, private=True))
-        require(state.get("schema") == 1 and type(state.get("active")) is bool, "Invalid installation state")
+        require(state.get("schema") == 2 and type(state.get("active")) is bool
+                and isinstance(state.get("installation_id"), str) and re.fullmatch(r"[a-f0-9]{32}", state["installation_id"])
+                and all(state.get(name) == self.worker[name] for name in ("worker_uid", "worker_gid"))
+                and isinstance(state.get("rspamd_version"), str)
+                and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", state["rspamd_version"]),
+                "Invalid installation state or changed worker identity; review before migration")
         return state
 
     def credentials(self):
@@ -564,12 +790,43 @@ class Lifecycle:
         manifest, settings = self.load("active")
         validate_settings(settings, self.root, credentials["engine_url"])
         require(self.read("script") == self.files("active")[SCRIPT], "Local management script integrity mismatch")
-        require(regular(self.paths["ucl"], MAX_JSON, private=True) == ucl(settings, credentials["key"]), "Local Rspamd configuration integrity mismatch")
+        require(regular(self.paths["ucl"], MAX_JSON, private=True) == ucl(settings, credentials["key"], manifest, state), "Local Rspamd configuration integrity mismatch")
         validate_policy(strict_json(regular(self.paths["policy"], MAX_JSON)), fresh=False)
         self.reference(state["active"])
-        require(self.read("override") == (self.override() if state["active"] else None), "Changed Compose override")
+        self.base_override(state["active"])
         self.config(state["active"])
         return manifest, settings
+
+
+def post_report(engine, key, payload):
+    request = Request(endpoint(engine) + "/api/v1/engine/adapter-status", data=canonical(payload), method="POST",
+                      headers={"X-Engine-Key": key, "Content-Type": "application/json", "Accept-Encoding": "identity"})
+    with build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(
+            cafile="/etc/ssl/certs/ca-certificates.crt"))).open(request, timeout=10) as response:
+        raw = response.read(4097)
+        require(response.status == 200 and len(raw) <= 4096
+                and strict_json(raw).get("status") == "accepted", "Status delivery failed or host binding rejected")
+
+
+def report_action(action, state, manifest, settings, credentials, policy=None, sync_result="unknown"):
+    import time
+    observed = int(time.time() * 1000)
+    active = state["active"]
+    payload = {"schema_version": 2, "adapter": "mailcow_rspamd", "installation_id": state["installation_id"],
+               "root_sha256": sha(settings["settings"]["mailcow_root"].encode("utf-8")),
+               "observed_at": observed, "installation_state": "installed" if active else "uninstalled", "event": action,
+               "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
+               "engine_version": manifest["engine_version"], "channel": manifest["channel"],
+               "rspamd_version": state["rspamd_version"],
+               "applied_config_revision": settings["config_revision"] if active else None,
+               "integrity": "verified" if active else "unknown", "integrity_checked_at": observed if active else None,
+               "compatibility": "host_preflight_passed" if active else "unknown", "last_sync_result": sync_result,
+               "policy_version": policy["policy_version"] if policy else None,
+               "last_successful_sync_at": observed if sync_result == "success" else None}
+    try:
+        post_report(credentials["engine_url"], credentials["key"], payload)
+    except (Refused, OSError, ValueError, TypeError, AttributeError):
+        print("OpenSigWeave: local operation completed; status delivery unavailable", file=sys.stderr)
 
 
 def parse(argv):
@@ -611,7 +868,9 @@ def main(script, argv):
         if os.path.lexists(life.store):
             trusted_directory(life.store)
         require(not legacy_present(root, life.store, managed=True),
-                "Legacy or mixed installation detected; retain it and review migration before removal")
+                "Legacy or mixed installation detected; no changes made. Verify the previous manager locally and follow the documented maintenance migration procedure")
+        if os.path.lexists(life.store) or args.action == "install":
+            life.worker = worker_identity(root)
         # Recovery is only available to a trusted root operator. Read-only
         # commands never recreate a service as a side effect.
         if os.path.lexists(life.journal):
@@ -619,6 +878,7 @@ def main(script, argv):
             require(not legacy_present(root, life.store, managed=True), "Mixed legacy state; recovery requires review")
             life.recover()
             if life.read("state") is None and life.read("ignore") is None:
+                life.clear_runtime()
                 life.check_inventory()
                 require(not any(p.is_file() for p in life.store.rglob("*")), "Recovered store is not empty; review required")
                 life.remove_empty_directories()
@@ -637,13 +897,16 @@ def main(script, argv):
         if state is None:
             require(args.action == "install", "No installed generation; no changes made")
             preflight(root)
-            require(life.read("override") is None, "Foreign Compose override exists; untouched")
+            life.base_override(False)
             life.verify_live(life.config(False), False)
         credentials = life.credentials() if state is not None else None
         manifest, settings = life.verify(state, credentials) if state is not None else (None, None)
         if active:
             life.verify_live(life.config(True), True)
         if args.action in ("status", "verify"):
+            if args.action == "verify":
+                report_action("verify", state, manifest, settings, credentials,
+                              validate_policy(strict_json(life.read("policy")), fresh=False))
             print(json.dumps({"installation_state": "installed" if active else "uninstalled", "integrity": "verified",
                               "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
                               "channel": manifest["channel"], "applied_config_revision": settings["config_revision"] if active else None,
@@ -651,12 +914,19 @@ def main(script, argv):
                               "smtp_verified": False}))
             return 0
         if args.action == "uninstall":
-            changes = {"state": canonical({"schema": 1, "active": False}), "override": None,
+            inactive = dict(state, active=False)
+            original_override = life.base_override(active)
+            if active:
+                life.validate_override_delta(life.read("override"), original_override, True, False)
+            changes = {"state": canonical(inactive), "override": original_override,
                        "reference": life.reference(active) if active else life.read("reference")}
-            if args.all:
-                changes.update({name: None for name in life.paths if name != "reference"})
             life.transaction(changes, active, False, active)
+            report_action("uninstall", inactive, manifest, settings, credentials)
             if args.all:
+                # Remove the worker cache only after the live mount is gone.
+                # Keep the root script and credentials if cleanup is refused.
+                life.clear_runtime()
+                life.transaction({name: None for name in life.paths if name not in ("reference", "override")}, False, False, False)
                 life.remove_empty_directories()
             print("Adapter integration removed; SMTP unverified")
             return 0
@@ -669,18 +939,36 @@ def main(script, argv):
             changes = life.generation("rollback", manifest, settings, life.files("active"))
             prior_files = life.files("rollback")
             changes.update(life.generation("active", previous, prior_settings, prior_files))
-            changes.update(script=prior_files[SCRIPT], ucl=ucl(prior_settings, credentials["key"]))
+            refreshed = dict(state, **life.worker)
+            changes.update(script=prior_files[SCRIPT], state=canonical(refreshed),
+                           ucl=ucl(prior_settings, credentials["key"], previous, refreshed))
             life.transaction(changes, True, True, True)
+            report_action("rollback", refreshed, previous, prior_settings, credentials,
+                          validate_policy(strict_json(life.read("policy")), fresh=False))
             print("Previous generation restored; SMTP unverified")
             return 0
         if args.action == "sync":
             require(active, "Install the adapter before synchronizing")
-            desired, policy = fetch_settings(root, credentials["engine_url"], credentials["key"])
+            try:
+                desired, policy = fetch_settings(root, credentials["engine_url"], credentials["key"])
+            except (Refused, OSError, ValueError, TypeError, KeyError):
+                report_action("sync", state, manifest, settings, credentials,
+                              validate_policy(strict_json(life.read("policy")), fresh=False), "failed")
+                raise
             # Never fetch or change software in sync. Keep the prior software
             # rollback generation untouched, and restore config on failure.
-            changed = desired != settings
-            life.transaction({"active/settings.json": canonical(desired), "ucl": ucl(desired, credentials["key"]),
-                              "policy": canonical(policy)}, True, True, changed)
+            refreshed = dict(state, **life.worker)
+            changed = desired != settings or refreshed != state
+            try:
+                life.transaction({"active/settings.json": canonical(desired), "state": canonical(refreshed),
+                                  "ucl": ucl(desired, credentials["key"], manifest, refreshed),
+                                  "policy": canonical(policy)}, True, True, changed)
+            except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                if not os.path.lexists(life.journal):
+                    report_action("sync", state, manifest, settings, credentials,
+                                  validate_policy(strict_json(life.read("policy")), fresh=False), "failed")
+                raise
+            report_action("sync", refreshed, manifest, desired, credentials, policy, "success")
             print("Administrative configuration and policy synchronized; SMTP unverified")
             return 0
         require(args.action in ("install", "update"), "Unsupported lifecycle action")
@@ -725,10 +1013,17 @@ def main(script, argv):
         changes = life.generation("active", target, desired, files)
         if active and not same:
             changes.update(life.generation("rollback", manifest, settings, life.files("active")))
-        changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical({"schema": 1, "active": True}),
-                        "script": files[SCRIPT], "ucl": ucl(desired, key), "override": life.override(),
+        import secrets
+        installed = {"schema": 2, "active": True, "installation_id": state["installation_id"] if state else secrets.token_hex(16), **life.worker}
+        original_override = life.base_override(active)
+        override = life.read("override") if active else life.combined_override(original_override)
+        if not active and original_override is not None:
+            life.validate_override_delta(original_override, override, False, True)
+        changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical(installed),
+                        "script": files[SCRIPT], "ucl": ucl(desired, key, target, installed), "override": override,
                         "reference": life.reference(active) + REF, "policy": canonical(policy)})
-        life.transaction(changes, active, True, not active or not same or desired != settings)
+        life.transaction(changes, active, True, not active or not same or desired != settings or installed != state)
+        report_action(args.action, installed, target, desired, credentials, policy, "success")
         print("Adapter configuration applied; SMTP unverified")
         return 0
 

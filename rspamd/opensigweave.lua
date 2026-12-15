@@ -450,6 +450,20 @@ if API_URL_BASE:sub(-1) ~= "/" then
     API_URL_BASE = API_URL_BASE .. "/"
 end
 
+-- The old manually configured integration has no runtime interval. Only the
+-- managed shell generation enables the primary-controller policy refresh.
+if module_options.policy_sync_interval_seconds ~= nil and domain_policy then
+    local loaded, runtime = pcall(require, "opensigweave_runtime")
+    if not loaded or type(runtime) ~= "table" or type(runtime.register) ~= "function" then
+        rspamd_logger.errx(rspamd_config, "OpenSigWeave: periodic runtime module unavailable; retaining local policy")
+    else
+        local registered, enabled = pcall(runtime.register, rspamd_config, module_options, domain_policy)
+        if not registered or not enabled then
+            rspamd_logger.errx(rspamd_config, "OpenSigWeave: periodic runtime registration failed")
+        end
+    end
+end
+
 local function url_encode(value)
     return (value:gsub("([^%w%-_%.~])", function(char)
         return string.format("%%%02X", string.byte(char))

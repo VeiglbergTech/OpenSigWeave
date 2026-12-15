@@ -19,6 +19,7 @@ FILES = (
     "rspamd/opensigweave_cid.lua",
     "rspamd/opensigweave_domain_policy.lua",
     "rspamd/opensigweave_mime.lua",
+    "rspamd/opensigweave_runtime.lua",
     "scripts/osw-adapter.sh",
 )
 
