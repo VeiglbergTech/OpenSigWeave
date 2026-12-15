@@ -567,3 +567,35 @@ protected key or asks for masked input. Local repair and recovery remain
 explicit CLI operations. Settings are persisted in the existing system
 setup row and do not imply activation. Use a real isolated acceptance test
 before production deployment.
+
+
+## Mailcow-local adapter control storage (development checkpoint)
+
+Fresh signed bootstrap installations use the canonical Mailcow directory's
+`data/conf/osw-adapter/` for the manager configuration, runtime, Engine key,
+transaction state, trust and anti-rollback history, staged releases, backups,
+policy store and host identity. Existing global installations retain their
+current layout; never silently initialize a second trust store. In the new
+layout the launcher, Compose override and systemd unit paths are exact
+symlinks into the central store. Rspamd module bytes are stored in the
+central public rspamd directory, with relative references from its usual
+Mailcow plugin and Lua directories; only that public directory and policy
+directory are separately bound read-only into Rspamd. The shared existing
+rspamd.conf.local retains only its previously managed configuration block.
+The root-owned private directories are not mounted into containers. A
+root-owned local .gitignore is installed before trust or secrets are written;
+never force-add the directory to Git. Protect/encrypt any Mailcow backups that
+include this directory. The host-wide lock and bootstrap staging are ephemeral under /run. Transaction
+snapshots v6 include the exact Rspamd reference inventory. Legacy relocation
+with historical rollback conversion is not yet implemented.
+
+`sudo osw-adapter uninstall --all` requires explicit destructive approval
+(`UNINSTALL --ALL`, or deliberately supplied `--yes`). For a verified active
+external layout, remove and verify the Mailcow integration first; a previously
+removed bound installation can also be cleaned. Only known root-owned files
+in dedicated OSW storage and the byte-verified launcher are deleted. Unknown
+files, symlinks, hardlinks, mounted filesystems, interrupted transactions and
+adopted manual installations block full removal pending review. Mailcow
+named volumes are never deleted. Full removal irreversibly discards local
+backup and anti-rollback state; independently revoke the Engine credential
+at the Engine if necessary. No live acceptance has been performed.

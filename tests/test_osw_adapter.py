@@ -35,6 +35,9 @@ class FakeAdapter:
     def uninstall(self, ctx):
         self.calls.append(("uninstall",))
         self.state = manager.Discovery("absent")
+    def uninstall_all(self, ctx):
+        self.calls.append(("uninstall_all",))
+        self.state = manager.Discovery("absent")
     def sync(self, ctx):
         self.calls.append(("sync",))
     def recover(self, ctx):
@@ -102,6 +105,25 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(data["release_channel"], "beta")
         self.assertEqual(data["installed_revision"], "a" * 40)
         self.assertFalse(data["smtp_verified"])
+    def test_full_uninstall_requires_binding_and_explicit_approval(self):
+        self.assertEqual(self.run_cli("uninstall", "--all", "--yes", "--mailserver-root", str(self.root))[0],
+                         manager.Exit.CONFLICT)
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(self.run_cli("version", "--all")[0], manager.Exit.INPUT)
+        self.assertEqual(self.run_cli("status", "--all")[0], manager.Exit.INPUT)
+        with patch("sys.stdin.isatty", return_value=False):
+            self.assertEqual(self.run_cli("uninstall", "--all")[0], manager.Exit.PENDING)
+        self.assertNotIn(("uninstall_all",), self.fake.calls)
+        self.assertEqual(self.run_cli("uninstall", "--all", "--yes")[0], 0)
+        self.assertIn(("uninstall_all",), self.fake.calls)
+        self.assertNotIn(("uninstall",), self.fake.calls)
+
+    def test_full_uninstall_after_normal_uninstall(self):
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(self.run_cli("uninstall", "--yes")[0], 0)
+        self.assertEqual(self.run_cli("uninstall", "--all", "--yes")[0], 0)
+        self.assertEqual(self.fake.calls[-2:], [("uninstall",), ("uninstall_all",)])
+
     def test_noninteractive_approval_required(self):
         with patch("sys.stdin.isatty", return_value=False):
             code, _ = self.run_cli("install", "--mailserver-root", str(self.root),
