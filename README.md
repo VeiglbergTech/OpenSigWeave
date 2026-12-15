@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="branding/logo.svg" alt="OpenSigWeave – Email Signature Management" width="240">
+  <img src="branding/banner.png" alt="OpenSigWeave – Email Signature Management" width="100%">
 </p>
 
 # OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
