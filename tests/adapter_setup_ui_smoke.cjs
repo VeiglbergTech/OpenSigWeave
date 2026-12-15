@@ -85,6 +85,8 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   assert.match(ui.hostCheckCommand, /check --report-status --json$/);
   assert.match(ui.hostCompatibilityDisplay, /compatible by host/);
   assert.equal(ui.hostCandidateStatus, "Newest release checked locally");
+  ui.hostReport.candidate_update_available = true;
+  assert.match(ui.hostCandidateAvailability, /Newer signed candidate/);
   ui.hostReport = {status:"stale", integrity:"verified"};
   assert.equal(ui.hostCheckCommand, "");
   assert.equal(ui.hostPolicyComparison, "Unknown");

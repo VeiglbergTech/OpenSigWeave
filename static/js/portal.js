@@ -3303,6 +3303,14 @@ function systemStatusManager() {
             return ({ failed: "Local release check failed", stale: "Outdated check",
                 not_checked: "Not checked" })[status] || "Not checked";
         },
+        get hostCandidateAvailability() {
+            if (this.hostReport.candidate_check_status !== "verified") return "Unknown";
+            if (this.hostReport.candidate_update_available === true)
+                return "Newer signed candidate — approve exact release before install";
+            if (this.hostReport.candidate_update_available === false)
+                return "Checked candidate is not newer";
+            return "Installed version unknown";
+        },
         get hostCompatibilityDisplay() {
             return this.hostReport.compatibility === "host_reported_candidate_compatible"
                 ? "Approved candidate checked compatible by host (self-report)"

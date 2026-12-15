@@ -1203,6 +1203,7 @@
                   <div><dt class="text-xs text-gray-400">Signed candidate (host report)</dt><dd x-text="hostReport.candidate_version || 'Unknown'"></dd></div>
                   <div><dt class="text-xs text-gray-400">Candidate check</dt><dd x-text="hostCandidateStatus"></dd></div>
                   <div><dt class="text-xs text-gray-400">Candidate check time</dt><dd x-text="hostCandidateCheckedDisplay"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Candidate availability</dt><dd x-text="hostCandidateAvailability"></dd></div>
                   <div class="md:col-span-2"><dt class="text-xs text-gray-400">Update assessment</dt><dd x-text="hostUpdateStatus"></dd></div>
                 </dl>
                 <p x-show="hostReport.status === 'host_conflict'" class="text-sm text-amber-300" role="alert">Multiple installations reported with the shared Engine credential. Review the hosts, then explicitly reset the binding in Configure Mailserver. No report is treated as authoritative.</p>
