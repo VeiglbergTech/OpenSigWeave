@@ -163,8 +163,8 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         # Even explicit legacy confirmation cannot inject a publisher or version.
         self.assertEqual(self.client.put(path, json=dict(payload, bootstrap_pins_confirmed=True), headers=csrf).status_code, 422)
         from core.adapter_release_selection import ReleaseSelection
-        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.1.0",
-                                     "c"*64, "d"*64, "e"*64, "f"*40, int(time.time())+300)
+        selection = ReleaseSelection("manifest_ready", "2026.12-beta", "beta",
+                                     "f"*40, "e"*64, True)
         resolver = patch.object(main, "resolve_release", return_value=selection)
         resolver.start()
         self.addCleanup(resolver.stop)
@@ -173,10 +173,15 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:300])
         data = response.json()
         self.assertEqual(data["bootstrap"]["root"], "/opt/mailcow")
-        self.assertTrue(data["instructions"]["commands"])
-        self.assertEqual(data["release_selection"]["version"], "0.1.0")
+        self.assertEqual(data["instructions"]["commands"], "")
+        self.assertIsNone(data["release_selection"]["version"])
+        self.assertEqual(data["release_selection"]["source_commit"], "f"*40)
+        self.assertEqual(data["release_selection"]["content_sha256"], "e"*64)
         self.assertEqual(data["release_selection"]["channel"], "beta")
-        self.assertEqual(data["instructions"]["approval_source"], "verified_release_metadata")
+        self.assertTrue(data["release_selection"]["manifest_verified"])
+        self.assertFalse(data["release_selection"]["signature_verified"])
+        self.assertFalse(data["release_selection"]["installable"])
+        self.assertIsNone(data["instructions"]["approval_source"])
         self.assertEqual(data["bootstrap"]["version"], "")
         self.assertEqual(data["bootstrap"]["publisher_key_id"], "")
         self.assertFalse(data["instructions"]["smtp_verified"])
@@ -211,7 +216,8 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         settings = {"mail_server": "mailcow_rspamd",
                     "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
                     "bootstrap": {"root": "/opt/mailcow"}}
-        from core.adapter_release_selection import ReleaseSelection
+        # Exercise the existing v1 host report and candidate contract until migration.
+        from tests.legacy_adapter_release_selection import ReleaseSelection
         selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.2.0",
                                      "a"*64, "b"*64, "f"*64, "f"*40, int(time.time())+300)
         resolver = patch.object(main, "resolve_release", return_value=selection)
@@ -270,6 +276,28 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             cleared = self.client.put(admin_path, json=dict(settings, reset_adapter_status=True), headers=csrf)
             self.assertEqual(cleared.status_code, 200, cleared.text[:300])
             self.assertEqual(cleared.json()["host_report"]["status"], "not_reported")
+
+    def test_engine_manifest_requires_engine_key_and_fails_closed(self):
+        import secrets
+        path = "/api/v1/engine/adapter-manifest"
+        key = secrets.token_hex(32)
+        manifest = {"schema_version": 1, "source_commit": "f"*40,
+                    "installable": False}
+        self.login({Role.ADMINISTRATOR})
+        with patch.object(main, "ENGINE_API_KEY", key), \
+             patch("core.adapter_build_manifest.load_build_manifest", return_value=manifest) as load:
+            self.assertEqual(self.client.get(path).status_code, 401)
+            self.assertEqual(self.client.get(path, headers={"X-Engine-Key": "wrong"}).status_code, 401)
+            load.assert_not_called()
+            headers = {"X-Engine-Key": key}
+            result = self.client.get(path, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), manifest)
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            load.side_effect = ValueError("private diagnostic")
+            denied = self.client.get(path, headers=headers)
+            self.assertEqual(denied.status_code, 503)
+            self.assertNotIn("private diagnostic", denied.text)
 
     def test_backup_admin_cannot_export_sensitive_components_or_edit_providers(self):
         self.login({Role.BACKUP_ADMINISTRATOR})
