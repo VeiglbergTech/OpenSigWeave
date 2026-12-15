@@ -436,7 +436,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.ok(originalField && originalCommand);
   const fixture = document.createElement("section");
   fixture.setAttribute("x-data", "adapterCspFixture");
-  fixture.innerHTML = originalField.closest("fieldset").outerHTML +
+  fixture.innerHTML = originalField.closest("section").querySelector("details").outerHTML +
+    originalField.closest("fieldset").outerHTML +
     originalCommand.closest("[x-show]").outerHTML;
   document.body.appendChild(fixture);
   await tick();

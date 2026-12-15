@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import pty
+import select
+import termios
 import shlex
 import ssl
 import subprocess
@@ -118,7 +121,8 @@ def fixture():
                     "-keyout", "/root/tls.key", "-out", "/root/test.crt"], check=True)
     os.environ.update(SSL_CERT_FILE="/root/test.crt", OSW_RELEASE_TAG="2026.12-beta", OSW_RELEASE_SHA="a"*40)
     server = ThreadingHTTPServer(("127.0.0.1", 443), Endpoint)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain("/root/test.crt", "/root/tls.key")
     server.outage = False
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -142,9 +146,37 @@ def exercise(t, server):
     t.assertEqual(response.status_code, 200, response.text)
     def settings():
         return t.client.get(ADMIN).json()
-    key = Path("/root/engine.key")
-    key.write_text(main.ENGINE_API_KEY)
-    key.chmod(0o600)
+
+    def install(argv):
+        # Exercise the actual terminal flow, including masked entry and both approvals.
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave,
+                                  start_new_session=True) as process:
+                try:
+                    for prompt, answer in ((b"TRUST-INIT to continue:", "TRUST-INIT"),
+                                           (b"(input hidden):", main.ENGINE_API_KEY),
+                                           (b"INSTALL to continue:", "INSTALL")):
+                        output = b""
+                        deadline = time.monotonic() + 30
+                        while prompt not in output:
+                            if (time.monotonic() > deadline or process.poll() is not None
+                                    or len(output) > 65536):
+                                t.fail("Expected bootstrap prompt missing: " + prompt.decode())
+                            if select.select([master], [], [], 0.2)[0]:
+                                output += os.read(master, 4096)
+                        t.assertFalse(main.ENGINE_API_KEY.encode() in output)
+                        if prompt == b"(input hidden):":
+                            t.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                        os.write(master, (answer + "\n").encode())
+                    t.assertEqual(process.wait(timeout=45), 0)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            os.close(slave)
+            os.close(master)
+
     def apply(initial=False, fail=False):
         data = settings()
         command = data["instructions"]["commands"]
@@ -152,8 +184,11 @@ def exercise(t, server):
         t.assertNotIn(main.ENGINE_API_KEY, command)
         argv = shlex.split(command)
         t.assertEqual(argv.pop(0), "sudo")
-        result = subprocess.run(argv + ["--yes"] + (["--key-file", str(key)] if initial else []), timeout=60)
-        t.assertEqual(result.returncode == 0, not fail)
+        if initial:
+            install(argv)
+        else:
+            result = subprocess.run(argv + ["--yes"], timeout=60)
+            t.assertEqual(result.returncode == 0, not fail)
         subprocess.run(["osw-adapter", "verify"], check=True)
     apply(True)
     t.assertEqual(settings()["host_report"]["installed_adapter_version"], "0.9.0")

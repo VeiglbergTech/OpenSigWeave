@@ -39,6 +39,7 @@ remain stable until an independently tested migration is available.
 - [Seven CI workflows](CI_WORKFLOWS.md)
 - [CI architecture and promotion guarantees](CI_ARCHITECTURE.md)
 - [Release process](RELEASE_PROCESS.md)
+- [Mailcow setup repair and WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
 - [Independent adapter release procedure](ADAPTER_RELEASE_PROCESS.md)
 - [Verified adapter bootstrap](ADAPTER_BOOTSTRAP_CHECKPOINT.md)
 

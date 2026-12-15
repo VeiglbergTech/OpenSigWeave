@@ -200,6 +200,8 @@ def acceptance_profiles(raw: str, expected_digest: str, tag: str, facts: dict,
             raise GateError("LIVE_ACCEPTANCE_CHECKS_INCOMPLETE")
         profile = entry["facts"]
         pkg._profile(profile, evidence=False)
+        if ("-beta" in profile["engine_version"]) != (facts["channel"] == "beta"):
+            raise GateError("LIVE_ENGINE_CHANNEL_MISMATCH")
         identity = tuple(profile[k] for k in pkg.PROFILE_FIELDS)
         if identity in seen:
             raise GateError("DUPLICATE_LIVE_COMPATIBILITY_PROFILE")

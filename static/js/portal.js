@@ -3271,9 +3271,16 @@ function systemStatusManager() {
         releaseSelection: {}, nextReleaseRefresh: Infinity, savedAdapterForm: "",
         hostReport: {}, resetHostBinding: false,
         get adapterConfigurationStatus() {
+            if (!this.savedAdapterForm) return this.loadingAdapterSettings ? "Loading configuration…" : "Configuration unavailable";
             if (this.adapterSettingsDirty) return "Unsaved changes";
             if (this.mailServer === "unconfigured") return "Select a mail server";
             return this.adapterSaved ? "Configuration saved successfully." : "Configuration saved";
+        },
+        get adapterConnection() {
+            if (this.mailServer !== "mailcow_rspamd" || this.mailServerStatus === "Error") return this.mailServerStatus;
+            if (this.hostReport.status === "reported") return "Host connected";
+            if (this.hostReport.status === "stale") return "Host contact overdue";
+            return this.lastAuthenticatedAt ? this.mailServerStatus : "Awaiting connection";
         },
         get adapterInstallation() {
             const report = this.hostReport;
@@ -3285,7 +3292,11 @@ function systemStatusManager() {
         },
         get adapterUpdate() {
             if (this.adapterSettingsDirty) return "Save changes to check compatibility.";
+            if (this.releaseSelection.status === "no_compatible_release") return "No compatible signed release for this configuration.";
+            if (!this.releaseSelection.signature_verified || this.releaseSelection.valid_until * 1000 <= this.statusClock)
+                return "Update check pending.";
             if (this.hostReport.status !== "reported") return "Waiting for a current host report.";
+            if (!this.hostReport.update_status) return "Waiting for release information.";
             if (this.hostReport.update_status === "approved_update_candidate") return "Adapter update is available. Verify compatibility on the host.";
             if (this.hostReport.update_status === "approved_version_matches") return "Reported version is up to date.";
             return this.hostReport.update_status === "unknown" ? "Waiting for release and version information." : this.hostUpdateStatus;
@@ -3294,10 +3305,16 @@ function systemStatusManager() {
         adapterFailure(response, data) {
             const errors = Array.isArray(data.errors) ? data.errors : [];
             this.adapterFieldErrors = Object.fromEntries(errors.map(item => [item.field, item.message]));
+            if (this.adapterFieldErrors.bootstrap) this.adapterFieldErrors["bootstrap.action"] = true;
             if (errors.length) {
+                this.adapterReconfigureOpen = true;
                 this.$nextTick(() => {
-                    const first = this.$el.querySelector('[aria-invalid="true"]');
-                    if (first) first.focus();
+                    const first = this.$root.querySelector('[aria-invalid="true"]');
+                    if (first) {
+                        const details = first.closest("details");
+                        if (details) details.open = true;
+                        first.focus();
+                    }
                 });
             }
             return typeof data.detail === "string" ? data.detail : ({
@@ -3403,16 +3420,16 @@ function systemStatusManager() {
             return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
         },
         get adapterCommandsReady() {
-            return !this.adapterSettingsBusy && !this.adapterSettingsDirty &&
+            return !this.adapterSettingsBusy && !this.adapterSettingsDirty && !this.resetHostBinding &&
                 this.releaseSelection.signature_verified === true &&
                 Number(this.adapterInstructions.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now()) &&
                 typeof this.adapterInstructions.commands === "string" && Boolean(this.adapterInstructions.commands);
         },
         applyAdapterConfiguration(data) {
-            this.adapterFieldErrors = {};
+            this.adapterFieldErrors = Object.fromEntries((data.review_fields || []).map(field => [field, true]));
             this.mailServer = data.mail_server;
             this.failurePolicy = data.failure_policy || "enabled";
-            this.engineUrl = data.engine_url || (window.location.protocol === "https:"
+            this.engineUrl = data.engine_url || (!this.adapterFieldErrors.engine_url && window.location.protocol === "https:"
                 ? window.location.origin + "/api/v1/engine/signatures/" : "");
             this.monitoringEnabled = !!data.monitoring_enabled;
             this.monitoringInterval = data.monitoring_interval;
@@ -3555,7 +3572,8 @@ function systemStatusManager() {
             return true;
         },
         async loadAdapterSettings() {
-            if (this.loadingAdapterSettings || this.savingAdapterSettings) return;
+            if (this.loadingAdapterSettings || this.savingAdapterSettings ||
+                    (this.savedAdapterForm && this.adapterSettingsDirty)) return;
             this.loadingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3565,7 +3583,9 @@ function systemStatusManager() {
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
                 this.applyAdapterConfiguration(data);
-                this.adapterSettingsError = "";
+                this.adapterSettingsError = data.review_fields?.length
+                    ? "Invalid saved address removed from the form. Review the highlighted fields before saving." : "";
+                if (this.adapterSettingsError) this.adapterReconfigureOpen = true;
                 return true;
             } catch (error) {
                 this.adapterInstructions = {};

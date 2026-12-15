@@ -363,6 +363,17 @@ class BrowserBootstrapTests(unittest.TestCase):
             self.assertEqual(result.json()["code"], "database_error")
             self.assertRegex(result.json()["correlation_id"], "^[0-9a-f]{32}$")
 
+    def test_unsafe_stored_urls_never_reach_the_browser(self):
+        self._login_and_configure_for_activity()
+        with self.Session() as db:
+            row = db.get(SystemSetupDB, 1)
+            row.engine_url = row.controller_url = "https://user:never-reflect@engine.example.org"
+            db.commit()
+        data = self.client.get("/api/admin/mail-adapter-setup")
+        self.assertEqual(data.status_code, 200)
+        self.assertNotIn("never-reflect", data.text)
+        self.assertEqual(data.json()["review_fields"], ["engine_url", "controller_url"])
+
     def test_legacy_partial_identity_preserves_host_settings_only(self):
         csrf, payload = self._login_and_configure_for_activity()
         path = "/api/admin/mail-adapter-setup"

@@ -41,6 +41,11 @@ class ReleaseGateTests(unittest.TestCase):
             with self.assertRaises((release.GateError, pkg.PackageError)):
                 release.parse_tag(tag)
 
+    def test_production_receipt_must_match_engine_channel(self):
+        self.receipt["profiles"][0]["facts"]["engine_version"] = "2026.12"
+        with self.assertRaisesRegex(release.GateError, "CHANNEL_MISMATCH"):
+            self.parse()
+
     def test_exact_reviewed_receipt(self):
         profiles, digest = self.parse()
         self.assertEqual(profiles[0]["evidence_commit"], self.sha)

@@ -12,8 +12,7 @@ bypass. Store the signing private key **only** as environment secret
 `OSW_ADAPTER_SIGNING_KEY`. Never place it in Git, an artifact, a mailserver,
 a dispatch input, or a chat. Set environment variable
 `OSW_ADAPTER_PUBLISHER_KEY_ID` to the independently verified SHA-256 of
-the Ed25519 public key's DER SubjectPublicKeyInfo. Distribute that public
-key and fingerprint independently to administrators and Engine deployments. Set
+the Ed25519 public key's DER SubjectPublicKeyInfo. Include the public key in the reviewed Engine tree as described below. Set
 `OSW_ADAPTER_RELEASE_ENABLED=true` only after review. The workflow fails
 closed if these values are missing. This change does not create or alter
 the GitHub environment, keys, or tag rules.
@@ -99,19 +98,61 @@ or alpha builds are not eligible. The administrator saves the Mailcow
 directory and HTTPS Engine endpoint; release versions and fingerprints are
 not editable in Configure Mailserver.
 
-Provision the release publisher **public** key and its independently
-verified DER SPKI SHA-256 once in the protected Engine deployment .env
-(or equivalent environment):
+### One-time maintainer trust provisioning
 
-- OSW_ADAPTER_PUBLISHER_PUBLIC_KEY_B64: base64 of the independently obtained
-  Ed25519 public PEM file, on a single line.
-- OSW_ADAPTER_PUBLISHER_KEY_ID: the independently verified lowercase SHA-256
-  of that public key's DER SubjectPublicKeyInfo.
+Generate an Ed25519 key in the approved offline signing environment, outside any checkout.
+For a file-based ceremony, set `umask 077`, then use
+`openssl genpkey -algorithm Ed25519 -out publisher.private.pem` and
+`openssl pkey -in publisher.private.pem -pubout -out publisher.public.pem`.
+Import the private PEM only into the protected environment secret named above
+using the approved secret administration process. Follow the key custody
+policy for encrypted recovery and disposal. Do not copy it to a build host.
 
-These are public trust anchors, not the release signing private key. Never
-download an unknown key and accept its own claimed fingerprint. Recreate
-the Engine container after provisioned trust changes. Do not copy test keys.
-The official publisher has not been provisioned by this development change.
+Have a second reviewer independently confirm the SPKI digest from the key ceremony.
+Transfer **only** the public PEM to the release preparation machine. In the
+reviewed Engine checkout, run these commands with the approved lowercase digest
+in `OSW_ADAPTER_PUBLISHER_KEY_ID` and the public PEM path in `PUBLIC_PEM`.
+
+```bash
+set -euo pipefail
+test "$(openssl pkey -pubin -in "$PUBLIC_PEM" -outform DER | sha256sum | cut -d' ' -f1)" = "$OSW_ADAPTER_PUBLISHER_KEY_ID"
+python3 - "$PUBLIC_PEM" <<'PYTHON'
+import base64, os, sys
+from pathlib import Path
+from scripts import adapter_package as pkg
+from scripts.adapter_publisher import PUBLISHER_FILE
+public = pkg._openssl("pkey", "-pubin", "-in", sys.argv[1], "-pubout")
+row = dict(key_id=os.environ["OSW_ADAPTER_PUBLISHER_KEY_ID"],
+           public_key_pem_b64=base64.b64encode(public).decode())
+with PUBLISHER_FILE.open("xb") as target:
+    target.write(pkg.canonical(row))
+PYTHON
+python3 -m scripts.adapter_publisher
+```
+
+Review and commit only `scripts/adapter_publisher.json` through the normal PR
+process. Docker copies the reviewed public record into the Engine. The release
+workflow rejects missing or invalid records on stable and beta image publication
+and checks the protected pin again before adapter signing. The host obtains the
+same public key inside the hash-bound bootstrap. A normal installation needs no
+extra publisher variables. The legacy deployment override requires **both**
+`OSW_ADAPTER_PUBLISHER_PUBLIC_KEY_B64` and `OSW_ADAPTER_PUBLISHER_KEY_ID`.
+Remove obsolete overrides when adopting the bundled anchor. A partial override
+blocks discovery. Never accept pins supplied by the settings form or a release.
+
+For planned rotation, verify a new public record independently and stage an
+old-key-signed canonical rotation statement per `scripts/adapter_trust.py`.
+Use the next generation, current UTC issue time and at most 30 days of validity.
+Distribute the statement, 64-byte signature and new public PEM through approved
+channels. Coordinate the protected pin, secret, Engine record and release change.
+Run `sudo osw-adapter trust-rotate --publisher-key /secure/new.public.pem --rotation-manifest /secure/rotation.json --rotation-signature /secure/rotation.sig`
+on existing hosts. Keep the high-water marks. A missing former signer or a
+compromised key requires manual incident review. Do not reset host trust.
+
+Protected source beta deployments use the compatibility line in
+`scripts/deploy_common.py` and the exact checkout revision. Review the line at each
+calendar transition. A development branch does not acquire beta eligibility.
+See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md) for upgrade checks.
 
 The Engine verifies each candidate's signed, unexpired manifest, immutable
 tag/source identity, live-acceptance digest and bound asset metadata before

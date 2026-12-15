@@ -416,7 +416,10 @@ class MailAdapterSystemSettings(BaseModel):
                 raise ValueError
         except ValueError:
             raise ValueError("Invalid engine URL port") from None
-        return f"https://{parts.netloc}/api/v1/engine/signatures/"
+        endpoint = f"https://{parts.netloc}/api/v1/engine/signatures/"
+        if len(endpoint) > 512:
+            raise ValueError("Engine endpoint exceeds the storage limit")
+        return endpoint
 
     @field_validator("controller_url")
     @classmethod
@@ -716,6 +719,26 @@ class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class AdapterSetupGuard(BaseHTTPMiddleware):
+    """Normalize setup failures only, without buffering unrelated traffic."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != setup_errors.PATH:
+            return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
+    async def dispatch(self, request, call_next):
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            return setup_errors.unexpected(exc)
+        if response.status_code == 401:
+            return setup_errors.error("session_expired", "Sign in again to manage the mail server.", 401)
+        if response.status_code == 503:
+            return setup_errors.error("session_unavailable", "Session verification unavailable. Retry shortly.", 503)
+        return response
+
+
 # SessionMiddleware must wrap CSRFProtectionMiddleware so the session is available
 # while validating the anti-CSRF token.
 app.add_middleware(
@@ -739,21 +762,6 @@ app.add_middleware(
 app.add_middleware(CSRFProtectionMiddleware)
 app.add_middleware(ManagedSessionGuardMiddleware)
 app.add_middleware(BrowserSessionPolicyGuardMiddleware)
-class AdapterSetupGuard(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        if request.url.path != setup_errors.PATH:
-            return await call_next(request)
-        try:
-            response = await call_next(request)
-        except Exception as exc:
-            return setup_errors.unexpected(exc)
-        if response.status_code == 401:
-            return setup_errors.error("session_expired", "Sign in again to manage the mail server.", 401)
-        if response.status_code == 503:
-            return setup_errors.error("session_unavailable", "Session verification unavailable. Retry shortly.", 503)
-        return response
-
-
 app.add_middleware(AdapterSetupGuard)
 app.add_middleware(
     BrowserSessionMiddleware,
@@ -2512,6 +2520,18 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
             "evidence": adapter_evidence({"mail_server": "unconfigured"}),
         }
     now = datetime.now(timezone.utc)
+    # Do not expose malformed historic URLs (including embedded credentials).
+    invalid_fields = []
+    try:
+        engine_url = MailAdapterSystemSettings.validate_engine_url(row.engine_url or "")
+    except ValueError:
+        engine_url = ""
+        invalid_fields.append("engine_url")
+    try:
+        controller_url = validate_controller_url(row.controller_url or "")
+    except ValueError:
+        controller_url = ""
+        invalid_fields.append("controller_url")
     status = connection_label(row.last_authenticated_at, now=now)
     checked = row.last_monitored_at
     if checked is not None and checked.tzinfo is None:
@@ -2527,8 +2547,9 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         "failure_policy": row.failure_policy or "enabled",
         "monitoring_enabled": row.monitoring_enabled,
         "monitoring_interval": row.monitoring_interval,
-        "controller_url": row.controller_url,
-        "engine_url": row.engine_url or "",
+        "controller_url": controller_url,
+        "engine_url": engine_url,
+        "review_fields": invalid_fields,
         "setup_completed": bool(row.setup_completed and row.last_authenticated_at),
         # Adapter activity proves an authenticated Engine call, not Rspamd
         # injection, Postfix acceptance, mailbox delivery or final DKIM.
@@ -2578,11 +2599,20 @@ def _admin_adapter_configuration(row: SystemSetupDB | None, *, allow_network=Tru
         result["failure_policy"], bootstrap=settings.model_dump(), selection=selection)
     # A fresh host report can block an unsafe offered command. Local preflight
     # remains authoritative even if the Engine has no current report.
-    if summary["status"] in ("host_conflict", "invalid_evidence") or summary["update_status"] in (
-            "approved_release_older", "publisher_mismatch", "local_review_required") or (
-            summary["update_status"] == "channel_mismatch" and not settings.switch_channel):
-        instructions.update(commands="", approval_source=None, valid_until=None,
-            description="Review the reported host state, publisher, channel or release order before installing.")
+    blocked = {
+        "host_conflict": "Review conflicting installations and credentials before resetting the host binding.",
+        "invalid_evidence": "Review the invalid host report and reset the binding after checking the host.",
+        "approved_release_older": "The reported installation is newer. Do not downgrade. Wait for a compatible update.",
+        "publisher_mismatch": "Publisher mismatch. Verify signed key rotation on the host.",
+        "local_review_required": "Check host integrity with sudo osw-adapter verify before updating.",
+    }
+    if not settings.switch_channel:
+        blocked["channel_mismatch"] = "Review the installed channel before explicitly allowing a channel switch."
+    reason = blocked.get(summary["status"]) or blocked.get(summary["update_status"])
+    if result.get("review_fields"):
+        reason = "Review and save the invalid stored address fields before continuing."
+    if reason:
+        instructions.update(commands="", approval_source=None, valid_until=None, description=reason)
     result["instructions"] = instructions
     result["host_report"] = summary
     return result
@@ -2605,9 +2635,11 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     next_bootstrap = previous_bootstrap
     if payload.bootstrap is not None:
         if payload.mail_server != "mailcow_rspamd":
-            return setup_errors.invalid([setup_errors.field_error("mail_server", message="Select Mailcow / Rspamd for bootstrap settings.")])
+            return setup_errors.invalid([setup_errors.field_error(
+                "mail_server", message="Select Mailcow / Rspamd for bootstrap settings.")])
         if payload.bootstrap.has_identity or payload.bootstrap.channel or payload.bootstrap_pins_confirmed:
-            return setup_errors.invalid([setup_errors.field_error("bootstrap", "automatic_release", "Reload the form. The Engine selects the release automatically.")])
+            return setup_errors.invalid([setup_errors.field_error(
+                "bootstrap", "automatic_release", "Reload the form. The Engine selects the release automatically.")])
         errors = []
         if not payload.engine_url:
             errors.append(setup_errors.field_error("engine_url", "required"))
@@ -2638,7 +2670,7 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
         row.adapter_status_report = None
     row.adapter_bootstrap = next_bootstrap
     # Changing only advanced monitoring must not revoke a verified adapter.
-    changed_adapter = (row.mail_server != payload.mail_server or
+    changed_adapter = (old_root != new_root or row.mail_server != payload.mail_server or
                        (row.engine_url or "") != payload.engine_url)
     changed_probe = (row.controller_url != payload.controller_url or
                      row.monitoring_enabled != payload.monitoring_enabled)
