@@ -1183,6 +1183,32 @@
               <p class="text-xs text-gray-400">Active durations show time since the last authenticated interaction. No outgoing email can mean inactivity; this is not a continuous reachability or SMTP check.</p>
               <p role="status" class="text-xs text-amber-300">SMTP signature insertion, message acceptance, delivery, attachments and DKIM remain unverified until a separate real mailflow acceptance test. An authenticated Engine request does not certify signing.</p>
               <p x-show="mailServer === 'mailcow_rspamd'" class="text-xs text-gray-400">Mailcow system mails: authenticated user submissions may be eligible. Auto-generated service mail requires an explicit Mailcow-host sender allowlist. DSN/bounces, automatic replies, inbound mail and bypassed services are not signed. Adapter connection status does not prove that any system mail was signed. See docs/MAILCOW_SYSTEM_MAILS.md.</p>
+              <div x-show="mailServer === 'mailcow_rspamd'" x-cloak class="space-y-3 border border-gray-700 rounded-lg p-3 min-w-0" aria-labelledby="osw-host-report-title">
+                <h4 id="osw-host-report-title" class="font-semibold text-sm">Adapter status &amp; updates</h4>
+                <p class="text-xs text-gray-400">Authenticated host self-report, not independent integrity attestation or SMTP proof. Normal policy timer reports expire after 15 minutes. A missing or stale report is not proof of an outage.</p>
+                <dl class="grid md:grid-cols-2 gap-3 text-sm">
+                  <div><dt class="text-xs text-gray-400">Report status</dt><dd x-text="hostReportStatus"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Installation state</dt><dd x-text="hostReport.installation_state || 'Unknown'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Installed adapter version (reported)</dt><dd x-text="hostReport.installed_adapter_version || 'Unknown'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Approved target version</dt><dd x-text="hostReport.approved_adapter_version || 'Not configured'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Installed / desired channel</dt><dd><span x-text="hostReport.release_channel || 'Unknown'"></span> / <span x-text="hostReport.desired_channel || 'Not configured'"></span></dd></div>
+                  <div><dt class="text-xs text-gray-400">Manager version (reported)</dt><dd x-text="hostReport.manager_version || 'Unknown'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Local integrity (reported)</dt><dd x-text="hostReport.integrity || 'Unknown'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Compatibility</dt><dd>Recheck on host before update</dd></div>
+                  <div><dt class="text-xs text-gray-400">Last contact (Engine clock)</dt><dd x-text="hostContactDisplay"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Observed at (host clock)</dt><dd x-text="hostObservedDisplay"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Last successful policy sync (reported)</dt><dd x-text="hostSyncDisplay"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Last sync result (reported)</dt><dd x-text="hostReport.sync_result || 'Unknown'"></dd></div>
+                  <div class="md:col-span-2 min-w-0"><dt class="text-xs text-gray-400">Local policy version (reported)</dt><dd class="break-all font-mono text-xs" x-text="hostReport.policy_version || 'Unknown'"></dd><dd class="text-xs" x-text="hostPolicyComparison"></dd></div>
+                  <div class="md:col-span-2"><dt class="text-xs text-gray-400">Update assessment</dt><dd x-text="hostUpdateStatus"></dd></div>
+                </dl>
+                <p x-show="hostReport.status === 'host_conflict'" class="text-sm text-amber-300" role="alert">Multiple installations reported with the shared Engine credential. Review the hosts, then explicitly reset the binding in Configure Mailserver. No report is treated as authoritative.</p>
+                <div x-show="hostCheckCommand" class="space-y-2">
+                  <p class="text-xs text-gray-400">Check the newest signed release in the installed channel locally. This does not install or activate anything. Approve an exact release and its fingerprints before using the installation command below.</p>
+                  <code class="block break-all text-xs select-text" x-text="hostCheckCommand"></code>
+                  <button type="button" class="osw-button osw-button--secondary" @click="copyHostCheck()" :disabled="adapterSettingsDirty || adapterSettingsBusy">Copy read-only update check</button>
+                </div>
+              </div>
               <div x-show="!adapterSetupCompleted || adapterReconfigureOpen" x-cloak class="space-y-4 border-t border-gray-700 pt-4">
                 <p x-show="!adapterSetupCompleted" class="text-sm text-amber-300" role="status">Integration not yet verified. Save the settings, configure your mail server, then make one authenticated adapter request. Saving or checking Rspamd modules alone cannot verify the connection.</p>
                 <fieldset :disabled="adapterSettingsBusy" class="space-y-4 min-w-0">
@@ -1293,6 +1319,10 @@
                             x-text="adapterChecking ? 'Checking…' : 'Check advanced modules'">Check advanced modules</button>
                   </div>
                 </div>
+                <label x-show="hostReport.status === 'host_conflict' || hostReport.status === 'invalid_evidence'" class="flex items-start gap-3 text-sm text-amber-300">
+                  <input type="checkbox" class="osw-switch" role="switch" x-model="resetHostBinding">
+                  <span>Reset host status binding when saving. Only after reviewing conflicting installations and credentials. This does not change any mailserver.</span>
+                </label>
                 </fieldset>
                 <div class="flex flex-wrap gap-3 items-center">
                   <button type="button" @click="saveAdapterSettings()" :disabled="adapterSettingsBusy || (bootstrapApprovalRequired && !bootstrapPinsConfirmed)"

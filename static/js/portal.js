@@ -3269,6 +3269,49 @@ function systemStatusManager() {
         bootstrap: { root: "", channel: "", version: "", bootstrap_sha256: "",
             publisher_key_id: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
         bootstrapPinsConfirmed: false, savedAdapterForm: "", savedBootstrapIdentity: "",
+        hostReport: {}, resetHostBinding: false,
+        get hostReportStatus() {
+            return ({ reported: "Reported by host", stale: "Outdated report",
+                host_conflict: "Conflicting installations", configuration_changed: "Configuration changed",
+                invalid_evidence: "Invalid report", not_reported: "Not yet reported" })[this.hostReport.status] || "Not yet reported";
+        },
+        get hostUpdateStatus() {
+            return ({ approved_update_candidate: "Newer approved release — local compatibility check required",
+                approved_version_matches: "Installed version matches approved release",
+                approved_release_older: "Approved release is older — do not downgrade",
+                channel_mismatch: "Release channels differ — explicit switch required",
+                publisher_mismatch: "Publisher differs — review trust rotation",
+                local_review_required: "Inspect local installation before updating",
+                unknown: "Not verified" })[this.hostReport.update_status] || "Not verified";
+        },
+        get hostPolicyComparison() {
+            if (this.hostReport.status !== "reported" || !this.hostReport.policy_version ||
+                    !/^[a-f0-9]{64}$/.test(this.policyDesiredVersion)) return "Unknown";
+            return this.hostReport.policy_version === this.policyDesiredVersion
+                ? "Reported version matches desired policy" : "Reported version differs from desired policy";
+        },
+        hostReportTime(value) {
+            return Number.isInteger(value) && value > 0 ? new Date(value * 1000).toLocaleString() : "Unknown";
+        },
+        get hostContactDisplay() { return this.hostReportTime(this.hostReport.last_contact_at); },
+        get hostSyncDisplay() { return this.hostReportTime(this.hostReport.last_successful_sync_at); },
+        get hostObservedDisplay() { return this.hostReportTime(this.hostReport.reported_at); },
+        get hostCheckCommand() {
+            // Fixed local command; no remote execution or secret interpolation.
+            return this.hostReport.status === "reported" && this.hostReport.integrity === "verified"
+                ? "sudo /usr/local/bin/osw-adapter check --json" : "";
+        },
+        async copyHostCheck() {
+            if (!this.hostCheckCommand || this.adapterSettingsDirty || this.adapterSettingsBusy) return false;
+            try {
+                await navigator.clipboard.writeText(this.hostCheckCommand);
+                notify("Local read-only update check copied.");
+                return true;
+            } catch (_error) {
+                notify("Clipboard unavailable; copy the command manually.", "error");
+                return false;
+            }
+        },
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
         bootstrapIdentity() {
             return JSON.stringify([this.bootstrap.channel, this.bootstrap.version,
@@ -3320,6 +3363,8 @@ function systemStatusManager() {
                 switch_channel: !!boot.switch_channel
             };
             this.bootstrapPinsConfirmed = false;
+            this.resetHostBinding = false;
+            this.hostReport = data.host_report || {};
             this.savedBootstrapIdentity = this.bootstrapIdentity();
             this.savedAdapterForm = JSON.stringify(this.adapterFormPayload());
             this.adapterInstructions = data.instructions || {};
@@ -3474,6 +3519,7 @@ function systemStatusManager() {
             }
             const payload = this.adapterFormPayload();
             if (payload.bootstrap) payload.bootstrap_pins_confirmed = this.bootstrapPinsConfirmed;
+            if (this.resetHostBinding) payload.reset_adapter_status = true;
             this.savingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3576,6 +3622,7 @@ function systemStatusManager() {
                 ? new Date(alerts.generated_at * 1000).toLocaleString() : "—";
             this.alertIncidents = Array.isArray(alerts.incidents) ? alerts.incidents : [];
             const adapter = data.mail_adapter || {};
+            this.hostReport = data.adapter_host_report || {};
             if (adapter.mail_server && this.mailServer !== adapter.mail_server &&
                     document.body.dataset.canManageSystem === "true" && !this.adapterSettingsBusy) {
                 // A concurrent administrator may have changed the configuration.
