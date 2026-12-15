@@ -2064,6 +2064,12 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
 }
 
 /* Compact mailserver management. Keep status meaning in text, not color alone. */
+/* Keep the selected-tab marker inside its button: the shared tabs rule
+ * places it below the border, increasing the button scrollHeight. */
+.osw-mail-tabs { flex-wrap: wrap; max-width: 100%; }
+.osw-mail-tabs button { flex: 0 0 auto; max-width: 100%; white-space: normal; }
+.osw-mail-tabs button[aria-pressed="true"]::after { bottom: 1px; }
+.osw-adapter-command-grid button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .osw-adapter-field {
     display: block; width: 100%; margin-top: .25rem; padding: .5rem .75rem;
     border: 1px solid var(--osw-border, #4b5563); border-radius: .375rem;
@@ -2071,7 +2077,7 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
 }
 .osw-adapter-field[aria-invalid="true"] { border-color: #ef4444; }
 .osw-adapter-field:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
-.osw-adapter-command-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
+.osw-adapter-command-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .5rem; }
 .osw-adapter-command-grid button { justify-content: center; }
 .osw-adapter-status-table { width: 100%; border-collapse: collapse; }
 .osw-adapter-status-table th, .osw-adapter-status-table td {

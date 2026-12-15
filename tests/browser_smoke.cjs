@@ -3170,6 +3170,22 @@ async function main() {
           await nav(tab);
           const section = shell(selector);
           await assertAdminSectionLayout(section, prefix + tab);
+          if (tab === "System") {
+            // Validate both selected markers and both panels at every viewport
+            // and appearance; the shared button-fit assertion remains strict.
+            for (const name of ["System Status", "Configuration"]) {
+              await section.getByRole("button", { name, exact: true }).click();
+              await assertAdminSectionLayout(section, prefix + tab + "-" + name);
+              const active = section.locator(".osw-mail-tabs button[aria-pressed=true]");
+              assert.equal(await active.count(), 1);
+              assert.equal(await active.textContent(), name);
+              const fits = await active.evaluate(button => {
+                const marker = getComputedStyle(button, "::after");
+                return marker.content !== "none" && parseFloat(marker.bottom) >= 0;
+              });
+              assert.ok(fits, prefix + name + " active marker must stay inside the button");
+            }
+          }
           const viewportFit = await visualPage.evaluate(() => ({
             viewport: innerWidth,
             doc: document.documentElement.scrollWidth,
