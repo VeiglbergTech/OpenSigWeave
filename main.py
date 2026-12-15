@@ -1681,6 +1681,21 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         for item in domains
     ]
 
+@app.get("/api/v1/engine/compatibility")
+def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str] = Header(None)):
+    """Minimal authenticated release facts for adapter compatibility checks."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
+    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
+    if (not re.fullmatch(r"20[0-9]{2}\.(?:0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?", tag)
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise HTTPException(status_code=503, detail="Verified release identity unavailable")
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"schema_version": 1, "engine_version": tag, "source_commit": revision,
+            "engine_api": "v1", "policy_write": "v2"}
+
+
 @app.get("/api/v1/mail/domain-policy")
 def download_domain_failure_policy(
     request: Request,

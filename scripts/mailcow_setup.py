@@ -51,6 +51,9 @@ MOUNT_HELPER = "scripts/mailcow_policy_mount.py"
 LOCK_HELPER = "scripts/adapter_lock.py"
 MANAGER_HELPER = "scripts/osw_adapter.py"
 LIFECYCLE_HELPER = "scripts/mailcow_lifecycle.py"
+PACKAGE_HELPER = "scripts/adapter_package.py"
+DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
+TRUST_HELPER = "scripts/adapter_trust.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
@@ -150,7 +153,8 @@ def load_state() -> dict | None:
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
-                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash"}
+                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
+                             "package_hash", "distribution_hash", "trust_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -164,7 +168,11 @@ def load_state() -> dict | None:
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
                    for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
-                                "manager_hash", "lifecycle_hash", "launcher_hash"))
+                                "manager_hash", "lifecycle_hash", "launcher_hash",
+                                "package_hash", "distribution_hash", "trust_hash"))
+            or (any(name in value for name in ("package_hash", "distribution_hash", "trust_hash"))
+                and not all(name in value for name in ("package_hash", "distribution_hash", "trust_hash",
+                                                       "manager_hash", "lifecycle_hash", "launcher_hash")))
             or (any(name in value for name in ("manager_hash", "lifecycle_hash", "launcher_hash"))
                 and not all(name in value for name in ("manager_hash", "lifecycle_hash", "launcher_hash", "lock_hash")))
             or ("management_revision" in value and not COMMIT.fullmatch(str(value["management_revision"])))
@@ -457,6 +465,9 @@ def _manager_assets() -> tuple:
     return (
         (RUNTIME / "osw_adapter.py", MANAGER_HELPER, "manager_hash", 0o644),
         (RUNTIME / "mailcow_lifecycle.py", LIFECYCLE_HELPER, "lifecycle_hash", 0o644),
+        (RUNTIME / "adapter_package.py", PACKAGE_HELPER, "package_hash", 0o644),
+        (RUNTIME / "adapter_distribution.py", DISTRIBUTION_HELPER, "distribution_hash", 0o644),
+        (RUNTIME / "adapter_trust.py", TRUST_HELPER, "trust_hash", 0o644),
     )
 
 
@@ -468,6 +479,9 @@ def _verify_mount_helper(state: dict) -> None:
         ("lock_hash", "adapter_lock.py", "lifecycle lock helper"),
         ("manager_hash", "osw_adapter.py", "adapter manager"),
         ("lifecycle_hash", "mailcow_lifecycle.py", "Mailcow lifecycle backend"),
+        ("package_hash", "adapter_package.py", "signed package verifier"),
+        ("distribution_hash", "adapter_distribution.py", "release distribution"),
+        ("trust_hash", "adapter_trust.py", "publisher trust"),
     ):
         if state.get(label):
             content = checked_regular(RUNTIME / name)
@@ -524,6 +538,9 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "runtime:lock": RUNTIME / "adapter_lock.py",
         "runtime:manager": RUNTIME / "osw_adapter.py",
         "runtime:lifecycle": RUNTIME / "mailcow_lifecycle.py",
+        "runtime:package": RUNTIME / "adapter_package.py",
+        "runtime:distribution": RUNTIME / "adapter_distribution.py",
+        "runtime:trust": RUNTIME / "adapter_trust.py",
         "launcher": LAUNCHER,
     }
 
@@ -536,7 +553,7 @@ def _snapshot(root: Path) -> bytes:
         # Never copy its bytes into trusted storage or replace its ownership.
         contents = None if label == "policy" and preserve_legacy else checked_regular(path)
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    return (json.dumps({"version": 4, "root": str(root), "files": entries,
+    return (json.dumps({"version": 5, "root": str(root), "files": entries,
                         "preserve_legacy_policy": preserve_legacy},
                        sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -545,9 +562,12 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
     paths = _transaction_paths(root)
-    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4):
+    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4, 5):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
+    if data["version"] < 5:
+        for name in ("runtime:package", "runtime:distribution", "runtime:trust"):
+            paths.pop(name)
     if data["version"] < 4:
         for name in ("runtime:manager", "runtime:lifecycle", "launcher"):
             paths.pop(name)
@@ -734,7 +754,8 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
     files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER,
-             LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER)
+             LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER, PACKAGE_HELPER,
+             DISTRIBUTION_HELPER, TRUST_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -1120,6 +1141,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "lock_hash": digest(values[LOCK_HELPER]),
                 "manager_hash": digest(values[MANAGER_HELPER]),
                 "lifecycle_hash": digest(values[LIFECYCLE_HELPER]),
+                "package_hash": digest(values[PACKAGE_HELPER]),
+                "distribution_hash": digest(values[DISTRIBUTION_HELPER]),
+                "trust_hash": digest(values[TRUST_HELPER]),
                 "launcher_hash": digest(launcher_bytes()),
                 "activation_status": "prepared",
             }
@@ -1357,10 +1381,12 @@ def rollback_update(root: Path) -> None:
         # A previous release may predate the generic manager or current
         # journal schema. Retain the compatible management runtime across
         # adapter rollback, instead of making recover unavailable.
-        retain_management = cross_layout or bool(state.get("manager_hash") and not prior_state.get("manager_hash"))
+        retain_management = (cross_layout or bool(state.get("manager_hash") and not prior_state.get("manager_hash"))
+                             or bool(state.get("trust_hash") and not prior_state.get("trust_hash")))
         if retain_management:
             retain += ("runtime:installer", "runtime:mount", "runtime:sync", "runtime:lock",
-                       "runtime:manager", "runtime:lifecycle", "launcher")
+                       "runtime:manager", "runtime:lifecycle", "launcher",
+                       "runtime:package", "runtime:distribution", "runtime:trust")
         if cross_layout:
             retain += ("override",)
         _restore_snapshot(root, archive, retain=retain)
@@ -1369,7 +1395,8 @@ def rollback_update(root: Path) -> None:
         if retain_management:
             prior_state["management_revision"] = state.get("management_revision", state["revision"])
             for label in ("installer_hash", "mount_hash", "sync_hash", "lock_hash",
-                          "manager_hash", "lifecycle_hash", "launcher_hash"):
+                          "manager_hash", "lifecycle_hash", "launcher_hash",
+                          "package_hash", "distribution_hash", "trust_hash"):
                 if label in state:
                     prior_state[label] = state[label]
             atomic(STATE, (json.dumps(prior_state, sort_keys=True) + "\n").encode(), 0o600)
@@ -1592,6 +1619,8 @@ def main(argv=None) -> int:
                     raise ValueError("--source is required for diff")
                 diff(root, args.source, args.revision)
             elif args.action == "prepare":
+                if manager.publisher_trust_exists():
+                    raise ValueError("Pinned publisher trust configured; use signed osw-adapter installation/update")
                 if args.source is None:
                     raise ValueError("--source is required")
                 if args.channel and not config:

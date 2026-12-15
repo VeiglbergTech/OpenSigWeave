@@ -23,7 +23,7 @@ class MailcowSetupTests(unittest.TestCase):
         (base / "bin").mkdir()
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER):
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
@@ -31,7 +31,7 @@ class MailcowSetupTests(unittest.TestCase):
             "revision": "a" * 40,
             "files": {name: setup.digest((self.source / name).read_bytes())
                       for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER)},
+                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
@@ -87,7 +87,7 @@ class MailcowSetupTests(unittest.TestCase):
             (self.source / "rspamd/opensigweave.lua").write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER)
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
                               "files": {name: setup.digest((self.source / name).read_bytes())
@@ -132,7 +132,8 @@ class MailcowSetupTests(unittest.TestCase):
         with patch.object(setup, "_systemd_available", return_value=True):
             setup.activate(self.root)
             state = setup.load_state()
-            for name in ("lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash"):
+            for name in ("lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
+                         "package_hash", "distribution_hash", "trust_hash"):
                 state.pop(name)
             setup.atomic(setup.STATE, (setup.json.dumps(state) + "\n").encode(), 0o600)
             self._set_revision("b" * 40, change_files=True)

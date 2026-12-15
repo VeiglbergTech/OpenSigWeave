@@ -5,7 +5,7 @@ The first implementation introduces a separate signed package format in
 
 - Independent SemVer identities, e.g. adapter-mailcow-rspamd-0.1.0-beta.
   The example is not an existing release. Stable and beta are separate.
-- Canonical JSON, deterministic tar/gzip, exact ten-file inventory,
+- Canonical JSON, deterministic tar/gzip, exact thirteen-file inventory,
   bounded reads, sizes, SHA-256, modes and source commit.
 - Detached Ed25519 signature via system OpenSSL; initial trust is the
   independently pinned SHA-256 of Ed25519 SubjectPublicKeyInfo DER.
@@ -33,10 +33,22 @@ pinned Ed25519 public key, protected atomic local record, and old-key-signed
 rotation with strictly increasing generation and bounded expiry. Rotation
 never resets release history. Lost-root recovery is deliberately not automatic.
 
-Remaining phase 04 work: integration of these helpers into the installed
-manager, actual compatibility detection
-and evidence validation, stable/main and beta/beta publication gate in the
-existing release workflow. The manager
-still uses the existing local pinned source path until these are wired.
+The installed manager includes these modules and accepts an exact signed
+release through --release-version. trust-init requires an independently
+obtained key fingerprint; trust-rotate requires the prior key's signature.
+After trust is configured, hash-only install/update/repair and the old
+installer prepare entry point are refused. Compatibility is collected from
+local OS/Python/systemd/Compose/Mailcow/Rspamd probes and an authenticated
+Engine compatibility endpoint. A signed exact profile is mandatory. The
+current implementation needs an existing protected Engine key for this
+probe; initial key provisioning and first signed install UX are phase 05.
+The existing launcher's bytes are retained for rollback compatibility;
+the new siblings are checked before importing. A rollback predating the
+signed manager retains its compatible management runtime.
+
+Remaining phase 04 work: validate compatibility evidence and implement
+the stable/main and beta/beta signing/publication gate in the existing
+release workflow. Exact release selection is supported; automatic channel
+head discovery is not yet implemented.
 Production signer and independent root approval are operator prerequisites.
 No live tests, release publication, or beta promotion.

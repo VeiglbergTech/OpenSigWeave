@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local adapter lifecycle CLI. No network package acquisition in phase 03."""
+"""Local adapter lifecycle CLI with pinned, signed release acquisition."""
 from __future__ import annotations
 
 import argparse
@@ -33,11 +33,14 @@ CONFIG = Path("/etc/opensigweave-adapter/config.json")
 BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
 READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version"})
 ACTIONS = ("install", "update", "check", "status", "verify", "repair", "rollback",
-           "backup", "uninstall", "sync", "doctor", "version", "recover")
+           "backup", "uninstall", "sync", "doctor", "version", "recover",
+           "trust-init", "trust-rotate")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
 CHANNELS = ("stable", "beta")
 MAX_CONFIG = 16384
 MAX_BACKUP = 16 * 1024 * 1024
+PUBLISHER_TRUST = Path("/etc/opensigweave-adapter/trust/publisher.json")
+RELEASE_HISTORY = Path("/etc/opensigweave-adapter/trust/accepted-releases.json")
 
 
 class Exit(IntEnum):
@@ -229,6 +232,76 @@ def save_config(ctx: Context) -> None:
     _write_private(CONFIG, (json.dumps(payload, sort_keys=True) + "\n").encode())
 
 
+def publisher_trust_exists() -> bool:
+    # Existence of trust or acceptance history (even malformed/symlinked)
+    # disables the old hash-only install path. Never silently fall back.
+    return os.path.lexists(PUBLISHER_TRUST) or os.path.lexists(RELEASE_HISTORY)
+
+
+def _signed_modules():
+    # The existing launcher remains byte-compatible with prior snapshots.
+    # Validate the new siblings before executing any of their imports.
+    parent = Path(__file__).absolute().parent
+    _secure_dir(parent)
+    for name in ("adapter_package.py", "adapter_distribution.py", "adapter_trust.py"):
+        path = parent / name
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or info.st_nlink != 1):
+            raise LifecycleError(Exit.INTEGRITY, "UNSAFE_SIGNED_DISTRIBUTION_MODULE")
+    if __package__:
+        from . import adapter_package, adapter_distribution, adapter_trust
+    else:
+        import adapter_package, adapter_distribution, adapter_trust
+    return adapter_package, adapter_distribution, adapter_trust
+
+
+def _signed_candidate(args, ctx, backend):
+    pkg, dist, trust = _signed_modules()
+    if not ctx.channel:
+        raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
+    try:
+        publisher = trust.require()
+        facts = backend.compatibility(ctx, args.engine_url)
+        package = dist.fetch_release(args.release_version, ctx.channel,
+                                     public_key=publisher.public_key,
+                                     pinned_key_id=publisher.key_id, detected=facts)
+        dist.check_order(package, dist.read_history())
+        return pkg, dist, package
+    except pkg.PackageError as exc:
+        # Only bounded internal PackageError reason codes are constructed.
+        raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+
+
+def _trust_command(args) -> dict:
+    pkg, dist, trust = _signed_modules()
+    if (args.publisher_key is None or args.source or args.revision or args.release_version
+            or args.root or args.channel or args.adapter or args.engine_url
+            or args.adopt_unmanaged or args.switch_channel or args.failure_policy
+            or args.confirm_unordered_revision or args.json):
+        raise LifecycleError(Exit.INPUT, "INVALID_TRUST_COMMAND_OPTIONS")
+    try:
+        public_key = trust.read_input(args.publisher_key, trust.MAX_KEY)
+        key_id = trust.fingerprint(public_key)
+        print("Publisher key SHA-256: " + key_id)
+        if args.action == "trust-init":
+            if not args.publisher_key_id or args.rotation_manifest or args.rotation_signature:
+                raise LifecycleError(Exit.INPUT, "INDEPENDENT_PUBLISHER_PIN_REQUIRED")
+            _approve(args, action=args.action)
+            publisher = trust.initialize(public_key, args.publisher_key_id)
+        else:
+            if args.publisher_key_id or not args.rotation_manifest or not args.rotation_signature:
+                raise LifecycleError(Exit.INPUT, "SIGNED_ROTATION_REQUIRED")
+            statement = trust.read_input(args.rotation_manifest, pkg.MAX_MANIFEST)
+            signature = trust.read_input(args.rotation_signature, 64)
+            _approve(args, action=args.action)
+            publisher = trust.rotate(statement, signature, public_key)
+        return _report(args.action, publisher_key_id=publisher.key_id,
+                       publisher_generation=publisher.generation)
+    except pkg.PackageError as exc:
+        raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+
+
 def _candidate(args, *, required: bool = False) -> Candidate | None:
     if args.source is None and args.revision is None and not required:
         return None
@@ -286,6 +359,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--channel", choices=CHANNELS)
     p.add_argument("--source", type=Path)
     p.add_argument("--revision")
+    p.add_argument("--release-version", help="Exact independently signed adapter SemVer release")
+    p.add_argument("--publisher-key", type=Path)
+    p.add_argument("--publisher-key-id")
+    p.add_argument("--rotation-manifest", type=Path)
+    p.add_argument("--rotation-signature", type=Path)
     p.add_argument("--engine-url")
     p.add_argument("--failure-policy", choices=("enabled", "disabled"))
     p.add_argument("--adopt-unmanaged", action="store_true")
@@ -300,6 +378,15 @@ def parser() -> argparse.ArgumentParser:
 def _execute(args, backends: dict[str, Adapter]) -> dict:
     config = read_config()
     action = args.action
+    if action in ("trust-init", "trust-rotate"):
+        return _trust_command(args)
+    if any((args.publisher_key, args.publisher_key_id, args.rotation_manifest, args.rotation_signature)):
+        raise LifecycleError(Exit.INPUT, "TRUST_OPTIONS_REQUIRE_TRUST_COMMAND")
+    if args.release_version and (action not in ("install", "update", "check", "repair")
+                                 or args.source or args.revision or args.confirm_unordered_revision):
+        raise LifecycleError(Exit.INPUT, "SIGNED_RELEASE_OPTIONS_CONFLICT")
+    if publisher_trust_exists() and not args.release_version and action in ("install", "update", "repair"):
+        raise LifecycleError(Exit.INTEGRITY, "SIGNED_RELEASE_REQUIRED")
     if args.json and action not in READ_ACTIONS:
         raise LifecycleError(Exit.INPUT, "JSON_READ_COMMANDS_ONLY")
     if action not in ("install", "update") and (
@@ -331,6 +418,14 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     state = backend.discover(ctx)
     if action in READ_ACTIONS:
         if action == "check":
+            if args.release_version:
+                _, _, package = _signed_candidate(args, ctx, backend)
+                m = package.manifest
+                return _report(action, ctx, state, candidate_revision=m["source_commit"],
+                               candidate_version=m["adapter_version"],
+                               candidate_differs=m["source_commit"] != state.revision,
+                               update_available=None, version_order_verified=True,
+                               distribution="signed_github_release", publisher_signature_verified=True)
             candidate = _candidate(args)
             if candidate:
                 backend.verify_source(candidate)
@@ -352,7 +447,15 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     if action in ("install", "update"):
         if not channel:
             raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
-        candidate = _candidate(args, required=True)
+        signed = _signed_candidate(args, ctx, backend) if args.release_version else None
+        if signed:
+            pkg, dist, package = signed
+            try:
+                candidate = Candidate(dist.stage(package), package.manifest["source_commit"])
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+        else:
+            candidate = _candidate(args, required=True)
         if action == "install" and state.state not in ("absent", "legacy", "managed", "migration_required"):
             raise LifecycleError(Exit.CONFLICT, "INSTALL_STATE_NOT_SUPPORTED")
         if action == "update" and state.state not in ("managed", "migration_required"):
@@ -364,16 +467,28 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         if state.revision and candidate.revision != state.revision:
             if action != "update":
                 raise LifecycleError(Exit.CONFLICT, "USE_UPDATE_FOR_DIFFERENT_REVISION")
-            if not args.confirm_unordered_revision:
+            if not signed and not args.confirm_unordered_revision:
                 raise LifecycleError(Exit.PENDING, "UNVERIFIED_REVISION_ORDER_REQUIRES_APPROVAL")
         backend.verify_source(candidate)
         backend.plan(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
                      failure_policy=args.failure_policy)
-        print("Local pinned candidate; publisher signature and release ordering not verified.")
+        if signed:
+            print("Signed release verified: " + package.manifest["release_id"])
+        else:
+            print("Local pinned candidate; publisher signature and release ordering not verified.")
         _approve(args, action=action)
         # Bind the host/channel before mutation so interrupted installations
         # can be recovered using the same context. This records desired state,
         # not a claim that the release was successfully installed.
+        if signed:
+            try:
+                # Revalidate expiry and host compatibility after approval;
+                # acceptance is durable before installation can mutate files.
+                pkg.validate_manifest(package.manifest, expected_channel=ctx.channel)
+                pkg.require_compatible(package.manifest, backend.compatibility(ctx, args.engine_url))
+                dist.accept(package)
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
         if not changing_channel:
             save_config(ctx)
         backend.apply(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
@@ -387,11 +502,26 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")
-        candidate = _candidate(args, required=True)
+        signed = _signed_candidate(args, ctx, backend) if args.release_version else None
+        if signed:
+            pkg, dist, package = signed
+            try:
+                candidate = Candidate(dist.stage(package), package.manifest["source_commit"])
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+        else:
+            candidate = _candidate(args, required=True)
         if candidate.revision != state.revision:
             raise LifecycleError(Exit.CONFLICT, "REPAIR_REQUIRES_INSTALLED_REVISION")
         backend.verify_source(candidate)
         _approve(args, action=action)
+        if signed:
+            try:
+                pkg.validate_manifest(package.manifest, expected_channel=ctx.channel)
+                pkg.require_compatible(package.manifest, backend.compatibility(ctx, None))
+                dist.accept(package)
+            except pkg.PackageError as exc:
+                raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
         backend.repair(ctx, candidate)
     elif action == "recover":
         if state.state != "interrupted":
@@ -436,7 +566,7 @@ def main(argv=None, *, backends=None) -> int:
     try:
         if action == "version":
             _emit(_report(action, supported_adapters=["mailcow_rspamd"],
-                          distribution="local_pinned_source_only"), args.json)
+                          distribution="signed_github_release_supported"), args.json)
             return int(Exit.OK)
         _require_root()
         with lifecycle_lock():

@@ -61,6 +61,7 @@ class ManagerTests(unittest.TestCase):
         self.saved = []
         patches = [
             patch.object(manager, "_require_root"),
+            patch.object(manager, "publisher_trust_exists", return_value=False),
             patch.object(manager, "_secure_dir"),
             patch.object(manager, "lifecycle_lock", unlocked),
             patch.object(manager, "read_config", side_effect=lambda: self.config),
@@ -133,6 +134,22 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.run_cli("update", "--channel", "stable", "--switch-channel",
                                       "--yes", *self.source())[0], 0)
         self.assertEqual(self.config["release_channel"], "stable")
+    def test_configured_publisher_never_falls_back_to_hash_only_update(self):
+        self.install()
+        with patch.object(manager, "publisher_trust_exists", return_value=True):
+            code, output = self.run_cli("update", "--yes", "--confirm-unordered-revision",
+                                        *self.source("b"))
+        self.assertEqual(code, manager.Exit.INTEGRITY)
+        self.assertIn("SIGNED_RELEASE_REQUIRED", output)
+        self.assertEqual(self.fake.state.revision, "a" * 40)
+
+    def test_signed_release_cannot_be_combined_with_local_source(self):
+        self.install()
+        code, output = self.run_cli("check", "--json", "--release-version", "0.1.0",
+                                    *self.source())
+        self.assertEqual(code, manager.Exit.INPUT)
+        self.assertIn("SIGNED_RELEASE_OPTIONS_CONFLICT", output)
+
     def test_failed_channel_switch_does_not_change_config(self):
         self.install()
         with patch.object(self.fake, "apply", side_effect=ValueError("controlled failure")):

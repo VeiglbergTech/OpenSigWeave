@@ -4,6 +4,10 @@ from __future__ import annotations
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 import io
 import os
+import platform
+from http.client import HTTPSConnection
+import json
+from urllib.parse import urlsplit
 from pathlib import Path
 import re
 import stat
@@ -113,7 +117,8 @@ class MailcowLifecycle:
             # every nested parent and artifact must be protected as well.
             names = (*setup.FILES, "scripts/sync_domain_policy.py",
                      "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER,
-                     setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER,
+                     setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER,
+                     setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER,
                      ".opensigweave-mailcow-source.json")
             for name in names:
                 path = candidate.source / name
@@ -138,6 +143,78 @@ class MailcowLifecycle:
         if state and url != state["engine_url"]:
             raise LifecycleError(Exit.CONFLICT, "ENGINE_CHANGE_REQUIRES_SEPARATE_MIGRATION")
         return url
+
+    @staticmethod
+    def _probe(args: list[str], cwd: Path) -> str:
+        # Fixed commands, no shell and no secret in arguments. Do not expose
+        # command output or environment to status consumers.
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
+                                check=True, timeout=20)
+        if len(result.stdout) > 16384:
+            raise ValueError("oversized compatibility probe")
+        return result.stdout.strip()
+
+    def compatibility(self, ctx: Context, engine_url: str | None) -> dict:
+        if __package__:
+            from . import adapter_package as pkg
+        else:
+            import adapter_package as pkg
+        try:
+            url = self._url(ctx, engine_url)
+            # Do not request or persist a new key during an online check.
+            # Initial provisioning will be handled by the bootstrap.
+            key = _safe_key()
+            os_release = platform.freedesktop_os_release()
+            systemd = self._probe(["systemctl", "--version"], ctx.root).splitlines()[0]
+            systemd_version = re.fullmatch(r"systemd ([0-9]+)(?: \(([^()]+)\))?(?: .*)?", systemd)
+            if not systemd_version:
+                raise ValueError("unknown systemd version")
+            compose = self._probe(["docker", "compose", "version", "--short"], ctx.root)
+            compose = compose.removeprefix("v")
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", compose):
+                raise ValueError("unknown Compose version")
+            mailcow = self._probe(["git", "rev-parse", "--verify", "HEAD"], ctx.root)
+            if not pkg.COMMIT.fullmatch(mailcow):
+                raise ValueError("unknown Mailcow revision")
+            rspamd_output = self._probe(["docker", "compose", "exec", "-T",
+                                         "rspamd-mailcow", "rspamd", "--version"], ctx.root)
+            match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$",
+                              rspamd_output)
+            if not match:
+                raise ValueError("unknown Rspamd version")
+            endpoint = urlsplit(url)
+            conn = HTTPSConnection(endpoint.hostname, endpoint.port or 443, timeout=15)
+            try:
+                # Direct authenticated HTTPS, no redirect, no proxy,
+                # and no access token in URL or subprocess arguments.
+                conn.request("GET", "/api/v1/engine/compatibility",
+                             headers={"X-Engine-Key": key, "Accept": "application/json",
+                                      "Accept-Encoding": "identity"})
+                response = conn.getresponse()
+                if response.status != 200 or response.getheader("Content-Encoding") not in (None, "identity"):
+                    raise ValueError("engine compatibility unavailable")
+                body = response.read(4097)
+                if len(body) > 4096:
+                    raise ValueError("engine compatibility response too large")
+                engine = json.loads(body, object_pairs_hook=pkg._unique)
+            finally:
+                conn.close()
+            if (not isinstance(engine, dict) or set(engine) !=
+                    {"schema_version", "engine_version", "source_commit", "engine_api", "policy_write"}
+                    or type(engine["schema_version"]) is not int or engine["schema_version"] != 1
+                    or engine["engine_api"] != "v1" or engine["policy_write"] != "v2"
+                    or not pkg._match(pkg.COMMIT, engine["source_commit"])):
+                raise ValueError("unsupported Engine contract")
+            result = {"os_id": os_release["ID"], "os_version": os_release["VERSION_ID"],
+                      "architecture": platform.machine(), "python": platform.python_version(),
+                      "systemd": systemd_version.group(2) or systemd_version.group(1),
+                      "compose": compose, "mailcow": mailcow, "rspamd": match.group(1),
+                      "engine_version": engine["engine_version"]}
+            pkg._profile(result, evidence=False)
+            return result
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError, IndexError,
+                subprocess.SubprocessError):
+            raise LifecycleError(Exit.UNAVAILABLE, "COMPATIBILITY_FACTS_UNAVAILABLE") from None
 
     def plan(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
              adopt: bool, failure_policy: str | None) -> None:
