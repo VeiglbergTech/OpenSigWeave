@@ -116,7 +116,7 @@ def legacy_configuration(row, *, allow_network=True) -> dict:
     result["instructions"] = instructions
     result["host_report"] = summary
     try:
-        desired = _desired_mailcow_config(row)
+        desired = main._desired_mailcow_config(row)
     except (ValueError, TypeError, AttributeError):
         desired = None
     result["desired_config_revision"] = desired["config_revision"] if desired else None

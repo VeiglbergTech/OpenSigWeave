@@ -744,7 +744,7 @@ class AdapterSetupGuard(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         try:
             if not is_admin_user(request):
-                return setup_errors.error("forbidden", "Administrator access is required.", 403 if request.session.get("user") else 401)
+                return setup_errors.error("forbidden", "Administrator access is required.", 403)
             response = await call_next(request)
         except Exception as exc:
             return setup_errors.unexpected(exc)

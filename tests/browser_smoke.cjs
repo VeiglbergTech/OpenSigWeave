@@ -671,8 +671,9 @@ async function main() {
     await page.goForward();
     await page.getByRole("heading", { name: "Managed Domains" }).waitFor({ state: "visible" });
     await page.goto(baseURL + "/admin/system");
+    await page.getByRole("button", { name: "System Status", exact: true }).click();
     await page.getByRole("heading", { name: "System Status" }).waitFor({ state: "visible" });
-    await page.locator('[x-data="systemStatusManager"]').getByText("Healthy", { exact: true }).waitFor();
+    await page.locator("#osw-mail-status-table").getByRole("row", { name: "Engine Online", exact: true }).waitFor();
     assert.ok(liveFrames.some(frame => frame.type === "system-status"),
       "the system status must be delivered over an authenticated WebSocket");
     assert.equal(statusHttpReads, 0,
@@ -718,6 +719,9 @@ async function main() {
       await page.waitForFunction(mode => document.documentElement.dataset.theme === mode, appearance);
       for (const section of sections) {
         await page.getByRole("button", { name: section.tab, exact: true }).click();
+        if (section.tab === "System") {
+          await page.getByRole("button", { name: "System Status", exact: true }).click();
+        }
         await page.getByRole("heading", { name: section.heading }).waitFor();
         await assertThemePalette(appearance + " / " + section.tab);
         await captureTheme(appearance + "-" + section.tab.toLowerCase().replaceAll(" ", "-"));
@@ -881,20 +885,16 @@ async function main() {
     // The backup tab is checked separately; restore System before status assertions.
     await page.getByRole("button", { name: "System", exact: true }).click();
     const systemPanel = page.locator('[x-data="systemStatusManager"]');
-    await systemPanel.getByText("Healthy", { exact: true }).waitFor();
-    const cardGap = await systemPanel.evaluate(section => {
-      const summary = section.querySelector(':scope > .grid');
-      // The onboarding card is another .bg-gray-800 sibling *before* the
-      // summary. Measure the next actual status card, not the first card.
-      const next = summary.nextElementSibling;
-      if (!next || !next.classList.contains("bg-gray-800")) {
-        throw new Error("System summary must be followed by a context card");
-      }
-      return next.getBoundingClientRect().top - summary.getBoundingClientRect().bottom;
-    });
-    assert.ok(cardGap >= 20, "separate system context cards need visible spacing: " + cardGap);
+    await systemPanel.getByRole("button", { name: "System Status", exact: true }).click();
+    const statusTable = systemPanel.locator("#osw-mail-status-table");
+    await statusTable.getByRole("row", { name: "Engine Online", exact: true }).waitFor();
+    assert.equal(await statusTable.locator("tbody tr").count(), 8, "compact status contains exactly eight evidence rows");
+    const diagnostics = systemPanel.locator("#osw-mail-advanced-diagnostics");
+    assert.equal(await diagnostics.getAttribute("open"), null, "advanced diagnostics must start collapsed");
+    await diagnostics.locator("summary").click();
+    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
     await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
-    await systemPanel.getByText("Healthy", { exact: true }).waitFor();
+    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
     // The status UI is WebSocket-driven, so inject a socket error event rather
     // than expecting a periodic HTTP request that no longer exists.
     const errorState = await page.evaluate(() => {
