@@ -144,7 +144,7 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
                     else:
                         self.assertIn(response.status_code, {401, 403}, response.text[:300])
 
-    def test_bootstrap_settings_require_full_admin_csrf_and_independent_approval(self):
+    def test_bootstrap_settings_require_full_admin_csrf_and_automatic_release_trust(self):
         path = "/api/admin/mail-adapter-setup"
         payload = {"mail_server": "mailcow_rspamd",
                    "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
@@ -160,12 +160,25 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertEqual(self.client.put(path, json=payload).status_code, 403)
         self.assertEqual(self.client.put(path, json=payload, headers=csrf).status_code, 422)
         self.assertEqual(self.client.get(path).json()["instructions"]["commands"], "")
-        approved = dict(payload, bootstrap_pins_confirmed=True)
+        # Even explicit legacy confirmation cannot inject a publisher or version.
+        self.assertEqual(self.client.put(path, json=dict(payload, bootstrap_pins_confirmed=True), headers=csrf).status_code, 422)
+        from core.adapter_release_selection import ReleaseSelection
+        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.1.0",
+                                     "c"*64, "d"*64, "e"*64, "f"*40, int(time.time())+300)
+        resolver = patch.object(main, "resolve_release", return_value=selection)
+        resolver.start()
+        self.addCleanup(resolver.stop)
+        approved = dict(payload, bootstrap={"root": "/opt/mailcow"})
         response = self.client.put(path, json=approved, headers=csrf)
         self.assertEqual(response.status_code, 200, response.text[:300])
         data = response.json()
         self.assertEqual(data["bootstrap"]["root"], "/opt/mailcow")
         self.assertTrue(data["instructions"]["commands"])
+        self.assertEqual(data["release_selection"]["version"], "0.1.0")
+        self.assertEqual(data["release_selection"]["channel"], "beta")
+        self.assertEqual(data["instructions"]["approval_source"], "verified_release_metadata")
+        self.assertEqual(data["bootstrap"]["version"], "")
+        self.assertEqual(data["bootstrap"]["publisher_key_id"], "")
         self.assertFalse(data["instructions"]["smtp_verified"])
         self.assertFalse(data["setup_completed"])
         self.assertEqual(data["instructions"]["verify"], "")
@@ -179,8 +192,8 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertEqual(saved.json()["failure_policy"], "disabled")
         changed = dict(payload, bootstrap=dict(payload["bootstrap"], channel="stable"))
         self.assertEqual(self.client.put(path, json=changed, headers=csrf).status_code, 422)
-        self.assertEqual(self.client.get(path).json()["bootstrap"]["channel"], "beta")
-        invalid = dict(approved, bootstrap=dict(payload["bootstrap"], root="/opt/../foreign"))
+        self.assertEqual(self.client.get(path).json()["release_selection"]["channel"], "beta")
+        invalid = dict(approved, bootstrap={"root": "/opt/../foreign"})
         self.assertEqual(self.client.put(path, json=invalid, headers=csrf).status_code, 422)
         self.login({Role.AUDITOR})
         self.assertIn(self.client.get(path).status_code, {401, 403})
@@ -197,9 +210,13 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         csrf = {"X-CSRF-Token": "matrix-csrf"}
         settings = {"mail_server": "mailcow_rspamd",
                     "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
-                    "bootstrap": {"root": "/opt/mailcow", "channel": "beta", "version": "0.2.0",
-                                  "bootstrap_sha256": "a"*64, "publisher_key_id": "b"*64},
-                    "bootstrap_pins_confirmed": True}
+                    "bootstrap": {"root": "/opt/mailcow"}}
+        from core.adapter_release_selection import ReleaseSelection
+        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.2.0",
+                                     "a"*64, "b"*64, "f"*64, "f"*40, int(time.time())+300)
+        resolver = patch.object(main, "resolve_release", return_value=selection)
+        resolver.start()
+        self.addCleanup(resolver.stop)
         self.login({Role.ADMINISTRATOR})
         response = self.client.put(admin_path, json=settings, headers=csrf)
         self.assertEqual(response.status_code, 200, response.text[:300])
