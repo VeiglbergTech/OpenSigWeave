@@ -73,7 +73,7 @@ def run(args: list[str], cwd: Path | None = None) -> None:
     if len(args) > 1 and args[0] == sys.executable and args[1] == str(RUNTIME / "sync_domain_policy.py"):
         options.update(adapter_lock.sync_subprocess_options())
     if QUIET_COMMANDS:
-        options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
     subprocess.run(args, cwd=cwd, check=True, **options)
 
 
@@ -1271,7 +1271,7 @@ def activate(root: Path) -> None:
     service = ("[Unit]\nDescription=OpenSigWeave authenticated domain policy synchronization\n"
                "[Service]\nType=oneshot\nUser=root\nExecStart=/usr/bin/python3 "
                + str(RUNTIME / "sync_domain_policy.py") + " --url " + url
-               + " --key-file " + str(SECRET) + " --output " + str(destination) + "\n"
+               + " --key-file " + str(SECRET) + " --output " + str(destination) + " --report-status\n"
                "NoNewPrivileges=true\nPrivateTmp=true\n")
     timer = ("[Unit]\nDescription=OpenSigWeave domain policy synchronization timer\n"
              "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nPersistent=true\n"

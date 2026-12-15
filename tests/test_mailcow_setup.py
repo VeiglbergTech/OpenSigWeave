@@ -771,6 +771,7 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertFalse(setup.JOURNAL.exists())
         self.assertTrue(setup.SERVICE.exists())
         self.assertTrue(setup.TIMER.exists())
+        self.assertIn("--report-status", setup.SERVICE.read_text())
 
     def test_activation_failure_before_restart_restores_original_units(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
