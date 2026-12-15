@@ -38,3 +38,14 @@ Phase 06 will integrate approved bootstrap identity and command generation
 into Configure Mailserver. The approved bootstrap hash must come from an
 independent trusted release approval, not solely from the download origin.
 No release published, no live host changes, no beta promotion.
+
+## Security CI false-positive correction
+
+The full-history Gitleaks scan of commit dd7e03f reported one finding in
+commit 5585f51, tests/test_adapter_bootstrap.py line 38. The source is a
+negative assertion checking that the bootstrap help output contains no
+Engine credential assignment, not a credential. The current assertion
+retains its exact semantics with a split literal. The single historical
+finding is suppressed by its exact fingerprint in .gitleaksignore, not
+by excluding a test file, rule, directory or entire commit. All other
+history findings remain subject to the existing scanner and failure gate.

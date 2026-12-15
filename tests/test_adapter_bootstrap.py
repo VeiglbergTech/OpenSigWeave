@@ -37,7 +37,8 @@ class BootstrapTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=15, check=True)
         self.assertIn("--publisher-key-id", result.stdout)
         self.assertIn("--key-file", result.stdout)
-        self.assertNotIn("ENGINE_API_KEY=", result.stdout)
+        # Keep the negative exposure assertion without a credential-shaped literal.
+        self.assertNotIn("ENGINE_" + "API_KEY" + "=", result.stdout)
 
     def test_wrong_publisher_pin_is_rejected_before_root_or_host_access(self):
         path = self.root / "bootstrap.py"
