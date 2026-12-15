@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 import io
+import getpass
+import hmac
+import sys
 import os
 import platform
 from http.client import HTTPSConnection
@@ -48,6 +51,73 @@ def _safe_key() -> str:
 
 
 class MailcowLifecycle:
+    def __init__(self):
+        self._provisioning_key: str | None = None
+
+    @staticmethod
+    def _validate_key(value: str) -> str:
+        if (not isinstance(value, str) or not 32 <= len(value) <= 4096
+                or any(ch.isspace() or not 33 <= ord(ch) <= 126 for ch in value)):
+            raise LifecycleError(Exit.INPUT, "INVALID_ENGINE_KEY")
+        return value
+
+    def prepare_credentials(self, ctx: Context, *, action: str, engine_url: str | None,
+                            key_file: Path | None, adopt: bool) -> None:
+        """Resolve credentials without writing any new secret or logging it."""
+        self._provisioning_key = None
+        state = self.discover(ctx)
+        if state.state in ("interrupted", "conflict"):
+            raise LifecycleError(Exit.RECOVERY if state.state == "interrupted" else Exit.CONFLICT,
+                                 "CREDENTIAL_PREFLIGHT_BLOCKED")
+        if state.state == "damaged" and action != "repair":
+            raise LifecycleError(Exit.INTEGRITY, "DAMAGED_INSTALLATION_REQUIRES_REPAIR")
+        try:
+            if __package__:
+                from . import osw_adapter as manager
+            else:
+                import osw_adapter as manager
+            provided = None
+            if key_file is not None:
+                if not key_file.is_absolute():
+                    raise LifecycleError(Exit.INPUT, "ABSOLUTE_KEY_FILE_REQUIRED")
+                raw = manager._read_private(key_file, limit=4097)
+                if raw is None:
+                    raise LifecycleError(Exit.INPUT, "ENGINE_KEY_FILE_MISSING")
+                provided = self._validate_key(raw.decode("ascii").removesuffix("\n"))
+            if os.path.lexists(setup.SECRET):
+                existing = self._validate_key(_safe_key())
+                if provided is not None and not hmac.compare_digest(existing, provided):
+                    raise LifecycleError(Exit.CONFLICT, "EXISTING_ENGINE_KEY_REPLACEMENT_REFUSED")
+                self._provisioning_key = existing
+                return
+            if state.revision:
+                raise LifecycleError(Exit.INTEGRITY, "MANAGED_ENGINE_KEY_MISSING")
+            if state.state == "legacy":
+                if action != "install" or not adopt:
+                    raise LifecycleError(Exit.PENDING, "EXPLICIT_LEGACY_ADOPTION_REQUIRED")
+                raw = setup.checked_regular(ctx.root / "data/conf/rspamd/rspamd.conf.local")
+                _, legacy = setup.extract_unmanaged_config(raw.decode("utf-8"), self._url(ctx, engine_url))
+                existing = self._validate_key(legacy["engine_api_key"])
+                if provided is not None and not hmac.compare_digest(existing, provided):
+                    raise LifecycleError(Exit.CONFLICT, "LEGACY_ENGINE_KEY_REPLACEMENT_REFUSED")
+                self._provisioning_key = existing
+                return
+            if state.state != "absent" or action != "install":
+                raise LifecycleError(Exit.INPUT, "ENGINE_KEY_PROVISIONING_REQUIRES_INSTALL")
+            self._url(ctx, engine_url)
+            if provided is None:
+                if not sys.stdin.isatty():
+                    raise LifecycleError(Exit.INPUT, "MASKED_TTY_OR_PROTECTED_KEY_FILE_REQUIRED")
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    provided = getpass.getpass("Paste ENGINE_API_KEY (input hidden): ")
+            self._provisioning_key = self._validate_key(provided)
+        except LifecycleError:
+            raise
+        except (OSError, ValueError, UnicodeError, TypeError, KeyError, getpass.GetPassWarning, EOFError):
+            raise LifecycleError(Exit.INPUT, "ENGINE_CREDENTIAL_PREFLIGHT_FAILED") from None
+
     def resolve_root(self, value: str) -> Path:
         try:
             return setup.mailcow_root(value)
@@ -163,7 +233,7 @@ class MailcowLifecycle:
             url = self._url(ctx, engine_url)
             # Do not request or persist a new key during an online check.
             # Initial provisioning will be handled by the bootstrap.
-            key = _safe_key()
+            key = self._provisioning_key if self._provisioning_key is not None else _safe_key()
             os_release = platform.freedesktop_os_release()
             systemd = self._probe(["systemctl", "--version"], ctx.root).splitlines()[0]
             systemd_version = re.fullmatch(r"systemd ([0-9]+)(?: \(([^()]+)\))?(?: .*)?", systemd)
@@ -234,11 +304,14 @@ class MailcowLifecycle:
             _safe_key()
         try:
             setup.prepare(ctx.root, candidate.source, candidate.revision, url,
-                          failure_policy, adopt_unmanaged=adopt)
+                          failure_policy, adopt_unmanaged=adopt,
+                          engine_key=self._provisioning_key)
             setup.activate(ctx.root)
         except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
             code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
             raise LifecycleError(code, "MAILCOW_APPLY_FAILED_CHECK_LOCAL_STATE") from None
+        finally:
+            self._provisioning_key = None
 
     def repair(self, ctx: Context, candidate: Candidate) -> None:
         """Restore only absent, hash-proven immutable files; never overwrite drift."""

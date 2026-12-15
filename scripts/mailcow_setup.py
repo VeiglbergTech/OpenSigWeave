@@ -864,7 +864,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             system_senders: list[str] | None = None,
             max_message_size_mib: int | None = None,
             max_output_size_mib: int | None = None,
-            confirm_isolated_capacity_test: bool = False) -> None:
+            confirm_isolated_capacity_test: bool = False, *, engine_key: str | None = None) -> None:
     _require_no_pending_transaction()
     values = _assert_source(source, revision)
     url = engine_url(url)
@@ -995,8 +995,23 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 or (previous.get("installer_hash")
                     and digest(values["scripts/mailcow_setup.py"]) != previous["installer_hash"])):
             raise ValueError("Release content hashes changed without changing pinned revision")
-    key = legacy["engine_api_key"] if legacy else _key(create=previous is None)
-    if len(key) < 32 or "\n" in key or "\r" in key:
+    # Signed bootstrap passes an authenticated, in-memory key. New secrets
+    # are not persisted until the recovery journal has captured absence.
+    provision_key = False
+    if legacy:
+        key = legacy["engine_api_key"]
+        if engine_key is not None and not hmac.compare_digest(key, engine_key):
+            raise ValueError("Engine key does not match adopted configuration")
+    elif engine_key is not None:
+        key = engine_key
+        if previous or os.path.lexists(SECRET):
+            if not hmac.compare_digest(_key(create=False), key):
+                raise ValueError("Existing Engine key differs; refusing replacement")
+        else:
+            provision_key = True
+    else:
+        key = _key(create=previous is None)
+    if len(key) < 32 or len(key) > 4096 or any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in key):
         raise ValueError("Invalid saved ENGINE_API_KEY")
     # Explicit adoption preserves the entire legacy configuration and module
     # inventory, so a failed staged deployment can restore those exact bytes.
@@ -1078,6 +1093,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         runtime = _timer_runtime()
     else:
         runtime = None
+    if provision_key:
+        mount._trusted_directory(SECRET.parent.parent)
+        SECRET.parent.mkdir(mode=0o700, exist_ok=True)
+        mount._trusted_directory(SECRET.parent)
     before = _snapshot(root)
     journal = _runtime_journal(before, runtime) if runtime is not None else before
     atomic(JOURNAL, journal, 0o600)
@@ -1085,6 +1104,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         if migrating_lock:
             run(["systemctl", "disable", "--now", TIMER.name])
             _stop_policy_units()
+        if provision_key:
+            mount._trusted_directory(SECRET.parent)
+            mount._create_exclusive(SECRET, (key + "\n").encode(), mode=0o600)
         if previous:
             atomic(UPDATE_BACKUP, before, 0o600)
         if legacy:

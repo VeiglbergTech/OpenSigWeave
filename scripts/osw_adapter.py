@@ -262,6 +262,8 @@ def _signed_candidate(args, ctx, backend):
         raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
     try:
         publisher = trust.require()
+        backend.prepare_credentials(ctx, action=args.action, engine_url=args.engine_url,
+                                    key_file=args.key_file, adopt=args.adopt_unmanaged)
         facts = backend.compatibility(ctx, args.engine_url)
         options = {"public_key": publisher.public_key,
                    "pinned_key_id": publisher.key_id, "detected": facts}
@@ -281,7 +283,7 @@ def _trust_command(args) -> dict:
     if (args.publisher_key is None or args.source or args.revision or args.release_version
             or args.root or args.channel or args.adapter or args.engine_url
             or args.adopt_unmanaged or args.switch_channel or args.failure_policy
-            or args.confirm_unordered_revision or args.json):
+            or args.confirm_unordered_revision or args.json or args.key_file):
         raise LifecycleError(Exit.INPUT, "INVALID_TRUST_COMMAND_OPTIONS")
     try:
         public_key = trust.read_input(args.publisher_key, trust.MAX_KEY)
@@ -368,6 +370,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rotation-manifest", type=Path)
     p.add_argument("--rotation-signature", type=Path)
     p.add_argument("--engine-url")
+    p.add_argument("--key-file", type=Path, help="Protected root-owned 0600 Engine key file; first signed installation")
     p.add_argument("--failure-policy", choices=("enabled", "disabled"))
     p.add_argument("--adopt-unmanaged", action="store_true")
     p.add_argument("--switch-channel", action="store_true")
@@ -389,6 +392,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
                                  or args.source or args.revision or args.confirm_unordered_revision):
         raise LifecycleError(Exit.INPUT, "SIGNED_RELEASE_OPTIONS_CONFLICT")
     trusted = publisher_trust_exists()
+    if args.key_file and (action != "install" or not (trusted or args.release_version)):
+        raise LifecycleError(Exit.INPUT, "KEY_FILE_REQUIRES_SIGNED_INSTALL")
     if trusted and action in ("install", "update", "repair", "check") and (
             args.source is not None or args.revision is not None or args.confirm_unordered_revision):
         raise LifecycleError(Exit.INTEGRITY, "SIGNED_RELEASE_REQUIRED")

@@ -94,6 +94,24 @@ class MailcowSetupTests(unittest.TestCase):
                                         for name in files}}),
             encoding="utf-8")
 
+    def test_signed_key_is_written_only_inside_recoverable_transaction(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        key = "fresh-signed-install-key-" + "x" * 24
+        def fail_sync(*args, **kwargs):
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual(setup.SECRET.read_text(), key + "\n")
+            self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o600)
+            raise RuntimeError("controlled sync failure")
+        with patch.object(setup, "sync_policy", side_effect=fail_sync):
+            with self.assertRaisesRegex(RuntimeError, "controlled"):
+                setup.prepare(self.root, self.source, "a" * 40, url, engine_key=key)
+        self.assertFalse(setup.SECRET.exists())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIsNone(setup.load_state())
+        setup.prepare(self.root, self.source, "a" * 40, url, engine_key=key)
+        self.assertEqual(setup.SECRET.read_text(), key + "\n")
+        self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o600)
+
     def test_generic_backend_rejects_unprotected_candidate(self):
         from scripts.mailcow_lifecycle import MailcowLifecycle
         from scripts.osw_adapter import Candidate, LifecycleError, Exit
