@@ -120,7 +120,7 @@ def _safe_destination(destination: Path) -> None:
     for parent in (directory, *directory.parents):
         if parent.is_symlink():
             raise ValueError("Policy destination has a symlinked ancestor")
-    if directory == Path("/var/lib/opensigweave-adapter/policy"):
+    if directory == STATUS_DESTINATION.parent or directory.parts[-4:] == ("data", "conf", "osw-adapter", "policy"):
         for parent in (directory, *directory.parents):
             meta = parent.lstat()
             if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
@@ -231,6 +231,21 @@ STATUS_RUNTIME = Path("/usr/local/lib/opensigweave-mailcow")
 STATUS_STATE = Path("/etc/opensigweave-mailcow/install-state.json")
 
 
+def configure_status_storage(base: Path) -> None:
+    global STATUS_DESTINATION, STATUS_ID, STATUS_RUNTIME, STATUS_STATE
+    STATUS_DESTINATION = base / "policy/policy.json"
+    STATUS_ID = base / "private/status-installation-id"
+    STATUS_RUNTIME = base / "runtime"
+    STATUS_STATE = base / "private/install-state.json"
+
+
+def _installed_status_storage() -> Path | None:
+    runtime = Path(__file__).absolute().parent
+    if runtime.parts[-4:] == ("data", "conf", "osw-adapter", "runtime"):
+        return runtime.parent
+    return None
+
+
 def _status_read(path: Path, limit: int) -> bytes:
     """Root-owned, bounded, single-link file with protected ancestors."""
     for parent in path.parents:
@@ -278,6 +293,8 @@ def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bo
         import mailcow_lifecycle
         import adapter_distribution as distribution
         import adapter_trust as trust
+    if STATUS_RUNTIME.parts[-4:] == ("data", "conf", "osw-adapter", "runtime"):
+        setup.configure_storage(STATUS_RUNTIME.parents[3])
     config = manager.read_config()
     state = setup.load_state()
     if not config or not state or config["adapter"] != "mailcow_rspamd":
@@ -332,6 +349,9 @@ def _collect_host_status(policy_url: str, destination: Path, *, sync_success: bo
 def report_host_status(policy_url: str, api_key: str, destination: Path, *,
                        sync_success: bool | None, candidate: dict | None = None) -> bool:
     """Best-effort timer heartbeat or explicit read-only candidate check report."""
+    base = _installed_status_storage()
+    if base is not None:
+        configure_status_storage(base)
     if destination != STATUS_DESTINATION:
         return False
     try:
@@ -378,9 +398,12 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit sanitized JSON with --status only")
     parser.add_argument("--expect-version", help="Require a specific 64-character desired policy version")
     args = parser.parse_args(argv)
+    base = _installed_status_storage()
+    if base is not None:
+        configure_status_storage(base)
     # The timer and manual writes to a managed store share the lifecycle lock.
     # Generic policy validation and isolated fixtures remain read-only/standalone.
-    managed_destination = (args.output == Path("/var/lib/opensigweave-adapter/policy/policy.json")
+    managed_destination = (args.output == STATUS_DESTINATION
                            or args.output.as_posix().endswith("/data/conf/rspamd/local.d/opensigweave-policy/policy.json"))
     lock = nullcontext()
     lock_error = ()
@@ -424,7 +447,7 @@ def main(argv=None) -> int:
             raise ValueError("Installation requires root privileges; use --dry-run to validate")
         with lock:
             if managed_destination and not args.dry_run:
-                journal = Path("/etc/opensigweave-mailcow/transaction-pending.json")
+                journal = STATUS_STATE.with_name("transaction-pending.json")
                 # In-process transaction sync is authorized by the verified
                 # inherited lock; an ordinary timer must defer after a crash.
                 if os.path.lexists(journal) and not os.environ.get(adapter_lock.FD_ENV):

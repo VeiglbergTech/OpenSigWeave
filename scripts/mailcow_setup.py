@@ -55,6 +55,7 @@ PACKAGE_HELPER = "scripts/adapter_package.py"
 DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
 TRUST_HELPER = "scripts/adapter_trust.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
+STORAGE_ROOT: Path | None = None
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -132,6 +133,69 @@ def mailcow_root(value: str) -> Path:
     if "rspamd-mailcow" not in services.stdout.splitlines():
         raise ValueError("Current Compose project has no rspamd-mailcow service")
     return root
+
+
+def installed_storage_root(module_file: str) -> Path | None:
+    runtime = Path(module_file).absolute().parent
+    if runtime.parts[-4:] == ("data", "conf", "osw-adapter", "runtime"):
+        return runtime.parents[3]
+    return None
+
+
+def configure_storage(root: Path, *, fresh: bool = False) -> bool:
+    """Bind private/control paths to one validated Mailcow root.
+
+    Existing global installations retain their layout until an explicit,
+    journaled migration is available. Never initialize a second trust store.
+    """
+    global STORAGE_ROOT, RUNTIME, SECRET, STATE, LEGACY_BACKUP, UPDATE_BACKUP, JOURNAL
+    if __package__:
+        from . import osw_adapter as manager
+    else:
+        import osw_adapter as manager
+    base = root / "data/conf/osw-adapter"
+    if STORAGE_ROOT is not None:
+        if STORAGE_ROOT != base:
+            raise ValueError("Adapter storage already bound to another Mailcow root")
+        return True
+    legacy = any(os.path.lexists(p) for p in (
+        RUNTIME, SECRET, STATE, LEGACY_BACKUP, UPDATE_BACKUP, JOURNAL,
+        manager.CONFIG, manager.PUBLISHER_TRUST, manager.RELEASE_HISTORY,
+        manager.BACKUP_DIR, mount.POLICY_DIRECTORY,
+        Path("/usr/local/lib/opensigweave-adapter/releases"),
+        Path("/var/lib/opensigweave-adapter/private/installed-release.json"),
+        Path("/var/lib/opensigweave-adapter/private/status-installation-id"),
+    ))
+    if legacy:
+        if os.path.lexists(base):
+            raise ValueError("Both legacy and local adapter storage exist; explicit migration required")
+        return False
+    if not os.path.lexists(base) and not fresh:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
+        raise ValueError("Unsupported Mailcow storage path")
+    mount._trusted_directory(base, create=fresh)
+    pkg, distribution, trust = manager._signed_modules()
+    STORAGE_ROOT = base
+    RUNTIME = base / "runtime"
+    SECRET = base / "private/engine.key"
+    STATE = base / "private/install-state.json"
+    LEGACY_BACKUP = base / "private/legacy-backup.json"
+    UPDATE_BACKUP = base / "private/previous-managed.json"
+    JOURNAL = base / "private/transaction-pending.json"
+    manager.CONFIG = base / "config/config.json"
+    manager.BACKUP_DIR = base / "backups"
+    manager.PUBLISHER_TRUST = base / "trust/publisher.json"
+    manager.RELEASE_HISTORY = base / "trust/accepted-releases.json"
+    trust.TRUST_FILE = manager.PUBLISHER_TRUST
+    distribution.TRUST_STATE = manager.RELEASE_HISTORY
+    distribution.RELEASES = base / "releases"
+    distribution.INSTALLED_RELEASE = base / "private/installed-release.json"
+    mount.POLICY_DIRECTORY = base / "policy"
+    if fresh:
+        for folder in (base / "private", base / "config", base / "trust"):
+            manager._secure_dir(folder, create=True, private=True)
+    return True
 
 
 def engine_url(value: str) -> str:
@@ -425,7 +489,7 @@ def _legacy_policy_untrusted(root: Path) -> bool:
 def launcher_bytes() -> bytes:
     # Isolated Python ignores PYTHONPATH, user site packages and the working
     # directory. Check all runtime files and ancestors before importing.
-    return b"""#!/usr/bin/python3 -IB
+    content = b"""#!/usr/bin/python3 -IB
 import os
 from pathlib import Path
 import stat
@@ -449,6 +513,9 @@ sys.path.insert(0, str(runtime))
 from osw_adapter import main
 raise SystemExit(main())
 """
+    if STORAGE_ROOT is not None:
+        content = content.replace(b'"/usr/local/lib/opensigweave-mailcow"', json.dumps(str(RUNTIME)).encode("ascii"))
+    return content
 
 
 def _verify_managed_launcher(state: dict) -> None:
@@ -1629,6 +1696,13 @@ def main(argv=None) -> int:
         root_only()
         with adapter_lock.hold():
             root = mailcow_root(args.mailcow_root)
+            installed_root = installed_storage_root(__file__)
+            if installed_root is not None:
+                if installed_root != root:
+                    raise ValueError("Different Mailcow root")
+                configure_storage(root)
+            elif (root / "data/conf/osw-adapter").exists():
+                configure_storage(root)
             config = manager.read_config()
             if config and (config["adapter"] != "mailcow_rspamd" or Path(config["root"]) != root):
                 raise ValueError("Manager is bound to another mailserver")

@@ -616,6 +616,18 @@ def main(argv=None, *, backends=None) -> int:
             return int(Exit.OK)
         _require_root()
         with lifecycle_lock():
+            if backends is None:
+                if __package__:
+                    from . import mailcow_setup as setup
+                else:
+                    import mailcow_setup as setup
+                installed_root = setup.installed_storage_root(__file__)
+                if installed_root is not None:
+                    setup.configure_storage(installed_root)
+                elif args.root:
+                    root = Path(args.root).resolve(strict=True)
+                    if (root / "data/conf/osw-adapter").exists() or args.action == "install":
+                        setup.configure_storage(setup.mailcow_root(str(root)), fresh=args.action == "install")
             report = _execute(args, registry() if backends is None else backends)
         _emit(report, args.json)
         return report["code"]
