@@ -24,6 +24,10 @@ OVERRIDE_NAMES = (
 )
 BASE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 OVERRIDE_NAME = "docker-compose.override.yml"
+STORAGE_ROOT: Path | None = None
+RSPAMD_DIRECTORY: Path | None = None
+RSPAMD_TARGET = "/etc/osw-adapter/rspamd"
+OVERRIDE_SOURCE: Path | None = None
 
 
 def _trusted_directory(path: Path, *, create: bool = False) -> None:
@@ -70,6 +74,48 @@ def _protected_regular(path: Path) -> bytes | None:
     return content
 
 
+def read_reference(link: Path, target: Path) -> bytes | None:
+    """Only an exact, protected absolute reference is eligible for recovery."""
+    _trusted_directory(link.parent)
+    if not os.path.lexists(link):
+        if os.path.lexists(target):
+            raise ValueError("Untracked adapter reference target")
+        return None
+    if not link.is_symlink() or os.readlink(link) != str(target) or link.lstat().st_uid != 0:
+        raise ValueError("Foreign or changed adapter reference")
+    _trusted_directory(target.parent)
+    return _protected_regular(target)
+
+
+def create_reference(link: Path, target: Path) -> None:
+    _trusted_directory(link.parent)
+    _trusted_directory(target.parent, create=True)
+    if os.path.lexists(link) or os.path.lexists(target):
+        raise ValueError("Adapter reference already exists")
+    # Link first: a process kill leaves a recognizable dangling reference,
+    # never an unowned populated target. Caller holds the recovery journal.
+    os.symlink(str(target), link)
+    _fsync_directory(link.parent)
+
+
+def remove_reference(link: Path, target: Path, *, missing_ok: bool = False) -> None:
+    read_reference(link, target)
+    if not os.path.lexists(link):
+        if not missing_ok:
+            raise FileNotFoundError(link)
+        return
+    target.unlink(missing_ok=True)
+    _fsync_directory(target.parent)
+    link.unlink()
+    _fsync_directory(link.parent)
+
+
+def read_override(root: Path) -> bytes | None:
+    path = root / OVERRIDE_NAME
+    return (read_reference(path, OVERRIDE_SOURCE) if OVERRIDE_SOURCE is not None
+            else _protected_regular(path))
+
+
 def ensure_policy_directory() -> Path:
     """Create only the dedicated root-owned directory, never chown Mailcow."""
     _trusted_directory(POLICY_DIRECTORY, create=True)
@@ -81,11 +127,16 @@ def ensure_policy_directory() -> Path:
 def override_bytes() -> bytes:
     # JSON is a valid YAML subset; avoid interpolation, user input and new
     # dependencies. The source and target are fixed OSW integration points.
-    config = {"services": {SERVICE: {"volumes": [{
+    volumes = [{
         "type": "bind", "source": str(POLICY_DIRECTORY),
         "target": POLICY_TARGET, "read_only": True,
         "bind": {"create_host_path": False},
-    }]}}}
+    }]
+    if RSPAMD_DIRECTORY is not None:
+        volumes.append({"type": "bind", "source": str(RSPAMD_DIRECTORY),
+                        "target": RSPAMD_TARGET, "read_only": True,
+                        "bind": {"create_host_path": False}})
+    config = {"services": {SERVICE: {"volumes": volumes}}}
     return ("# OpenSigWeave managed external policy bind mount\n"
             + json.dumps(config, indent=2, sort_keys=True) + "\n").encode()
 
@@ -94,7 +145,8 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def plan_override(root: Path, *, recorded_sha: str | None = None) -> Path:
+def plan_override(root: Path, *, recorded_sha: str | None = None,
+                  allow_pending_reference: bool = False) -> Path:
     """Accept only the canonical Mailcow layout or a state-proven OSW file.
 
     A foreign override (even identical bytes) cannot be silently adopted.
@@ -111,11 +163,17 @@ def plan_override(root: Path, *, recorded_sha: str | None = None) -> Path:
         candidate = root / name
         if not os.path.lexists(candidate):
             continue
-        if candidate != path or recorded_sha is None:
+        if candidate != path:
             raise ValueError("Foreign Compose override exists; no files changed")
-        content = _protected_regular(candidate)
+        if recorded_sha is None:
+            if allow_pending_reference and OVERRIDE_SOURCE is not None and read_override(root) is None:
+                continue
+            raise ValueError("Foreign Compose override exists; no files changed")
+        content = read_override(root)
         if content != override_bytes() or _sha(content) != recorded_sha:
             raise ValueError("Managed Compose override differs from trusted state")
+    if OVERRIDE_SOURCE is not None and not os.path.lexists(path) and os.path.lexists(OVERRIDE_SOURCE):
+        raise ValueError("Untracked central Compose override")
     if recorded_sha is not None and not os.path.lexists(path):
         raise ValueError("Managed Compose override missing; explicit recovery required")
     return path
@@ -145,33 +203,33 @@ def verify_mounts(mounts: list, *, live: bool = False, required: bool = True) ->
     """Reject shadowing and writable aliases, not just wrong exact targets."""
     if not isinstance(mounts, list):
         raise ValueError("Invalid Rspamd mount inventory")
-    matches = 0
-    for mount in mounts:
-        if not isinstance(mount, dict):
+    expected = {POLICY_TARGET: POLICY_DIRECTORY}
+    if RSPAMD_DIRECTORY is not None:
+        expected[RSPAMD_TARGET] = RSPAMD_DIRECTORY
+    matches = {target: 0 for target in expected}
+    for entry in mounts:
+        if not isinstance(entry, dict):
             raise ValueError("Invalid Rspamd mount")
-        kind = mount.get("Type" if live else "type")
-        source = mount.get("Source" if live else "source")
-        target = mount.get("Destination" if live else "target")
+        kind = entry.get("Type" if live else "type")
+        source = entry.get("Source" if live else "source")
+        target = entry.get("Destination" if live else "target")
         if not isinstance(target, str) or not target.startswith("/") or ".." in PurePosixPath(target).parts:
             raise ValueError("Invalid Rspamd mount target")
-        exact = target == POLICY_TARGET
-        if exact:
-            readonly = mount.get("RW") is False if live else mount.get("read_only") is True
-            if (not required or kind != "bind" or source != str(POLICY_DIRECTORY)
-                    or not readonly):
-                raise ValueError("Unexpected policy bind source or access mode")
-            matches += 1
-        elif _overlap(target, POLICY_TARGET):
-            raise ValueError("Overlapping policy mount target")
+        if target in expected:
+            readonly = entry.get("RW") is False if live else entry.get("read_only") is True
+            if (not required or kind != "bind" or source != str(expected[target]) or not readonly):
+                raise ValueError("Unexpected adapter bind source or access mode")
+            matches[target] += 1
+        elif any(_overlap(target, item) for item in expected):
+            raise ValueError("Overlapping adapter mount target")
         elif kind == "bind" and isinstance(source, str):
             if not source.startswith("/") or ".." in PurePosixPath(source).parts:
                 raise ValueError("Unresolved bind source in effective configuration")
-            # A second bind of the store or one of its ancestors could expose
-            # the policy through another path, even if the primary bind is RO.
-            if _overlap(os.path.realpath(source), str(POLICY_DIRECTORY)):
-                raise ValueError("Overlapping policy bind source")
-    if matches != (1 if required else 0):
-        raise ValueError("Required unique policy bind mount is not present")
+            protected = (STORAGE_ROOT,) if STORAGE_ROOT is not None else tuple(expected.values())
+            if any(_overlap(os.path.realpath(source), str(item)) for item in protected):
+                raise ValueError("Overlapping adapter bind source")
+    if any(count != (1 if required else 0) for count in matches.values()):
+        raise ValueError("Required unique adapter bind mounts are not present")
 
 
 def verify_effective_config(config: dict, *, required: bool = True) -> str:
@@ -184,6 +242,21 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     if service.get("privileged"):
         raise ValueError("Privileged Rspamd container is outside supported policy boundary")
     verify_mounts(service.get("volumes", []), required=required)
+    if STORAGE_ROOT is not None:
+        for name, other in services.items():
+            if name == SERVICE:
+                continue
+            if not isinstance(other, dict) or not isinstance(other.get("volumes", []), list):
+                raise ValueError("Invalid Compose service mount inventory")
+            for volume in other.get("volumes", []):
+                if not isinstance(volume, dict):
+                    raise ValueError("Unresolved Compose service mount")
+                if volume.get("type") == "bind":
+                    source = volume.get("source")
+                    if not isinstance(source, str) or not source.startswith("/") or ".." in PurePosixPath(source).parts:
+                        raise ValueError("Unresolved Compose bind source")
+                    if _overlap(os.path.realpath(source), str(STORAGE_ROOT)):
+                        raise ValueError("Another service exposes private adapter storage")
     return project
 
 
@@ -227,8 +300,11 @@ def _create_exclusive(path: Path, content: bytes, *, mode: int = 0o644) -> None:
 
 def remove_owned_override(root: Path, recorded_sha: str) -> None:
     path = plan_override(root, recorded_sha=recorded_sha)
-    path.unlink()
-    _fsync_directory(root)
+    if OVERRIDE_SOURCE is not None:
+        remove_reference(path, OVERRIDE_SOURCE)
+    else:
+        path.unlink()
+        _fsync_directory(root)
 
 
 def publish_override(root: Path, *, recorded_sha: str | None = None) -> str:
@@ -244,7 +320,11 @@ def publish_override(root: Path, *, recorded_sha: str | None = None) -> str:
         return recorded_sha
     content = override_bytes()
     expected = _sha(content)
-    _create_exclusive(path, content)
+    if OVERRIDE_SOURCE is not None:
+        create_reference(path, OVERRIDE_SOURCE)
+        _create_exclusive(OVERRIDE_SOURCE, content)
+    else:
+        _create_exclusive(path, content)
     try:
         if verify_effective_config(effective_config(root)) != project:
             raise ValueError("Mailcow Compose project changed")
@@ -254,6 +334,25 @@ def publish_override(root: Path, *, recorded_sha: str | None = None) -> str:
         remove_owned_override(root, expected)
         raise
     return expected
+
+
+def restore_pending_override(root: Path, content: bytes | None) -> None:
+    """Recover only the exact central reference owned by this transaction."""
+    if OVERRIDE_SOURCE is None:
+        raise ValueError("Central override recovery requires central storage")
+    current = read_override(root)
+    expected = override_bytes()
+    if any(item is not None and item != expected for item in (current, content)):
+        raise ValueError("Foreign central override")
+    plan_override(root, recorded_sha=_sha(expected) if current is not None else None,
+                  allow_pending_reference=True)
+    path = root / OVERRIDE_NAME
+    if content is None:
+        remove_reference(path, OVERRIDE_SOURCE, missing_ok=True)
+    elif current is None:
+        if not os.path.lexists(path):
+            create_reference(path, OVERRIDE_SOURCE)
+        _create_exclusive(OVERRIDE_SOURCE, content)
 
 
 def verify_running(root: Path, *, project: str, required: bool = True) -> None:
