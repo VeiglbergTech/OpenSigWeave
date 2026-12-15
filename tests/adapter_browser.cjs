@@ -34,6 +34,17 @@ async function test() {
     await box.locator('#osw-mailcow-root[aria-invalid=true]').waitFor();
     assert.equal(await root.inputValue(),"/opt/../bad");
     await root.fill("/opt/mailcow/");
+    const monitoring = box.locator('[x-model=monitoringEnabled]');
+    const controller = box.locator('input[placeholder="http://10.0.0.10:11334"]');
+    await monitoring.check();
+    await controller.fill("http://rspamd:11334");
+    await monitoring.uncheck();
+    const hidden = await save();
+    assert.equal(hidden.status(),422);
+    assert.equal((await hidden.json()).errors[0].field,"controller_url");
+    await controller.waitFor({state:"visible"});
+    assert.equal(await controller.inputValue(),"http://rspamd:11334");
+    await controller.fill("");
     const good = await save();
     assert.equal(good.status(),200);
     assert.equal(good.request().postDataJSON().bootstrap.root,"/opt/mailcow/");

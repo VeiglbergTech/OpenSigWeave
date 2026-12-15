@@ -1,6 +1,5 @@
 """Serve the real portal over loopback HTTPS with ephemeral signed metadata."""
 import json
-import os
 from pathlib import Path
 import socket
 import subprocess
@@ -9,14 +8,24 @@ import threading
 import time
 
 import uvicorn
+from sqlalchemy import create_engine
 
 from tests.test_first_run_setup import BrowserBootstrapTests, main
 from tests.test_adapter_release_selection import ReleaseSelectionTests
 from tests.test_adapter_status import report
 
 
+class ConcurrentBrowser(BrowserBootstrapTests):
+    def create_test_engine(self):
+        # Chromium issues simultaneous requests. Give each transaction its
+        # own connection instead of sharing the serial TestClient's StaticPool.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return create_engine("sqlite:///" + str(Path(directory.name) / "portal.db"))
+
+
 def run():
-    case = BrowserBootstrapTests()
+    case = ConcurrentBrowser()
     releases = ReleaseSelectionTests()
     try:
         case.setUp()

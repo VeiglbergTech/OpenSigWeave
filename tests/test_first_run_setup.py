@@ -28,11 +28,14 @@ from models import LocalAdminDB, RateLimitBucketDB, SystemSetupDB
 
 
 class BrowserBootstrapTests(unittest.TestCase):
-    def setUp(self):
-        self.engine = create_engine(
+    def create_test_engine(self):
+        return create_engine(
             "sqlite://", connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
+
+    def setUp(self):
+        self.engine = self.create_test_engine()
         # unittest runs addCleanup even if setUp or a test raises.
         self.addCleanup(self.engine.dispose)
         Base.metadata.create_all(self.engine)
