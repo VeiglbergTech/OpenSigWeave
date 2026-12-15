@@ -50,6 +50,10 @@ class MailcowLifecycle:
         except (OSError, ValueError, subprocess.SubprocessError):
             raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
 
+    def default_root(self) -> str | None:
+        state = setup.load_state()
+        return state["root"] if state else None
+
     def _state(self, ctx: Context) -> dict:
         state = setup.load_state()
         if not state or state["root"] != str(ctx.root):
@@ -91,6 +95,9 @@ class MailcowLifecycle:
                 if layout == "legacy" and setup._legacy_policy_untrusted(ctx.root):
                     return Discovery("migration_required", revision, activation, "pending", layout,
                                      ("LEGACY_POLICY_OWNERSHIP_CHANGED",))
+                if not state.get("manager_hash"):
+                    return Discovery("migration_required", revision, activation, "pending", layout,
+                                     ("LEGACY_MANAGEMENT_RUNTIME",))
                 return Discovery("managed", revision, activation,
                                  "verified" if activation == "configured-unverified" else "pending",
                                  layout, ("SMTP_NOT_VERIFIED",))
@@ -165,6 +172,7 @@ class MailcowLifecycle:
             (setup.RUNTIME / "mailcow_setup.py", "scripts/mailcow_setup.py", "installer_hash", 0o755),
             (setup.RUNTIME / "mailcow_policy_mount.py", setup.MOUNT_HELPER, "mount_hash", 0o644),
             (setup.RUNTIME / "adapter_lock.py", setup.LOCK_HELPER, "lock_hash", 0o644),
+            *setup._manager_assets(),
         ):
             if state.get(label):
                 entries.append((path, name, state[label], mode))
@@ -178,6 +186,13 @@ class MailcowLifecycle:
                 missing.append((path, values[name], mode))
             elif setup.digest(current) != expected:
                 raise LifecycleError(Exit.INTEGRITY, "LOCAL_FILE_MODIFIED_REPAIR_REFUSED")
+        launcher = setup.checked_regular(setup.LAUNCHER)
+        if state.get("launcher_hash"):
+            expected = setup.launcher_bytes()
+            if setup.digest(expected) != state["launcher_hash"] or (launcher is not None and launcher != expected):
+                raise LifecycleError(Exit.INTEGRITY, "LOCAL_LAUNCHER_MODIFIED_REPAIR_REFUSED")
+            if launcher is None:
+                missing.append((setup.LAUNCHER, expected, 0o755))
         if not missing:
             raise LifecycleError(Exit.CONFLICT, "NO_REPAIRABLE_MISSING_IMMUTABLE_FILES")
         before = setup._snapshot(ctx.root)
@@ -186,7 +201,10 @@ class MailcowLifecycle:
             for path, data, mode in missing:
                 if setup.checked_regular(path) is not None:
                     raise LifecycleError(Exit.CONFLICT, "REPAIR_TARGET_APPEARED")
-                setup.atomic(path, data, mode)
+                if path == setup.LAUNCHER:
+                    setup.mount._create_exclusive(path, data, mode=mode)
+                else:
+                    setup.atomic(path, data, mode)
             setup.run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
                        "rspamadm", "configtest"], ctx.root)
             import json

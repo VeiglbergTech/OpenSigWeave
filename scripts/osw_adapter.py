@@ -315,6 +315,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     backend = backends[adapter_id]
     root_value = args.root or (config["root"] if config else None)
     if not root_value:
+        root_value = getattr(backend, "default_root", lambda: None)()
+    if not root_value:
         raise LifecycleError(Exit.INPUT, "MAILSERVER_ROOT_REQUIRED")
     root = backend.resolve_root(root_value)
     if config and Path(config["root"]) != root:
@@ -372,9 +374,16 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         # Bind the host/channel before mutation so interrupted installations
         # can be recovered using the same context. This records desired state,
         # not a claim that the release was successfully installed.
-        save_config(ctx)
+        if not changing_channel:
+            save_config(ctx)
         backend.apply(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
                       failure_policy=args.failure_policy)
+        final = backend.discover(ctx)
+        if final.integrity != "verified":
+            raise LifecycleError(Exit.RECOVERY if final.state == "interrupted" else Exit.FAILED,
+                                 "POST_ACTIVATION_VERIFICATION_FAILED")
+        if changing_channel:
+            save_config(ctx)
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")
@@ -413,7 +422,12 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         getattr(backend, action)(ctx)
     else:
         raise LifecycleError(Exit.INPUT, "UNSUPPORTED_ACTION")
-    return _report(action, ctx, backend.discover(ctx))
+    final = backend.discover(ctx)
+    if final.state == "interrupted":
+        raise LifecycleError(Exit.RECOVERY, "INTERRUPTED_TRANSACTION")
+    if final.state in ("damaged", "conflict"):
+        raise LifecycleError(Exit.INTEGRITY, "POST_OPERATION_VERIFICATION_FAILED")
+    return _report(action, ctx, final)
 
 
 def main(argv=None, *, backends=None) -> int:

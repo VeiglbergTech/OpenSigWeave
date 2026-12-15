@@ -133,6 +133,14 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.run_cli("update", "--channel", "stable", "--switch-channel",
                                       "--yes", *self.source())[0], 0)
         self.assertEqual(self.config["release_channel"], "stable")
+    def test_failed_channel_switch_does_not_change_config(self):
+        self.install()
+        with patch.object(self.fake, "apply", side_effect=ValueError("controlled failure")):
+            code, _ = self.run_cli("update", "--channel", "stable", "--switch-channel",
+                                   "--yes", *self.source())
+        self.assertEqual(code, manager.Exit.FAILED)
+        self.assertEqual(self.config["release_channel"], "beta")
+
     def test_legacy_requires_adoption(self):
         self.fake.state = manager.Discovery("legacy")
         self.assertEqual(self.install()[0], manager.Exit.PENDING)

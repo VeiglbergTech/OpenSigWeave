@@ -276,6 +276,13 @@ def main(argv=None) -> int:
         if not args.dry_run and os.geteuid() != 0:
             raise ValueError("Installation requires root privileges; use --dry-run to validate")
         with lock:
+            if managed_destination and not args.dry_run:
+                journal = Path("/etc/opensigweave-mailcow/transaction-pending.json")
+                # In-process transaction sync is authorized by the verified
+                # inherited lock; an ordinary timer must defer after a crash.
+                if os.path.lexists(journal) and not os.environ.get(adapter_lock.FD_ENV):
+                    print("Domain policy sync deferred; interrupted lifecycle transaction", file=sys.stderr)
+                    return 8
             key = _read_key(args.key_file)
             snapshot = fetch_snapshot(args.url, key)
             version = snapshot["policy_version"]

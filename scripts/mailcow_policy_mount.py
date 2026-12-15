@@ -208,12 +208,12 @@ def _fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def _create_exclusive(path: Path, content: bytes) -> None:
+def _create_exclusive(path: Path, content: bytes, *, mode: int = 0o644) -> None:
     """Atomically publish a new file without ever replacing a foreign file."""
     fd, temporary = tempfile.mkstemp(prefix=".osw-compose-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o644)
+            os.fchmod(stream.fileno(), mode)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())

@@ -43,10 +43,10 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
 2. On the Mailcow host, open a terminal **inside the existing Mailcow Compose
    checkout directory** (not necessarily /opt/mailcow-dockerized).
    Copy the **first** terminal block from the UI. It checks the published
-   GitHub Release tag against the exact image revision, downloads **eight small
+   GitHub Release tag against the exact image revision, downloads **ten small
    files** only from that immutable revision and independently validates the
    SHA-256 digest of every file before running the installer. The bootstrap
-   writes a private source manifest binding the eight files to that revision;
+   writes a private source manifest binding the ten files to that revision;
    `mailcow_setup.py prepare` and `diff` reject missing or changed manifests.
    A pre-prepare **hash-only diff** is printed without displaying the Engine
    key or the complete configuration. An interactive `PREPARE` confirmation
@@ -135,6 +135,13 @@ With Disabled, all domains send unsigned if OpenSigWeave is unavailable. A stale
 sync path is offline. Inspect changes with the policy status command below
 and compare to Admin → Domains' desired policy_version before relying on
 any changed requirement.
+
+The installer also installs a root-owned global /usr/local/bin/osw-adapter
+launcher and its management runtime. The published stable/beta channel is
+recorded explicitly; old installations without channel metadata require an
+explicit channel for installation/update. Use sudo osw-adapter status --json
+or sudo osw-adapter doctor --json for sanitized local diagnostics. The old
+commands remain supported for compatibility.
 
 From the same Mailcow directory, inspect with:
 

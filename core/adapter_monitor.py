@@ -166,6 +166,8 @@ MAILCOW_ARTIFACTS = (
     "scripts/mailcow_setup.py",
     "scripts/mailcow_policy_mount.py",
     "scripts/adapter_lock.py",
+    "scripts/osw_adapter.py",
+    "scripts/mailcow_lifecycle.py",
 )
 
 
@@ -200,6 +202,7 @@ def _mailcow_install_commands(engine_url: str, failure_policy: str = "enabled") 
         "OSW_REV=" + shlex.quote(revision),
         "OSW_ENGINE_URL=" + shlex.quote(engine_url),
         "OSW_FAILURE_POLICY=" + shlex.quote(failure_policy),
+        "OSW_CHANNEL=" + shlex.quote("beta" if "-beta" in tag else ("stable" if "-" not in tag else "")),
         "# Confirm that the release tag actually resolves to the image's pinned commit.",
         "python3 - \"$OSW_TAG\" \"$OSW_REV\" <<'PY'",
         "import json, sys, urllib.request",
@@ -252,7 +255,8 @@ def _mailcow_install_commands(engine_url: str, failure_policy: str = "enabled") 
         "[ \"$OSW_CONFIRM\" = PREPARE ] || { echo 'Preparation cancelled'; exit 1; }",
         "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" prepare "
         "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\" "
-        "--engine-url \"$OSW_ENGINE_URL\" --failure-policy \"$OSW_FAILURE_POLICY\"",
+        "--engine-url \"$OSW_ENGINE_URL\" --failure-policy \"$OSW_FAILURE_POLICY\" "
+        "${OSW_CHANNEL:+--channel \"$OSW_CHANNEL\"}",
         ")",
     ))
     activation = (
@@ -273,7 +277,7 @@ def adapter_instructions(server: str, engine_url: str = "",
             "description": issue or (
                 "Run both blocks from your Mailcow Compose checkout, regardless of "
                 "whether OpenSigWeave is on the same host. The first block verifies "
-                "the published release revision and SHA-256 of all eight adapter assets, "
+                "the published release revision and SHA-256 of all ten adapter assets, "
                 "installs four Lua modules, fetches the authenticated offline domain "
                 "policy and asks for ENGINE_API_KEY via masked terminal entry. "
                 "The second validates, activates Rspamd and enables 5-minute "

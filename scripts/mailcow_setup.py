@@ -49,6 +49,9 @@ POLICY_REL = "local.d/opensigweave-policy/policy.json"
 LEGACY_POLICY_TARGET = "/etc/rspamd/local.d/opensigweave-policy/policy.json"
 MOUNT_HELPER = "scripts/mailcow_policy_mount.py"
 LOCK_HELPER = "scripts/adapter_lock.py"
+MANAGER_HELPER = "scripts/osw_adapter.py"
+LIFECYCLE_HELPER = "scripts/mailcow_lifecycle.py"
+LAUNCHER = Path("/usr/local/bin/osw-adapter")
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -147,7 +150,7 @@ def load_state() -> dict | None:
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
-                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash"}
+                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -160,7 +163,10 @@ def load_state() -> dict | None:
             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
-                   for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash"))
+                   for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
+                                "manager_hash", "lifecycle_hash", "launcher_hash"))
+            or (any(name in value for name in ("manager_hash", "lifecycle_hash", "launcher_hash"))
+                and not all(name in value for name in ("manager_hash", "lifecycle_hash", "launcher_hash", "lock_hash")))
             or ("management_revision" in value and not COMMIT.fullmatch(str(value["management_revision"])))
             or ("override_hash" in value and "mount_hash" not in value)
             or ("activation_status" in value and value["activation_status"] not in
@@ -353,7 +359,7 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
         if not state:
             raise ValueError("Existing managed block has no trusted installation state")
         if key is None:
-            key = _key()
+            key = _key(create=False)
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
@@ -365,13 +371,20 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
     return existing.rstrip(), old
 
 
-def _key() -> str:
+def _key(*, create: bool = True) -> str:
+    _safe_parents(SECRET)
     previous = checked_regular(SECRET)
     if previous is not None:
         meta = SECRET.stat()
-        if meta.st_mode & 0o077:
-            raise ValueError("Engine key file must have mode 0600")
-        return previous.decode("utf-8").strip()
+        if (stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1
+                or (os.geteuid() == 0 and meta.st_uid != 0)):
+            raise ValueError("Engine key file must be root-owned with mode 0600")
+        value = previous.decode("utf-8").strip()
+        if len(value) < 32 or any(ch.isspace() or ord(ch) < 33 for ch in value):
+            raise ValueError("Invalid saved ENGINE_API_KEY")
+        return value
+    if not create:
+        raise ValueError("Managed Engine key is missing; explicit recovery required")
     if not sys.stdin.isatty():
         raise ValueError("First installation needs a TTY for masked secret entry")
     value = getpass.getpass("Paste ENGINE_API_KEY (input hidden): ").strip()
@@ -401,15 +414,63 @@ def _legacy_policy_untrusted(root: Path) -> bool:
     return os.geteuid() == 0 and (directory.st_uid != 0 or info.st_uid != 0)
 
 
+def launcher_bytes() -> bytes:
+    # Isolated Python ignores PYTHONPATH, user site packages and the working
+    # directory. Check all runtime files and ancestors before importing.
+    return b"""#!/usr/bin/python3 -IB
+import os
+from pathlib import Path
+import stat
+import sys
+runtime = Path("/usr/local/lib/opensigweave-mailcow")
+try:
+    for directory in (runtime, *runtime.parents):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError
+    for name in ("osw_adapter.py", "mailcow_lifecycle.py", "mailcow_setup.py",
+                 "mailcow_policy_mount.py", "adapter_lock.py", "sync_domain_policy.py"):
+        info = (runtime / name).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or info.st_nlink != 1):
+            raise ValueError
+except (OSError, ValueError):
+    print("osw-adapter: unsafe or incomplete installed runtime", file=sys.stderr)
+    raise SystemExit(5)
+sys.path.insert(0, str(runtime))
+from osw_adapter import main
+raise SystemExit(main())
+"""
+
+
+def _verify_managed_launcher(state: dict) -> None:
+    if state.get("launcher_hash"):
+        content = mount._protected_regular(LAUNCHER)
+        if (content is None or content != launcher_bytes()
+                or digest(content) != state["launcher_hash"]
+                or stat.S_IMODE(LAUNCHER.lstat().st_mode) != 0o755):
+            raise ValueError("Missing or modified global adapter launcher")
+
+
+def _manager_assets() -> tuple:
+    return (
+        (RUNTIME / "osw_adapter.py", MANAGER_HELPER, "manager_hash", 0o644),
+        (RUNTIME / "mailcow_lifecycle.py", LIFECYCLE_HELPER, "lifecycle_hash", 0o644),
+    )
+
+
 def _verify_mount_helper(state: dict) -> None:
     for label, name, description in (
         ("mount_hash", "mailcow_policy_mount.py", "policy mount helper"),
         ("lock_hash", "adapter_lock.py", "lifecycle lock helper"),
+        ("manager_hash", "osw_adapter.py", "adapter manager"),
+        ("lifecycle_hash", "mailcow_lifecycle.py", "Mailcow lifecycle backend"),
     ):
         if state.get(label):
             content = checked_regular(RUNTIME / name)
             if content is None or digest(content) != state[label]:
                 raise ValueError("Missing or modified managed " + description)
+    _verify_managed_launcher(state)
 
 
 def _check_mount_plan(root: Path, state: dict | None) -> None:
@@ -458,6 +519,9 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "override": root / mount.OVERRIDE_NAME,
         "runtime:mount": RUNTIME / "mailcow_policy_mount.py",
         "runtime:lock": RUNTIME / "adapter_lock.py",
+        "runtime:manager": RUNTIME / "osw_adapter.py",
+        "runtime:lifecycle": RUNTIME / "mailcow_lifecycle.py",
+        "launcher": LAUNCHER,
     }
 
 
@@ -469,7 +533,7 @@ def _snapshot(root: Path) -> bytes:
         # Never copy its bytes into trusted storage or replace its ownership.
         contents = None if label == "policy" and preserve_legacy else checked_regular(path)
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    return (json.dumps({"version": 3, "root": str(root), "files": entries,
+    return (json.dumps({"version": 4, "root": str(root), "files": entries,
                         "preserve_legacy_policy": preserve_legacy},
                        sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -478,9 +542,12 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
     paths = _transaction_paths(root)
-    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3):
+    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
+    if data["version"] < 4:
+        for name in ("runtime:manager", "runtime:lifecycle", "launcher"):
+            paths.pop(name)
     if data["version"] == 1:
         paths = {k: v for k, v in paths.items() if k not in
                  {"external-policy", "override", "runtime:mount", "runtime:lock"}}
@@ -508,6 +575,9 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         if label not in retain:
             _safe_parents(path)
             current = checked_regular(path)
+            if label == "launcher":
+                if any(value is not None and value != launcher_bytes() for value in (raw, current)):
+                    raise ValueError("Foreign or changed adapter launcher; refusing recovery")
             if label == "override":
                 expected = mount.override_bytes()
                 if (raw is not None and raw != expected) or (current is not None and current != expected):
@@ -532,7 +602,7 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         else:
             mode = (0o600 if label in {"config", "state", "key", "legacy",
                                       "update-backup"} else
-                    0o755 if label == "runtime:installer" else 0o644)
+                    0o755 if label in ("runtime:installer", "launcher") else 0o644)
             atomic(path, raw, mode)
 
 
@@ -660,7 +730,8 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
     """
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
-    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER, LOCK_HELPER)
+    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER,
+             LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -946,9 +1017,50 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Untracked lifecycle lock helper; explicit recovery required")
     if previous and revision == previous["revision"] and previous.get("lock_hash") != digest(values[LOCK_HELPER]):
         raise ValueError("Lifecycle lock helper changed without changing pinned revision")
+    # Verify installation destinations before touching any existing files.
+    mount._trusted_directory(RUNTIME, create=True)
+    mount._trusted_directory(LAUNCHER.parent)
+    for path, name, label, mode in _manager_assets():
+        existing = mount._protected_regular(path)
+        if previous and previous.get(label):
+            if existing is None or digest(existing) != previous[label]:
+                raise ValueError("Missing or locally modified manager runtime")
+        elif existing is not None and existing != values[name]:
+            raise ValueError("Untracked manager runtime; explicit recovery required")
+        if previous and revision == previous["revision"] and previous.get(label) != digest(values[name]):
+            raise ValueError("Manager content changed without changing pinned revision")
+    launcher = mount._protected_regular(LAUNCHER)
+    if launcher is not None and (launcher != launcher_bytes()
+            or stat.S_IMODE(LAUNCHER.lstat().st_mode) != 0o755):
+        raise ValueError("Foreign or modified global adapter launcher")
+    if previous and previous.get("launcher_hash") and launcher is None:
+        raise ValueError("Missing managed global adapter launcher")
+    # Same-revision, intact and unchanged preparation is a true no-op:
+    # no rewritten files, checkpoint, timer change or restart.
+    block = managed_block(url, key, failure_policy, adapter_settings,
+                          external=bool(previous and previous.get("override_hash")))
+    new_config = (rest + "\n\n" if rest else "") + block + "\n"
+    if previous and previous["revision"] == revision and original_conf == new_config:
+        print("Already prepared at the same revision; configuration left unchanged")
+        return
+    # Older policy timers predate the common lock. Stop and disable them
+    # before replacing the runtime; persist the former state for recovery.
+    migrating_lock = bool(previous and not previous.get("lock_hash")
+                          and (os.path.lexists(TIMER) or os.path.lexists(SERVICE)))
+    if migrating_lock:
+        if not _systemd_available() or not all(previous.get(label) for label in ("timer_hash", "service_hash")):
+            raise ValueError("Legacy timer ownership cannot be proven; manual migration review required")
+        _verify_managed_units(previous)
+        runtime = _timer_runtime()
+    else:
+        runtime = None
     before = _snapshot(root)
-    atomic(JOURNAL, before, 0o600)
+    journal = _runtime_journal(before, runtime) if runtime is not None else before
+    atomic(JOURNAL, journal, 0o600)
     try:
+        if migrating_lock:
+            run(["systemctl", "disable", "--now", TIMER.name])
+            _stop_policy_units()
         if previous:
             atomic(UPDATE_BACKUP, before, 0o600)
         if legacy:
@@ -979,21 +1091,6 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                     SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
-        block = managed_block(url, key, failure_policy, adapter_settings,
-                              external=bool(previous and previous.get("override_hash")))
-        new_config = (rest + "\n\n" if rest else "") + block + "\n"
-        if original_conf == new_config and previous and previous["revision"] == revision:
-            # Even no-op preparation may have synchronized a newer policy;
-            # keep that valid policy, but never replace the previous rollback
-            # checkpoint with a copy of the exact same managed revision.
-            earlier = json.loads(before)["files"]["update-backup"]
-            if earlier is None:
-                UPDATE_BACKUP.unlink(missing_ok=True)
-            else:
-                atomic(UPDATE_BACKUP, base64.b64decode(earlier, validate=True), 0o600)
-            print("Already prepared at the same revision; configuration left unchanged")
-            JOURNAL.unlink()
-            return
         conf_mode = stat.S_IMODE(conf_path.stat().st_mode) if raw_conf is not None else 0o644
         backup = {str(conf_path): raw_conf}
         for src, rel in FILES.items():
@@ -1005,6 +1102,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             # Config contains the secret: prevent ordinary host users from reading it.
             atomic(conf_path, new_config.encode(), 0o600)
             atomic(RUNTIME / "mailcow_setup.py", values["scripts/mailcow_setup.py"], 0o755)
+            for path, name, label, mode in _manager_assets():
+                atomic(path, values[name], mode)
+            if launcher is None:
+                # Publish exclusively: do not replace a path created after preflight.
+                mount._create_exclusive(LAUNCHER, launcher_bytes(), mode=0o755)
             next_state = {
                 "root": str(root), "revision": revision, "engine_url": url,
                 "failure_policy": failure_policy,
@@ -1013,6 +1115,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "installer_hash": digest(values["scripts/mailcow_setup.py"]),
                 "mount_hash": digest(values[MOUNT_HELPER]),
                 "lock_hash": digest(values[LOCK_HELPER]),
+                "manager_hash": digest(values[MANAGER_HELPER]),
+                "lifecycle_hash": digest(values[LIFECYCLE_HELPER]),
+                "launcher_hash": digest(launcher_bytes()),
                 "activation_status": "prepared",
             }
             if adapter_settings:
@@ -1048,13 +1153,18 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 SECRET.unlink(missing_ok=True)
                 LEGACY_BACKUP.unlink(missing_ok=True)
             raise
+        if migrating_lock:
+            _restore_timer_runtime(runtime)
         print("Prepared and passed rspamadm configtest. Activation is a separate explicit step.")
 
     except Exception:
         # Preserve *all* original files, including synchronized policy,
         # installer runtime and previous update checkpoint. A process kill
         # keeps JOURNAL for an explicit 'recover' instead.
-        _restore_snapshot(root, before)
+        if migrating_lock:
+            _runtime_restore(root, journal)
+        else:
+            _restore_snapshot(root, before)
         JOURNAL.unlink()
         raise
     else:
@@ -1241,13 +1351,22 @@ def rollback_update(root: Path) -> None:
         retain = ("policy", "key", "external-policy")
         if external:
             _stop_policy_units()
+        # A previous release may predate the generic manager or current
+        # journal schema. Retain the compatible management runtime across
+        # adapter rollback, instead of making recover unavailable.
+        retain_management = cross_layout or bool(state.get("manager_hash") and not prior_state.get("manager_hash"))
+        if retain_management:
+            retain += ("runtime:installer", "runtime:mount", "runtime:sync", "runtime:lock",
+                       "runtime:manager", "runtime:lifecycle", "launcher")
         if cross_layout:
-            retain += ("runtime:installer", "runtime:mount", "runtime:sync", "runtime:lock", "override")
+            retain += ("override",)
         _restore_snapshot(root, archive, retain=retain)
         if cross_layout:
             mount.remove_owned_override(root, state["override_hash"])
+        if retain_management:
             prior_state["management_revision"] = state.get("management_revision", state["revision"])
-            for label in ("installer_hash", "mount_hash", "sync_hash", "lock_hash"):
+            for label in ("installer_hash", "mount_hash", "sync_hash", "lock_hash",
+                          "manager_hash", "lifecycle_hash", "launcher_hash"):
                 if label in state:
                     prior_state[label] = state[label]
             atomic(STATE, (json.dumps(prior_state, sort_keys=True) + "\n").encode(), 0o600)
@@ -1433,6 +1552,7 @@ def main(argv=None) -> int:
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
+    parser.add_argument("--channel", choices=("stable", "beta"), help="Persist an explicitly selected release channel")
     parser.add_argument("--adopt-unmanaged", action="store_true",
                         help="Explicitly adopt a single reviewed legacy adapter; root-only backup required")
     parser.add_argument("--failure-policy", choices=("enabled", "disabled"),
@@ -1449,10 +1569,19 @@ def main(argv=None) -> int:
     parser.add_argument("--confirm-isolated-capacity-test", action="store_true",
                         help="Acknowledge raised limits are for isolated staging only, NOT production")
     args = parser.parse_args(argv)
+    if __package__:
+        from . import osw_adapter as manager
+    else:
+        import osw_adapter as manager
     try:
         root_only()
         with adapter_lock.hold():
             root = mailcow_root(args.mailcow_root)
+            config = manager.read_config()
+            if config and (config["adapter"] != "mailcow_rspamd" or Path(config["root"]) != root):
+                raise ValueError("Manager is bound to another mailserver")
+            if args.channel and (args.action != "prepare" or (config and config["release_channel"] != args.channel)):
+                raise ValueError("Channel changes require explicit osw-adapter update approval")
             if args.action == "recover":
                 recover(root)
             elif args.action == "diff":
@@ -1462,6 +1591,8 @@ def main(argv=None) -> int:
             elif args.action == "prepare":
                 if args.source is None:
                     raise ValueError("--source is required")
+                if args.channel and not config:
+                    manager.save_config(manager.Context("mailcow_rspamd", root, args.channel))
                 prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
                         adopt_unmanaged=args.adopt_unmanaged,
                         system_senders=[] if args.clear_system_senders else args.allow_system_sender,
@@ -1487,6 +1618,9 @@ def main(argv=None) -> int:
             else:
                 rollback(root)
         return 0
+    except manager.LifecycleError as exc:
+        print("Mailcow setup blocked: " + exc.reason, file=sys.stderr)
+        return 1
     except adapter_lock.LockError as exc:
         print("Mailcow setup blocked: " + exc.reason, file=sys.stderr)
         return 1

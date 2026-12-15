@@ -20,9 +20,10 @@ class MailcowSetupTests(unittest.TestCase):
         self.config_path = self.conf / "rspamd.conf.local"
         self.config_path.write_text('foo { enabled = true; }\n', encoding="utf-8")
         (self.root / "docker-compose.yml").write_text("services: {}\n")
+        (base / "bin").mkdir()
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER):
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
@@ -30,12 +31,13 @@ class MailcowSetupTests(unittest.TestCase):
             "revision": "a" * 40,
             "files": {name: setup.digest((self.source / name).read_bytes())
                       for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER)},
+                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER)},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
         self.patches = [
             patch.object(setup, "RUNTIME", base / "runtime"),
+            patch.object(setup, "LAUNCHER", base / "bin/osw-adapter"),
             patch.object(setup, "UPDATE_BACKUP", base / "etc/previous-managed.json"),
             patch.object(setup, "JOURNAL", base / "etc/transaction-pending.json"),
             patch.object(setup, "SERVICE", base / "etc/opensigweave-mailcow-policy.service"),
@@ -85,12 +87,48 @@ class MailcowSetupTests(unittest.TestCase):
             (self.source / "rspamd/opensigweave.lua").write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER)
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER)
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
                               "files": {name: setup.digest((self.source / name).read_bytes())
                                         for name in files}}),
             encoding="utf-8")
+
+    def test_global_launcher_installed_and_foreign_launcher_refused(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.LAUNCHER.write_bytes(b"foreign program")
+        with self.assertRaisesRegex(ValueError, "Foreign"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(setup.LAUNCHER.read_bytes(), b"foreign program")
+        self.assertIsNone(setup.load_state())
+        setup.LAUNCHER.unlink()
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(setup.LAUNCHER.read_bytes(), setup.launcher_bytes())
+        self.assertEqual(setup.LAUNCHER.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(setup.load_state()["launcher_hash"], setup.digest(setup.launcher_bytes()))
+        self.assertIn(b"#!/usr/bin/python3 -IB", setup.LAUNCHER.read_bytes())
+        for path, name, label, mode in setup._manager_assets():
+            self.assertEqual(path.read_bytes(), (self.source / name).read_bytes())
+            self.assertEqual(setup.load_state()[label], setup.digest(path.read_bytes()))
+
+    def test_legacy_timer_is_quiesced_before_replacing_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+            state = setup.load_state()
+            for name in ("lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash"):
+                state.pop(name)
+            setup.atomic(setup.STATE, (setup.json.dumps(state) + "\n").encode(), 0o600)
+            self._set_revision("b" * 40, change_files=True)
+            setup.run.reset_mock()
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        calls = [x.args[0] for x in setup.run.call_args_list]
+        self.assertIn(["systemctl", "disable", "--now", setup.TIMER.name], calls)
+        self.assertIn(["systemctl", "stop", setup.SERVICE.name], calls)
+        self.assertIn(["systemctl", "enable", "--now", setup.TIMER.name], calls)
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIn("lock_hash", setup.load_state())
 
     def test_prepare_preserves_unrelated_configuration_and_is_repeatable(self):
         setup.prepare(self.root, self.source, "a" * 40,
