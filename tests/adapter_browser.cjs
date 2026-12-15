@@ -57,10 +57,20 @@ async function test() {
     assert.equal(settings.host_report.status,"not_reported");
     assert.ok(!JSON.stringify(settings).includes(key));
     const copy = box.locator('[data-action="install"]');
+    await page.evaluate(() => navigator.clipboard.writeText(""));
+    const commandResponse = page.waitForResponse(r => r.url().endsWith("/mail-adapter-command") && r.request().method()==="POST");
     await copy.click();
-    await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes("--key-stdin"));
+    const response = await commandResponse;
+    assert.equal(response.status(),200,"install command endpoint must succeed");
+    assert.ok((await response.allHeaders())["cache-control"].includes("no-store"));
+    const expectedCommand = (await response.json()).command;
+    assert.ok(typeof expectedCommand === "string" && expectedCommand.includes(key),
+      "install API must return the complete fixture key");
+    assert.ok(expectedCommand.includes("--key-stdin"));
+    // Wait for this exact response, not an arbitrary previous clipboard value.
+    await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedCommand);
     const command = await page.evaluate(() => navigator.clipboard.readText());
-    assert.ok(command.includes(key), "clipboard must contain full key");
+    assert.ok(command === expectedCommand && command.includes(key), "clipboard must contain the complete returned command");
     assert.ok(command.includes("/scripts/osw-adapter.sh") && command.includes("raw.githubusercontent.com"));
     assert.ok(!(await box.textContent()).includes(key), "secret must not be rendered");
     assert.equal(await box.locator("[data-action]").count(),8);

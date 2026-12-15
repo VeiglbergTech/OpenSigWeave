@@ -2789,7 +2789,8 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
 def copy_mail_adapter_command(payload: CommandRequest, request: Request, response: Response,
                               db: Session = Depends(get_db)):
     """Browser administrator only; the secret-bearing response is never cached."""
-    if not has_permission(roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
         return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
     expected = request.session.get("csrf_token")
     supplied = request.headers.get("X-CSRF-Token", "")

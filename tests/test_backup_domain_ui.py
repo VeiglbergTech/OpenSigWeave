@@ -62,8 +62,12 @@ class BackupDomainUIRegressionTests(unittest.TestCase):
         self.assertNotIn('Content:</strong> Full encrypted backup', HTML)
 
     def test_adapter_save_copy_does_not_imply_mailcow_activation(self):
-        self.assertIn('Apply the generated server steps; SMTP signing is not yet verified.', JS)
-        self.assertIn('This page cannot verify the current effective Mailcow setting.', HTML)
+        self.assertIn('Apply changes using sync, install or update. SMTP signing is not yet verified.', JS)
+        self.assertIn('Saved settings are applied on the host by sync, install or update.', HTML)
+        self.assertIn('not independent SMTP delivery, signature insertion or DKIM proof', HTML)
+        self.assertIn('await navigator.clipboard.writeText(data.command)', JS)
+        self.assertIn('r.configuration_status === "synchronized"', JS)
+        self.assertIn('const installed = fresh && r.installation_state === "installed"', JS)
 
     def test_theme_and_shared_responsive_layout_stay_intact(self):
         self.assertIn('html[data-theme="light"]', CSS)

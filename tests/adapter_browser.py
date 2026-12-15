@@ -1,5 +1,6 @@
 """Serve the real portal over loopback HTTPS with a fixture-approved Engine manifest."""
 import json
+import secrets
 from pathlib import Path
 import socket
 import subprocess
@@ -36,7 +37,11 @@ def run():
         manifest["installable"] = True  # Fixture only, not a production approval.
         target = ReleaseSelection("manifest_ready", manifest["engine_version"], manifest["channel"],
                                   manifest["source_commit"], manifest["content_sha256"], True, True)
-        for override in (patch.object(main, "resolve_release", return_value=target),
+        # Use a unique printable fixture credential, independent of the runner
+        # environment and any previously populated system clipboard.
+        engine_key = secrets.token_hex(32)
+        for override in (patch.object(main, "ENGINE_API_KEY", engine_key),
+                         patch.object(main, "resolve_release", return_value=target),
                          patch("core.adapter_build_manifest.load_build_manifest", return_value=manifest)):
             override.start()
             case.addCleanup(override.stop)
@@ -61,7 +66,7 @@ def run():
                         "channel": "beta", "rspamd_version": "4.2.3", "event": "install",
                         "integrity": "verified", "compatibility": "host_preflight_passed"}
                 subprocess.run(["node", "tests/adapter_browser.cjs", str(sock.getsockname()[1])],
-                               input=json.dumps([main.ENGINE_API_KEY, host]), text=True,
+                               input=json.dumps([engine_key, host]), text=True,
                                timeout=75, check=True)
             finally:
                 server.should_exit = True

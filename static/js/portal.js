@@ -3567,7 +3567,7 @@ function systemStatusManager() {
                 this.adapterSaved = true;
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
-                notify("Mail-server settings saved. Apply changes using sync, install or update.");
+                notify("Mail-server settings saved. Apply changes using sync, install or update. SMTP signing is not yet verified.");
                 return true;
             } catch (error) {
                 this.management = {available: {}, reason: ""};

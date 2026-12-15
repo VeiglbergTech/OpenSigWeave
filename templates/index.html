@@ -1164,7 +1164,7 @@
         {% if 'system' in allowed_admin_sections %}
         <div id="osw-system-status-panel" x-show="adminTab === 'system'" x-cloak x-data="systemStatusManager" class="osw-admin-section space-y-5">
             <section class="bg-gray-800 border border-gray-700 rounded-lg p-4 space-y-4" aria-labelledby="mail-adapter-config-title">
-              <h2 id="mail-adapter-config-title" class="text-xl font-semibold">Mailserver</h2>
+              <h2 id="mail-adapter-config-title" class="text-2xl font-semibold">Mailserver</h2>
               <nav class="osw-tabs flex gap-2" aria-label="Mailserver sections">
                 {% if can_manage_system %}
                 <button id="osw-mail-tab-configuration" type="button" class="osw-button osw-button--secondary" :aria-pressed="managementTab === 'configuration'" @click="managementTab = 'configuration'">Configuration</button>
@@ -1295,7 +1295,7 @@
                     <h3 class="font-semibold">Application</h3>
                     <p>State: <span x-text="state">Not checked</span></p>
                     <p>Checked: <span x-text="checkedAt">Not checked</span></p>
-                    <p>WebSocket: <span x-text="connection">Connecting</span></p>
+                    <p>Live via WebSocket: <span x-text="connection">Connecting</span></p>
                 </div>
                 <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
                     <h3 class="font-semibold">Dependencies</h3>
