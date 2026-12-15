@@ -20,6 +20,25 @@ COMMIT = r"^[a-f0-9]{40}$"
 SEMVER = r"^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$"
 
 
+class CandidateEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    result: Literal["verified", "failed"]
+    scope: Literal["latest", "exact"]
+    version: str | None = Field(default=None, pattern=SEMVER, max_length=17)
+    revision: str | None = Field(default=None, pattern=COMMIT, min_length=40, max_length=40)
+    manifest_sha256: str | None = Field(default=None, pattern=HEX64, min_length=64, max_length=64)
+    expires_at: int | None = Field(default=None, gt=0, le=2**53-1)
+
+    @model_validator(mode="after")
+    def coherent(self):
+        values = (self.version, self.revision, self.manifest_sha256, self.expires_at)
+        if self.result == "verified" and not all(values):
+            raise ValueError("Verified candidate requires exact release evidence")
+        if self.result == "failed" and any(value is not None for value in values):
+            raise ValueError("Failed check cannot claim a verified candidate")
+        return self
+
+
 class AdapterStatusReport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     schema_version: Literal[1]
@@ -36,7 +55,8 @@ class AdapterStatusReport(BaseModel):
     version: str | None = Field(default=None, pattern=SEMVER, max_length=17)
     manifest_sha256: str | None = Field(default=None, pattern=HEX64, min_length=64, max_length=64)
     policy_version: str | None = Field(default=None, pattern=HEX64, min_length=64, max_length=64)
-    sync_result: Literal["success", "failed"]
+    sync_result: Literal["success", "failed", "not_checked"]
+    candidate: CandidateEvidence | None = None
     publisher_key_id: str | None = Field(default=None, pattern=HEX64, min_length=64, max_length=64)
 
     @model_validator(mode="after")
@@ -49,6 +69,14 @@ class AdapterStatusReport(BaseModel):
             raise ValueError("Version requires a matching verified local installation receipt")
         if self.sync_result == "success" and not self.policy_version:
             raise ValueError("Successful sync requires a verified installed policy")
+        if self.candidate is not None and (self.sync_result != "not_checked" or not self.channel):
+            raise ValueError("Candidate evidence is separate from policy synchronization")
+        if self.sync_result == "not_checked" and self.candidate is None:
+            raise ValueError("Explicit check report requires candidate evidence")
+        if self.candidate and self.candidate.result == "verified" and (
+                self.integrity != "verified" or not self.publisher_key_id
+                or self.candidate.expires_at <= self.observed_at):
+            raise ValueError("Verified candidate requires current trusted local state")
         return self
 
 
@@ -73,10 +101,22 @@ def receive(previous, report: AdapterStatusReport, *, expected_root: str, now: i
             raise ValueError("OUT_OF_ORDER_HOST_REPORT")
     last_sync = previous.get("last_successful_sync_at") if previous else None
     last_policy = previous.get("last_successful_policy_version") if previous else None
+    sync_result = previous.get("last_sync_result") if previous else None
+    if report.sync_result != "not_checked":
+        sync_result = report.sync_result
     if report.sync_result == "success":
         last_sync, last_policy = report.observed_at, report.policy_version
+    binding = [report.channel, report.revision, report.version,
+               report.manifest_sha256, report.publisher_key_id]
+    check = previous.get("candidate_check") if previous else None
+    if check and (check.get("binding") != binding or report.integrity != "verified"):
+        check = None
+    if report.candidate is not None:
+        check = {"candidate": report.candidate.model_dump(), "checked_at": report.observed_at,
+                 "binding": binding}
     return {"report": report.model_dump(), "received_at": now, "conflict": False,
-            "last_successful_sync_at": last_sync, "last_successful_policy_version": last_policy}, "accepted"
+            "last_successful_sync_at": last_sync, "last_successful_policy_version": last_policy,
+            "last_sync_result": sync_result, "candidate_check": check}, "accepted"
 
 
 def summarize(stored, approved, *, now: int) -> dict:
@@ -87,7 +127,10 @@ def summarize(stored, approved, *, now: int) -> dict:
               "desired_channel": None, "last_contact_at": None, "last_successful_sync_at": None,
               "policy_version": None, "integrity": "unknown", "installation_state": "unknown",
               "manager_version": None, "installed_revision": None, "sync_result": None,
-              "last_successful_policy_version": None, "reported_at": None}
+              "last_successful_policy_version": None, "reported_at": None,
+              "candidate_check_status": "not_checked", "candidate_scope": None,
+              "candidate_version": None, "candidate_checked_at": None,
+              "candidate_update_available": None}
     from core.adapter_bootstrap_settings import read_settings
     try:
         settings = read_settings(approved)
@@ -111,9 +154,28 @@ def summarize(stored, approved, *, now: int) -> dict:
                       last_successful_policy_version=stored.get("last_successful_policy_version"),
                       installed_adapter_version=r.version, manager_version=r.manager_version,
                       installed_revision=r.revision, release_channel=r.channel, policy_version=r.policy_version,
-                      integrity=r.integrity, installation_state=r.state, sync_result=r.sync_result)
+                      integrity=r.integrity, installation_state=r.state,
+                      sync_result=stored.get("last_sync_result", r.sync_result))
         if result["status"] != "reported":
             return result
+        check = stored.get("candidate_check")
+        if check:
+            candidate = CandidateEvidence.model_validate(check["candidate"])
+            checked = check["checked_at"]
+            binding = [r.channel, r.revision, r.version, r.manifest_sha256, r.publisher_key_id]
+            if (type(checked) is int and -CLOCK_SKEW <= now-checked <= STALE_SECONDS
+                    and check["binding"] == binding and r.integrity == "verified"
+                    and (candidate.expires_at is None or candidate.expires_at > now)):
+                result.update(candidate_check_status=candidate.result, candidate_scope=candidate.scope,
+                              candidate_version=candidate.version, candidate_checked_at=checked)
+                if candidate.result == "verified":
+                    if r.version:
+                        result["candidate_update_available"] = _version(candidate.version) > _version(r.version)
+                    if (settings.has_identity and settings.version == candidate.version
+                            and settings.channel == r.channel and settings.publisher_key_id == r.publisher_key_id):
+                        result["compatibility"] = "host_reported_candidate_compatible"
+            else:
+                result["candidate_check_status"] = "stale"
         if r.integrity != "verified":
             result["update_status"] = "local_review_required"
         elif not settings.has_identity or not r.version or not r.channel:

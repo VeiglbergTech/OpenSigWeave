@@ -1717,7 +1717,7 @@ async def report_adapter_status(request: Request, response: Response,
         if len(raw) > 4096:
             raise ValueError("report too large")
         report = AdapterStatusReport.model_validate(json.loads(raw, object_pairs_hook=_unique))
-    except (ValueError, TypeError, UnicodeError):
+    except (ValueError, TypeError, UnicodeError, RecursionError):
         raise HTTPException(status_code=422, detail="Invalid adapter status report") from None
     def persist():
         row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
@@ -1728,12 +1728,13 @@ async def report_adapter_status(request: Request, response: Response,
             record, status = receive_adapter_status(row.adapter_status_report, report,
                                                      expected_root=settings.root,
                                                      now=int(datetime.now(timezone.utc).timestamp()))
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, AttributeError):
             raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock") from None
         row.adapter_status_report = record
         db.commit()
         return status
     status = await to_thread.run_sync(persist)
+    portal_realtime_hub.publish("/api/admin/mail-adapter-setup")
     response.headers["Cache-Control"] = "no-store, private"
     return {"status": status, "evidence": "host_self_reported", "smtp_verified": False}
 
