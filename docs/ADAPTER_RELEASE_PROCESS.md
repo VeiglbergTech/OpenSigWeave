@@ -13,7 +13,7 @@ bypass. Store the signing private key **only** as environment secret
 a dispatch input, or a chat. Set environment variable
 `OSW_ADAPTER_PUBLISHER_KEY_ID` to the independently verified SHA-256 of
 the Ed25519 public key's DER SubjectPublicKeyInfo. Distribute that public
-key and fingerprint independently to administrators. Set
+key and fingerprint independently to administrators and Engine deployments. Set
 `OSW_ADAPTER_RELEASE_ENABLED=true` only after review. The workflow fails
 closed if these values are missing. This change does not create or alter
 the GitHub environment, keys, or tag rules.
@@ -79,18 +79,56 @@ an already-installed adapter is not disabled just because metadata expires.
 
 With independently pinned publisher trust and an existing protected Engine
 key, `sudo osw-adapter check --json` selects the newest adapter release in
-the configured channel. `sudo osw-adapter update` performs the explicit
+the configured channel that matches its exact authenticated host and Engine
+profile. `sudo osw-adapter update` performs the explicit
 review/approval flow; no unattended installation is scheduled. An exact
 `--release-version` remains supported and is required for repair. The
-latest selection is not GitHub's Engine latest alias. A failure to verify
-the selected package never falls back to an older one. The installed
+latest selection is not GitHub's Engine latest alias. Only a successfully
+authenticated but incompatible release may be skipped. A signature, metadata,
+expiry, download or other integrity failure never authorizes an older release. The installed
 release receipt is distinct from the anti-downgrade acceptance history;
 older installations or a local rollback may correctly report an unknown
 installed adapter version until a new signed install is verified.
 
+## Engine-side automatic selection
+
+The Engine obtains its release version and source revision from the deployed
+image's OSW_RELEASE_TAG and OSW_RELEASE_SHA. Calendar beta releases select
+beta adapter releases; stable releases select stable adapters. Unversioned
+or alpha builds are not eligible. The administrator saves the Mailcow
+directory and HTTPS Engine endpoint; release versions and fingerprints are
+not editable in Configure Mailserver.
+
+Provision the release publisher **public** key and its independently
+verified DER SPKI SHA-256 once in the protected Engine deployment .env
+(or equivalent environment):
+
+- OSW_ADAPTER_PUBLISHER_PUBLIC_KEY_B64: base64 of the independently obtained
+  Ed25519 public PEM file, on a single line.
+- OSW_ADAPTER_PUBLISHER_KEY_ID: the independently verified lowercase SHA-256
+  of that public key's DER SubjectPublicKeyInfo.
+
+These are public trust anchors, not the release signing private key. Never
+download an unknown key and accept its own claimed fingerprint. Recreate
+the Engine container after provisioned trust changes. Do not copy test keys.
+The official publisher has not been provisioned by this development change.
+
+The Engine verifies each candidate's signed, unexpired manifest, immutable
+tag/source identity, live-acceptance digest and bound asset metadata before
+selecting the highest compatible SemVer. Only verified incompatible releases
+can be skipped, with a bounded discovery limit. A fresh, bound host profile
+from an explicit local check can narrow selection; without one only Engine
+compatibility is established. Host reports cannot establish publisher trust.
+Release metadata is cached for up to five minutes, never beyond its expiry;
+negative results are cached briefly. The regular system-status endpoint does
+not fetch release assets. The copy action rechecks saved settings and current
+selection. Missing trust, no published compatible version or invalid
+metadata blocks generation rather than using legacy manual pins.
+
 The fourth asset is the generated `<adapter-release-id>.bootstrap.py`.
-The signed manifest binds its size and SHA-256. The release job reports
-the independently approved bootstrap digest and publisher key fingerprint.
-Use those pins from trusted release approval to generate the copy command;
-do not obtain a bootstrap and its only trust pin from the same untrusted
-response. No private signing key is contained in the bootstrap.
+The signed manifest binds its size and SHA-256. The Engine derives the copy
+command's bootstrap hash from that independently authenticated manifest.
+On the target host the bootstrap still checks the exact pinned digest before
+execution; the manager validates the full signed package, actual compatibility
+and persistent anti-downgrade state. No private signing key is contained in
+the bootstrap. Do not equate Engine-only compatibility with SMTP acceptance.
