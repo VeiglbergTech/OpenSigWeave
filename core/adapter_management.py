@@ -12,21 +12,22 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from core.adapter_runtime import AdapterSettings, digest
 from core.adapter_manifest import REPOSITORY, COMMIT, VERSION, MAX_FILE
 
-ACTIONS = ("install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all")
-Action = Literal["install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all"]
+ACTIONS = ("install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair")
+Action = Literal["install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair"]
 SCRIPT = "scripts/osw-adapter.sh"
+DEFAULT_MAILCOW_ROOT = "/opt/mailcow"
 
 
 class HostSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    root: str = Field(default="", max_length=512)
+    root: str = Field(default=DEFAULT_MAILCOW_ROOT, max_length=512)
     policy_sync_interval_seconds: int = Field(default=30, ge=30, le=3600)
     adapter_settings: AdapterSettings | None = None
 
     @field_validator("root")
     @classmethod
     def validate_root(cls, value: str) -> str:
-        value = value.strip()
+        value = value.strip() or DEFAULT_MAILCOW_ROOT
         if value and not value.startswith("//"):
             value = value.rstrip("/") or "/"
         if value and (not re.fullmatch(r"/[A-Za-z0-9_./-]+", value)
@@ -85,17 +86,21 @@ def command_options(desired, target, report, *, key_available: bool):
     if not desired:
         return options, "Save a valid Mailcow directory and Engine HTTPS endpoint."
     for action in ACTIONS[2:]:
-        options[action] = True
+        if action != "repair":
+            options[action] = True
     if report.get("status") in ("host_conflict", "invalid_evidence"):
         return options, "Review the reported host binding before installing or updating."
-    if report.get("update_status") in ("channel_mismatch", "local_review_required"):
-        return options, "Review the installed channel or integrity on the host before installing or updating."
+    if report.get("update_status") == "channel_mismatch" or (target and report.get("channel") and report["channel"] != target.get("channel")):
+        return options, "Review the installed channel on the host before installing or updating."
     if not target or not target.get("manifest_verified"):
         return options, "The Engine source manifest is unavailable or invalid."
     if not target.get("installable"):
         return options, "Installation is not released for this Engine build."
     if not key_available:
         return options, "The Engine credential is unavailable."
+    options["repair"] = True
+    if report.get("update_status") == "local_review_required":
+        return options, "Integrity requires review. Repair can replace owned files from the verified Engine source."
     options["install"] = True
     options["update"] = True
     return options, "Beta testing enabled — not approved for production."
@@ -108,8 +113,10 @@ def local_command(root, action):
     return command + (" uninstall --all" if action == "uninstall-all" else " " + action)
 
 
-def install_command(desired, manifest, key):
-    """Render a root-only, exact-source bootstrap. No execution by the Engine."""
+def install_command(desired, manifest, key, *, action="install"):
+    """Render a root-only, exact-source install or repair bootstrap."""
+    if action not in ("install", "repair"):
+        raise ValueError("Invalid bootstrap action")
     settings = desired["settings"]
     root = HostSettings(root=settings["mailcow_root"]).root
     endpoint = settings["engine_url"]
@@ -162,7 +169,7 @@ try:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        subprocess.run([str(script), "install", "--root", str(root), "--engine-url", {endpoint!r},
+        subprocess.run([str(script), {action!r}, "--root", str(root), "--engine-url", {endpoint!r},
                         "--key-stdin", "--commit", {revision!r}, "--channel", {channel!r},
                         "--engine-version", {version!r}, "--script-sha256", {sha!r}],
                        input={key!r}.encode("ascii") + b"\\n", check=True)

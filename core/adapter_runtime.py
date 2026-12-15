@@ -14,6 +14,8 @@ COMMIT = r"^[a-f0-9]{40}$"
 ENGINE = r"^20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?$"
 RSPAMD = r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$"
 CLOCK_SKEW_MS = 300_000
+MANAGED_MAX_INPUT_MIB = 100
+MANAGED_MAX_OUTPUT_MIB = 125
 
 
 def canonical(value):
@@ -55,6 +57,18 @@ class AdapterSettings(BaseModel):
         return self
 
 
+def managed_adapter_settings(saved: AdapterSettings | None) -> AdapterSettings:
+    """Central limits and CID capability, preserving legacy transport tuning.
+
+    Keep old settings readable for migration, rollback and old API clients.
+    Only the effective new managed configuration fixes the supported maxima.
+    """
+    return (saved or AdapterSettings()).model_copy(update={
+        "inline_images": "cid", "max_message_size_mib": MANAGED_MAX_INPUT_MIB,
+        "max_output_size_mib": MANAGED_MAX_OUTPUT_MIB,
+    })
+
+
 def desired_config(root: str, endpoint: str, failure_policy: str, interval: int,
                    adapter_settings: AdapterSettings | None = None) -> dict:
     # Root and endpoint have already passed the same administrative validators.
@@ -91,7 +105,7 @@ class RuntimeReport(BaseModel):
     integrity: Literal["verified", "failed", "unknown"] = "unknown"
     integrity_checked_at: int | None = Field(default=None, gt=0, le=2**53-1)
     compatibility: Literal["host_preflight_passed", "failed", "unknown"] = "unknown"
-    event: Literal["heartbeat", "install", "update", "sync", "verify", "rollback", "uninstall"]
+    event: Literal["heartbeat", "install", "update", "sync", "verify", "rollback", "uninstall", "repair"]
 
     @model_validator(mode="after")
     def coherent(self):

@@ -15,7 +15,7 @@ MESSAGES = {
     "monitoring_interval": "Enter a check interval of 30 to 3600 whole seconds.",
     "monitoring_enabled": "Choose whether to enable monitoring.",
     "controller_url": "Use a private numeric HTTP(S) controller address without credentials or a path, or clear the optional field.",
-    "bootstrap.root": "Enter an absolute Mailcow directory without spaces, traversal or special characters.",
+    "bootstrap.root": "Enter an absolute Mailcow directory without spaces, traversal or special characters; leave blank for /opt/mailcow.",
     "bootstrap.policy_sync_interval_seconds": "Enter a policy refresh interval of 30 to 3600 whole seconds.",
     "bootstrap.adapter_settings": "Review the adapter options. Both MIME size limits must be set, and output must be at least input. Use unique exact sender mailboxes.",
     "bootstrap.adapter_settings.inline_images": "Choose external or CID inline images.",

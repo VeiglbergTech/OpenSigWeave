@@ -327,6 +327,31 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(payload["inline_assets"][0]["base64"]), png)
         self.assertFalse(engine.await_args.kwargs["commit_selection"])
 
+    def test_managed_domain_image_mode_uses_exact_sender_domain(self):
+        png = bytes.fromhex("89504e470d0a1a0a") + b"Test domain CID"
+        filename = main.signature_file_store.write_image(png, "image/png")
+        url = "https://signature.example.org/signature-assets/" + filename
+        result = SignatureEngineResult('<p><img src="' + url + '"></p>', True, False, True)
+        self.db.add_all([DomainDB(domain_name="cid.example.org"), DomainDB(
+            domain_name="external.example.org", inline_image_mode="external")])
+        self.db.commit()
+        with patch.object(main, "ENGINE_API_KEY", "engine-secret"), patch.object(
+                main, "resolve_signature_engine", new=AsyncMock(return_value=result)) as engine:
+            def request(sender, capability):
+                return asyncio.run(main.get_engine_signature(sender, Response(), "engine-secret",
+                                   None, None, self.db, "cid", capability))
+            embedded = request("sender@CID.EXAMPLE.ORG", "1")
+            self.assertEqual(len(embedded["inline_assets"]), 1)
+            self.assertIn("cid:osw-", embedded["html"])
+            self.assertFalse(engine.await_args.kwargs["commit_selection"])
+            linked = request("sender@external.example.org", "1")
+            self.assertNotIn("inline_assets", linked)
+            self.assertIn(url, linked["html"])
+            self.assertTrue(engine.await_args.kwargs["commit_selection"])
+            self.assertIn("inline_assets", request("sender@external.example.org", None))
+            with self.assertRaises(HTTPException):
+                request("sender@external.example.org", "invalid")
+
     def test_engine_route_cid_mode_rejects_unmanaged_remote_images(self):
         result = SignatureEngineResult(
             '<p><img src="https://untrusted.example.org/hosted.png"></p>',

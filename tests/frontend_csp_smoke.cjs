@@ -421,7 +421,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     bootstrap:{root:"/opt/mailcow",policy_sync_interval_seconds:30,adapter_settings:null},
     target:{engine_version:"2026.12-beta",channel:"beta",source_commit:"a".repeat(40),content_sha256:"b".repeat(64),manifest_verified:true,installable:true},
     desired_config_revision:"c".repeat(64),
-    management:{available:{install:true,update:true,sync:true,status:true,verify:true,rollback:true,uninstall:true,"uninstall-all":true},reason:""},
+    management:{available:{install:true,update:true,sync:true,status:true,verify:true,rollback:true,uninstall:true,"uninstall-all":true,repair:true},reason:""},
     host_report:{status:"not_reported"}
   };
   delete adapterController.init;
@@ -441,7 +441,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const field = fixture.querySelector("#osw-mailcow-root");
   const commandButton = fixture.querySelector('[data-action="install"]');
   assert.ok(commandButton);
-  assert.equal(fixture.querySelectorAll("[data-action]").length,8);
+  assert.equal(fixture.querySelectorAll("[data-action]").length,9);
   assert.equal(field.value,"/opt/mailcow");
   assert.equal(commandButton.disabled,false);
   assert.ok(fixture.querySelector('[aria-label="Masked Engine API key"]'));

@@ -2192,7 +2192,7 @@ function identityProviderManager() { return {
 
         function domainSettingsModal() {
             return {
-                show: false, domain: null, allowOverrides: true, injectOnReplies: false, trimWhitespace: true, stripDeviceSignatures: false, signatureRequired: false, modalTab: 'settings', userOverrides: [], newOverrideEmail: '', editingUserEmail: '', editingUserDisabled: false,
+                show: false, domain: null, allowOverrides: true, injectOnReplies: false, trimWhitespace: true, stripDeviceSignatures: false, signatureRequired: false, inlineImageMode: 'cid', modalTab: 'settings', userOverrides: [], newOverrideEmail: '', editingUserEmail: '', editingUserDisabled: false,
                 selectedOverrideIds: [], overrideQuery: '', overridePage: 1, overridesLoading: false, overridesError: '', deletingOverrides: false,
                 providers: [], identityProviderId: '', authenticationProviderId: '', providerLoading: false, providerError: '', providerRequestId: 0, saving: false,
                 fallbackValues: {},
@@ -2233,6 +2233,7 @@ function identityProviderManager() { return {
                     this.trimWhitespace = domainData.trim_whitespace;
                     this.stripDeviceSignatures = domainData.strip_device_signatures;
                     this.signatureRequired = !!domainData.signature_required;
+                    this.inlineImageMode = domainData.inline_image_mode || 'cid';
                     this.identityProviderId = domainData.identity_provider_id || '';
                     this.authenticationProviderId = domainData.authentication_provider_id || '';
                     this.fallbackValues = {
@@ -2306,6 +2307,7 @@ function identityProviderManager() { return {
                         trim_whitespace: this.trimWhitespace,
                         strip_device_signatures: this.stripDeviceSignatures,
                         signature_required: this.signatureRequired,
+                        inline_image_mode: this.inlineImageMode,
                         fallback_values: { ...this.fallbackValues }
                     };
                     if (profileChanged) payload.identity_provider_id = this.identityProviderId || null;
@@ -3251,8 +3253,8 @@ function systemStatusManager() {
         rules: "Rules", schedules: "Schedules", overrides: "User overrides"
     };
     const defaultOptions = () => ({
-        inline_images: "external", max_response_size: 6291456, timeout: 5,
-        max_message_size_mib: 50, max_output_size_mib: 50, system_mail_senders: []
+        inline_images: "cid", max_response_size: 6291456, timeout: 5,
+        max_message_size_mib: 100, max_output_size_mib: 125, system_mail_senders: []
     });
     return {
         loading: false, error: "", state: "Not checked",
@@ -3266,7 +3268,7 @@ function systemStatusManager() {
         policyHostLastSync: "Unknown", moduleEvidence: "Unknown",
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
-        managementTab: "configuration", loadingAdapterSettings: false, savingAdapterSettings: false,
+        managementTab: "status", loadingAdapterSettings: false, savingAdapterSettings: false,
         adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false,
         adapterSettingsError: "", adapterSetupCompleted: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
@@ -3281,7 +3283,7 @@ function systemStatusManager() {
             {id:"install", label:"Install"}, {id:"update", label:"Update"},
             {id:"sync", label:"Sync"}, {id:"status", label:"Status"},
             {id:"verify", label:"Verify"}, {id:"rollback", label:"Rollback"},
-            {id:"uninstall", label:"Uninstall"}, {id:"uninstall-all", label:"Uninstall --all"}
+            {id:"repair", label:"Repair"}, {id:"uninstall", label:"Uninstall"}, {id:"uninstall-all", label:"Uninstall --all"}
         ],
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings || this.copyingCommand; },
         get adapterSettingsDirty() {
@@ -3398,11 +3400,11 @@ function systemStatusManager() {
             }
             if (this.mailServer === "mailcow_rspamd") {
                 const options = {
-                    inline_images: this.adapterOptions.inline_images,
+                    inline_images: "cid",
                     max_response_size: Number(this.adapterOptions.max_response_size),
                     timeout: Number(this.adapterOptions.timeout),
-                    max_message_size_mib: Number(this.adapterOptions.max_message_size_mib),
-                    max_output_size_mib: Number(this.adapterOptions.max_output_size_mib),
+                    max_message_size_mib: 100,
+                    max_output_size_mib: 125,
                     system_mail_senders: this.systemSenders.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
                 };
                 payload.bootstrap = {

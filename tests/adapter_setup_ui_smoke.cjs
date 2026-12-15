@@ -7,7 +7,7 @@ const start = source.indexOf("function systemStatusManager() {");
 const end = source.indexOf('document.addEventListener("alpine:init"', start);
 assert.ok(start !== -1 && end > start);
 const calls = [], copied = [], notices = [];
-const actions = ["install","update","sync","status","verify","rollback","uninstall","uninstall-all"];
+const actions = ["install","update","sync","status","verify","rollback","uninstall","uninstall-all","repair"];
 const approved = {
   mail_server: "mailcow_rspamd", failure_policy: "enabled",
   monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
@@ -52,6 +52,7 @@ vm.createContext(context);
 vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;", context);
 (async () => {
   const ui = context.create();
+  assert.equal(ui.managementTab, "status");
   assert.equal(await ui.loadAdapterSettings(), true);
   assert.equal(ui.adapterSettingsDirty, false);
   assert.equal(ui.commandReady("install"), true);
@@ -72,6 +73,8 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   assert.equal(payload.bootstrap.root,"/opt/mailcow-other");
   assert.equal(payload.bootstrap.policy_sync_interval_seconds,45);
   assert.equal(payload.bootstrap.adapter_settings.inline_images,"cid");
+  assert.equal(payload.bootstrap.adapter_settings.max_message_size_mib,100);
+  assert.equal(payload.bootstrap.adapter_settings.max_output_size_mib,125);
   assert.equal(payload.bootstrap.adapter_settings.system_mail_senders[0],"service@example.test");
   assert.equal("controller_url" in payload,false);
   for (const obsolete of ["version","channel","bootstrap_sha256","publisher_key_id","action"])
@@ -106,6 +109,9 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   const template = fs.readFileSync("templates/index.html","utf8");
   assert.match(template,/id="osw-mail-tab-configuration"/);
   assert.match(template,/id="osw-mail-tab-status"/);
+  assert.ok(template.indexOf('id="osw-mail-tab-status"') < template.indexOf('id="osw-mail-tab-configuration"'));
+  assert.doesNotMatch(template,/x-model(?:\.number)?="adapterOptions\.(?:inline_images|max_message_size_mib|max_output_size_mib|timeout|max_response_size)"/);
+  assert.match(template,/x-model="inlineImageMode"/);
   assert.match(template,/id="osw-mail-advanced-diagnostics"/);
   assert.match(template,/:disabled="!commandReady\(item.id\)"/);
   assert.doesNotMatch(template,/x-html="(?:management|target)/);

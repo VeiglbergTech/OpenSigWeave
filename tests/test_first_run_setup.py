@@ -352,8 +352,8 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertEqual({e["field"] for e in bad.json()["errors"]},
                          {"bootstrap.root", "monitoring_interval", "controller_url", "engine_url"})
         payload.update(engine_url="", bootstrap={}, controller_url="", monitoring_interval=300)
-        self.assertEqual([e["code"] for e in save().json()["errors"]], ["required", "required"])
-        payload.update(engine_url="https://app.example.org", bootstrap={"root": "/opt/mailcow/"},
+        self.assertEqual([e["code"] for e in save().json()["errors"]], ["required"])
+        payload.update(engine_url="https://app.example.org", bootstrap={"root": "  "},
                        monitoring_enabled=False, controller_url="http://invalid-host", monitoring_interval=1)
         with patch("scripts.adapter_distribution.download", side_effect=AssertionError("network on PUT")):
             saved = save()

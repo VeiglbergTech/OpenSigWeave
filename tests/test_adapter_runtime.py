@@ -26,6 +26,18 @@ class RuntimeContractTests(unittest.TestCase):
         report = RuntimeReport.model_validate(dict(self.payload, **changes))
         return receive_runtime(previous, report, expected_root=self.root, now_ms=self.now+10000)
 
+    def test_managed_limits_override_legacy_size_and_image_knobs(self):
+        from core.adapter_runtime import AdapterSettings, managed_adapter_settings
+        saved = AdapterSettings(inline_images="external", max_message_size_mib=25,
+                                max_output_size_mib=30, timeout=7.0)
+        fixed = managed_adapter_settings(saved)
+        self.assertEqual((fixed.inline_images, fixed.max_message_size_mib, fixed.max_output_size_mib),
+                         ("cid", 100, 125))
+        self.assertEqual(fixed.timeout, 7.0)
+        self.assertEqual(saved.max_message_size_mib, 25)
+        self.assertEqual(managed_adapter_settings(None).model_dump(),
+                         managed_adapter_settings(AdapterSettings()).model_dump())
+
     def test_config_stable_revision_and_strict_interval(self):
         self.assertEqual(self.desired["config_revision"], digest(canonical(self.desired["settings"])))
         for value in (True, 29, 3601, "30"):

@@ -46,7 +46,7 @@ async function test() {
     await monitoring.uncheck();
     await controller.waitFor({state:"hidden"});
     await box.getByLabel("Policy synchronization interval (seconds)").fill("45");
-    await box.locator('[x-model="adapterOptions.inline_images"]').selectOption("cid");
+    await box.locator('[x-model="systemSenders"]').fill("service@example.test");
     const good = await save();
     assert.equal(good.status(),200);
     const settings = await good.json();
@@ -54,6 +54,8 @@ async function test() {
     assert.equal(settings.bootstrap.root,"/opt/mailcow");
     assert.equal(settings.bootstrap.policy_sync_interval_seconds,45);
     assert.equal(settings.bootstrap.adapter_settings.inline_images,"cid");
+    assert.equal(settings.bootstrap.adapter_settings.max_message_size_mib,100);
+    assert.equal(settings.bootstrap.adapter_settings.max_output_size_mib,125);
     assert.equal(settings.host_report.status,"not_reported");
     assert.ok(!JSON.stringify(settings).includes(key));
     const copy = box.locator('[data-action="install"]');

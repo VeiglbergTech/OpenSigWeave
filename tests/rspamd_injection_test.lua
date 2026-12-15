@@ -7,6 +7,8 @@ local policy_file = nil
 local offline_policy_fixture = nil
 local request_error, request_scheduled = nil, true
 local request_calls = 0
+local managed_image_mode = false
+local last_request_headers = nil
 local system_sender_allowlist = nil
 local response = {
   html = '<b>OpenSigWeave Footer</b> <a href="https://example.test/contact">Contact</a>',
@@ -34,6 +36,7 @@ package.preload['rspamd_http'] = function()
   return { request=function(opts)
     if not request_scheduled then return false end
     request_calls = request_calls + 1
+    last_request_headers = opts.headers
     opts.callback(request_error, status, '{}', {})
     return true
   end }
@@ -98,6 +101,7 @@ rspamd_config = {
     engine_api_key=string.rep('x',40),
     failure_policy=failure_policy,
     inline_images=inline_images_mode,
+    runtime_installation_id=managed_image_mode and string.rep('a',32) or nil,
     domain_policy_file=policy_file,
     system_mail_senders=system_sender_allowlist,
   } end,
@@ -473,6 +477,30 @@ assert(cid_result.mime_actions
 local cid_fixture=assert(io.open(dir..'/multipart_sogo_cid_reply.eml', 'wb'))
 cid_fixture:write(cid_result.modified)
 cid_fixture:close()
+assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
+assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == nil, 'old/manual adapter mode unchanged')
+managed_image_mode = true
+dofile('rspamd/opensigweave.lua')
+local managed_task, managed_result = task_case(
+  'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+managed_task.get_parts=br_task.get_parts
+managed_task.get_text_parts=br_task.get_text_parts
+managed_task.get_rawbody=br_task.get_rawbody
+assert(callback(managed_task))
+assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
+assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == '1')
+assert(managed_result.modified and managed_result.modified:find('multipart/related',1,true))
+response.inline_assets = nil
+response.html = '<b>OpenSigWeave Footer</b><img src="https://example.test/logo.png">'
+local linked_task, linked_result = task_case(
+  'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+linked_task.get_parts=br_task.get_parts
+linked_task.get_text_parts=br_task.get_text_parts
+linked_task.get_rawbody=br_task.get_rawbody
+assert(callback(linked_task))
+assert(linked_result.modified and not linked_result.modified:find('multipart/related',1,true),
+  'managed external-domain response must not add a CID attachment')
+managed_image_mode = false
 response.html = prior_signature_html
 response.inline_assets = nil
 inline_images_mode = 'external'

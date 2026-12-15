@@ -894,7 +894,7 @@ label:has(> input.osw-switch:disabled) { cursor: not-allowed; }
 .osw-tabs button[aria-pressed="true"]::after {
     content: ""; position: absolute; bottom: -.375rem;
     left: .75rem; right: .75rem; height: 2px;
-    background: var(--osw-ui-accent);
+    background: var(--osw-brand-chosen, var(--osw-ui-accent));
 }
 .osw-tabs button:hover:not([aria-pressed="true"]) {
     color: var(--osw-text); background: var(--osw-panel-raised);
@@ -2064,12 +2064,23 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
 }
 
 /* Compact mailserver management. Keep status meaning in text, not color alone. */
-/* Keep the selected-tab marker inside its button: the shared tabs rule
- * places it below the border, increasing the button scrollHeight. */
-.osw-mail-tabs { flex-wrap: wrap; max-width: 100%; }
-.osw-mail-tabs button { flex: 0 0 auto; max-width: 100%; white-space: normal; }
-.osw-mail-tabs button[aria-pressed="true"]::after { bottom: 1px; }
-.osw-adapter-command-grid button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* Place markers on their wrappers, below button bounds, so they cannot
+ * increase the button's scrollHeight or clip its label on narrow screens. */
+.osw-mail-tabs { flex-wrap: wrap; max-width: 100%; align-items: flex-start; }
+.osw-mail-tab { display: flex; position: relative; max-width: 100%; min-width: 0; padding-bottom: .5rem; }
+.osw-mail-tabs button { flex: 0 1 auto; max-width: 100%; white-space: normal; }
+.osw-mail-tabs button[aria-pressed="true"]::after { content: none; }
+.osw-mail-tab:has(button[aria-pressed="true"])::after {
+    content: ""; position: absolute; bottom: .125rem; left: .75rem; right: .75rem; height: 2px;
+    background: var(--osw-brand-chosen, var(--osw-ui-accent));
+}
+.osw-adapter-action { display: flex; flex-direction: column; min-width: 0; }
+.osw-adapter-action::after {
+    content: ""; height: 2px; margin: .25rem .75rem 0;
+    background: var(--osw-brand-chosen, var(--osw-ui-accent));
+}
+.osw-adapter-action:has(button:disabled)::after { opacity: .35; }
+.osw-adapter-command-grid button { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .osw-adapter-field {
     display: block; width: 100%; margin-top: .25rem; padding: .5rem .75rem;
     border: 1px solid var(--osw-border, #4b5563); border-radius: .375rem;
