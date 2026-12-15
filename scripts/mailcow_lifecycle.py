@@ -77,6 +77,10 @@ def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
         *(setup.RUNTIME / Path(name).name for name in pkg.ASSETS if name.startswith("scripts/")),
     }
     if setup.STORAGE_ROOT is not None:
+        ignore = setup.STORAGE_ROOT / ".gitignore"
+        if setup.checked_regular(ignore) != setup.STORAGE_IGNORE:
+            raise ValueError("Local adapter storage ownership marker is missing or changed")
+        fixed.add(ignore)
         fixed.update(setup.adapter_file(ctx.root, rel) for rel in setup.FILES.values())
         fixed.update(setup._control_reference(path) for path in
                      (setup.LAUNCHER, setup.SERVICE, setup.TIMER, ctx.root / setup.mount.OVERRIDE_NAME))
@@ -159,7 +163,8 @@ def _remove_uninstall_inventory(ctx: Context) -> None:
     # Delete only the validated entries, not a recursive rm of an arbitrary path.
     # Retain the launcher/config/runtime until the data deletion succeeds.
     def order(path):
-        return (2 if path == manager.CONFIG else 1 if path.is_relative_to(setup.RUNTIME) else 0, str(path))
+        return (3 if path.name == ".gitignore" else 2 if path == manager.CONFIG else
+                1 if path.is_relative_to(setup.RUNTIME) else 0, str(path))
     launcher_target = setup._control_reference(setup.LAUNCHER)
     for path in sorted(files, key=order):
         if path == launcher_target:

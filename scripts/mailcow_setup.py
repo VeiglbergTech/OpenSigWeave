@@ -56,6 +56,7 @@ DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
 TRUST_HELPER = "scripts/adapter_trust.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
 STORAGE_ROOT: Path | None = None
+STORAGE_IGNORE = b"# OpenSigWeave managed local data; never commit secrets or backups\n*\n"
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -278,6 +279,14 @@ def configure_storage(root: Path, *, fresh: bool = False) -> bool:
             raise ValueError("Global launcher belongs to another installation")
     pkg, distribution, trust = manager._signed_modules()
     mount._trusted_directory(base, create=fresh)
+    ignore = base / ".gitignore"
+    existing_ignore = mount._protected_regular(ignore)
+    if existing_ignore is None:
+        if not fresh or any(base.iterdir()):
+            raise ValueError("Unmarked adapter storage; explicit review required")
+        mount._create_exclusive(ignore, STORAGE_IGNORE)
+    elif existing_ignore != STORAGE_IGNORE:
+        raise ValueError("Local adapter Git exclusion has changed")
     STORAGE_ROOT = base
     RUNTIME = base / "runtime"
     SECRET = base / "private/engine.key"

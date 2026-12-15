@@ -114,6 +114,10 @@ def verify_central_storage(base: Path) -> None:
         stack.enter_context(patch.object(manager, "_signed_modules", return_value=(package, distribution, trust)))
         assert setup.configure_storage(root, fresh=True)
         assert setup.STORAGE_ROOT == storage
+        assert (storage / ".gitignore").read_bytes() == setup.STORAGE_IGNORE
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=30)
+        subprocess.run(["git", "-C", str(root), "check-ignore", str(storage / "private/engine.key")],
+                       check=True, stdout=subprocess.DEVNULL, timeout=30)
         assert setup.installed_storage_root(str(setup.RUNTIME / "osw_adapter.py")) == root
         assert setup.SECRET.parent.stat().st_mode & 0o777 == 0o700
         assert manager.CONFIG.parent.stat().st_mode & 0o777 == 0o700

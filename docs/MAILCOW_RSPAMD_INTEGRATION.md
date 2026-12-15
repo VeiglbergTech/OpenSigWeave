@@ -582,8 +582,10 @@ central public rspamd directory, with relative references from its usual
 Mailcow plugin and Lua directories; only that public directory and policy
 directory are separately bound read-only into Rspamd. The shared existing
 rspamd.conf.local retains only its previously managed configuration block.
-The root-owned private directories are not mounted into containers. The
-host-wide lock and bootstrap staging are ephemeral under /run. Transaction
+The root-owned private directories are not mounted into containers. A
+root-owned local .gitignore is installed before trust or secrets are written;
+never force-add the directory to Git. Protect/encrypt any Mailcow backups that
+include this directory. The host-wide lock and bootstrap staging are ephemeral under /run. Transaction
 snapshots v6 include the exact Rspamd reference inventory. Legacy relocation
 with historical rollback conversion is not yet implemented.
 

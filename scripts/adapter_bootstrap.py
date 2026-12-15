@@ -142,7 +142,9 @@ def main():
                     root_value = root_value or backend.default_root() or str(Path.cwd())
                     mailroot = backend.resolve_root(root_value)
                     import mailcow_setup as setup
-                    setup.configure_storage(mailroot, fresh=args.action in ("auto", "install"))
+                    local_storage = setup.configure_storage(mailroot, fresh=args.action in ("auto", "install"))
+                    if not local_storage:
+                        print("Existing legacy storage retained; transactional relocation is not available.", file=sys.stderr)
                     config = manager.read_config()
                     if config and (config["adapter"] != args.adapter or Path(config["root"]) != mailroot):
                         return fail("DIFFERENT_MAILSERVER_ROOT", 4)
