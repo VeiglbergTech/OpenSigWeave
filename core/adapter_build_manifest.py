@@ -20,8 +20,9 @@ def write_build_manifest(path: Path = BUILD_MANIFEST, root: Path = ROOT, *, acce
         raise ValueError("ACCEPTANCE_REQUIRES_BETA_IDENTITY")
     if not VERSION.fullmatch(tag):
         return False
+    # The exact Engine identity determines eligibility. The historical
+    # acceptance flag remains accepted on beta only, but is no longer needed.
     manifest = build_manifest(root)
-    manifest["installable"] = acceptance
     data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     if len(data) > MAX_MANIFEST:
         raise ValueError("BUILD_MANIFEST_TOO_LARGE")
@@ -44,17 +45,8 @@ def load_build_manifest(path: Path = BUILD_MANIFEST, root: Path = ROOT, *, owner
     if len(raw) != info.st_size:
         raise ValueError("UNSAFE_BUILD_MANIFEST")
     expected = build_manifest(root)
-    # The root-owned immutable build record, not runtime environment variables,
-    # authorizes isolated beta acceptance. Production eligibility stays false.
-    try:
-        frozen = json.loads(raw)
-    except (ValueError, UnicodeError) as exc:
-        raise ValueError("BUILD_MANIFEST_MISMATCH") from exc
-    if not isinstance(frozen, dict) or type(frozen.get("installable")) is not bool:
-        raise ValueError("BUILD_MANIFEST_MISMATCH")
-    if frozen["installable"] and expected["channel"] != "beta":
-        raise ValueError("BUILD_MANIFEST_MISMATCH")
-    expected["installable"] = frozen["installable"]
+    # Require the exact canonical build-time record, including eligibility.
+    # A runtime identity change or a modified flag must fail closed.
     canonical = json.dumps(expected, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     if raw != canonical:
         raise ValueError("BUILD_MANIFEST_MISMATCH")
@@ -63,5 +55,5 @@ def load_build_manifest(path: Path = BUILD_MANIFEST, root: Path = ROOT, *, owner
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Freeze the Engine adapter inventory during image build")
-    parser.add_argument("--acceptance", action="store_true", help="Isolated beta acceptance build only")
+    parser.add_argument("--acceptance", action="store_true", help="Legacy beta-only acceptance option; beta is now eligible by default")
     write_build_manifest(acceptance=parser.parse_args().acceptance)

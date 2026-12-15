@@ -8,12 +8,9 @@ No merge, beta promotion, tag, independent release, publisher key or new
 resident service is needed. Stop on any unexpected state. Never run these
 destructive tests against live production mail.
 
-## A. Build the exact PR source before merging
+## A. Test the reviewed beta source before beta → main
 
-Use the complete reviewed 40-character PR head SHA from GitHub after the
-final CI and CodeQL check. Do not substitute a branch name, moving beta
-tag or an unverified local tree. Perform on a separate Engine test host
-or isolated Engine project, using a distinct HTTPS hostname and port.
+Live acceptance is mandatory before beta → main, not before merging into dev or promoting verified dev to beta. Prefer the normal verified beta installation/update workflow. Record and verify the exact deployed beta SHA, image identity, manifest and CI evidence. Alternatively, build the exact reviewed PR source using the following optional isolated procedure; do not substitute a moving ref for the reviewed SHA.
 
 ```bash
 set -euo pipefail
@@ -31,16 +28,12 @@ test -z "$(git status --porcelain --untracked-files=all)"
 IMAGE="opensigweave-pr57-acceptance:$SHA"
 docker build --build-arg OSW_RELEASE_TAG=2026.12-beta \
   --build-arg OSW_RELEASE_SHA="$SHA" \
-  --build-arg OSW_ADAPTER_ACCEPTANCE_BUILD=1 \
   --label "org.opencontainers.image.revision=$SHA" \
   -t "$IMAGE" .
 docker image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-The explicit build-only flag makes the frozen root-owned manifest eligible
-for an isolated beta test. Ordinary builds omit the flag (default 0); no
-runtime environment flag, admin setting or CI bypass enables installation.
-Never publish or use this test image as a production release.
+A valid versioned beta identity makes the frozen root-owned manifest eligible by default. No extra acceptance switch is needed. Stable remains blocked, and runtime environment overrides cannot turn it into an eligible image. Beta eligibility is not production approval.
 
 Generate fresh configuration using the existing config manager; never copy
 production keys or databases into the lab. Choose the separate test hostname
@@ -74,9 +67,7 @@ PY
 Complete browser setup at the test HTTPS origin using the private one-time
 setup token. Record SHA, image ID, manifest content digest, CI run IDs, UTC
 clock and test project. The immutable image binds source bytes and revision;
-do not change source or mount replacement manifest files. For the default
-build gate, build a second local image with the same tag/SHA arguments but
-without the acceptance flag and verify its manifest has installable=false.
+do not change source or mount replacement manifest files. To verify the Stable gate, build a separate local image with the same SHA and a stable tag (for example 2026.12), and verify its manifest has installable=false.
 
 ## B. Baseline and install on WAL-TEST-01
 
@@ -213,7 +204,7 @@ addresses, full Compose config and secrets out of the PR. Restore the
 isolated snapshots or cleanly remove the dedicated test project after review;
 do not run a broad volume prune or remove foreign resources.
 
-A failed or NOT RUN mandatory case is a blocker. A successful CI workflow,
+A failed or NOT RUN mandatory case blocks beta → main and production approval, not the CI-gated dev merge or beta promotion. A successful CI workflow,
 a host self-report, matching manifest, SMTP success and recipient DKIM pass
 are different forms of evidence. A complete Rspamd/Milter bypass remains an
 explicit architecture risk; no second mandatory enforcement plane is

@@ -56,4 +56,4 @@ def build_manifest(root: Path = ROOT) -> dict:
     return {"schema_version": 1, "repository": REPOSITORY, "adapter_type": "mailcow_rspamd",
             "engine_version": version, "channel": channel, "source_commit": revision,
             "content_sha256": digest, "engine_api": "v1", "policy_write": "v2",
-            "installable": False, "files": rows}
+            "installable": channel == "beta", "files": rows}

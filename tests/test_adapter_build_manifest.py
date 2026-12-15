@@ -31,20 +31,43 @@ class AdapterBuildManifestTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             build.write_build_manifest(self.record, self.root)
 
-    def test_acceptance_is_explicit_frozen_and_beta_only(self):
-        with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "1"}):
+    def test_regular_beta_is_installable_without_opt_in(self):
+        with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "0"}):
             build.write_build_manifest(self.record, self.root)
-            self.assertFalse(self.load()["installable"])
+            self.assertTrue(self.load()["installable"])
+        before = self.record.read_bytes()
         self.record.unlink()
         build.write_build_manifest(self.record, self.root, acceptance=True)
-        self.assertTrue(self.load()["installable"])
-        with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "0"}):
-            self.assertTrue(self.load()["installable"])
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_stable_and_unversioned_remain_blocked(self):
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12", "OSW_ADAPTER_ACCEPTANCE_BUILD": "1"}):
+            build.write_build_manifest(self.record, self.root)
+            self.assertFalse(self.load()["installable"])
         self.record.unlink()
         for tag in ("2026.12", "", "2026.12-alpha"):
             with patch.dict(os.environ, {"OSW_RELEASE_TAG": tag}), self.assertRaises(ValueError):
                 build.write_build_manifest(self.record, self.root, acceptance=True)
         self.assertFalse(self.record.exists())
+
+    def test_runtime_cannot_change_stable_eligibility(self):
+        import json
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12"}):
+            build.write_build_manifest(self.record, self.root)
+            with patch.dict(os.environ, {"OSW_ADAPTER_ACCEPTANCE_BUILD": "1"}):
+                self.assertFalse(self.load()["installable"])
+            original = json.loads(self.record.read_bytes())
+            original["installable"] = True
+            self.record.chmod(0o644)
+            self.record.write_bytes(json.dumps(original, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+            self.record.chmod(0o444)
+            with self.assertRaisesRegex(ValueError, "BUILD_MANIFEST_MISMATCH"):
+                self.load()
+
+    def test_numbered_beta_is_installable(self):
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12-beta2"}):
+            build.write_build_manifest(self.record, self.root)
+            self.assertTrue(self.load()["installable"])
 
     def test_source_change_rejected(self):
         build.write_build_manifest(self.record, self.root)

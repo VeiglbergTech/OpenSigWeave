@@ -2,10 +2,7 @@
 
 PR #57 introduces `scripts/osw-adapter.sh` as the sole new administrative
 entry point. The Engine's immutable build inventory now includes the script
-and five Lua files (including the controller runtime). Normal builds publish
-`installable: false`. Only an explicitly opted-in, isolated beta acceptance
-image may freeze `installable: true` at build time. This is not a production
-release or approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
+and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
 
 ## Host contract and prerequisites
 
@@ -178,9 +175,9 @@ time independently.
 
 Keep normal production manifests non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated. Explicit acceptance builds are a separate local test-only opt-in. Historical distribution programs remain solely as regression fixtures and
+have been validated before beta → main. Regular beta builds are eligible for testing after verified CI. Historical distribution programs remain solely as regression fixtures and
 are excluded from the Engine image. Legacy report parsing is retained only
-for migration; it never certifies the current lifecycle. No protected-branch merge or beta promotion is authorized.
+for migration; it never certifies the current lifecycle. Merge to dev and normal CI-gated beta promotion are permitted; main and Stable require separate live acceptance.
 
 Local evidence for the migration and runtime change: 27 targeted Python
 tests passed using real filesystem transactions and simulated Engine,
@@ -220,10 +217,7 @@ The System Status tab has eight compact evidence rows. Missing or stale host
 reports are Unknown, not Online, and a previous integrity scan does not become
 a new scan on heartbeat. Advanced Diagnostics is collapsed by default and
 shows revisions, hashes, report timestamps and detailed evidence. Installation
-and update remain blocked while `installable: false`; an opt-in beta acceptance
-image exposes the eligible-target path even before the first host report, with
-a test-only warning. The build flag is not an environment switch at runtime.
-Live SMTP, DKIM and Mailcow acceptance remain gates. After a successful full
+and update remain blocked while `installable: false`; a regular verified beta image exposes the eligible-target path even before the first host report, with a pre-production warning. Eligibility is frozen at build time, not an environment switch at runtime. Live SMTP, DKIM and Mailcow acceptance remain mandatory before beta → main. After a successful full
 uninstall, explicitly reset the host binding in Configuration before reinstalling
 and accepting a new installation ID; do not reset a binding to hide a conflict.
 

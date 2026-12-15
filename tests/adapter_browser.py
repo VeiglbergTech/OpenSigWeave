@@ -34,7 +34,7 @@ def run():
         case._login_and_configure_for_activity()
         with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.12-beta", "OSW_RELEASE_SHA": "a"*40}):
             manifest = build_manifest()
-        manifest["installable"] = True  # Fixture only, not a production approval.
+        assert manifest["installable"] is True  # Regular beta identity; not production approval.
         target = ReleaseSelection("manifest_ready", manifest["engine_version"], manifest["channel"],
                                   manifest["source_commit"], manifest["content_sha256"], True, True)
         # Use a unique printable fixture credential, independent of the runner

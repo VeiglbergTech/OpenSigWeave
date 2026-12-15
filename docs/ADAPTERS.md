@@ -1,6 +1,6 @@
 # OpenSigWeave adapter architecture
 
-> **PR #57 staging:** [Engine-owned Mailcow shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md) replaces the independent signed-package manager and timer for the new integration. Historical release documentation is retained by immutable reference for migration. Only explicitly opted-in local beta acceptance builds are eligible for testing; production remains blocked.
+> **PR #57 staging:** [Engine-owned Mailcow shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md) replaces the independent signed-package manager and timer for the new integration. Historical release documentation is retained by immutable reference for migration. Regular verified beta builds are eligible for testing; production remains blocked until live acceptance before beta → main.
 
 > **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
 

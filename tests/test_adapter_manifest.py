@@ -24,7 +24,11 @@ class AdapterManifestTests(unittest.TestCase):
     def test_exact_commit_and_hashes(self):
         result = manifest.build_manifest(self.root)
         self.assertEqual(result["channel"], "beta")
-        self.assertFalse(result["installable"])
+        self.assertTrue(result["installable"])
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12"}):
+            stable = manifest.build_manifest(self.root)
+            self.assertEqual(stable["channel"], "stable")
+            self.assertFalse(stable["installable"])
         for row in result["files"]:
             self.assertEqual(row["sha256"], hashlib.sha256((self.root / row["path"]).read_bytes()).hexdigest())
             self.assertEqual(row["url"], f"https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/{'a' * 40}/{row['path']}")

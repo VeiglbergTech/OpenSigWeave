@@ -39,9 +39,18 @@ class EngineManifestSelectionTests(unittest.TestCase):
         self.assertEqual(result.source_commit, "a" * 40)
         self.assertEqual(result.channel, "beta")
         self.assertEqual(result.content_sha256, source.build_manifest(self.root)["content_sha256"])
-        self.assertFalse(result.public()["installable"])
+        self.assertTrue(result.public()["installable"])
         for obsolete in ("signature_verified", "release_id", "version"):
             self.assertNotIn(obsolete, result.public())
+
+    def test_stable_target_remains_verified_but_not_installable(self):
+        self.record.unlink()
+        with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12"}):
+            build.write_build_manifest(self.record, self.root)
+            result = selection.resolve_release()
+            self.assertTrue(result.manifest_verified)
+            self.assertEqual(result.channel, "stable")
+            self.assertFalse(result.public()["installable"])
 
     def test_invalid_engine_identity_does_not_read_manifest(self):
         with patch.dict(os.environ, {"OSW_RELEASE_TAG": "dev"}):
