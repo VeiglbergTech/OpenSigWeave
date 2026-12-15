@@ -788,7 +788,7 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                 expected = mount.override_bytes()
                 if (raw is not None and raw != expected) or (current is not None and current != expected):
                     raise ValueError("Foreign or changed Compose override; refusing recovery")
-                if raw is not None or current is not None:
+                if STORAGE_ROOT is not None or raw is not None or current is not None:
                     mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
                                         allow_pending_reference=STORAGE_ROOT is not None)
         records[label] = raw

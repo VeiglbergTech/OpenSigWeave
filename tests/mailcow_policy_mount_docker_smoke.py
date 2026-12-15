@@ -21,6 +21,8 @@ from core.domain_failure_policy import build_snapshot
 from scripts import mailcow_policy_mount as mount
 from scripts import mailcow_setup as setup
 from scripts import sync_domain_policy as sync
+from scripts import osw_adapter as manager, adapter_distribution as distribution, adapter_trust as trust, adapter_package as package, mailcow_lifecycle as lifecycle
+from contextlib import ExitStack
 
 IMAGE = "postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
 
@@ -65,6 +67,157 @@ def verify_global_manager_launcher(base: Path) -> None:
     print("Isolated global manager launcher smoke passed")
 
 
+def verify_central_storage(base: Path) -> None:
+    """Root-owned real files, symlinks, Compose binds and full-removal safety."""
+    root = base / "central-mailcow"
+    conf = root / "data/conf/rspamd"
+    for folder in (conf / "plugins.d", conf / "lua", conf / "local.d",
+                   base / "central-bin", base / "central-units"):
+        folder.mkdir(parents=True)
+    (conf / "rspamd.conf.local").write_text("foreign { enabled = true; }\n")
+    storage = root / "data/conf/osw-adapter"
+    config = root / "docker-compose.yml"
+    config.write_text(json.dumps({
+        "name": base.name.lower() + "-central",
+        "services": {"rspamd-mailcow": {
+            "image": IMAGE, "entrypoint": ["sh", "-c"],
+            "command": ["chown -R 65534:65534 /etc/rspamd/plugins.d && exec sleep 600"],
+            "volumes": [
+                {"type": "bind", "source": str(conf / "plugins.d"), "target": "/etc/rspamd/plugins.d"},
+                {"type": "bind", "source": str(conf / "lua"), "target": "/etc/rspamd/lua", "read_only": True},
+                {"type": "volume", "source": "mailcow-fixture", "target": "/fixture"},
+            ],
+        }},
+        "volumes": {"mailcow-fixture": {}},
+    }))
+    original = config.read_bytes()
+    with ExitStack() as stack:
+        # Keep the actual host's /etc and /usr/local completely untouched.
+        setup_paths = dict(STORAGE_ROOT=None, RUNTIME=base / "unused-runtime",
+                           SECRET=base / "unused-etc/engine.key",
+                           STATE=base / "unused-etc/install-state.json",
+                           LEGACY_BACKUP=base / "unused-etc/legacy-backup.json",
+                           UPDATE_BACKUP=base / "unused-etc/previous-managed.json",
+                           JOURNAL=base / "unused-etc/transaction-pending.json",
+                           LAUNCHER=base / "central-bin/osw-adapter",
+                           SERVICE=base / "central-units/opensigweave-mailcow-policy.service",
+                           TIMER=base / "central-units/opensigweave-mailcow-policy.timer")
+        stack.enter_context(patch.multiple(setup, **setup_paths))
+        stack.enter_context(patch.multiple(manager, CONFIG=base / "unused-manager/config.json",
+                            BACKUP_DIR=base / "unused-backups", PUBLISHER_TRUST=base / "unused-manager/trust/publisher.json",
+                            RELEASE_HISTORY=base / "unused-manager/trust/accepted-releases.json"))
+        stack.enter_context(patch.multiple(mount, STORAGE_ROOT=None, RSPAMD_DIRECTORY=None,
+                                          OVERRIDE_SOURCE=None, POLICY_DIRECTORY=base / "unused-policy"))
+        stack.enter_context(patch.multiple(distribution, TRUST_STATE=distribution.TRUST_STATE,
+                                          RELEASES=distribution.RELEASES, INSTALLED_RELEASE=distribution.INSTALLED_RELEASE))
+        stack.enter_context(patch.object(trust, "TRUST_FILE", trust.TRUST_FILE))
+        stack.enter_context(patch.object(manager, "_signed_modules", return_value=(package, distribution, trust)))
+        assert setup.configure_storage(root, fresh=True)
+        assert setup.STORAGE_ROOT == storage
+        assert setup.installed_storage_root(str(setup.RUNTIME / "osw_adapter.py")) == root
+        assert setup.SECRET.parent.stat().st_mode & 0o777 == 0o700
+        assert manager.CONFIG.parent.stat().st_mode & 0o777 == 0o700
+        assert manager.PUBLISHER_TRUST.parent.stat().st_mode & 0o777 == 0o700
+        before = setup._snapshot(root)
+        assert json.loads(before)["version"] == 6
+        setup.atomic(setup.LAUNCHER, setup.launcher_bytes(), 0o755)
+        setup.atomic(setup.SERVICE, b"service fixture\n")
+        setup.atomic(setup.TIMER, b"timer fixture\n")
+        for rel in setup.FILES.values():
+            setup.atomic(setup.adapter_file(root, rel), b"module fixture\n")
+        target = mount.ensure_policy_directory()
+        first = build_snapshot([SimpleNamespace(domain_name="example.test",
+                    is_active=True, signature_required=False)])
+        sync.atomic_install(first, target)
+        setup.atomic(setup.SECRET, b"k" * 40 + b"\n", 0o600)
+        assert setup.LAUNCHER.is_symlink() and setup.SERVICE.is_symlink()
+        assert not setup.rspamd_references(root)
+        override_sha = mount.publish_override(root)
+        assert (root / mount.OVERRIDE_NAME).is_symlink()
+        setup.set_rspamd_references(root, sorted(setup.FILES.values()))
+        project = mount.verify_effective_config(mount.effective_config(root))
+        actual = mount.effective_config(root)
+        actual["services"]["other"] = {"volumes": [{"type": "bind", "source": str(storage),
+                                                       "target": "/private"}]}
+        try:
+            mount.verify_effective_config(actual)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Another service may not mount private storage")
+        try:
+            compose(root, "up", "-d", "--no-deps", "--pull", "never", "rspamd-mailcow")
+            mount.verify_running(root, project=project)
+            for rel in setup.FILES.values():
+                path = "/etc/rspamd/" + rel
+                assert compose(root, "exec", "-T", "--user", "65534:65534", "rspamd-mailcow",
+                               "cat", path).stdout == "module fixture\n"
+                denied = compose(root, "exec", "-T", "--user", "0:0", "rspamd-mailcow",
+                                 "sh", "-c", 'printf tamper > "$1"', "test", path, check=False)
+                assert denied.returncode != 0
+            compose(root, "exec", "-T", "rspamd-mailcow", "sh", "-c",
+                    "test ! -e /etc/osw-adapter/private/engine.key")
+            assert json.loads(compose(root, "exec", "-T", "rspamd-mailcow", "cat",
+                                      "/etc/opensigweave-policy/policy.json").stdout) == first
+            rel = next(iter(setup.FILES.values()))
+            setup.atomic(setup.adapter_file(root, rel), b"replaced fixture\n")
+            assert compose(root, "exec", "-T", "rspamd-mailcow", "cat",
+                           "/etc/rspamd/" + rel).stdout == "replaced fixture\n"
+            assert mount.publish_override(root, recorded_sha=override_sha) == override_sha
+        finally:
+            compose(root, "down", "--remove-orphans")
+        # No -v: unrelated Mailcow fixture volume must still exist.
+        volume = project + "_mailcow-fixture"
+        subprocess.run(["docker", "volume", "inspect", volume], check=True,
+                       stdout=subprocess.DEVNULL, timeout=30)
+        try:
+            setup._restore_snapshot(root, before)
+            assert not setup.rspamd_references(root)
+            assert not os.path.lexists(setup.LAUNCHER)
+            assert not os.path.lexists(root / mount.OVERRIDE_NAME)
+            assert not setup.SECRET.exists()
+            assert config.read_bytes() == original
+            # Interrupted link-first publication must recover even if target was
+            # never written (no generic acceptance of foreign symlinks).
+            mount.create_reference(root / mount.OVERRIDE_NAME, mount.OVERRIDE_SOURCE)
+            setup._restore_snapshot(root, before)
+            assert not os.path.lexists(root / mount.OVERRIDE_NAME)
+            # A bound, already deinstalled host can be fully removed.
+            ctx = manager.Context("mailcow_rspamd", root, "beta")
+            manager.save_config(ctx)
+            setup.atomic(setup.LAUNCHER, setup.launcher_bytes(), 0o755)
+            setup.atomic(setup.SECRET, b"k" * 40 + b"\n", 0o600)
+            foreign = storage / "unrelated.txt"
+            foreign.write_text("foreign")
+            try:
+                lifecycle._uninstall_inventory(ctx)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unrecognized file must block removal")
+            assert foreign.read_text() == "foreign" and setup.SECRET.exists()
+            foreign.unlink()
+            secret_link = storage / "private/status-installation-id"
+            secret_link.symlink_to(config)
+            try:
+                lifecycle._uninstall_inventory(ctx)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Foreign symlink must block removal")
+            secret_link.unlink()
+            lifecycle._remove_uninstall_inventory(ctx)
+            assert not storage.exists() and not os.path.lexists(setup.LAUNCHER)
+            assert config.read_bytes() == original
+            subprocess.run(["docker", "volume", "inspect", volume], check=True,
+                           stdout=subprocess.DEVNULL, timeout=30)
+        finally:
+            # Explicitly clean only the disposable CI-created volume.
+            subprocess.run(["docker", "volume", "rm", volume], check=True,
+                           stdout=subprocess.DEVNULL, timeout=30)
+    print("Central adapter storage / read-only Lua mounts / reference recovery / uninstall smoke passed")
+
+
 def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Run this disposable CI test as root")
@@ -74,6 +227,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="osw-policy-smoke-", dir="/var/lib") as name:
         base = Path(name)
         verify_global_manager_launcher(base)
+        verify_central_storage(base)
         # A non-root worker inside the bind needs traversal of the mounted
         # directory, not access to the host fixture's private parent.
         root = base / "mailcow"

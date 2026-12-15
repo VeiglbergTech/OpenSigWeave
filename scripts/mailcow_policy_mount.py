@@ -243,6 +243,11 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
         raise ValueError("Privileged Rspamd container is outside supported policy boundary")
     verify_mounts(service.get("volumes", []), required=required)
     if STORAGE_ROOT is not None:
+        for volume in (config.get("volumes") or {}).values():
+            if isinstance(volume, dict):
+                device = (volume.get("driver_opts") or {}).get("device")
+                if isinstance(device, str) and device.startswith("/") and _overlap(os.path.realpath(device), str(STORAGE_ROOT)):
+                    raise ValueError("Named volume aliases private adapter storage")
         for name, other in services.items():
             if name == SERVICE:
                 continue

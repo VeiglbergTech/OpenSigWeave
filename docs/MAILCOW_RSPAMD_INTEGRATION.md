@@ -575,11 +575,17 @@ Fresh signed bootstrap installations use the canonical Mailcow directory's
 `data/conf/osw-adapter/` for the manager configuration, runtime, Engine key,
 transaction state, trust and anti-rollback history, staged releases, backups,
 policy store and host identity. Existing global installations retain their
-current layout; never silently initialize a second trust store. The global
-launcher refers to the selected runtime. Mailcow configuration/plugin files,
-Compose override and systemd integration files still use the existing paths
-until their reference-only layout and transactional legacy relocation are
-implemented. The separate host-wide lock remains ephemeral.
+current layout; never silently initialize a second trust store. In the new
+layout the launcher, Compose override and systemd unit paths are exact
+symlinks into the central store. Rspamd module bytes are stored in the
+central public rspamd directory, with relative references from its usual
+Mailcow plugin and Lua directories; only that public directory and policy
+directory are separately bound read-only into Rspamd. The shared existing
+rspamd.conf.local retains only its previously managed configuration block.
+The root-owned private directories are not mounted into containers. The
+host-wide lock and bootstrap staging are ephemeral under /run. Transaction
+snapshots v6 include the exact Rspamd reference inventory. Legacy relocation
+with historical rollback conversion is not yet implemented.
 
 `sudo osw-adapter uninstall --all` requires explicit destructive approval
 (`UNINSTALL --ALL`, or deliberately supplied `--yes`). For a verified active

@@ -532,6 +532,8 @@ class MailcowLifecycle:
             _uninstall_inventory(ctx)
             if state is not None:
                 self.uninstall(ctx)
+            if setup.STORAGE_ROOT is not None and setup.rspamd_references(ctx.root):
+                raise ValueError("Rspamd adapter references remain present")
             if self.discover(ctx).state != "absent":
                 raise ValueError("Mailcow integration remains present")
             setup._verify_no_active_mount(ctx.root)
