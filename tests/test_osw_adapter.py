@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 from scripts import osw_adapter as manager
 
@@ -134,6 +134,58 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.run_cli("update", "--channel", "stable", "--switch-channel",
                                       "--yes", *self.source())[0], 0)
         self.assertEqual(self.config["release_channel"], "stable")
+    def test_signed_check_is_read_only_and_update_accepts_before_apply(self):
+        from scripts import adapter_package as pkg
+        self.install()
+        release = pkg.VerifiedPackage(
+            {"source_commit": "b" * 40, "adapter_version": "0.2.0",
+             "release_id": "adapter-mailcow-rspamd-0.2.0-beta", "channel": "beta"},
+            "c" * 64, {},
+        )
+        verifier, distribution = Mock(), Mock()
+        verifier.PackageError = pkg.PackageError
+        distribution.stage.return_value = self.root
+        order = []
+        distribution.accept.side_effect = lambda value: order.append("accepted")
+        original_apply = self.fake.apply
+        def apply(ctx, candidate, **kwargs):
+            order.append("applied")
+            original_apply(ctx, candidate, **kwargs)
+        with patch.object(manager, "publisher_trust_exists", return_value=True), \
+             patch.object(manager, "_signed_candidate", return_value=(verifier, distribution, release)), \
+             patch.object(self.fake, "compatibility", create=True, return_value={"fixture": True}), \
+             patch.object(self.fake, "apply", side_effect=apply):
+            code, output = self.run_cli("check", "--json", "--release-version", "0.2.0")
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(output)["publisher_signature_verified"])
+            distribution.accept.assert_not_called()
+            distribution.stage.assert_not_called()
+            with patch("sys.stdin.isatty", return_value=False):
+                self.assertEqual(self.run_cli("update", "--release-version", "0.2.0")[0],
+                                 manager.Exit.PENDING)
+            distribution.accept.assert_not_called()
+            self.assertEqual(self.run_cli("update", "--release-version", "0.2.0", "--yes")[0], 0)
+            self.assertEqual(order, ["accepted", "applied"])
+            self.assertEqual(self.fake.state.revision, "b" * 40)
+
+    def test_signed_update_stops_before_apply_when_revalidation_fails(self):
+        from scripts import adapter_package as pkg
+        self.install()
+        release = pkg.VerifiedPackage({"source_commit": "b"*40,
+                                       "release_id": "fixture"}, "c"*64, {})
+        verifier, distribution = Mock(), Mock()
+        verifier.PackageError = pkg.PackageError
+        verifier.require_compatible.side_effect = pkg.PackageError("UNTESTED_HOST_OR_ENGINE_COMBINATION")
+        distribution.stage.return_value = self.root
+        with patch.object(manager, "publisher_trust_exists", return_value=True), \
+             patch.object(manager, "_signed_candidate", return_value=(verifier, distribution, release)), \
+             patch.object(self.fake, "compatibility", create=True, return_value={}), \
+             patch.object(self.fake, "apply") as apply:
+            code, _ = self.run_cli("update", "--release-version", "0.2.0", "--yes")
+            self.assertEqual(code, manager.Exit.INTEGRITY)
+            apply.assert_not_called()
+            distribution.accept.assert_not_called()
+
     def test_configured_publisher_never_falls_back_to_hash_only_update(self):
         self.install()
         with patch.object(manager, "publisher_trust_exists", return_value=True):

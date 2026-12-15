@@ -83,6 +83,8 @@ def initialize(public_key: bytes, expected_id: str) -> Publisher:
             if previous.key_id == expected_id:
                 return previous
             raise pkg.PackageError("EXISTING_ROOT_REQUIRES_SIGNED_ROTATION")
+        if os.path.lexists(manager.RELEASE_HISTORY):
+            raise pkg.PackageError("MISSING_ROOT_WITH_EXISTING_RELEASE_HISTORY")
         result = Publisher(expected_id, public_key, 1)
         manager._write_private(TRUST_FILE, _encode(result), exclusive=True)
         return result

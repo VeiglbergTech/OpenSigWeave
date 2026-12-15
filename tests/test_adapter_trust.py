@@ -17,6 +17,7 @@ class TrustTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.file = self.root / "publisher.json"
         for p in (patch.object(trust, "TRUST_FILE", self.file),
+                  patch.object(trust.manager, "RELEASE_HISTORY", self.root / "history.json"),
                   patch.object(trust.manager, "lifecycle_lock", nullcontext),
                   patch.object(trust.manager, "_read_private", side_effect=lambda path, **kw: path.read_bytes() if path.exists() else None),
                   patch.object(trust.manager, "_write_private", side_effect=lambda path, data, **kw: path.write_bytes(data))):
@@ -77,6 +78,12 @@ class TrustTests(unittest.TestCase):
                 with self.assertRaises(pkg.PackageError):
                     trust.rotate(statement, signature, key, now=now)
                 self.assertEqual(trust.read(), original)
+
+    def test_missing_trust_with_existing_history_requires_explicit_recovery(self):
+        trust.manager.RELEASE_HISTORY.write_text("{}")
+        with self.assertRaisesRegex(pkg.PackageError, "MISSING_ROOT"):
+            trust.initialize(self.old_pub, self.old_id)
+        self.assertFalse(self.file.exists())
 
     def test_corrupt_local_trust_fails_closed(self):
         trust.initialize(self.old_pub, self.old_id)

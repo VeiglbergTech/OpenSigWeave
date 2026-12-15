@@ -369,7 +369,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--adopt-unmanaged", action="store_true")
     p.add_argument("--switch-channel", action="store_true")
     p.add_argument("--confirm-unordered-revision", action="store_true",
-                   help="Explicitly accept a different local revision; signed ordering is not available yet")
+                   help="Legacy only: explicitly accept an unordered local revision before publisher trust is configured")
     p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
     p.add_argument("--json", action="store_true", help="JSON for read-only commands")
     return p
@@ -418,6 +418,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     state = backend.discover(ctx)
     if action in READ_ACTIONS:
         if action == "check":
+            if publisher_trust_exists() and (args.source is not None or args.revision is not None):
+                raise LifecycleError(Exit.INTEGRITY, "SIGNED_RELEASE_REQUIRED")
             if args.release_version:
                 _, _, package = _signed_candidate(args, ctx, backend)
                 m = package.manifest
