@@ -41,6 +41,7 @@ remain stable until an independently tested migration is available.
 - [Release process](RELEASE_PROCESS.md)
 - [Mailcow setup repair and WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
 - [Engine-owned adapter distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md)
+- [Mailcow shell adapter lifecycle (staging)](MAILCOW_SHELL_LIFECYCLE.md)
 - [Former independent adapter release procedure (historical)](ADAPTER_RELEASE_PROCESS.md)
 - [Verified adapter bootstrap](ADAPTER_BOOTSTRAP_CHECKPOINT.md)
 

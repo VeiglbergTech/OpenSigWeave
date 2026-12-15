@@ -13,13 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 MAX_FILE = 1024 * 1024
-# Keep all four existing Lua modules intact. The management script is added
-# only when the new lifecycle is implemented and tested.
+# The shell lifecycle and existing Lua modules form the exact source inventory.
 FILES = (
     "rspamd/opensigweave.lua",
     "rspamd/opensigweave_cid.lua",
     "rspamd/opensigweave_domain_policy.lua",
     "rspamd/opensigweave_mime.lua",
+    "scripts/osw-adapter.sh",
 )
 
 

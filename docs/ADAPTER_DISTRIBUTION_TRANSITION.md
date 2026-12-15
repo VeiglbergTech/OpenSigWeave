@@ -4,8 +4,8 @@ This is a non-installable intermediate state for PR #57. The draft and
 automation exclusions remain mandatory. No adapter publication is authorized
 by this document.
 
-The new core/adapter_manifest.py inventories only the four existing Mailcow
-Lua sources in the trusted Engine tree. It derives Engine identity from the
+The core/adapter_manifest.py inventory contains the four existing Mailcow
+Lua sources and scripts/osw-adapter.sh in the trusted Engine tree. It derives Engine identity from the
 existing release environment and emits exact-commit raw.githubusercontent.com
 URLs, per-file SHA-256 and size, and a content hash independent of commit
 and channel. A changed Engine commit alone is not an update requirement;
@@ -161,3 +161,11 @@ status/configuration APIs, and the final UI are intentionally deferred to their
 assigned phases. A complete local checkout is unavailable in the current
 execution environment; the exact code baseline above has passed the repository
 CI. No live SMTP/DKIM/Mailcow acceptance or production readiness is claimed.
+
+## Phase 2 shell implementation
+
+See [Shell adapter lifecycle](MAILCOW_SHELL_LIFECYCLE.md) for the implemented
+administrative commands, local transaction layout, tests and remaining live
+activation gates. The shell script is now part of the frozen source manifest.
+The previous phase-1 handoff above records the earlier baseline; it is not a
+claim that the remaining legacy migration or runtime work has been accepted.

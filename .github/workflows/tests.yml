@@ -78,7 +78,7 @@ jobs:
           python3 -m py_compile scripts/deploy_common.py scripts/config_manager.py scripts/install_manager.py scripts/update_manager.py
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck install.sh generate_config.sh update.sh
+          shellcheck install.sh generate_config.sh update.sh scripts/osw-adapter.sh
       - name: Verify retired host backup stack is absent
         run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
