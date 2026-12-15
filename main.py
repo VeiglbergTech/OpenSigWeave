@@ -1735,6 +1735,21 @@ def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str]
             "engine_api": "v1", "policy_write": "v2"}
 
 
+@app.get("/api/v1/engine/adapter-manifest")
+def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = Header(None)):
+    """Authenticated source inventory; staged, not an installation authorization."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(
+            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    from core.adapter_manifest import build_manifest
+    try:
+        manifest = build_manifest()
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Adapter source inventory unavailable") from None
+    response.headers["Cache-Control"] = "no-store, private"
+    return manifest
+
+
 @app.post("/api/v1/engine/adapter-status")
 async def report_adapter_status(request: Request, response: Response,
                                 x_engine_key: Optional[str] = Header(None),
