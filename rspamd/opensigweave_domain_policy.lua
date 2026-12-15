@@ -1,5 +1,5 @@
--- Offline, read-only authenticated-submission domain policy.
--- Trust comes from an authenticated HTTPS sync and a root-controlled file;
+-- Offline authenticated-submission domain policy, shared across Rspamd workers.
+-- Trust comes from authenticated HTTPS and dedicated, protected policy mounts;
 -- policy_version is a fingerprint, NOT an independent digital signature.
 local ucl = require "ucl"
 -- Use Rspamd's built-in crypto implementation; do not rely on an unchecked
@@ -87,21 +87,65 @@ local function check_envelope(data, now)
     return true
 end
 
-local function read_policy(path)
-    if type(path) ~= "string" or path:sub(1,1) ~= "/"
-        or path:find("..", 1, true) or #path > 512 then return nil end
-    local ok, file = pcall(io.open, path, "rb")
-    if not ok or not file then return nil end
-    local ok_read, raw = pcall(file.read, file, MAX_BYTES + 1)
-    pcall(file.close, file)
-    if not ok_read or type(raw) ~= "string" or #raw > MAX_BYTES then return nil end
+local function parse_snapshot(raw, fresh)
+    if type(raw) ~= "string" or #raw > MAX_BYTES then return nil end
     local ok_parser, parser = pcall(ucl.parser)
     if not ok_parser or not parser then return nil end
     local ok_parse, parsed = pcall(parser.parse_string, parser, raw)
     if not ok_parse or not parsed then return nil end
     local ok_data, data = pcall(parser.get_object, parser)
-    if not ok_data or not check_envelope(data, os.time()) then return nil end
-    return data.domains
+    local now = os.time()
+    if not ok_data or not check_envelope(data, now) then return nil end
+    if fresh then
+        if data.format ~= "opensigweave-domain-policy-v2" or now - data.generated_at > 300 then return nil end
+        -- The Engine returns compact JSON in this field order. Reconstruct the
+        -- exact accepted representation to reject UCL extensions, duplicates,
+        -- coercions or additional keys that a permissive parser might collapse.
+        local names, fields = {}, {}
+        for name, _ in pairs(data.domains) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            fields[#fields + 1] = '"' .. name .. '":' .. (data.domains[name] and "true" or "false")
+        end
+        local canonical = '{"format":"opensigweave-domain-policy-v2","generated_at":'
+            .. string.format("%.0f", data.generated_at) .. ',"policy_version":"' .. data.policy_version
+            .. '","domains":{' .. table.concat(fields, ",") .. '}}'
+        if raw ~= canonical then return nil end
+    end
+    return data
+end
+
+function M.decode_snapshot(raw, fresh)
+    return parse_snapshot(raw, fresh)
+end
+
+local function read_snapshot(path)
+    if type(path) ~= "string" or path:sub(1,1) ~= "/"
+        or path:find("..", 1, true) or #path > 512 then return nil, "invalid" end
+    local ok, file, _, errno = pcall(io.open, path, "rb")
+    if not ok or not file then return nil, ok and errno == 2 and "missing" or "invalid" end
+    local ok_read, raw = pcall(file.read, file, MAX_BYTES + 1)
+    pcall(file.close, file)
+    if not ok_read or type(raw) ~= "string" or #raw > MAX_BYTES then return nil, "invalid" end
+    local snapshot = parse_snapshot(raw, false)
+    return snapshot, snapshot and "valid" or "invalid"
+end
+
+function M.read_current(admin_path, runtime_path)
+    local admin = read_snapshot(admin_path)
+    if runtime_path == nil then return admin end
+    -- A missing/corrupt administrative anchor cannot establish whether an
+    -- old worker exemption predates a newer required configuration. Refuse
+    -- the exemption until a valid admin snapshot is restored by sync.
+    if not admin then return nil end
+    local runtime, state = read_snapshot(runtime_path)
+    -- Never revive an old Off policy after a newer cache became corrupt.
+    if state == "invalid" then return nil end
+    -- Separate writer paths prevent an administrative rollback from racing a
+    -- controller cache write. Equal generation times prefer the admin sync.
+    if runtime and runtime.format == "opensigweave-domain-policy-v2"
+        and runtime.generated_at > admin.generated_at then return runtime end
+    return admin
 end
 
 local function emergency_requires(domain, options)
@@ -135,10 +179,10 @@ function M.must_tempfail(task, global_failure_policy, options)
     local domain = sender_domain(task)
     if not domain then return true end
     if emergency_requires(domain, options) then return true end
-    local known = read_policy(file)
-    if not known then return true end
+    local snapshot = M.read_current(file, options.domain_policy_runtime_file)
+    if not snapshot then return true end
     -- Exact case-insensitive match. Unknown domains never inherit exemptions.
-    return known[domain] ~= false
+    return snapshot.domains[domain] ~= false
 end
 
 return M

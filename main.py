@@ -51,11 +51,14 @@ from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
 from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
-from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
-from core.adapter_bootstrap_settings import BootstrapSettings, read_settings
-from core.adapter_release_selection import resolve_release
-from core.adapter_status import current_host_profile
-from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status, summarize as summarize_adapter_status
+from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
+from fastapi.exceptions import RequestValidationError
+from core import adapter_setup_errors as setup_errors
+from core.adapter_management import (HostSettings, CommandRequest, host_settings,
+                                     legacy_summary, command_options, install_command, local_command)
+from core.adapter_release_selection import engine_identity, resolve_release
+from core.adapter_runtime import RuntimeReport, desired_config, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
+from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
 from core.group_selection_repository import get_group_preview_signature
@@ -383,17 +386,30 @@ class BrandingUpdateRequest(BaseModel):
 
 
 class MailAdapterSystemSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mail_server: Literal["unconfigured", "mailcow_rspamd", "rspamd", "stalwart", "other"]
     # Optional on PUT to preserve policies for older API clients.
     failure_policy: Optional[Literal["enabled", "disabled"]] = None
-    monitoring_enabled: bool = False
-    monitoring_interval: int = Field(default=300, ge=30, le=3600)
+    monitoring_enabled: bool = Field(default=False, strict=True)
+    monitoring_interval: int = Field(default=300, ge=30, le=3600, strict=True)
     controller_url: str = Field(default="", max_length=255)
     engine_url: str = Field(default="", max_length=512)
-    # Older clients may omit host settings. Release identity is derived by the Engine.
-    bootstrap: Optional[BootstrapSettings] = None
-    bootstrap_pins_confirmed: bool = Field(default=False, strict=True)
+    # The stored column retains its historical name; only current preferences
+    # are accepted on writes. Source identity is exclusively Engine-owned.
+    bootstrap: Optional[HostSettings] = None
     reset_adapter_status: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_disabled_monitoring_fields(cls, value):
+        if isinstance(value, dict):
+            value = dict(value)
+            if value.get("mail_server") not in ("mailcow_rspamd", "rspamd"):
+                value["monitoring_enabled"] = False
+            if value.get("monitoring_enabled", False) is False:
+                value.pop("controller_url", None)
+                value.pop("monitoring_interval", None)
+        return value
 
     @field_validator("engine_url")
     @classmethod
@@ -410,10 +426,14 @@ class MailAdapterSystemSettings(BaseModel):
                 {"", "/api/v1/engine/signatures"}):
             raise ValueError("Use an HTTPS OpenSigWeave URL without credentials or query parameters")
         try:
-            _ = parts.port
+            if parts.port == 0 or parts.netloc.endswith(":"):
+                raise ValueError
         except ValueError:
             raise ValueError("Invalid engine URL port") from None
-        return f"https://{parts.netloc}/api/v1/engine/signatures/"
+        endpoint = f"https://{parts.netloc}/api/v1/engine/signatures/"
+        if len(endpoint) > 512:
+            raise ValueError("Engine endpoint exceeds the storage limit")
+        return endpoint
 
     @field_validator("controller_url")
     @classmethod
@@ -437,6 +457,9 @@ class SignatureScheduleRequest(NoLegacySignatureSelectionRequest):
 
 # 3. FastAPI App Initialization
 app = FastAPI(title="OpenSigWeave API", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+app.add_exception_handler(RequestValidationError, setup_errors.validation)
 
 
 @app.on_event("startup")
@@ -616,6 +639,8 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
             expected = request.session.get("csrf_token")
             supplied = request.headers.get("X-CSRF-Token", "")
             if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+                if request.url.path in setup_errors.PATHS:
+                    return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
                 return JSONResponse({"detail": "CSRF validation failed"}, status_code=403)
         return await call_next(request)
 
@@ -708,6 +733,28 @@ class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class AdapterSetupGuard(BaseHTTPMiddleware):
+    """Normalize setup failures only, without buffering unrelated traffic."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] not in setup_errors.PATHS:
+            return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
+    async def dispatch(self, request, call_next):
+        try:
+            if not is_admin_user(request):
+                return setup_errors.error("forbidden", "Administrator access is required.", 403)
+            response = await call_next(request)
+        except Exception as exc:
+            return setup_errors.unexpected(exc)
+        if response.status_code == 401:
+            return setup_errors.error("session_expired", "Sign in again to manage the mail server.", 401)
+        if response.status_code == 503:
+            return setup_errors.error("session_unavailable", "Session verification unavailable. Retry shortly.", 503)
+        return response
+
+
 # SessionMiddleware must wrap CSRFProtectionMiddleware so the session is available
 # while validating the anti-CSRF token.
 app.add_middleware(
@@ -715,7 +762,8 @@ app.add_middleware(
     default_max_body_size=1024 * 1024,
     path_limits={
         "/setup": 4096,
-        "/api/admin/mail-adapter-setup": 4096,
+        "/api/admin/mail-adapter-setup": 32768,
+        "/api/admin/mail-adapter-command": 4096,
         "/api/v1/engine/adapter-status": 4096,
         "/api/admin/imports/preview": MAX_EXPORT_BYTES,
         "/api/admin/imports/apply": MAX_EXPORT_BYTES,
@@ -731,6 +779,7 @@ app.add_middleware(
 app.add_middleware(CSRFProtectionMiddleware)
 app.add_middleware(ManagedSessionGuardMiddleware)
 app.add_middleware(BrowserSessionPolicyGuardMiddleware)
+app.add_middleware(AdapterSetupGuard)
 app.add_middleware(
     BrowserSessionMiddleware,
     secret_key=session_secret,
@@ -1702,14 +1751,52 @@ def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str]
     """Minimal authenticated release facts for adapter compatibility checks."""
     if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
         raise HTTPException(status_code=401, detail="Unauthorized")
-    tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
-    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
-    if (not re.fullmatch(r"20[0-9]{2}\.(?:0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?", tag)
-            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+    tag, revision, _ = engine_identity()
+    if not tag:
         raise HTTPException(status_code=503, detail="Verified release identity unavailable")
     response.headers["Cache-Control"] = "no-store, private"
     return {"schema_version": 1, "engine_version": tag, "source_commit": revision,
             "engine_api": "v1", "policy_write": "v2"}
+
+
+@app.get("/api/v1/engine/adapter-manifest")
+def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = Header(None)):
+    """Authenticated source inventory; staged, not an installation authorization."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(
+            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    from core.adapter_build_manifest import load_build_manifest
+    try:
+        manifest = load_build_manifest()
+    except (OSError, ValueError):
+        raise HTTPException(status_code=503, detail="Adapter source inventory unavailable") from None
+    response.headers["Cache-Control"] = "no-store, private"
+    return manifest
+
+
+def _desired_mailcow_config(row):
+    """The database is the sole source of desired settings."""
+    if row is None or row.mail_server != "mailcow_rspamd":
+        raise ValueError("Mailcow adapter not configured")
+    settings = host_settings(row.adapter_bootstrap)
+    return desired_config(settings.root, MailAdapterSystemSettings.validate_engine_url(row.engine_url or ""),
+                          row.failure_policy or "enabled", settings.policy_sync_interval_seconds,
+                          settings.adapter_settings)
+
+
+@app.get("/api/v1/engine/adapter-config")
+def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Header(None),
+                          db: Session = Depends(get_db)):
+    """Read desired configuration only; never return the shared API key."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(
+            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        config = _desired_mailcow_config(db.get(SystemSetupDB, 1))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=409, detail="Mailcow configuration incomplete or invalid") from None
+    response.headers["Cache-Control"] = "no-store, private"
+    return config
 
 
 @app.post("/api/v1/engine/adapter-status")
@@ -1721,11 +1808,13 @@ async def report_adapter_status(request: Request, response: Response,
         raise HTTPException(status_code=401, detail="Unauthorized")
     # Authenticate before parsing and never echo invalid report values.
     try:
-        from scripts.adapter_package import _unique
         raw = await request.body()
         if len(raw) > 4096:
             raise ValueError("report too large")
-        report = AdapterStatusReport.model_validate(json.loads(raw, object_pairs_hook=_unique))
+        value = json.loads(raw, object_pairs_hook=unique_fields)
+        if not isinstance(value, dict):
+            raise ValueError("invalid report")
+        report = (RuntimeReport if value.get("schema_version") == 2 else AdapterStatusReport).model_validate(value)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise HTTPException(status_code=422, detail="Invalid adapter status report") from None
     def persist():
@@ -1733,10 +1822,16 @@ async def report_adapter_status(request: Request, response: Response,
         if row is None or row.mail_server != "mailcow_rspamd":
             raise HTTPException(status_code=409, detail="Mailcow adapter not configured")
         try:
-            settings = read_settings(row.adapter_bootstrap)
-            record, status = receive_adapter_status(row.adapter_status_report, report,
-                                                     expected_root=settings.root,
-                                                     now=int(datetime.now(timezone.utc).timestamp()))
+            settings = host_settings(row.adapter_bootstrap)
+            now = datetime.now(timezone.utc).timestamp()
+            if isinstance(report, RuntimeReport):
+                record, status = receive_runtime(row.adapter_status_report, report,
+                                                  expected_root=settings.root, now_ms=int(now * 1000))
+            else:
+                if is_runtime_record(row.adapter_status_report):
+                    raise ValueError("Legacy reports cannot replace runtime evidence")
+                record, status = receive_adapter_status(row.adapter_status_report, report,
+                                                         expected_root=settings.root, now=int(now))
         except (ValueError, TypeError, KeyError, AttributeError):
             raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock") from None
         row.adapter_status_report = record
@@ -2497,6 +2592,18 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
             "evidence": adapter_evidence({"mail_server": "unconfigured"}),
         }
     now = datetime.now(timezone.utc)
+    # Do not expose malformed historic URLs (including embedded credentials).
+    invalid_fields = []
+    try:
+        engine_url = MailAdapterSystemSettings.validate_engine_url(row.engine_url or "")
+    except ValueError:
+        engine_url = ""
+        invalid_fields.append("engine_url")
+    try:
+        controller_url = validate_controller_url(row.controller_url or "")
+    except ValueError:
+        controller_url = ""
+        invalid_fields.append("controller_url")
     status = connection_label(row.last_authenticated_at, now=now)
     checked = row.last_monitored_at
     if checked is not None and checked.tzinfo is None:
@@ -2512,8 +2619,9 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         "failure_policy": row.failure_policy or "enabled",
         "monitoring_enabled": row.monitoring_enabled,
         "monitoring_interval": row.monitoring_interval,
-        "controller_url": row.controller_url,
-        "engine_url": row.engine_url or "",
+        "controller_url": controller_url,
+        "engine_url": engine_url,
+        "review_fields": invalid_fields,
         "setup_completed": bool(row.setup_completed and row.last_authenticated_at),
         # Adapter activity proves an authenticated Engine call, not Rspamd
         # injection, Postfix acceptance, mailbox delivery or final DKIM.
@@ -2535,47 +2643,61 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         }, now=now),
     }
 
-def _selected_adapter_release(row, *, allow_network: bool):
+def _adapter_state(row):
+    """Project only Engine-owned target data and bounded host evidence."""
     stored = row.adapter_bootstrap if row is not None else None
     try:
-        settings = read_settings(stored).without_release()
+        settings = host_settings(stored)
+        valid = True
     except ValueError:
-        settings = BootstrapSettings()
+        settings, valid = HostSettings(), False
+    desired = None
+    selection = None
     reported = row.adapter_status_report if row is not None else None
     now = int(datetime.now(timezone.utc).timestamp())
-    if row is None or row.mail_server != "mailcow_rspamd":
-        return settings, None, summarize_adapter_status(reported, settings.model_dump(), now=now)
-    profile = current_host_profile(reported, settings.root, now=now)
-    selection = resolve_release(detected=profile, allow_network=allow_network)
-    effective = selection.effective_settings(settings.model_dump())
-    summary = summarize_adapter_status(reported, effective.model_dump(), now=now,
-        selected_manifest=selection.manifest_sha256 or None,
-        selected_revision=selection.source_commit or None)
-    return settings, selection, summary
+    if row is not None and row.mail_server == "mailcow_rspamd":
+        selection = resolve_release(allow_network=False)
+        try:
+            desired = _desired_mailcow_config(row)
+        except (ValueError, TypeError, AttributeError):
+            pass
+    if is_runtime_record(reported):
+        summary = summarize_runtime(reported, desired, selection, now_ms=now * 1000)
+    else:
+        summary = legacy_summary(reported, settings.root, now=now)
+    return settings, selection, summary, desired, valid
 
 
-def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
+def _admin_adapter_configuration(row: SystemSetupDB | None, *, allow_network=False) -> dict:
     result = _public_system_settings(row)
-    settings, selection, summary = _selected_adapter_release(row, allow_network=True)
+    settings, selection, summary, desired, valid = _adapter_state(row)
     result["bootstrap"] = settings.model_dump()
-    result["release_selection"] = selection.public() if selection is not None else None
-    instructions = adapter_instructions(result["mail_server"], result["engine_url"],
-        result["failure_policy"], bootstrap=settings.model_dump(), selection=selection)
-    # A fresh host report can block an unsafe offered command. Local preflight
-    # remains authoritative even if the Engine has no current report.
-    if summary["status"] in ("host_conflict", "invalid_evidence") or summary["update_status"] in (
-            "approved_release_older", "publisher_mismatch", "local_review_required") or (
-            summary["update_status"] == "channel_mismatch" and not settings.switch_channel):
-        instructions.update(commands="", approval_source=None, valid_until=None,
-            description="Review the reported host state, publisher, channel or release order before installing.")
-    result["instructions"] = instructions
+    target = selection.public() if selection is not None else None
+    result["target"] = target
+    if not valid:
+        result.setdefault("review_fields", []).append("bootstrap")
+    available, reason = command_options(desired, target, summary,
+                                        key_available=bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or "")))
+    if any(field != "controller_url" or result["monitoring_enabled"] for field in result.get("review_fields", [])):
+        available = dict.fromkeys(available, False)
+        reason = "Review and save the invalid stored fields before continuing."
+    result["management"] = {"available": available, "reason": reason}
+    result["instructions"] = {"supported": result["mail_server"] in ("mailcow_rspamd", "rspamd", "stalwart"),
+                              "description": {
+                                  "rspamd": "Use the manual Rspamd integration documented in docs/ADAPTERS.md.",
+                                  "stalwart": "Configure the Stalwart DATA-stage hook as documented in docs/ADAPTERS.md.",
+                                  "other": "Use a compatible HTTPS Engine adapter."
+                              }.get(result["mail_server"], "")}
     result["host_report"] = summary
+    result["desired_config_revision"] = desired["config_revision"] if desired else None
+    result["applied_config_revision"] = summary.get("applied_config_revision")
     return result
+
 
 @app.get("/api/admin/mail-adapter-setup")
 def get_mail_adapter_setup(request: Request, response: Response, db: Session = Depends(get_db)):
     if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+        return setup_errors.error("forbidden", "Administrator access is required.", 403)
     response.headers["Cache-Control"] = "no-store, private"
     return _admin_adapter_configuration(db.get(SystemSetupDB, 1))
 
@@ -2584,31 +2706,48 @@ def get_mail_adapter_setup(request: Request, response: Response, db: Session = D
 def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request, response: Response,
                             db: Session = Depends(get_db)):
     if not is_admin_user(request):
-        raise HTTPException(status_code=403, detail="Admins only")
+        return setup_errors.error("forbidden", "Administrator access is required.", 403)
     row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
     previous_bootstrap = row.adapter_bootstrap if row is not None else None
     next_bootstrap = previous_bootstrap
     if payload.bootstrap is not None:
         if payload.mail_server != "mailcow_rspamd":
-            raise HTTPException(status_code=422, detail="Bootstrap settings require Mailcow / Rspamd")
-        if payload.bootstrap.has_identity or payload.bootstrap.channel or payload.bootstrap_pins_confirmed:
-            raise HTTPException(status_code=422, detail="Adapter release identity is selected automatically by the Engine")
-        next_bootstrap = payload.bootstrap.without_release().model_dump()
+            return setup_errors.invalid([setup_errors.field_error(
+                "mail_server", message="Select Mailcow / Rspamd for bootstrap settings.")])
+        errors = []
+        if not payload.engine_url:
+            errors.append(setup_errors.field_error("engine_url", "required"))
+        if not payload.bootstrap.root:
+            errors.append(setup_errors.field_error("bootstrap.root", "required"))
+        if errors:
+            return setup_errors.invalid(errors)
+        next_bootstrap = payload.bootstrap.model_dump()
+        # Older clients omit new host preferences; do not silently reset them.
+        if previous_bootstrap is not None:
+            try:
+                previous_preferences = host_settings(previous_bootstrap)
+                if "policy_sync_interval_seconds" not in payload.bootstrap.model_fields_set:
+                    next_bootstrap["policy_sync_interval_seconds"] = previous_preferences.policy_sync_interval_seconds
+                if "adapter_settings" not in payload.bootstrap.model_fields_set:
+                    previous_options = previous_preferences.adapter_settings
+                    next_bootstrap["adapter_settings"] = previous_options.model_dump() if previous_options is not None else None
+            except ValueError:
+                return setup_errors.invalid([setup_errors.field_error("bootstrap")])
     elif payload.mail_server != "mailcow_rspamd":
         next_bootstrap = None
     elif previous_bootstrap is not None:
         try:
-            next_bootstrap = read_settings(previous_bootstrap).without_release().model_dump()
+            next_bootstrap = host_settings(previous_bootstrap).model_dump()
         except ValueError:
-            next_bootstrap = None
+            return setup_errors.invalid([setup_errors.field_error("bootstrap")])
     if row is None:
         row = SystemSetupDB(id=1)
         db.add(row)
     # A release-version change must not erase the last observed installation.
     # A root, server type or endpoint change invalidates that host binding.
     try:
-        old_root = read_settings(previous_bootstrap).root
-        new_root = read_settings(next_bootstrap).root
+        old_root = host_settings(previous_bootstrap).root
+        new_root = host_settings(next_bootstrap).root
     except ValueError:
         old_root, new_root = None, ""
     if (payload.reset_adapter_status or old_root != new_root or row.mail_server != payload.mail_server
@@ -2616,17 +2755,29 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
         row.adapter_status_report = None
     row.adapter_bootstrap = next_bootstrap
     # Changing only advanced monitoring must not revoke a verified adapter.
-    changed_adapter = (row.mail_server != payload.mail_server or
+    changed_adapter = (old_root != new_root or row.mail_server != payload.mail_server or
                        (row.engine_url or "") != payload.engine_url)
-    changed_probe = (row.controller_url != payload.controller_url or
+    # Disabled optional monitoring inputs do not block unrelated configuration
+    # saves. Retain valid saved preferences, but never retain an unsafe address.
+    controller_url = payload.controller_url
+    monitoring_interval = payload.monitoring_interval
+    if not payload.monitoring_enabled:
+        try:
+            controller_url = validate_controller_url(row.controller_url or "")
+        except ValueError:
+            controller_url = ""
+        if type(row.monitoring_interval) is int and 30 <= row.monitoring_interval <= 3600:
+            monitoring_interval = row.monitoring_interval
+    changed_probe = (row.controller_url != controller_url or
+                     row.monitoring_interval != monitoring_interval or
                      row.monitoring_enabled != payload.monitoring_enabled)
     row.mail_server = payload.mail_server
     if payload.failure_policy is not None:
         row.failure_policy = payload.failure_policy
     row.engine_url = payload.engine_url
     row.monitoring_enabled = payload.monitoring_enabled
-    row.monitoring_interval = payload.monitoring_interval
-    row.controller_url = payload.controller_url
+    row.monitoring_interval = monitoring_interval
+    row.controller_url = controller_url
     if changed_adapter or payload.mail_server == "unconfigured":
         row.setup_completed = False
         row.last_authenticated_at = None
@@ -2638,7 +2789,49 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     if changed_adapter:
         reset_activity_cache()
     response.headers["Cache-Control"] = "no-store, private"
-    return _admin_adapter_configuration(row)
+    return _admin_adapter_configuration(row, allow_network=False)
+
+
+@app.post("/api/admin/mail-adapter-command")
+def copy_mail_adapter_command(payload: CommandRequest, request: Request, response: Response,
+                              db: Session = Depends(get_db)):
+    """Browser administrator only; the secret-bearing response is never cached."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS to copy administration commands.", 403)
+    row = db.get(SystemSetupDB, 1)
+    settings, selection, report, desired, valid = _adapter_state(row)
+    if not valid or not desired or payload.config_revision != desired["config_revision"] or any(
+            field != "controller_url" or row.monitoring_enabled
+            for field in _public_system_settings(row).get("review_fields", [])):
+        return setup_errors.error("configuration_changed", "Reload and review the saved configuration before copying.", 409)
+    target = selection.public() if selection else None
+    options, reason = command_options(desired, target, report,
+                                      key_available=bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or "")))
+    if not options[payload.action]:
+        return setup_errors.error("command_unavailable", reason or "The requested command is unavailable.", 409)
+    if payload.action in ("install", "update") and (
+            payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
+        return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
+    try:
+        if payload.action == "install":
+            from core.adapter_build_manifest import load_build_manifest
+            manifest = load_build_manifest()
+            if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+                raise ValueError("Engine target changed")
+            command = install_command(desired, manifest, ENGINE_API_KEY)
+        else:
+            command = local_command(settings.root, payload.action)
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        return setup_errors.error("command_unavailable", "Could not verify the current command. Review the Engine target.", 409)
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"command": command}
 
 
 @app.post("/api/admin/mail-adapter-check")
@@ -2741,7 +2934,7 @@ def _admin_system_status_snapshot(db: Session) -> dict:
         "counts": counts,
         "support_alerts": support_alerts,
         "mail_adapter": _public_system_settings(setup_row),
-        "adapter_host_report": _selected_adapter_release(setup_row, allow_network=False)[2],
+        "adapter_host_report": _adapter_state(setup_row)[2],
         "configuration": {
             "local_admin_enabled": LOCAL_ADMIN_CONFIGURED or has_local_admin,
             "management_api_enabled": bool(MANAGEMENT_API_KEY),

@@ -78,7 +78,7 @@ jobs:
           python3 -m py_compile scripts/deploy_common.py scripts/config_manager.py scripts/install_manager.py scripts/update_manager.py
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck install.sh generate_config.sh update.sh
+          shellcheck install.sh generate_config.sh update.sh scripts/osw-adapter.sh
       - name: Verify retired host backup stack is absent
         run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
@@ -110,6 +110,8 @@ jobs:
           lua5.1 tests/rspamd_guard_test.lua
           lua5.1 tests/rspamd_limits_test.lua
           lua5.1 tests/rspamd_domain_policy_test.lua
+          luac5.1 -p rspamd/opensigweave_runtime.lua tests/rspamd_runtime_test.lua
+          lua5.1 tests/rspamd_runtime_test.lua
           lua5.1 tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_mime_text_views_test.lua
           lua5.1 tests/rspamd_multipart_test.lua > /tmp/opensigweave-multipart-test.eml
@@ -200,9 +202,11 @@ jobs:
       - name: Install application and Playwright test dependencies
         run: |
           python -m pip install -r requirements.txt
-          npm install --no-save --package-lock=false playwright@1.65.2
+          npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
       - name: Install only Chromium headless shell on the runner
         run: npx playwright install --with-deps --only-shell chromium
+      - name: Exercise mail server setup over HTTPS in Chromium
+        run: python tests/adapter_browser.py
       - name: Test standalone Docker stack and browser end-to-end
         timeout-minutes: 20
         run: |
@@ -242,6 +246,21 @@ jobs:
           python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
+          # Retired host programs must not be shipped in the Engine image.
+          # Explicitly inject them only into the isolated historical regression.
+          legacy_files=(scripts/adapter_bootstrap.py scripts/adapter_distribution.py scripts/adapter_lock.py scripts/adapter_publisher.py scripts/adapter_trust.py scripts/mailcow_lifecycle.py scripts/mailcow_policy_mount.py scripts/mailcow_setup.py scripts/osw_adapter.py scripts/sync_domain_policy.py core/adapter_bootstrap_settings.py scripts/adapter_bootstrap_command.py scripts/adapter_package.py)
+          docker compose exec -T opensigweave sh -ec '
+            for path do test ! -e "$path"; done
+            test ! -e scripts/adapter_publisher.json
+            test -f scripts/osw-adapter.sh
+            test -f rspamd/opensigweave_runtime.lua
+          ' sh "${legacy_files[@]}"
+          # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
+          tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py tests/legacy_adapter_management.py tests/legacy_adapter_status.py |
+            docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
+              --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
+              -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
+              "$(docker compose images -q opensigweave)" sh -ec 'tar xf -; python tests/adapter_distribution_smoke.py'
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
           # The temporary key exists only for the CI environment.
           age_pair="$(docker compose exec -T opensigweave age-keygen)"

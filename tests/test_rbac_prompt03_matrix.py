@@ -159,12 +159,12 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.login({Role.ADMINISTRATOR})
         self.assertEqual(self.client.put(path, json=payload).status_code, 403)
         self.assertEqual(self.client.put(path, json=payload, headers=csrf).status_code, 422)
-        self.assertEqual(self.client.get(path).json()["instructions"]["commands"], "")
+        self.assertFalse(self.client.get(path).json()["management"]["available"]["install"])
         # Even explicit legacy confirmation cannot inject a publisher or version.
         self.assertEqual(self.client.put(path, json=dict(payload, bootstrap_pins_confirmed=True), headers=csrf).status_code, 422)
         from core.adapter_release_selection import ReleaseSelection
-        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.1.0",
-                                     "c"*64, "d"*64, "e"*64, "f"*40, int(time.time())+300)
+        selection = ReleaseSelection("manifest_ready", "2026.12-beta", "beta",
+                                     "f"*40, "e"*64, True)
         resolver = patch.object(main, "resolve_release", return_value=selection)
         resolver.start()
         self.addCleanup(resolver.stop)
@@ -173,17 +173,18 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:300])
         data = response.json()
         self.assertEqual(data["bootstrap"]["root"], "/opt/mailcow")
-        self.assertTrue(data["instructions"]["commands"])
-        self.assertEqual(data["release_selection"]["version"], "0.1.0")
-        self.assertEqual(data["release_selection"]["channel"], "beta")
-        self.assertEqual(data["instructions"]["approval_source"], "verified_release_metadata")
-        self.assertEqual(data["bootstrap"]["version"], "")
-        self.assertEqual(data["bootstrap"]["publisher_key_id"], "")
-        self.assertFalse(data["instructions"]["smtp_verified"])
+        self.assertFalse(data["management"]["available"]["install"])
+        self.assertTrue(data["management"]["available"]["sync"])
+        self.assertEqual(data["target"]["source_commit"], "f"*40)
+        self.assertEqual(data["target"]["content_sha256"], "e"*64)
+        self.assertEqual(data["target"]["channel"], "beta")
+        self.assertTrue(data["target"]["manifest_verified"])
+        self.assertFalse(data["target"]["installable"])
+        self.assertNotIn("version", data["target"])
+        self.assertNotIn("signature_verified", data["target"])
+        self.assertNotIn("publisher_key_id", data["bootstrap"])
+        self.assertFalse(data["smtp_verified"])
         self.assertFalse(data["setup_completed"])
-        self.assertEqual(data["instructions"]["verify"], "")
-        self.assertEqual(self.client.get(path).json()["instructions"]["commands"],
-                         data["instructions"]["commands"])
         old_client = {"mail_server": "mailcow_rspamd", "engine_url": payload["engine_url"],
                       "failure_policy": "disabled"}
         saved = self.client.put(path, json=old_client, headers=csrf)
@@ -192,7 +193,7 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertEqual(saved.json()["failure_policy"], "disabled")
         changed = dict(payload, bootstrap=dict(payload["bootstrap"], channel="stable"))
         self.assertEqual(self.client.put(path, json=changed, headers=csrf).status_code, 422)
-        self.assertEqual(self.client.get(path).json()["release_selection"]["channel"], "beta")
+        self.assertEqual(self.client.get(path).json()["target"]["channel"], "beta")
         invalid = dict(approved, bootstrap={"root": "/opt/../foreign"})
         self.assertEqual(self.client.put(path, json=invalid, headers=csrf).status_code, 422)
         self.login({Role.AUDITOR})
@@ -211,12 +212,8 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         settings = {"mail_server": "mailcow_rspamd",
                     "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
                     "bootstrap": {"root": "/opt/mailcow"}}
-        from core.adapter_release_selection import ReleaseSelection
-        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.2.0",
-                                     "a"*64, "b"*64, "f"*64, "f"*40, int(time.time())+300)
-        resolver = patch.object(main, "resolve_release", return_value=selection)
-        resolver.start()
-        self.addCleanup(resolver.stop)
+        # Old hosts still report during migration, but their package evidence
+        # must not authorize the new installation or claim fresh integrity.
         self.login({Role.ADMINISTRATOR})
         response = self.client.put(admin_path, json=settings, headers=csrf)
         self.assertEqual(response.status_code, 200, response.text[:300])
@@ -251,10 +248,12 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             data = self.client.get(admin_path).json()
             self.assertFalse(data["setup_completed"])
             self.assertFalse(data["smtp_verified"])
-            self.assertEqual(data["host_report"]["installed_adapter_version"], "0.1.0")
-            self.assertTrue(data["host_report"]["update_available"])
+            self.assertEqual(data["host_report"]["status"], "legacy_reported")
+            self.assertEqual(data["host_report"]["installed_revision"], "c"*40)
+            self.assertIsNone(data["host_report"]["update_available"])
             self.assertEqual(data["host_report"]["last_successful_sync_at"], now)
-            self.assertEqual(data["host_report"]["compatibility"], "host_reported_candidate_compatible")
+            self.assertEqual(data["host_report"]["compatibility"], "not_currently_verified")
+            self.assertNotIn("installed_adapter_version", data["host_report"])
             self.assertNotIn("installation_id", data["host_report"])
             self.client.cookies.clear()
             conflict = self.client.post(status_path, json=dict(payload, observed_at=now+2,
@@ -270,6 +269,151 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             cleared = self.client.put(admin_path, json=dict(settings, reset_adapter_status=True), headers=csrf)
             self.assertEqual(cleared.status_code, 200, cleared.text[:300])
             self.assertEqual(cleared.json()["host_report"]["status"], "not_reported")
+
+    def test_engine_manifest_requires_engine_key_and_fails_closed(self):
+        import secrets
+        path = "/api/v1/engine/adapter-manifest"
+        key = secrets.token_hex(32)
+        manifest = {"schema_version": 1, "source_commit": "f"*40,
+                    "installable": False}
+        self.login({Role.ADMINISTRATOR})
+        with patch.object(main, "ENGINE_API_KEY", key), \
+             patch("core.adapter_build_manifest.load_build_manifest", return_value=manifest) as load:
+            self.assertEqual(self.client.get(path).status_code, 401)
+            self.assertEqual(self.client.get(path, headers={"X-Engine-Key": "wrong"}).status_code, 401)
+            load.assert_not_called()
+            headers = {"X-Engine-Key": key}
+            result = self.client.get(path, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), manifest)
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            load.side_effect = ValueError("private diagnostic")
+            denied = self.client.get(path, headers=headers)
+            self.assertEqual(denied.status_code, 503)
+            self.assertNotIn("private diagnostic", denied.text)
+
+    def test_runtime_config_and_status_are_separate_and_authenticated(self):
+        import secrets
+        from core.adapter_runtime import digest
+        from core.adapter_release_selection import ReleaseSelection
+        admin = "/api/admin/mail-adapter-setup"
+        config_path = "/api/v1/engine/adapter-config"
+        status_path = "/api/v1/engine/adapter-status"
+        csrf = {"X-CSRF-Token": "matrix-csrf"}
+        self.login({Role.ADMINISTRATOR})
+        payload = {"mail_server": "mailcow_rspamd", "engine_url": "https://engine.example.test",
+                   "bootstrap": {"root": "/opt/mailcow/", "policy_sync_interval_seconds": 60,
+                                 "adapter_settings": {"inline_images": "cid", "timeout": 7.0,
+                                                      "max_message_size_mib": 25, "max_output_size_mib": 40}}}
+        target = ReleaseSelection("manifest_ready", "2026.12-beta", "beta", "f"*40, "e"*64, True)
+        with patch.object(main, "resolve_release", return_value=target), patch.object(main, "ENGINE_API_KEY", secrets.token_hex(32)):
+            headers = {"X-Engine-Key": main.ENGINE_API_KEY}
+            self.assertEqual(self.client.get(config_path).status_code, 401)
+            saved = self.client.put(admin, json=payload, headers=csrf)
+            self.assertEqual(saved.status_code, 200, saved.text[:300])
+            result = self.client.get(config_path, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            config = result.json()
+            self.assertEqual(config["settings"]["mailcow_root"], "/opt/mailcow")
+            self.assertEqual(config["settings"]["policy_sync_interval_seconds"], 60)
+            self.assertEqual(config["settings"]["adapter_settings"], {
+                "inline_images": "cid", "timeout": 7.0, "max_response_size": 6291456,
+                "max_message_size_mib": 25, "max_output_size_mib": 40, "system_mail_senders": []})
+            self.assertNotIn(main.ENGINE_API_KEY, result.text)
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            self.assertEqual(saved.json()["desired_config_revision"], config["config_revision"])
+            now = int(time.time() * 1000)
+            report = {"schema_version": 2, "adapter": "mailcow_rspamd", "installation_id": "a"*32,
+                      "root_sha256": digest(b"/opt/mailcow"), "observed_at": now,
+                      "installation_state": "installed", "source_commit": "f"*40, "content_sha256": "e"*64,
+                      "engine_version": "2026.12-beta", "channel": "beta",
+                      "applied_config_revision": config["config_revision"], "event": "heartbeat"}
+            self.client.cookies.clear()
+            self.assertEqual(self.client.post(status_path, json=report).status_code, 401)
+            self.assertEqual(self.client.post(status_path, json=report, headers=headers).status_code, 200)
+            self.assertEqual(self.client.post(status_path, json=report, headers=headers).status_code, 409)
+            self.login({Role.ADMINISTRATOR})
+            status = self.client.get(admin).json()["host_report"]
+            self.assertEqual(status["configuration_status"], "synchronized")
+            self.assertFalse(status["smtp_verified"])
+            self.assertFalse(status["update_available"])
+            changed = dict(payload, failure_policy="disabled", bootstrap={"root": "/opt/mailcow"})
+            self.assertEqual(self.client.put(admin, json=changed, headers=csrf).status_code, 200)
+            saved_settings = self.client.get(config_path, headers=headers).json()["settings"]
+            self.assertEqual(saved_settings["policy_sync_interval_seconds"], 60)
+            self.assertEqual(saved_settings["adapter_settings"], config["settings"]["adapter_settings"])
+            self.assertEqual(self.client.get(admin).json()["host_report"]["configuration_status"], "out_of_sync")
+            self.login({Role.AUDITOR})
+            self.assertEqual(self.client.get(config_path).status_code, 401)
+            self.assertIn(self.client.put(admin, json=payload, headers=csrf).status_code, (401, 403))
+
+    def test_copy_commands_are_csrf_protected_and_secret_is_not_in_regular_api(self):
+        import secrets
+        import hashlib
+        from core.adapter_release_selection import ReleaseSelection
+        from core.adapter_management import ACTIONS
+        path = "/api/admin/mail-adapter-setup"
+        copy_path = "/api/admin/mail-adapter-command"
+        csrf = {"X-CSRF-Token": "matrix-csrf"}
+        key = secrets.token_hex(32)
+        target = ReleaseSelection("manifest_ready", "2026.12-beta", "beta", "f"*40, "e"*64, True, True)
+        script = b"#!/bin/bash\nexit 0\n"
+        manifest = {"repository": "VeiglbergTech/OpenSigWeave", "source_commit": "f"*40, "content_sha256": "e"*64,
+                    "engine_version": "2026.12-beta", "channel": "beta", "installable": True,
+                    "files": [{"path": "scripts/osw-adapter.sh", "size": len(script),
+                               "sha256": hashlib.sha256(script).hexdigest(),
+                               "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "f"*40 + "/scripts/osw-adapter.sh"}]}
+        self.login({Role.ADMINISTRATOR})
+        with patch.object(main, "resolve_release", return_value=target), \
+             patch.object(main, "ENGINE_API_KEY", key), \
+             patch("core.adapter_build_manifest.load_build_manifest", return_value=manifest):
+            payload = {"mail_server": "mailcow_rspamd", "engine_url": "https://engine.example.test",
+                       "bootstrap": {"root": "/opt/mailcow/"}}
+            saved = self.client.put(path, json=payload, headers=csrf)
+            self.assertEqual(saved.status_code, 200, saved.text[:300])
+            data = saved.json()
+            self.assertNotIn(key, saved.text)
+            self.assertNotIn(key, self.client.get(path).text)
+            self.assertEqual(data["host_report"]["status"], "not_reported")
+            self.assertTrue(all(data["management"]["available"].values()))
+            body = {"action": "install", "config_revision": data["desired_config_revision"],
+                    "source_commit": "f"*40, "content_sha256": "e"*64}
+            self.assertEqual(self.client.post(copy_path, json=body).status_code, 403)
+            for role in ROLE_ORDER:
+                if role == Role.ADMINISTRATOR:
+                    continue
+                self.login({role})
+                denied = self.client.post(copy_path, json=body, headers=csrf)
+                self.assertIn(denied.status_code, (401, 403))
+                self.assertNotIn(key, denied.text)
+            self.login({Role.ADMINISTRATOR})
+            for changed in (dict(body, config_revision="a"*64), dict(body, source_commit="a"*40)):
+                denied = self.client.post(copy_path, json=changed, headers=csrf)
+                self.assertEqual(denied.status_code, 409)
+                self.assertNotIn(key, denied.text)
+            bad = self.client.post(copy_path, json=dict(body, action=key), headers=csrf)
+            self.assertEqual(bad.status_code, 422)
+            self.assertNotIn(key, bad.text)
+            for action in ACTIONS:
+                response = self.client.post(copy_path, json=dict(body, action=action), headers=csrf)
+                self.assertEqual(response.status_code, 200, response.text[:100] if action != "install" else "install failed")
+                self.assertIn("no-store", response.headers["Cache-Control"])
+                command = response.json()["command"]
+                if action == "install":
+                    self.assertTrue(key in command, "complete key missing from copied command")
+                    self.assertIn("--key-stdin", command)
+                    self.assertIn(manifest["files"][0]["sha256"], command)
+                else:
+                    self.assertEqual(command, "sudo -- /opt/mailcow/osw-adapter.sh " +
+                                     ("uninstall --all" if action == "uninstall-all" else action))
+                    self.assertNotIn(key, command)
+            # Management machine credentials do not authorize secret-bearing browser copy.
+            self.client.cookies.clear()
+            with patch.object(main, "MANAGEMENT_API_KEY", secrets.token_hex(32)):
+                denied = self.client.post(copy_path, json=body,
+                                          headers={"X-Management-Key": main.MANAGEMENT_API_KEY})
+                self.assertIn(denied.status_code, (401, 403))
+                self.assertNotIn(key, denied.text)
 
     def test_backup_admin_cannot_export_sensitive_components_or_edit_providers(self):
         self.login({Role.BACKUP_ADMINISTRATOR})

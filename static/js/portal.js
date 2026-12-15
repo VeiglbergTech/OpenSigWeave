@@ -3250,6 +3250,10 @@ function systemStatusManager() {
         signatures: "Signatures", groups: "Groups",
         rules: "Rules", schedules: "Schedules", overrides: "User overrides"
     };
+    const defaultOptions = () => ({
+        inline_images: "external", max_response_size: 6291456, timeout: 5,
+        max_message_size_mib: 50, max_output_size_mib: 50, system_mail_senders: []
+    });
     return {
         loading: false, error: "", state: "Not checked",
         checkedAt: "—", database: "Unknown", storage: "Unknown",
@@ -3262,175 +3266,186 @@ function systemStatusManager() {
         policyHostLastSync: "Unknown", moduleEvidence: "Unknown",
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
-        loadingAdapterSettings: false, savingAdapterSettings: false,
-        adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
+        managementTab: "configuration", loadingAdapterSettings: false, savingAdapterSettings: false,
+        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false,
+        adapterSettingsError: "", adapterSetupCompleted: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
-        bootstrap: { root: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
-        releaseSelection: {}, savedAdapterForm: "",
-        hostReport: {}, resetHostBinding: false,
-        get hostReportStatus() {
-            return ({ reported: "Reported by host", stale: "Outdated report",
-                host_conflict: "Conflicting installations", configuration_changed: "Configuration changed",
-                invalid_evidence: "Invalid report", not_reported: "Not yet reported" })[this.hostReport.status] || "Not yet reported";
+        bootstrap: {root: "", policy_sync_interval_seconds: 30},
+        adapterOptions: defaultOptions(), adapterOptionsExplicit: false, systemSenders: "",
+        target: {}, management: {available: {}, reason: ""}, manualInstructions: "",
+        savedAdapterForm: "", desiredConfigRevision: null, hostReport: {}, resetHostBinding: false,
+        lastAuthenticatedAt: null, lastMonitorStatus: "not_checked", lastMonitorAt: null,
+        statusClock: Date.now(), relativeClockTimer: null, engineRespondedAt: 0,
+        commandActions: [
+            {id:"install", label:"Install"}, {id:"update", label:"Update"},
+            {id:"sync", label:"Sync"}, {id:"status", label:"Status"},
+            {id:"verify", label:"Verify"}, {id:"rollback", label:"Rollback"},
+            {id:"uninstall", label:"Uninstall"}, {id:"uninstall-all", label:"Uninstall --all"}
+        ],
+        get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings || this.copyingCommand; },
+        get adapterSettingsDirty() {
+            return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
         },
-        get hostUpdateStatus() {
-            return ({ approved_update_candidate: "Newer approved release — local compatibility check required",
-                approved_version_matches: "Installed version matches approved release",
-                approved_release_older: "Approved release is older — do not downgrade",
-                channel_mismatch: "Release channels differ — explicit switch required",
-                publisher_mismatch: "Publisher differs — review trust rotation",
-                local_review_required: "Inspect local installation before updating",
-                unknown: "Not verified" })[this.hostReport.update_status] || "Not verified";
+        get freshHostReport() {
+            const r = this.hostReport;
+            return r.status === "reported" && Number.isFinite(r.fresh_until)
+                && this.statusClock <= r.fresh_until * 1000;
         },
-        get hostPolicyComparison() {
-            if (this.hostReport.status !== "reported" || !this.hostReport.policy_version ||
-                    !/^[a-f0-9]{64}$/.test(this.policyDesiredVersion)) return "Unknown";
-            return this.hostReport.policy_version === this.policyDesiredVersion
-                ? "Reported version matches desired policy" : "Reported version differs from desired policy";
+        get adapterConfigurationStatus() {
+            if (!this.savedAdapterForm) return this.loadingAdapterSettings ? "Loading" : "Unknown";
+            if (this.adapterSettingsDirty || this.resetHostBinding) return "Unsaved changes";
+            if (this.freshHostReport && this.hostReport.configuration_status === "synchronized") return "Synchronized";
+            if (this.freshHostReport && this.hostReport.configuration_status === "out_of_sync") return "Out of sync";
+            return this.mailServer === "mailcow_rspamd" && this.desiredConfigRevision ? "Pending" : "Unknown";
+        },
+        get compactStatusRows() {
+            const r = this.hostReport;
+            const fresh = this.freshHostReport;
+            const installed = fresh && r.installation_state === "installed";
+            const uninstalled = fresh && r.installation_state === "uninstalled";
+            const connected = Date.parse(this.lastAuthenticatedAt || "");
+            const recentRequest = Number.isFinite(connected) && this.statusClock >= connected
+                && this.statusClock - connected <= 120000;
+            const engineOnline = this.engineRespondedAt > 0 && this.statusClock - this.engineRespondedAt <= 120000;
+            let policy = "Unknown";
+            if (installed) {
+                if (r.sync_result === "failed") policy = "Failed";
+                else if (r.policy_version && /^[a-f0-9]{64}$/.test(this.policyDesiredVersion)) {
+                    policy = r.policy_version === this.policyDesiredVersion
+                        ? (r.sync_result === "success" ? "Synchronized" : "Pending") : "Out of sync";
+                } else policy = "Pending";
+            }
+            const values = [
+                ["Engine", engineOnline ? "Online" : "Unknown"],
+                ["Mail server", installed || recentRequest ? "Online" : "Unknown"],
+                ["Adapter", installed ? "Online" : uninstalled ? "Not installed" :
+                    fresh && ["damaged", "interrupted"].includes(r.installation_state) ? "Failed" : "Unknown"],
+                ["Policy synchronization", policy],
+                ["Configuration", installed && r.configuration_status === "synchronized" ? "Synchronized" :
+                    installed && r.configuration_status === "out_of_sync" ? "Out of sync" :
+                    this.desiredConfigRevision || r.desired_config_revision ? "Pending" : "Unknown"],
+                ["Integrity", installed && r.integrity === "verified" ? "Verified" :
+                    fresh && r.integrity === "failed" ? "Failed" : "Unknown"],
+                ["Compatibility", fresh && (r.compatibility === "failed" || r.update_status === "channel_mismatch") ? "Incompatible" :
+                    installed && r.compatibility === "host_reported_preflight_passed" ? "Compatible" : "Unknown"],
+                ["Updates", installed && r.update_status === "content_matches" ? "Up to date" :
+                    installed && r.update_status === "content_differs" ? (r.target_installable ? "Available" : "Pending") :
+                    fresh && r.update_status === "local_review_required" ? "Failed" : "Unknown"]
+            ];
+            return values.map(([label, status]) => ({
+                label, status, tone: ["Online","Synchronized","Verified","Compatible","Up to date"].includes(status)
+                    ? "ok" : ["Failed","Offline","Incompatible"].includes(status) ? "error" : "neutral"
+            }));
+        },
+        get diagnosticRows() {
+            const r = this.hostReport, t = this.target;
+            return [
+                ["Engine version", t.engine_version], ["Target source commit", t.source_commit],
+                ["Target content SHA-256", t.content_sha256], ["Target channel", t.channel],
+                ["Build manifest", t.status], ["Installation eligibility", t.installable === true ? "Released" : "Not released"],
+                ["Host report", r.status], ["Installation state", r.installation_state],
+                ["Installed Engine version", r.installed_engine_version], ["Installed source commit", r.installed_revision],
+                ["Installed content SHA-256", r.installed_content_sha256], ["Installed channel", r.channel],
+                ["Rspamd version", r.rspamd_version],
+                ["Last contact (Engine clock)", this.hostReportTime(r.last_contact_at)],
+                ["Observed at (host clock)", this.hostReportTime(r.reported_at)],
+                ["Last administrative event", r.event],
+                ["Desired configuration revision", this.desiredConfigRevision || r.desired_config_revision],
+                ["Applied configuration revision", r.applied_config_revision],
+                ["Desired policy version", this.policyDesiredVersion], ["Reported policy version", r.policy_version],
+                ["Last successful policy sync", this.hostReportTime(r.last_successful_sync_at)],
+                ["Last sync result", r.sync_result], ["Integrity result", r.integrity],
+                ["Integrity checked at", this.hostReportTime(r.integrity_checked_at ? Math.floor(r.integrity_checked_at/1000) : null)],
+                ["Compatibility evidence", r.compatibility],
+                ["Compatibility checked at", this.hostReportTime(r.compatibility_checked_at ? Math.floor(r.compatibility_checked_at/1000) : null)],
+                ["Update assessment", r.update_status],
+                ["Last authenticated Engine request", this.lastAuthenticatedAt ? new Date(this.lastAuthenticatedAt).toLocaleString() : "Unknown"],
+                ["Controller check", this.adapterMonitorStatus], ["Controller check time", this.adapterMonitorCheckedAt],
+                ["Controller diagnostic", this.adapterMonitorDetail], ["Probe ID", this.manualProbeId], ["Probe code", this.manualProbeCode]
+            ].map(([label, value]) => ({label, value: value || "Unknown"}));
+        },
+        adapterInvalid(field) { return !!this.adapterFieldErrors[field]; },
+        adapterFailure(response, data) {
+            const errors = Array.isArray(data.errors) ? data.errors : [];
+            this.adapterFieldErrors = Object.fromEntries(errors.map(item => [item.field, item.message]));
+            if (errors.length) {
+                this.managementTab = "configuration";
+                this.$nextTick(() => {
+                    const first = this.$root.querySelector('[aria-invalid="true"]');
+                    if (first) first.focus();
+                });
+            }
+            return typeof data.detail === "string" ? data.detail : ({
+                401: "Sign in again to manage the mail server.",
+                403: "Administrator access and a current security token are required.",
+                413: "Settings are too large. Shorten the addresses or sender list.",
+                422: "Review the mail server fields and try again."
+            })[response.status] || "Server unavailable. Retry shortly.";
         },
         hostReportTime(value) {
             return Number.isInteger(value) && value > 0 ? new Date(value * 1000).toLocaleString() : "Unknown";
         },
-        get hostContactDisplay() { return this.hostReportTime(this.hostReport.last_contact_at); },
-        get hostSyncDisplay() { return this.hostReportTime(this.hostReport.last_successful_sync_at); },
-        get hostObservedDisplay() { return this.hostReportTime(this.hostReport.reported_at); },
-        get hostCandidateStatus() {
-            const status = this.hostReport.candidate_check_status;
-            if (status === "verified") return this.hostReport.candidate_scope === "latest"
-                ? "Newest release checked locally" : "Exact release checked locally";
-            return ({ failed: "Local release check failed", stale: "Outdated check",
-                not_checked: "Not checked" })[status] || "Not checked";
-        },
-        get hostCandidateAvailability() {
-            if (this.hostReport.candidate_check_status !== "verified") return "Unknown";
-            if (this.hostReport.candidate_update_available === true)
-                return "Newer signed candidate — local preflight required";
-            if (this.hostReport.candidate_update_available === false)
-                return "Checked candidate is not newer";
-            return "Installed version unknown";
-        },
-        get hostCompatibilityDisplay() {
-            return this.hostReport.compatibility === "host_reported_candidate_compatible"
-                ? "Approved candidate checked compatible by host (self-report)"
-                : "Recheck on host before update";
-        },
-        get hostCandidateCheckedDisplay() { return this.hostReportTime(this.hostReport.candidate_checked_at); },
-        get hostCheckCommand() {
-            // Fixed local command; no remote execution or secret interpolation.
-            return this.hostReport.status === "reported" && this.hostReport.integrity === "verified"
-                && this.hostReport.installed_adapter_version
-                ? "sudo /usr/local/bin/osw-adapter check --report-status --json" : "";
-        },
-        async copyHostCheck() {
-            if (!this.hostCheckCommand || this.adapterSettingsDirty || this.adapterSettingsBusy) return false;
-            try {
-                await navigator.clipboard.writeText(this.hostCheckCommand);
-                notify("Local signed update check with status reporting copied.");
-                return true;
-            } catch (_error) {
-                notify("Clipboard unavailable; copy the command manually.", "error");
-                return false;
-            }
-        },
-        get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
-        get selectedEngineVersion() { return this.releaseSelection.engine_version || "Unavailable"; },
-        get selectedAdapterVersion() { return this.releaseSelection.version || "No compatible release"; },
-        get selectedAdapterChannel() { return this.releaseSelection.channel || "Unavailable"; },
-        get selectedAdapterVerification() {
-            return this.releaseSelection.signature_verified && Number(this.releaseSelection.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now())
-                ? "Signature verified" : "Not currently verified";
-        },
-        get selectedCompatibilityScope() {
-            return this.releaseSelection.compatibility_scope === "host_reported_profile"
-                ? "Matches Engine and fresh host-reported profile; local preflight required"
-                : "Engine version matched; exact host compatibility requires local preflight";
-        },
         adapterFormPayload() {
             const payload = {
                 mail_server: this.mailServer, failure_policy: this.failurePolicy,
-                monitoring_enabled: this.monitoringEnabled,
-                monitoring_interval: Number(this.monitoringInterval),
-                controller_url: this.controllerUrl, engine_url: this.engineUrl
+                monitoring_enabled: !!this.monitoringEnabled && ["mailcow_rspamd","rspamd"].includes(this.mailServer),
+                engine_url: this.engineUrl
             };
+            if (payload.monitoring_enabled) {
+                payload.monitoring_interval = Number(this.monitoringInterval);
+                payload.controller_url = this.controllerUrl;
+            }
             if (this.mailServer === "mailcow_rspamd") {
+                const options = {
+                    inline_images: this.adapterOptions.inline_images,
+                    max_response_size: Number(this.adapterOptions.max_response_size),
+                    timeout: Number(this.adapterOptions.timeout),
+                    max_message_size_mib: Number(this.adapterOptions.max_message_size_mib),
+                    max_output_size_mib: Number(this.adapterOptions.max_output_size_mib),
+                    system_mail_senders: this.systemSenders.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+                };
                 payload.bootstrap = {
-                    root: this.bootstrap.root, action: this.bootstrap.action,
-                    adopt_unmanaged: this.bootstrap.adopt_unmanaged, switch_channel: this.bootstrap.switch_channel
+                    root: this.bootstrap.root,
+                    policy_sync_interval_seconds: Number(this.bootstrap.policy_sync_interval_seconds),
+                    adapter_settings: this.adapterOptionsExplicit || JSON.stringify(options) !== JSON.stringify(defaultOptions()) ? options : null
                 };
             }
             return payload;
         },
-        get adapterSettingsDirty() {
-            return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
-        },
-        get adapterCommandsReady() {
-            return !this.adapterSettingsBusy && !this.adapterSettingsDirty &&
-                this.releaseSelection.signature_verified === true &&
-                Number(this.adapterInstructions.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now()) &&
-                typeof this.adapterInstructions.commands === "string" && Boolean(this.adapterInstructions.commands);
+        commandReady(action) {
+            return !!this.savedAdapterForm && this.mailServer === "mailcow_rspamd" && !this.adapterSettingsBusy
+                && !this.adapterSettingsDirty && !this.resetHostBinding && !!this.desiredConfigRevision
+                && this.management.available?.[action] === true;
         },
         applyAdapterConfiguration(data) {
+            this.adapterFieldErrors = Object.fromEntries((data.review_fields || []).map(field => [field, true]));
             this.mailServer = data.mail_server;
             this.failurePolicy = data.failure_policy || "enabled";
-            this.engineUrl = data.engine_url || (window.location.protocol === "https:"
+            this.engineUrl = data.engine_url || (!this.adapterFieldErrors.engine_url && window.location.protocol === "https:"
                 ? window.location.origin + "/api/v1/engine/signatures/" : "");
             this.monitoringEnabled = !!data.monitoring_enabled;
-            this.monitoringInterval = data.monitoring_interval;
+            this.monitoringInterval = data.monitoring_interval || 300;
             this.controllerUrl = data.controller_url || "";
             const boot = data.bootstrap || {};
-            this.bootstrap = {
-                root: boot.root || "", action: boot.action || "auto", adopt_unmanaged: !!boot.adopt_unmanaged,
-                switch_channel: !!boot.switch_channel
-            };
-            this.releaseSelection = data.release_selection || {};
+            this.bootstrap = {root: boot.root || "", policy_sync_interval_seconds: boot.policy_sync_interval_seconds || 30};
+            this.adapterOptionsExplicit = !!boot.adapter_settings;
+            this.adapterOptions = {...defaultOptions(), ...(boot.adapter_settings || {})};
+            this.systemSenders = this.adapterOptions.system_mail_senders.join("\n");
+            this.target = data.target || {};
+            this.management = data.management || {available: {}, reason: ""};
+            this.manualInstructions = data.instructions?.description || "";
+            this.desiredConfigRevision = data.desired_config_revision || null;
             this.resetHostBinding = false;
             this.hostReport = data.host_report || {};
             this.savedAdapterForm = JSON.stringify(this.adapterFormPayload());
-            this.adapterInstructions = data.instructions || {};
+            this.engineRespondedAt = Date.now();
             this.setAdapterMonitorState(data);
-        },
-        lastAuthenticatedAt: null, lastMonitorStatus: "not_checked", lastMonitorAt: null,
-        statusClock: Date.now(), relativeClockTimer: null,
-        get mailServerDisplayName() {
-            return ({
-                mailcow_rspamd: "Mailcow / Rspamd", rspamd: "Rspamd",
-                stalwart: "Stalwart", other: "Other HTTP adapter",
-                unconfigured: "No mail server configured"
-            })[this.mailServer] || "Mail server";
-        },
-        get mailServerStatus() {
-            const now = this.statusClock;
-            const checked = this.lastMonitorAt ? Date.parse(this.lastMonitorAt) : NaN;
-            if (this.monitoringEnabled && this.lastMonitorStatus === "missing"
-                    && Number.isFinite(checked) && now >= checked
-                    && now - checked <= (Number(this.monitoringInterval) * 2 + 15) * 1000) {
-                return "Error";
-            }
-            const connected = this.lastAuthenticatedAt ? Date.parse(this.lastAuthenticatedAt) : NaN;
-            if (!Number.isFinite(connected)) return "Unverified";
-            const elapsed = Math.max(0, (now - connected) / 1000);
-            if (elapsed <= 120) return "Active";
-            if (elapsed < 3600) return "Active " + Math.floor(elapsed / 60) + "m";
-            if (elapsed <= 28800) {
-                const hours = Math.floor(elapsed / 3600);
-                const minutes = Math.floor(elapsed % 3600 / 60);
-                return "Active " + hours + "h" + (minutes ? " " + minutes + "m" : "");
-            }
-            return "Unverified";
-        },
-        get lastAuthenticatedDisplay() {
-            const value = this.lastAuthenticatedAt ? new Date(this.lastAuthenticatedAt) : null;
-            return value && Number.isFinite(value.getTime())
-                ? "Last authenticated: " + value.toLocaleString()
-                : "No authenticated adapter connection recorded";
         },
         adapterMonitorStatus: "Not checked", adapterMonitorDetail: "",
         adapterMonitorCheckedAt: "—", adapterChecking: false,
-        adapterInstructions: {},
         setAdapterMonitorState(adapter) {
             if (!adapter || typeof adapter !== "object") return;
-            const firstVerified = !this.adapterSetupCompleted && !!adapter.setup_completed;
             this.adapterSetupCompleted = !!adapter.setup_completed;
             this.lastAuthenticatedAt = adapter.last_authenticated_at || null;
             this.statusClock = Date.now();
@@ -3450,7 +3465,6 @@ function systemStatusManager() {
                 this.manualProbeId = adapter.diagnostic_probe.probe_id || "";
                 this.manualProbeCode = adapter.diagnostic_probe.code || "";
             }
-            if (firstVerified) this.adapterReconfigureOpen = false;
             const statuses = {
                 configured: "Registered (not a mail test)", missing: "Modules missing",
                 auth_required: "Authentication required", unknown: "Unknown",
@@ -3475,12 +3489,13 @@ function systemStatusManager() {
             portalTabData.register("system", this,
                 document.body.dataset.canManageSystem === "true"
                     ? "loadAdapterSettings" : "readOnlySystemStatus");
-            // Update labels locally; no HTTP polling, full page refresh or extra service.
+            if (document.body.dataset.canManageSystem !== "true") this.managementTab = "status";
+            // Status freshness advances locally; WebSocket invalidations refresh facts.
             const updateRelativeLabels = () => {
                 this.statusClock = Date.now();
-                this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
+                this.relativeClockTimer = setTimeout(updateRelativeLabels, 15000);
             };
-            this.relativeClockTimer = setTimeout(updateRelativeLabels, 30000);
+            this.relativeClockTimer = setTimeout(updateRelativeLabels, 15000);
             this.statusListener = event => this.applyStatus(event.detail);
             this.statusErrorListener = event => {
                 this.loading = false;
@@ -3511,7 +3526,8 @@ function systemStatusManager() {
             return true;
         },
         async loadAdapterSettings() {
-            if (this.loadingAdapterSettings || this.savingAdapterSettings) return;
+            if (this.adapterSettingsBusy ||
+                    (this.savedAdapterForm && this.adapterSettingsDirty)) return;
             this.loadingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3519,13 +3535,16 @@ function systemStatusManager() {
                     credentials: "same-origin", cache: "no-store"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Failed to fetch adapter configuration");
+                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
                 this.applyAdapterConfiguration(data);
-                this.adapterSettingsError = "";
+                this.adapterSettingsError = data.review_fields?.length
+                    ? "Invalid saved address removed from the form. Review the highlighted fields before saving." : "";
+                if (this.adapterSettingsError) this.managementTab = "configuration";
                 return true;
             } catch (error) {
-                this.adapterInstructions = {};
-                this.adapterSettingsError = error instanceof Error ? error.message : "Adapter settings unavailable";
+                this.management = {available: {}, reason: ""};
+                this.adapterSettingsError = error instanceof TypeError
+                    ? "Network error. Retry loading the saved settings." : error.message;
                 return false;
             } finally {
                 this.loadingAdapterSettings = false;
@@ -3535,6 +3554,7 @@ function systemStatusManager() {
             if (this.adapterSettingsBusy) return;
             const payload = this.adapterFormPayload();
             if (this.resetHostBinding) payload.reset_adapter_status = true;
+            this.adapterSaved = false;
             this.savingAdapterSettings = true;
             try {
                 const response = await fetch("/api/admin/mail-adapter-setup", {
@@ -3543,18 +3563,16 @@ function systemStatusManager() {
                     body: JSON.stringify(payload)
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
+                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
+                this.adapterSaved = true;
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
-                if (this.adapterInstructions.commands) {
-                    notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
-                } else {
-                    notify("Mail-server settings saved in OpenSigWeave. No approved host command is available; SMTP signing is not yet verified.");
-                }
+                notify("Mail-server settings saved. Apply changes using sync, install or update. SMTP signing is not yet verified.");
                 return true;
             } catch (error) {
-                this.adapterInstructions = {};
-                this.adapterSettingsError = error instanceof Error ? error.message : "Failed to save settings";
+                this.management = {available: {}, reason: ""};
+                this.adapterSettingsError = error instanceof TypeError
+                    ? "Network error. Check your connection and retry." : error.message;
                 notify("Mail-server settings were not saved.", "error");
                 return false;
             } finally {
@@ -3583,29 +3601,47 @@ function systemStatusManager() {
                 this.adapterChecking = false;
             }
         },
-        async copyAdapterCommands() {
-            if (!this.adapterCommandsReady) return false;
+        async copyAdapterCommand(action) {
+            if (!this.commandReady(action)) return false;
             const savedForm = this.savedAdapterForm;
-            const savedCommand = this.adapterInstructions.commands;
-            // Revalidate the server-side selection and saved configuration before copying.
-            if (!await this.loadAdapterSettings() || this.savedAdapterForm !== savedForm ||
-                    this.adapterInstructions.commands !== savedCommand || !this.adapterCommandsReady) {
-                notify("Release or settings changed. Review the refreshed command before copying.", "error");
-                return false;
-            }
-            const command = this.adapterInstructions.commands;
+            const revision = this.desiredConfigRevision;
+            const target = this.target;
+            this.copyingCommand = true;
             try {
-                await navigator.clipboard.writeText(command);
-                notify("Verified host command copied.");
+                const response = await fetch("/api/admin/mail-adapter-command", {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({action, config_revision: revision,
+                        source_commit: target.source_commit || null,
+                        content_sha256: target.content_sha256 || null})
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || typeof data.command !== "string" || !data.command) {
+                    notify("Command unavailable or saved target changed. Refresh and review.", "error");
+                    return false;
+                }
+                if (this.savedAdapterForm !== savedForm || this.desiredConfigRevision !== revision ||
+                        this.adapterSettingsDirty || this.resetHostBinding ||
+                        this.target.source_commit !== target.source_commit ||
+                        this.target.content_sha256 !== target.content_sha256) {
+                    notify("Settings changed. Review before copying.", "error");
+                    return false;
+                }
+                // Do not store or render the secret-bearing response.
+                await navigator.clipboard.writeText(data.command);
+                notify("Host command copied. Run it on the Mailcow host.");
                 return true;
             } catch (_error) {
-                notify("Clipboard unavailable; select and copy the command manually.", "error");
+                notify("Command could not be copied. Check HTTPS and clipboard permission.", "error");
                 return false;
+            } finally {
+                this.copyingCommand = false;
             }
         },
         refresh() {
             this.error = "";
             this.loading = portalRealtime.refreshStatus();
+            if (document.body.dataset.canManageSystem === "true" && !this.adapterSettingsDirty) void this.loadAdapterSettings();
             if (!this.loading) this.error = "Live WebSocket connection unavailable; status is not refreshed.";
         },
         applyStatus(data) {
@@ -3613,6 +3649,7 @@ function systemStatusManager() {
             this.loading = false;
             this.error = "";
             this.state = data.status === "healthy" ? "Healthy" : "Degraded";
+            if (data.engine?.status === "application_responding") this.engineRespondedAt = Date.now();
             this.checkedAt = data.checked_at ? new Date(data.checked_at).toLocaleString() : "Unknown";
             this.database = data.database?.status === "ok" ? "OK" : "Unavailable";
             this.storage = data.storage?.signature_files === true ? "Accessible" : "Unavailable";
@@ -3651,7 +3688,7 @@ function systemStatusManager() {
                 // A concurrent administrator may have changed the configuration.
                 // Do not discard unsaved fields or leave a stale copy action enabled.
                 if (this.adapterSettingsDirty) {
-                    this.adapterInstructions = {};
+                    this.management = {available: {}, reason: ""};
                 } else {
                     void this.loadAdapterSettings();
                 }

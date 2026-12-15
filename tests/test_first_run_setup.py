@@ -28,11 +28,14 @@ from models import LocalAdminDB, RateLimitBucketDB, SystemSetupDB
 
 
 class BrowserBootstrapTests(unittest.TestCase):
-    def setUp(self):
-        self.engine = create_engine(
+    def create_test_engine(self):
+        return create_engine(
             "sqlite://", connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
+
+    def setUp(self):
+        self.engine = self.create_test_engine()
         # unittest runs addCleanup even if setUp or a test raises.
         self.addCleanup(self.engine.dispose)
         Base.metadata.create_all(self.engine)
@@ -333,6 +336,68 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertFalse(saved.json()["setup_completed"])
         return csrf, payload
+
+    def test_mailcow_validation_is_structured_and_redacts_values(self):
+        csrf, payload = self._login_and_configure_for_activity()
+        path = "/api/admin/mail-adapter-setup"
+        payload.update(mail_server="mailcow_rspamd", bootstrap={"root": "/opt/../bad"},
+                       engine_url="https://user:never-reflect@engine.example.org",
+                       controller_url="http://rspamd:11334", monitoring_interval=15, monitoring_enabled=True)
+        self.assertEqual(self.client.put(path, json=payload).json()["code"], "csrf_failed")
+        def save():
+            return self.client.put(path, json=payload, headers={"X-CSRF-Token": csrf})
+        bad = save()
+        self.assertEqual(bad.status_code, 422)
+        self.assertNotIn("never-reflect", bad.text)
+        self.assertEqual({e["field"] for e in bad.json()["errors"]},
+                         {"bootstrap.root", "monitoring_interval", "controller_url", "engine_url"})
+        payload.update(engine_url="", bootstrap={}, controller_url="", monitoring_interval=300)
+        self.assertEqual([e["code"] for e in save().json()["errors"]], ["required", "required"])
+        payload.update(engine_url="https://app.example.org", bootstrap={"root": "/opt/mailcow/"},
+                       monitoring_enabled=False, controller_url="http://invalid-host", monitoring_interval=1)
+        with patch("scripts.adapter_distribution.download", side_effect=AssertionError("network on PUT")):
+            saved = save()
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["bootstrap"]["root"], "/opt/mailcow")
+            self.assertEqual(saved.json()["host_report"]["status"], "not_reported")
+            self.assertEqual(saved.json()["controller_url"], "")
+            self.assertEqual(saved.json()["monitoring_interval"], 300)
+        with patch.object(self.Session.class_, "commit", side_effect=main.SQLAlchemyError("never-reflect")):
+            result = save()
+            self.assertEqual(result.status_code, 503)
+            self.assertNotIn("never-reflect", result.text)
+            self.assertEqual(result.json()["code"], "database_error")
+            self.assertRegex(result.json()["correlation_id"], "^[0-9a-f]{32}$")
+
+    def test_unsafe_stored_urls_never_reach_the_browser(self):
+        self._login_and_configure_for_activity()
+        with self.Session() as db:
+            row = db.get(SystemSetupDB, 1)
+            row.engine_url = row.controller_url = "https://user:never-reflect@engine.example.org"
+            db.commit()
+        data = self.client.get("/api/admin/mail-adapter-setup")
+        self.assertEqual(data.status_code, 200)
+        self.assertNotIn("never-reflect", data.text)
+        self.assertEqual(data.json()["review_fields"], ["engine_url", "controller_url"])
+
+    def test_legacy_partial_identity_preserves_host_settings_only(self):
+        csrf, payload = self._login_and_configure_for_activity()
+        path = "/api/admin/mail-adapter-setup"
+        with self.Session() as db:
+            row = db.get(SystemSetupDB, 1)
+            row.mail_server = payload["mail_server"] = "mailcow_rspamd"
+            row.adapter_bootstrap = {"root": "/opt/existing/", "version": "legacy",
+                                     "publisher_key_id": "untrusted", "action": "update",
+                                     "policy_sync_interval_seconds": 60}
+            db.commit()
+        for _ in range(2):
+            data = self.client.put(path, json=payload, headers={"X-CSRF-Token": csrf}).json()
+            self.assertEqual(data["bootstrap"]["root"], "/opt/existing")
+            self.assertEqual(data["bootstrap"]["policy_sync_interval_seconds"], 60)
+            self.assertNotIn("action", data["bootstrap"])
+            self.assertNotIn("publisher_key_id", data["bootstrap"])
+        with self.Session() as db:
+            self.assertNotIn("untrusted", str(db.get(SystemSetupDB, 1).adapter_bootstrap))
 
     def test_only_successful_authenticated_engine_call_verifies_setup(self):
         from core.mail_activity import reset_activity_cache

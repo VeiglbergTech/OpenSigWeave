@@ -545,6 +545,10 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
                 dist.record_installed(package, ctx, final)
             except pkg.PackageError as exc:
                 raise LifecycleError(Exit.INTEGRITY, str(exc)) from None
+            # Report only after the installed receipt is durable. A diagnostics
+            # outage must not undo an otherwise successful installation.
+            if hasattr(backend, "report_candidate") and not backend.report_candidate(ctx, package, exact=True):
+                print("Initial status unavailable. The policy timer will retry.", file=sys.stderr)
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")

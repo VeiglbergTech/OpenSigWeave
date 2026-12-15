@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 import time
 import json
 import os
@@ -98,7 +98,7 @@ def download(url: str, *, limit: int, asset: bool = False) -> bytes:
             if len(data) > limit or (length is not None and len(data) != int(length)):
                 raise pkg.PackageError("DOWNLOAD_SIZE_MISMATCH")
             return data
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             if isinstance(exc, pkg.PackageError):
                 raise
             raise pkg.PackageError("GITHUB_DOWNLOAD_UNAVAILABLE") from None
@@ -114,6 +114,8 @@ def _api(path: str) -> dict:
         if not isinstance(result, dict):
             raise ValueError
         return result
+    except pkg.PackageError:
+        raise
     except (ValueError, UnicodeError, RecursionError):
         raise pkg.PackageError("INVALID_GITHUB_RESPONSE") from None
 
@@ -126,6 +128,8 @@ def _release_page(page: int) -> list:
         if not isinstance(rows, list) or len(rows) > 30:
             raise ValueError
         return rows
+    except pkg.PackageError:
+        raise
     except (ValueError, UnicodeError, RecursionError):
         raise pkg.PackageError("INVALID_GITHUB_RELEASE_LIST") from None
 

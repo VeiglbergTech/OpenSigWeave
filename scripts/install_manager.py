@@ -8,7 +8,7 @@ import socket
 import sys
 
 from deploy_common import (
-    ROOT, DeploymentError, CHANNELS, compose, current_channel, current_sha,
+    ROOT, DeploymentError, CHANNELS, BETA_ENGINE_TAG, compose, current_channel, current_sha,
     exclusive_lock, healthcheck, info, ok, parse_env, pristine, service_state, git,
     system_checks, validate_config, warn, verify_release_image,
     verify_running_release_container, bundle_mode,
@@ -204,8 +204,14 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                     "240", "opensigweave", timeout=1800)
         else:
             info("Building unreleased dev/beta code with explicit build overlay")
-            compose("up", "-d", "--build", "--wait", "--wait-timeout", "240",
-                    "opensigweave", timeout=1800)
+            os.environ["OSW_BUILD_REVISION"] = current_sha()
+            os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG if selected == "beta" else ""
+            try:
+                compose("up", "-d", "--build", "--wait", "--wait-timeout", "240",
+                        "opensigweave", timeout=1800)
+            finally:
+                os.environ.pop("OSW_BUILD_REVISION", None)
+                os.environ.pop("OSW_BUILD_TAG", None)
         healthcheck(env)
         if selected == "main":
             verify_running_release_container(env)

@@ -37,6 +37,18 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check bandit
           bandit -r . -x ./tests,./.git,./.venv -ll
+          # The single-file host lifecycle embeds Python; scan its exact body.
+          embedded="$(mktemp --suffix=.py)"
+          trap 'rm -f -- "$embedded"' EXIT
+          python3 - "$embedded" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path("scripts/osw-adapter.sh").read_text(encoding="utf-8")
+          body = source.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+          compile(body, "osw-adapter.sh", "exec")
+          Path(sys.argv[1]).write_text(body, encoding="utf-8")
+          PY
+          bandit -ll "$embedded"
 
   javascript-audit:
     name: Audit production CKEditor JavaScript dependency tree
@@ -129,6 +141,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Expose embedded host lifecycle to Python CodeQL
+        if: matrix.language == 'python'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("scripts/osw-adapter.sh").read_text(encoding="utf-8")
+          body = source.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+          compile(body, "osw-adapter.sh", "exec")
+          Path("scripts/osw_adapter_embedded_scan.py").write_text(body, encoding="utf-8")
+          PY
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:

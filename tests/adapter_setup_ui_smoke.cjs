@@ -1,5 +1,4 @@
-/* Test real system-status controller with a mocked settings API.
- * No host commands, network download, or secret material. */
+/* Real system-status controller with a mocked settings/command API. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -7,30 +6,44 @@ const source = fs.readFileSync("static/js/portal.js", "utf8");
 const start = source.indexOf("function systemStatusManager() {");
 const end = source.indexOf('document.addEventListener("alpine:init"', start);
 assert.ok(start !== -1 && end > start);
-const calls = [];
-const copied = [];
-const notices = [];
+const calls = [], copied = [], notices = [];
+const actions = ["install","update","sync","status","verify","rollback","uninstall","uninstall-all"];
 const approved = {
   mail_server: "mailcow_rspamd", failure_policy: "enabled",
   monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
   engine_url: "https://engine.example.test/api/v1/engine/signatures/",
-  bootstrap: { root: "/opt/mailcow", action: "auto", adopt_unmanaged: false, switch_channel: false },
-  release_selection: { engine_version:"2026.12-beta", channel:"beta", version:"0.1.0",
-    signature_verified:true, valid_until: Math.floor(Date.now()/1000)+300, compatibility_scope:"engine_only" },
-  instructions: { commands: "one exact\nverified command", release_id: "fixture", valid_until: Math.floor(Date.now()/1000)+300 }
+  bootstrap: {root:"/opt/mailcow", policy_sync_interval_seconds:30, adapter_settings:null},
+  target: {engine_version:"2026.12-beta", channel:"beta", source_commit:"a".repeat(40),
+           content_sha256:"b".repeat(64), manifest_verified:true, installable:true},
+  desired_config_revision:"c".repeat(64), host_report:{status:"not_reported"},
+  management:{available:Object.fromEntries(actions.map(a=>[a,true])),reason:""}
 };
-let data = structuredClone(approved);
+let data = structuredClone(approved), changedTarget = false;
+const copyFixture = "fixture exact command with synthetic credential";
 const context = {
   window: { location: { protocol: "https:", origin: "https://engine.example.test" } },
   navigator: { clipboard: { async writeText(value) { copied.push(value); } } },
   notify: (message, type) => notices.push({message, type}),
   fetch: async (url, opts) => {
+    calls.push({url,...opts});
+    if (url === "/api/admin/mail-adapter-command") {
+      const body = JSON.parse(opts.body);
+      assert.equal(opts.method,"POST");
+      assert.equal(opts.cache,"no-store");
+      assert.equal(body.config_revision,data.desired_config_revision);
+      assert.equal(body.source_commit,data.target.source_commit);
+      return changedTarget ? {ok:false,json:async()=>({detail:"changed"})} :
+        {ok:true,json:async()=>({command:body.action==="install"?copyFixture:"sudo -- /opt/mailcow/osw-adapter.sh "+body.action})};
+    }
     assert.equal(url, "/api/admin/mail-adapter-setup");
-    calls.push(opts);
     if (opts.method === "PUT") {
       const body = JSON.parse(opts.body);
-      data = { ...data, ...body, instructions: { commands: body.mail_server === "mailcow_rspamd" ? "new exact\nverified command" : "", valid_until: Math.floor(Date.now()/1000)+300 } };
-      if (body.mail_server !== "mailcow_rspamd") data.release_selection = null;
+      data = { ...data, ...body };
+      if (body.mail_server !== "mailcow_rspamd") {
+        data.bootstrap = {};
+        data.target = null;
+        data.management = {available:{},reason:""};
+      }
     }
     return { ok: true, json: async () => structuredClone(data) };
   }
@@ -41,70 +54,61 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   const ui = context.create();
   assert.equal(await ui.loadAdapterSettings(), true);
   assert.equal(ui.adapterSettingsDirty, false);
-  assert.equal(ui.adapterCommandsReady, true);
-  assert.equal(await ui.copyAdapterCommands(), true);
-  assert.deepEqual(copied, [approved.instructions.commands]);
+  assert.equal(ui.commandReady("install"), true);
+  assert.equal(await ui.copyAdapterCommand("install"), true);
+  assert.deepEqual(copied, [copyFixture]);
+  assert.ok(!JSON.stringify(ui).includes(copyFixture));
   ui.bootstrap.root = "/opt/mailcow-other";
-  assert.equal(ui.adapterCommandsReady, false);
-  assert.equal(await ui.copyAdapterCommands(), false);
-  assert.equal(copied.length, 1);
-  assert.equal(ui.selectedEngineVersion, "2026.12-beta");
-  assert.equal(ui.selectedAdapterVersion, "0.1.0");
-  assert.equal(ui.selectedAdapterVerification, "Signature verified");
+  assert.equal(ui.commandReady("install"), false);
+  assert.equal(await ui.copyAdapterCommand("install"), false);
+  ui.bootstrap.policy_sync_interval_seconds = 45;
+  ui.adapterOptions.inline_images = "cid";
+  ui.adapterOptions.max_message_size_mib = 25;
+  ui.adapterOptions.max_output_size_mib = 30;
+  ui.systemSenders = "service@example.test";
+  ui.controllerUrl = "http://disabled-invalid";
   assert.equal(await ui.saveAdapterSettings(), true);
   const payload = JSON.parse(calls.at(-1).body);
-  assert.match(notices.at(-1).message, /Apply the generated server steps; SMTP signing is not yet verified\./);
-  assert.equal(payload.bootstrap.root, "/opt/mailcow-other");
-  assert.equal("version" in payload.bootstrap, false);
-  assert.equal("channel" in payload.bootstrap, false);
-  assert.equal("bootstrap_sha256" in payload.bootstrap, false);
-  assert.equal("publisher_key_id" in payload.bootstrap, false);
-  assert.equal("bootstrap_pins_confirmed" in payload, false);
-  assert.equal(ui.adapterSettingsDirty, false);
-  assert.equal(await ui.copyAdapterCommands(), true);
-  assert.deepEqual(copied, [approved.instructions.commands, "new exact\nverified command"]);
-  ui.failurePolicy = "disabled";
-  assert.equal(ui.adapterCommandsReady, false);
-  assert.equal(await ui.saveAdapterSettings(), true);
-  ui.adapterInstructions.valid_until = 1;
-  assert.equal(ui.adapterCommandsReady, false);
-  assert.equal(await ui.copyAdapterCommands(), false);
-  assert.equal(await ui.loadAdapterSettings(), true);
-  data.instructions.commands = "changed verified command";
-  assert.equal(await ui.copyAdapterCommands(), false);
-  assert.equal(copied.length, 2);
-  assert.equal(await ui.copyAdapterCommands(), true);
-  assert.equal(copied.at(-1), "changed verified command");
-  ui.mailServer = "stalwart";
-  assert.equal(ui.adapterCommandsReady, false);
-  assert.equal("bootstrap" in ui.adapterFormPayload(), false);
-  assert.equal(await ui.saveAdapterSettings(), true);
-  assert.match(notices.at(-1).message, /No approved host command is available; SMTP signing is not yet verified\./);
-  assert.equal(ui.adapterCommandsReady, false);
-  assert.equal(await ui.copyAdapterCommands(), false);
-  ui.hostReport = {status:"reported", integrity:"verified", installed_adapter_version:"0.1.0",
-    compatibility:"host_reported_candidate_compatible", candidate_check_status:"verified", candidate_scope:"latest",
-    update_status:"approved_update_candidate",
-    policy_version:"d".repeat(64), last_contact_at:1700000000};
+  assert.equal(payload.bootstrap.root,"/opt/mailcow-other");
+  assert.equal(payload.bootstrap.policy_sync_interval_seconds,45);
+  assert.equal(payload.bootstrap.adapter_settings.inline_images,"cid");
+  assert.equal(payload.bootstrap.adapter_settings.system_mail_senders[0],"service@example.test");
+  assert.equal("controller_url" in payload,false);
+  for (const obsolete of ["version","channel","bootstrap_sha256","publisher_key_id","action"])
+    assert.equal(obsolete in payload.bootstrap,false);
+  assert.equal(ui.adapterSettingsDirty,false);
+  assert.equal(await ui.copyAdapterCommand("sync"),true);
+  changedTarget = true;
+  assert.equal(await ui.copyAdapterCommand("install"),false);
+  assert.equal(copied.length,2);
+  changedTarget = false;
+  ui.hostReport = {status:"reported",fresh_until:Math.floor(Date.now()/1000)+90,
+    installation_state:"installed",integrity:"verified",configuration_status:"synchronized",
+    compatibility:"host_reported_preflight_passed",update_status:"content_matches",
+    policy_version:"d".repeat(64),sync_result:"success",last_contact_at:1700000000};
   ui.policyDesiredVersion = "d".repeat(64);
-  assert.equal(ui.hostReportStatus, "Reported by host");
-  assert.match(ui.hostUpdateStatus, /local compatibility check required/);
-  assert.equal(ui.hostPolicyComparison, "Reported version matches desired policy");
-  assert.match(ui.hostCheckCommand, /check --report-status --json$/);
-  assert.match(ui.hostCompatibilityDisplay, /compatible by host/);
-  assert.equal(ui.hostCandidateStatus, "Newest release checked locally");
-  ui.hostReport.candidate_update_available = true;
-  assert.match(ui.hostCandidateAvailability, /Newer signed candidate/);
-  ui.hostReport = {status:"stale", integrity:"verified"};
-  assert.equal(ui.hostCheckCommand, "");
-  assert.equal(ui.hostPolicyComparison, "Unknown");
-  ui.hostReport = {status:"host_conflict"};
-  assert.equal(ui.hostReportStatus, "Conflicting installations");
-  const template = fs.readFileSync("templates/index.html", "utf8");
-  assert.match(template, /id="osw-copy-adapter-command"[^>]+:disabled="!adapterCommandsReady"/);
-  assert.match(template, /id="osw-adapter-command" x-text="adapterInstructions.commands"/);
-  assert.doesNotMatch(template, /x-html="adapterInstructions/);
-  assert.doesNotMatch(template, /copyAdapterConfig\(\)/);
-  assert.doesNotMatch(template, /x-model(?:\.trim)?="bootstrap\.(?:version|channel|bootstrap_sha256|publisher_key_id)"/);
-  console.log("Adapter setup UI: automatic signed selection, saved-state and exact clipboard PASS");
+  const states = () => Object.fromEntries(ui.compactStatusRows.map(r=>[r.label,r.status]));
+  assert.equal(states().Adapter,"Online");
+  assert.equal(states()["Policy synchronization"],"Synchronized");
+  assert.equal(states().Integrity,"Verified");
+  assert.equal(states().Compatibility,"Compatible");
+  assert.equal(states().Updates,"Up to date");
+  assert.equal(ui.adapterConfigurationStatus,"Synchronized");
+  ui.hostReport.configuration_status = "out_of_sync";
+  assert.equal(ui.adapterConfigurationStatus,"Out of sync");
+  ui.hostReport.status = "stale";
+  assert.equal(states().Adapter,"Unknown");
+  assert.equal(states().Integrity,"Unknown");
+  ui.mailServer = "stalwart";
+  assert.equal("bootstrap" in ui.adapterFormPayload(),false);
+  assert.equal(await ui.saveAdapterSettings(),true);
+  assert.equal(ui.commandReady("install"),false);
+  const template = fs.readFileSync("templates/index.html","utf8");
+  assert.match(template,/id="osw-mail-tab-configuration"/);
+  assert.match(template,/id="osw-mail-tab-status"/);
+  assert.match(template,/id="osw-mail-advanced-diagnostics"/);
+  assert.match(template,/:disabled="!commandReady\(item.id\)"/);
+  assert.doesNotMatch(template,/x-html="(?:management|target)/);
+  assert.doesNotMatch(template,/publisher_key_id|signature_verified|osw-adapter-command"/);
+  console.log("Adapter UI: two tabs, central settings, compact evidence, authenticated clipboard PASS");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,9 +1,4 @@
-"""Non-secret, administrator-approved adapter bootstrap settings.
-
-The release identity and both hashes are explicitly attested by an
-administrator. This is not a network lookup or live compatibility proof.
-The host verifies the independently pinned bootstrap and signed package.
-"""
+"""Mailcow host preferences and ephemeral verified release settings."""
 from __future__ import annotations
 
 from pathlib import PurePosixPath
@@ -12,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from core.adapter_runtime import AdapterSettings
 from scripts import adapter_package as pkg
 from scripts.adapter_bootstrap_command import command
 
@@ -26,10 +22,14 @@ class BootstrapSettings(BaseModel):
     action: Literal["auto", "install", "update"] = "auto"
     adopt_unmanaged: bool = False
     switch_channel: bool = False
+    policy_sync_interval_seconds: int = Field(default=30, ge=30, le=3600)
+    adapter_settings: AdapterSettings | None = None
 
     @field_validator("root")
     @classmethod
     def validate_root(cls, value: str) -> str:
+        if value and not value.startswith("//"):
+            value = value.rstrip("/") or "/"
         # Match the actual supported Mailcow activation/systemd path contract.
         if value and (not re.fullmatch(r"/[A-Za-z0-9_./-]+", value)
                       or value.startswith("//") or ".." in PurePosixPath(value).parts
@@ -77,7 +77,9 @@ class BootstrapSettings(BaseModel):
         """Preserve desired host settings, never browser/database-provided trust."""
         return BootstrapSettings(root=self.root, action=self.action,
                                  adopt_unmanaged=self.adopt_unmanaged,
-                                 switch_channel=self.switch_channel)
+                                 switch_channel=self.switch_channel,
+                                 policy_sync_interval_seconds=self.policy_sync_interval_seconds,
+                                 adapter_settings=self.adapter_settings)
 
     def render(self, engine_url: str, failure_policy: str) -> str:
         if not self.ready:
@@ -105,3 +107,11 @@ def approved_change(previous, requested: BootstrapSettings, *, confirmed: bool) 
     if requested.has_identity and requested.identity != old.identity and not confirmed:
         raise ValueError("Independently verify and confirm the release and both fingerprints before saving")
     return requested.model_dump()
+
+def host_settings(value) -> BootstrapSettings:
+    """Migrate only stored host preferences, even with partial legacy pins."""
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in {
+            "version", "channel", "bootstrap_sha256", "publisher_key_id", "bootstrap_pins_confirmed"
+        }}
+    return read_settings(value)

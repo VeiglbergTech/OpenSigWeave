@@ -149,6 +149,16 @@ def set_rspamd_references(root: Path, names: list[str]) -> None:
             mount._fsync_directory(link.parent)
 
 
+def _size_limit(path: Path) -> int:
+    # The transaction journal includes the previous checkpoint in base64.
+    # Individual config, policy and executable files retain the 1 MiB cap.
+    if path == JOURNAL:
+        return 16 * MAX_SIZE
+    if path == UPDATE_BACKUP:
+        return 6 * MAX_SIZE
+    return MAX_SIZE
+
+
 def checked_regular(path: Path) -> bytes | None:
     if _control_reference(path) is not None:
         return protected_managed_file(path)
@@ -156,14 +166,14 @@ def checked_regular(path: Path) -> bytes | None:
         if not os.path.lexists(path):
             return None
         mount._trusted_directory(path.parent)
-        return mount._protected_regular(path)
+        return mount._protected_regular(path, limit=_size_limit(path))
     try:
         meta = path.lstat()
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(meta.st_mode):
         raise ValueError(f"Refusing non-regular file: {path}")
-    if meta.st_size > MAX_SIZE:
+    if meta.st_size > _size_limit(path):
         raise ValueError(f"Refusing oversized file: {path}")
     return path.read_bytes()
 
@@ -177,6 +187,8 @@ def _safe_parents(path: Path) -> None:
 
 
 def atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
+    if len(data) > _size_limit(path):
+        raise ValueError("Managed file exceeds its recovery size limit")
     _safe_parents(path)
     target = _control_reference(path)
     if target is not None:
@@ -742,6 +754,19 @@ def _snapshot(root: Path) -> bytes:
     return (json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
+def _previous_revision(snapshot: bytes) -> bytes:
+    """Keep one rollback generation. Preserve the full journal for recovery."""
+    record = json.loads(snapshot)
+    files = record["files"]
+    if files["update-backup"] is None:
+        return snapshot
+    state = json.loads(base64.b64decode(files["state"], validate=True))
+    state.pop("update_backup_sha256", None)
+    files["state"] = base64.b64encode((json.dumps(state, sort_keys=True) + "\n").encode()).decode()
+    files["update-backup"] = None
+    return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
 def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (),
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
@@ -784,7 +809,7 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         if encoded is not None and not isinstance(encoded, str):
             raise ValueError("Invalid recovery entry")
         raw = None if encoded is None else base64.b64decode(encoded, validate=True)
-        if raw is not None and len(raw) > MAX_SIZE:
+        if raw is not None and len(raw) > _size_limit(path):
             raise ValueError("Oversized recovery entry")
         # Validate all target types before modifying any file.
         if label not in retain:
@@ -1347,7 +1372,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             mount._trusted_directory(SECRET.parent)
             mount._create_exclusive(SECRET, (key + "\n").encode(), mode=0o600)
         if previous:
-            atomic(UPDATE_BACKUP, before, 0o600)
+            checkpoint = _previous_revision(before)
+            atomic(UPDATE_BACKUP, checkpoint, 0o600)
         if legacy:
             atomic(LEGACY_BACKUP, legacy_payload, 0o600)
             if preexisting_engine_key is None:
@@ -1414,7 +1440,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             if adapter_settings:
                 next_state["adapter_settings"] = adapter_settings
             if previous:
-                next_state["update_backup_sha256"] = digest(before)
+                next_state["update_backup_sha256"] = digest(checkpoint)
                 for label in ("service_hash", "timer_hash", "override_hash"):
                     if label in previous:
                         next_state[label] = previous[label]

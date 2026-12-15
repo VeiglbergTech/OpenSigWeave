@@ -17,6 +17,7 @@ from http.client import HTTPConnection
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANNELS = ("dev", "beta", "main")
+BETA_ENGINE_TAG = "2026.12-beta"  # Compatibility line for protected beta source builds.
 CONFIG_KEYS = (
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
     "SIGNATURE_STORAGE_PATH", "APP_BIND_ADDRESS", "APP_PORT",
