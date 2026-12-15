@@ -309,7 +309,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         csrf = {"X-CSRF-Token": "matrix-csrf"}
         self.login({Role.ADMINISTRATOR})
         payload = {"mail_server": "mailcow_rspamd", "engine_url": "https://engine.example.test",
-                   "bootstrap": {"root": "/opt/mailcow/", "policy_sync_interval_seconds": 60}}
+                   "bootstrap": {"root": "/opt/mailcow/", "policy_sync_interval_seconds": 60,
+                                 "adapter_settings": {"inline_images": "cid", "timeout": 7.0,
+                                                      "max_message_size_mib": 25, "max_output_size_mib": 40}}}
         target = ReleaseSelection("manifest_ready", "2026.12-beta", "beta", "f"*40, "e"*64, True)
         with patch.object(main, "resolve_release", return_value=target), patch.object(main, "ENGINE_API_KEY", secrets.token_hex(32)):
             headers = {"X-Engine-Key": main.ENGINE_API_KEY}
@@ -321,6 +323,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             config = result.json()
             self.assertEqual(config["settings"]["mailcow_root"], "/opt/mailcow")
             self.assertEqual(config["settings"]["policy_sync_interval_seconds"], 60)
+            self.assertEqual(config["settings"]["adapter_settings"], {
+                "inline_images": "cid", "timeout": 7.0, "max_response_size": 6291456,
+                "max_message_size_mib": 25, "max_output_size_mib": 40, "system_mail_senders": []})
             self.assertNotIn(main.ENGINE_API_KEY, result.text)
             self.assertIn("no-store", result.headers["Cache-Control"])
             self.assertEqual(saved.json()["desired_config_revision"], config["config_revision"])
@@ -341,7 +346,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             self.assertFalse(status["update_available"])
             changed = dict(payload, failure_policy="disabled", bootstrap={"root": "/opt/mailcow"})
             self.assertEqual(self.client.put(admin, json=changed, headers=csrf).status_code, 200)
-            self.assertEqual(self.client.get(config_path, headers=headers).json()["settings"]["policy_sync_interval_seconds"], 60)
+            saved_settings = self.client.get(config_path, headers=headers).json()["settings"]
+            self.assertEqual(saved_settings["policy_sync_interval_seconds"], 60)
+            self.assertEqual(saved_settings["adapter_settings"], config["settings"]["adapter_settings"])
             self.assertEqual(self.client.get(admin).json()["host_report"]["configuration_status"], "out_of_sync")
             self.login({Role.AUDITOR})
             self.assertEqual(self.client.get(config_path).status_code, 401)

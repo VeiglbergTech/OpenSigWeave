@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 import unittest
 
-from core.adapter_runtime import (RuntimeReport, canonical, desired_config, digest,
+from core.adapter_runtime import (AdapterSettings, RuntimeReport, canonical, desired_config, digest,
                                   receive_runtime, summarize_runtime, unique_fields)
 
 
@@ -33,6 +33,18 @@ class RuntimeContractTests(unittest.TestCase):
                 desired_config(self.root, "https://engine.example.test", "enabled", value)
         self.assertNotEqual(self.desired["config_revision"], desired_config(self.root,
                            self.desired["settings"]["engine_url"], "disabled", 30)["config_revision"])
+
+    def test_central_mime_settings_are_bounded_and_revisioned(self):
+        options = AdapterSettings(inline_images="cid", timeout=8.0, max_message_size_mib=25,
+                                  max_output_size_mib=30, system_mail_senders=["service@example.test"])
+        config = desired_config(self.root, self.desired["settings"]["engine_url"], "enabled", 30, options)
+        self.assertEqual(config["settings"]["adapter_settings"], options.model_dump())
+        self.assertNotEqual(config["config_revision"], self.desired["config_revision"])
+        for change in ({"max_message_size_mib": 25}, {"max_output_size_mib": 10, "max_message_size_mib": 25},
+                       {"timeout": True}, {"timeout": float("nan")}, {"system_mail_senders": ["*@example.test"]},
+                       {"system_mail_senders": ["a@example.test", "a@example.test"]}, {"max_response_size": 9_000_000}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                AdapterSettings.model_validate(change)
 
     def test_binding_conflict_replay_clock_and_duplicates(self):
         record, state = self.receive()

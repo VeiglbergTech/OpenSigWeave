@@ -180,13 +180,10 @@ def check_generation(directory, manifest):
 
 
 def legacy_present(root, store, managed=False):
-    candidates = (Path("/usr/local/bin/osw-adapter"), Path("/etc/opensigweave-adapter"),
-                  Path("/etc/opensigweave-mailcow"), Path("/usr/local/lib/opensigweave-mailcow"),
-                  Path("/usr/local/lib/opensigweave-adapter"), Path("/var/lib/opensigweave-adapter"),
-                  Path("/etc/systemd/system/opensigweave-mailcow-policy.service"),
-                  Path("/etc/systemd/system/opensigweave-mailcow-policy.timer"),
-                  Path("/etc/systemd/system/timers.target.wants/opensigweave-mailcow-policy.timer"),
-                  store / "private", store / "runtime", store / "trust")
+    locations = legacy_locations(root)
+    candidates = tuple(locations[name] for name in ("launcher", "etc_manager", "etc_mailcow", "global_runtime",
+                         "global_releases", "global_data", "service", "timer", "enabled"))
+    candidates += (store / "private", store / "runtime", store / "trust")
     rspamd = root / "data/conf/rspamd"
     candidates += tuple(rspamd / ("plugins.d" if name.endswith("/opensigweave.lua") else "lua") / Path(name).name
                         for name in FILES if name.startswith("rspamd/"))
@@ -210,6 +207,8 @@ def worker_identity(root):
     version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
     match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
     require(match is not None, "Unable to determine installed Rspamd version")
+    require(re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", match.group(1)),
+            "Rspamd version has not been qualified for the controller runtime; no changes made")
     uid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
     gid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
     require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
@@ -277,6 +276,14 @@ def atomic(path, data, mode=0o600):
         os.close(fd)
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def ensure_directory(path):
     if not os.path.lexists(path):
         ensure_directory(path.parent)
@@ -293,16 +300,39 @@ def read_optional(path):
     return regular(path, LIMIT_JOURNAL, allow_empty=True) if os.path.lexists(path) else None
 
 
+def normalize_adapter_options(value):
+    defaults = {"inline_images": "external", "max_response_size": 6291456, "timeout": 5.0,
+                "max_message_size_mib": 50, "max_output_size_mib": 50, "system_mail_senders": []}
+    if value is None:
+        return defaults
+    require(isinstance(value, dict) and set(value) <= set(defaults), "Unknown administrative adapter setting")
+    require(("max_message_size_mib" in value) == ("max_output_size_mib" in value), "Both MIME size limits are required")
+    options = dict(defaults, **value)
+    senders = options["system_mail_senders"]
+    require(options["inline_images"] in ("external", "cid") and type(options["max_response_size"]) is int
+            and 1024 <= options["max_response_size"] <= 8388608 and type(options["timeout"]) in (int, float)
+            and 0.5 <= options["timeout"] <= 15 and type(options["max_message_size_mib"]) is int
+            and type(options["max_output_size_mib"]) is int
+            and 1 <= options["max_message_size_mib"] <= 100
+            and options["max_message_size_mib"] <= options["max_output_size_mib"] <= 125
+            and isinstance(senders, list) and len(senders) <= 64
+            and all(isinstance(sender, str) and len(sender) <= 254 and re.fullmatch(r"[a-z0-9._%+\-]+@[a-z0-9][a-z0-9.\-]*\.[a-z]{2,63}", sender) for sender in senders)
+            and len(set(senders)) == len(senders), "Invalid administrative adapter settings")
+    return options
+
+
 def validate_settings(value, root, engine):
     require(isinstance(value, dict) and type(value.get("schema_version")) is int and value.get("schema_version") == 1
             and value.get("adapter_type") == "mailcow_rspamd", "Unsupported administrative configuration")
     settings = value.get("settings")
-    require(isinstance(settings, dict) and set(settings) == {"mailcow_root", "engine_url", "failure_policy", "policy_sync_interval_seconds"}
+    require(isinstance(settings, dict) and set(settings) in ({"mailcow_root", "engine_url", "failure_policy", "policy_sync_interval_seconds"},
+                         {"mailcow_root", "engine_url", "failure_policy", "policy_sync_interval_seconds", "adapter_settings"})
             and settings["mailcow_root"] == str(root) and settings["engine_url"] == engine
             and settings["failure_policy"] in ("enabled", "disabled")
             and type(settings["policy_sync_interval_seconds"]) is int
             and 30 <= settings["policy_sync_interval_seconds"] <= 3600,
             "Invalid or unsupported administrative configuration")
+    normalize_adapter_options(settings.get("adapter_settings"))
     require(value.get("config_revision") == sha(canonical(settings)), "Administrative configuration hash mismatch")
     return value
 
@@ -343,6 +373,7 @@ def ucl(settings, key, manifest, state):
     return ("opensigweave {\n  api_url = " + json.dumps(s["engine_url"]) + ";\n  engine_api_key = " + json.dumps(key)
             + ";\n  failure_policy = " + json.dumps(s["failure_policy"]) + ";\n  domain_policy_file = \"/etc/opensigweave-policy/policy.json\";\n"
             + "  policy_sync_interval_seconds = " + str(s["policy_sync_interval_seconds"]) + ";\n"
+            + "".join("  " + name + " = " + json.dumps(value) + ";\n" for name, value in normalize_adapter_options(s.get("adapter_settings")).items())
             + "".join("  " + name + " = " + json.dumps(value) + ";\n" for name, value in runtime.items())
             + "}\n").encode()
 
@@ -674,7 +705,7 @@ class Lifecycle:
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
 
-    def transaction(self, changes, old_active, new_active, recreate):
+    def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):
         import base64
         require(not os.path.lexists(self.journal), "Interrupted transaction; recover before changes")
         ensure_directory(self.store)
@@ -700,8 +731,14 @@ class Lifecycle:
                         "Managed file changed during transaction")
                 self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None)
             if recreate:
+                if migration is not None:
+                    migration.validate_delta(baseline)
                 self.activate(new_active)
         except BaseException:
+            if migration is not None:
+                # The outer migration restores the previous adapter before
+                # recreating Rspamd; never activate an unsigned intermediate.
+                raise
             self.recover()
             if self.read("state") is None and self.read("ignore") is None:
                 self.clear_runtime()
@@ -709,9 +746,10 @@ class Lifecycle:
                 if not any(p.is_file() for p in self.store.rglob("*")):
                     self.remove_empty_directories()
             raise
-        atomic(self.journal, None)
+        if migration is None:
+            atomic(self.journal, None)
 
-    def recover(self):
+    def recover(self, *, activate_runtime=True):
         import base64
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and isinstance(record.get("rows"), dict)
@@ -727,7 +765,7 @@ class Lifecycle:
             restored.append((name, old, row["mode"]))
         for name, old, mode in restored:
             self.put(name, old, mode)
-        if record["recreate"]:
+        if record["recreate"] and activate_runtime:
             self.activate(record["old_active"])
         atomic(self.journal, None)
 
@@ -796,6 +834,537 @@ class Lifecycle:
         self.base_override(state["active"])
         self.config(state["active"])
         return manifest, settings
+
+
+# Migration accepts only the previously managed external layout. Ownership is
+# proved from protected state, exact hashes, links, configuration and mounts;
+# no old executable is imported or run. The old timer is quiesced only after
+# the complete new candidate is downloaded and verified.
+LEGACY_MODULES = {name: ("plugins.d/" if name.endswith("/opensigweave.lua") else "lua/") + Path(name).name
+                  for name in FILES[:4]}
+LEGACY_RUNTIME = {"mailcow_setup.py": "installer_hash", "sync_domain_policy.py": "sync_hash",
+                  "mailcow_policy_mount.py": "mount_hash", "adapter_lock.py": "lock_hash",
+                  "osw_adapter.py": "manager_hash", "mailcow_lifecycle.py": "lifecycle_hash",
+                  "adapter_package.py": "package_hash", "adapter_distribution.py": "distribution_hash",
+                  "adapter_trust.py": "trust_hash"}
+LEGACY_IGNORE = b"# OpenSigWeave managed local data; never commit secrets or backups\n*\n"
+LEGACY_BEGIN = b"# BEGIN OpenSigWeave managed Mailcow adapter"
+LEGACY_END = b"# END OpenSigWeave managed Mailcow adapter"
+SERVICE_NAME = "opensigweave-mailcow-policy.service"
+TIMER_NAME = "opensigweave-mailcow-policy.timer"
+
+
+def legacy_locations(root):
+    systemd = Path("/etc/systemd/system")
+    return {"etc_manager": Path("/etc/opensigweave-adapter"),
+            "etc_mailcow": Path("/etc/opensigweave-mailcow"),
+            "global_runtime": Path("/usr/local/lib/opensigweave-mailcow"),
+            "global_releases": Path("/usr/local/lib/opensigweave-adapter"),
+            "global_data": Path("/var/lib/opensigweave-adapter"),
+            "launcher": Path("/usr/local/bin/osw-adapter"),
+            "service": systemd / SERVICE_NAME, "timer": systemd / TIMER_NAME,
+            "enabled": systemd / "timers.target.wants" / TIMER_NAME,
+            "override": root / "docker-compose.override.yml",
+            "store": root / "data/conf/osw-adapter",
+            "old_policy_dir": root / "data/conf/rspamd/local.d/opensigweave-policy",
+            **{"module" + str(i): root / "data/conf/rspamd" / rel
+               for i, rel in enumerate(LEGACY_MODULES.values())}}
+
+
+@contextlib.contextmanager
+def legacy_lock():
+    # The old manager and old synchronizer use this exact transient lock.
+    # Share the previous lock namespace without starting its old runtime.
+    path = Path("/run/lock/opensigweave-adapter/lifecycle.lock")
+    for directory in reversed(path.parents):
+        if directory == path.parent and not os.path.lexists(directory):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and
+                (not info.st_mode & 0o022 or (directory == Path("/run/lock") and info.st_mode & stat.S_ISVTX)) and
+                (directory != path.parent or not info.st_mode & 0o077), "Unsafe legacy lifecycle lock directory")
+    # /run is transient; this also recovers a migration interrupted by reboot.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info, entry = os.fstat(fd), path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600 and (info.st_dev, info.st_ino) == (entry.st_dev, entry.st_ino),
+                "Unsafe legacy lifecycle lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("Legacy operation or timer is active; retry migration after it finishes") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def legacy_systemctl(*args, codes=(0,)):
+    result = subprocess.run(["systemctl", *args], env={"PATH": os.environ["PATH"], "LANG": "C"},
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    require(result.returncode in codes and len(result.stdout) <= MAX_JSON, "Legacy systemd operation failed; inspect local units")
+    return result.stdout.decode("utf-8").strip()
+
+
+def legacy_unit_state(locations, targets):
+    # Verify the running manager is using the exact unit files, without
+    # drop-ins or aliases that could stop a foreign service.
+    for label, unit in (("service", SERVICE_NAME), ("timer", TIMER_NAME)):
+        raw = legacy_systemctl("show", "--property=FragmentPath,DropInPaths", unit)
+        props = dict(line.split("=", 1) for line in raw.splitlines())
+        require(props.get("FragmentPath") in (str(locations[label]), str(targets[label]))
+                and props.get("DropInPaths") == "", "Legacy unit identity or drop-ins differ; review systemd manually")
+    active = legacy_systemctl("is-active", TIMER_NAME, codes=(0, 3))
+    require(active in ("active", "inactive", "failed"), "Unexpected legacy timer state")
+    enabled = legacy_systemctl("is-enabled", TIMER_NAME, codes=(0, 1))
+    require(enabled in ("enabled", "disabled", "linked") and (enabled == "enabled") == os.path.lexists(locations["enabled"]),
+            "Unexpected legacy timer enablement")
+    # The managed timer only owns the canonical timers.target.wants reference.
+    for path in locations["timer"].parent.glob("*.wants/*"):
+        if path.name in (SERVICE_NAME, TIMER_NAME):
+            require(path == locations["enabled"], "Additional legacy unit activation reference; review manually")
+    return active == "active"
+
+
+def legacy_container(root, expected, protected):
+    """Verify effective and live legacy mounts before moving any resources."""
+    config = strict_json(compose(root, "config", "--format", "json"))
+    service = config.get("services", {}).get("rspamd-mailcow")
+    require(isinstance(service, dict) and not service.get("privileged") and isinstance(config.get("name"), str),
+            "Invalid legacy Rspamd Compose project")
+    def overlaps(a, b):
+        return a == b or a in b.parents or b in a.parents
+    def check(rows, live=False, own=True):
+        found = set()
+        for row in rows:
+            target = row.get("Destination" if live else "target")
+            source = row.get("Source" if live else "source")
+            kind = row.get("Type" if live else "type")
+            require(isinstance(target, str) and target.startswith("/"), "Unresolved legacy mount")
+            if own and target in expected:
+                require(target not in found and kind == "bind" and source == str(expected[target])
+                        and (row.get("RW") is False if live else row.get("read_only") is True),
+                        "Legacy adapter mount differs from managed state")
+                found.add(target)
+            else:
+                require(not own or not any(overlaps(Path(target), Path(t)) for t in expected),
+                        "Foreign mount overlaps legacy adapter target")
+                if kind == "bind":
+                    require(isinstance(source, str) and source.startswith("/") and
+                            not any(overlaps(Path(source).resolve(), p) for p in protected),
+                            "Foreign bind exposes legacy private storage")
+        require(found == (set(expected) if own else set()), "Legacy adapter mount inventory is incomplete")
+    for name, spec in config["services"].items():
+        check(spec.get("volumes", []), own=name == "rspamd-mailcow")
+    for value in config.get("volumes", {}).values():
+        device = (value.get("driver_opts") or {}).get("device", "")
+        if isinstance(device, str) and device.startswith("/"):
+            require(not any(overlaps(Path(device).resolve(), p) for p in protected), "Named volume aliases legacy storage")
+    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode().split()
+    require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected legacy container identity")
+    result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True,
+                            timeout=30, check=True, env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+    row = strict_json(result.stdout)[0]
+    labels = row.get("Config", {}).get("Labels", {})
+    require(row.get("State", {}).get("Running") is True and labels.get("com.docker.compose.project") == config["name"]
+            and labels.get("com.docker.compose.service") == "rspamd-mailcow" and not row.get("HostConfig", {}).get("Privileged"),
+            "Unexpected live legacy Rspamd container")
+    check(row.get("Mounts", []), live=True)
+    return config
+
+
+def legacy_mountpoints():
+    paths = set()
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        require(len(fields) >= 10, "Cannot verify legacy storage mountpoints")
+        paths.add(Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])))
+    require(paths, "Cannot verify legacy storage mountpoints")
+    return paths
+
+
+def legacy_snapshot(path, allowed=None):
+    """Bounded root-owned inventory; no following links, devices or mounts."""
+    trusted_directory(path.parent)
+    mounted = legacy_mountpoints()
+    require(not any(p == path or path in p.parents for p in mounted), "Legacy storage contains a mountpoint")
+    rows = {}
+    total = 0
+    def visit(item):
+        nonlocal total
+        rel = str(item.relative_to(path))
+        info = item.lstat()
+        require(info.st_uid == OWNER and len(rows) < 4096, "Unsafe or oversized legacy inventory")
+        if stat.S_ISLNK(info.st_mode):
+            require(item == path and allowed is None, "Unexpected link inside legacy storage")
+            rows[rel] = {"kind": "link", "target": os.readlink(item)}
+        elif stat.S_ISDIR(info.st_mode):
+            trusted_directory(item)
+            require(allowed is not None and allowed(item, True), "Unknown legacy directory; no changes made")
+            rows[rel] = {"kind": "directory", "mode": stat.S_IMODE(info.st_mode)}
+            for child in sorted(item.iterdir()):
+                visit(child)
+        else:
+            require(allowed is None or allowed(item, False), "Unknown legacy file; no changes made")
+            total += info.st_size
+            require(total <= 256 * 1024 * 1024, "Legacy storage exceeds migration inspection budget; review archived releases and backups")
+            raw = regular(item, LIMIT_JOURNAL, allow_empty=True)
+            rows[rel] = {"kind": "file", "mode": stat.S_IMODE(info.st_mode), "sha256": sha(raw)}
+    visit(path)
+    return rows
+
+
+def legacy_tree_check(path, inventory, *, partial=False):
+    # Revalidate every existing entry before restoration or cleanup. Only the
+    # fixed relative inventory is considered; never recursively delete extras.
+    def allowed(item, directory):
+        row = inventory.get(str(item.relative_to(path)))
+        return row is not None and (row["kind"] == "directory") == directory
+    actual = legacy_snapshot(path, allowed if inventory["."]["kind"] == "directory" else None)
+    require(all(inventory.get(key) == value for key, value in actual.items()) and (partial or actual == inventory),
+            "Legacy migration resource changed; recovery requires local review")
+    return actual
+
+
+def legacy_block(state, key):
+    options = state.get("adapter_settings") or {"inline_images": "external", "max_response_size": 6291456, "timeout": 5.0}
+    # Check all settings against the same bounds as the old installer.
+    normalized = normalize_adapter_options(options)
+    text = (LEGACY_BEGIN.decode() + "\nopensigweave {\n  api_url = " + json.dumps(state["engine_url"])
+            + ";\n  engine_api_key = " + json.dumps(key) + ";\n  failure_policy = " + json.dumps(state.get("failure_policy", "enabled"))
+            + ';\n  domain_policy_file = "/etc/opensigweave-policy/policy.json";\n')
+    for name in ("inline_images", "max_response_size", "timeout", "max_message_size_mib", "max_output_size_mib", "system_mail_senders"):
+        if name in options:
+            text += "  " + name + " = " + json.dumps(options[name]) + ";\n"
+    return (text + "}\n" + LEGACY_END.decode()).encode(), normalized
+
+
+class LegacyMigration:
+    def __init__(self, life):
+        self.life = life
+        self.root = life.root
+        self.paths = legacy_locations(self.root)
+        self.directory = self.root / "data/conf/.osw-adapter-migration"
+        self.journal = self.directory / "journal.json"
+
+    def expected_mounts(self, local):
+        policy = self.life.store / "policy" if local else self.paths["global_data"] / "policy"
+        mounts = {"/etc/opensigweave-policy": policy}
+        if local:
+            mounts["/etc/osw-adapter/rspamd"] = self.life.store / "rspamd"
+        return mounts
+
+    def audit(self, credentials, target, desired):
+        p = self.paths
+        local = os.path.lexists(p["store"])
+        global_names = ("etc_manager", "etc_mailcow", "global_runtime", "global_releases", "global_data")
+        if local:
+            require(not any(os.path.lexists(p[name]) for name in global_names), "Mixed global/local legacy installations; review before migration")
+            require(regular(p["store"] / ".gitignore") == LEGACY_IGNORE, "Legacy storage marker is missing or changed")
+            private, runtime = p["store"] / "private", p["store"] / "runtime"
+            config, key_path = p["store"] / "config/config.json", private / "engine.key"
+            status_id = private / "status-installation-id"
+            policy = p["store"] / "policy/policy.json"
+            backup, releases = p["store"] / "backups", p["store"] / "releases"
+            targets = {"launcher": p["store"] / "bin/osw-adapter", "service": p["store"] / "systemd" / SERVICE_NAME,
+                       "timer": p["store"] / "systemd" / TIMER_NAME, "override": p["store"] / "compose/docker-compose.override.yml"}
+            module_paths = {name: p["store"] / "rspamd" / rel for name, rel in LEGACY_MODULES.items()}
+            roots = {"store": p["store"]}
+            fixed = {p["store"] / ".gitignore", private / "installed-release.json", p["store"] / "trust/publisher.json",
+                     p["store"] / "trust/accepted-releases.json", *targets.values(), *module_paths.values()}
+        else:
+            private, runtime = p["etc_mailcow"], p["global_runtime"]
+            config, key_path = p["etc_manager"] / "config.json", private / "engine.key"
+            status_id = p["global_data"] / "private/status-installation-id"
+            policy = p["global_data"] / "policy/policy.json"
+            backup, releases = p["global_data"] / "private/backups", p["global_releases"] / "releases"
+            targets = {name: p[name] for name in ("launcher", "service", "timer", "override")}
+            module_paths = {name: p["module" + str(i)] for i, name in enumerate(LEGACY_MODULES)}
+            roots = {name: p[name] for name in global_names if os.path.lexists(p[name])}
+            fixed = {p["global_data"] / "private/installed-release.json", p["etc_manager"] / "trust/publisher.json",
+                     p["etc_manager"] / "trust/accepted-releases.json"}
+        state_path = private / "install-state.json"
+        require(os.path.lexists(state_path), "No recognized managed legacy state; do not remove manual or foreign installation")
+        state = strict_json(regular(state_path, MAX_JSON, private=True))
+        require(state.get("root") == str(self.root) and state.get("activation_status") == "configured-unverified"
+                and isinstance(state.get("revision"), str) and COMMIT.fullmatch(state["revision"])
+                and not state.get("legacy_backup_sha256") and not os.path.lexists(private / "legacy-backup.json")
+                and not os.path.lexists(private / "transaction-pending.json"),
+                "Legacy state is unbound, adopted, inactive or interrupted; recover the previous manager before migration")
+        key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
+        require(state.get("engine_url") == credentials["engine_url"] and hmac.compare_digest(key, credentials["key"]),
+                "Legacy Engine endpoint or key differs; review credentials instead of replacing them")
+        expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
+        require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
+        require(set(state.get("files", {})) == set(LEGACY_MODULES), "Unknown legacy module inventory")
+        def checked_hash(path, expected):
+            require(isinstance(expected, str) and HEX.fullmatch(expected) and hmac.compare_digest(sha(regular(path, LIMIT_JOURNAL)), expected),
+                    "Legacy managed file missing or modified; run old manager verify before migration")
+        for name, field in LEGACY_RUNTIME.items():
+            checked_hash(runtime / name, state.get(field))
+        for name, path in module_paths.items():
+            checked_hash(path, state["files"][name])
+        for label in targets:
+            checked_hash(targets[label], state.get(label + "_hash"))
+            if local:
+                info = p[label].lstat()
+                require(stat.S_ISLNK(info.st_mode) and info.st_uid == OWNER and os.readlink(p[label]) == str(targets[label]),
+                        "Legacy integration reference differs")
+        if local:
+            for i, name in enumerate(LEGACY_MODULES):
+                link = p["module" + str(i)]
+                require(link.is_symlink() and link.lstat().st_uid == OWNER and os.readlink(link) == os.path.relpath(module_paths[name], link.parent),
+                        "Legacy Rspamd module reference differs")
+        if os.path.lexists(p["old_policy_dir"]):
+            trusted_directory(p["old_policy_dir"])
+            require(not any(p["old_policy_dir"].iterdir()), "Nonempty old policy directory requires manual review; untouched")
+        require(not os.path.lexists(self.root / "data/conf/rspamd/lua/opensigweave_runtime.lua"),
+                "Mixed manual and managed legacy resources; review before migration")
+        if os.path.lexists(p["enabled"]):
+            require(p["enabled"].is_symlink() and p["enabled"].lstat().st_uid == OWNER and
+                    os.readlink(p["enabled"]) in (str(p["timer"]), str(targets["timer"])), "Foreign timer enablement reference")
+        checkpoint = private / "previous-managed.json"
+        if os.path.lexists(checkpoint) or state.get("update_backup_sha256"):
+            checked_hash(checkpoint, state.get("update_backup_sha256"))
+        previous_policy = validate_policy(strict_json(regular(policy, MAX_JSON)), fresh=False)
+        installation_id = regular(status_id, 33, private=True).decode("ascii").removesuffix("\n") if os.path.lexists(status_id) else None
+        require(installation_id is None or re.fullmatch(r"[a-f0-9]{32}", installation_id), "Invalid legacy installation identity")
+        block, options = legacy_block(state, key)
+        require(state.get("failure_policy", "enabled") == desired["settings"]["failure_policy"] and
+                options == normalize_adapter_options(desired["settings"].get("adapter_settings")),
+                "Legacy administrative settings differ from Engine; save matching Adapter Settings before migration")
+        raw = self.life.read("reference")
+        require(raw.count(LEGACY_BEGIN) == raw.count(LEGACY_END) == raw.count(block) == 1,
+                "Legacy Rspamd configuration differs; no files changed")
+        clean = raw.replace(block, b"", 1)
+        require(b"opensigweave" not in clean.lower(), "Unmanaged OpenSigWeave section; review before migration")
+        mounts = self.expected_mounts(local)
+        expected_override = ("# OpenSigWeave managed external policy bind mount\n" + json.dumps({"services": {"rspamd-mailcow": {
+            "volumes": [{"type": "bind", "source": str(source), "target": target_path, "read_only": True,
+                         "bind": {"create_host_path": False}} for target_path, source in mounts.items()]}}}, indent=2, sort_keys=True) + "\n").encode()
+        require(regular(targets["override"]) == expected_override, "Legacy override is not the exact owned integration; review manually")
+        service = ("[Unit]\nDescription=OpenSigWeave authenticated domain policy synchronization\n"
+                   "[Service]\nType=oneshot\nUser=root\nExecStart=/usr/bin/python3 " + str(runtime / "sync_domain_policy.py")
+                   + " --url " + endpoint(state["engine_url"]) + "/api/v1/mail/domain-policy --key-file " + str(key_path)
+                   + " --output " + str(policy) + " --report-status\nNoNewPrivileges=true\nPrivateTmp=true\n").encode()
+        timer = ("[Unit]\nDescription=OpenSigWeave domain policy synchronization timer\n"
+                 "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nPersistent=true\n"
+                 "[Install]\nWantedBy=timers.target\n").encode()
+        require(regular(targets["service"]) == service and regular(targets["timer"]) == timer,
+                "Legacy systemd units differ from the managed format; no automatic removal")
+        # Prove full storage ownership (including only recognized old cache
+        # names). No wildcard deletion of an arbitrary directory.
+        fixed.update({state_path, key_path, config, status_id, policy, checkpoint, *(runtime / n for n in LEGACY_RUNTIME)})
+        allowed_dirs = {backup, releases, runtime / "__pycache__", *roots.values()}
+        for item in fixed | allowed_dirs:
+            allowed_dirs.update(d for d in item.parents if any(d == r or r in d.parents for r in roots.values()))
+        def allowed(path, directory):
+            if path in (allowed_dirs if directory else fixed):
+                return True
+            if path.parent == backup and not directory:
+                return re.fullmatch(r"\d+-[a-f0-9]{32}\.json", path.name) is not None
+            if path.parent == runtime / "__pycache__" and not directory:
+                return any(re.fullmatch(re.escape(Path(name).stem) + r"\.cpython-\d+(?:\.opt-[12])?\.pyc", path.name) for name in LEGACY_RUNTIME)
+            if releases in path.parents:
+                parts = path.relative_to(releases).parts
+                if re.fullmatch(r"adapter-mailcow-rspamd-\d+\.\d+\.\d+-(?:stable|beta)-[a-f0-9]{64}", parts[0]):
+                    rel = "/".join(parts[1:])
+                    return rel in ("", "scripts", "rspamd") if directory else rel in (*LEGACY_MODULES, *("scripts/" + n for n in LEGACY_RUNTIME), ".opensigweave-mailcow-source.json")
+            return False
+        entries = {name: legacy_snapshot(path, allowed) for name, path in roots.items()}
+        if os.path.lexists(p["old_policy_dir"]):
+            entries["old_policy_dir"] = legacy_snapshot(p["old_policy_dir"], lambda path, directory: directory and path == p["old_policy_dir"])
+        for name in ("launcher", "service", "timer", "enabled", "override", *("module" + str(i) for i in range(len(LEGACY_MODULES)))):
+            if os.path.lexists(p[name]):
+                entries[name] = legacy_snapshot(p[name])
+        require(all(p[name].lstat().st_dev == self.directory.parent.stat().st_dev for name in entries),
+                "Legacy files span filesystems; atomic migration is not possible. Retain the old adapter and arrange same-filesystem maintenance")
+        # Verify live and effective state before any change, and record the
+        # timer's exact state. The old worker continues to run until activation.
+        baseline = legacy_container(self.root, mounts, tuple({*roots.values(), self.directory, self.life.store}))
+        timer_active = legacy_unit_state(p, targets)
+        import base64
+        return {"schema": 1, "root": str(self.root), "phase": "prepared", "local": local,
+                "entries": entries, "worker": self.life.worker, "timer_active": timer_active,
+                "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
+                "reference_mode": stat.S_IMODE(self.life.paths["reference"].stat().st_mode),
+                "installation_id": installation_id, "policy_generated_at": previous_policy["generated_at"],
+                "policy_version": previous_policy["policy_version"]}, baseline
+
+    def read_record(self):
+        record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
+        require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
+                and type(record.get("local")) is bool and type(record.get("timer_active")) is bool
+                and isinstance(record.get("entries"), dict) and set(record["entries"]) <= set(self.paths)
+                and {"launcher", "service", "timer", "override", *("module" + str(i) for i in range(len(LEGACY_MODULES)))} <= set(record["entries"]),
+                "Invalid legacy migration journal")
+        require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
+        worker = record["worker"]
+        require(type(worker["worker_uid"]) is int and type(worker["worker_gid"]) is int and
+                0 <= worker["worker_uid"] < 2**31 and 0 <= worker["worker_gid"] < 2**31 and
+                isinstance(worker["rspamd_version"], str), "Invalid recovery worker identity")
+        self.life.worker = worker
+        return record
+
+    def prepare(self, record):
+        import base64
+        require(not os.path.lexists(self.directory), "Interrupted migration; run rollback before changes")
+        self.directory.mkdir(mode=0o700)
+        sync_directory(self.directory.parent)
+        atomic(self.directory / ".gitignore", b"# Private OpenSigWeave migration recovery data\n*\n")
+        atomic(self.journal, canonical(record))
+        # No legacy commands can run while the old lock is held. Do not call
+        # uninstall: that would recreate Rspamd without mandatory signatures.
+        for name, inventory in record["entries"].items():
+            legacy_tree_check(self.paths[name], inventory)
+        legacy_systemctl("stop", TIMER_NAME, SERVICE_NAME)
+        for name, inventory in record["entries"].items():
+            legacy_tree_check(self.paths[name], inventory)
+        # Move the store last so the old bound policy directory remains usable
+        # by the running Rspamd until the replacement is activated.
+        for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] == "directory"):
+            source, dest = self.paths[name], self.directory / name
+            require(not os.path.lexists(dest), "Migration quarantine collision")
+            os.rename(source, dest)
+            sync_directory(source.parent)
+            sync_directory(self.directory)
+        old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
+        require(self.life.read("reference") == old, "Legacy configuration changed during migration")
+        self.life.put("reference", clean, record["reference_mode"])
+        legacy_systemctl("daemon-reload")
+
+    def validate_delta(self, baseline):
+        # The old override is exclusively owned, so only its verified mounts
+        # may disappear and only the new managed mounts may appear.
+        candidate = strict_json(compose(self.root, "config", "--format", "json"))
+        for config, targets in ((baseline, self.expected_mounts("store" in self.read_record()["entries"])),
+                                (candidate, {v["target"]: v for v in strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]})):
+            service = config["services"]["rspamd-mailcow"]
+            keep = [row for row in service.get("volumes", []) if row.get("target") not in targets]
+            if keep:
+                service["volumes"] = keep
+            else:
+                service.pop("volumes", None)
+        require(baseline == candidate, "Migration would change unrelated Compose configuration")
+
+    def recover(self, record):
+        import base64
+        require(record["phase"] == "prepared", "Activated migration must be finalized, not rolled back")
+        # A new transaction may be partially applied. Restore its files only;
+        # never activate an unsigned/inactive intermediate configuration.
+        moved_store = os.path.lexists(self.directory / "store") or not record["local"]
+        if moved_store and os.path.lexists(self.life.store):
+            if os.path.lexists(self.life.journal):
+                self.life.recover(activate_runtime=False)
+            require(self.life.read("state") is None and self.life.read("ignore") is None,
+                    "Unexpected new state during migration rollback")
+            self.life.clear_runtime()
+            self.life.check_inventory()
+            require(not any(p.is_file() for p in self.life.store.rglob("*")), "Unexpected new files during migration rollback")
+            self.life.remove_empty_directories()
+        # Validate all destinations before restoring any old item.
+        for name, inventory in record["entries"].items():
+            source, dest = self.paths[name], self.directory / name
+            if os.path.lexists(dest):
+                require(not os.path.lexists(source), "External file appeared during legacy migration; recovery refused")
+                legacy_tree_check(dest, inventory)
+            else:
+                legacy_tree_check(source, inventory)
+        old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
+        require(self.life.read("reference") in (old, clean), "External Rspamd configuration change; recovery refused")
+        for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] != "directory"):
+            source, dest = self.paths[name], self.directory / name
+            if os.path.lexists(dest):
+                os.rename(dest, source)
+                sync_directory(source.parent)
+                sync_directory(self.directory)
+        self.life.put("reference", old, record["reference_mode"])
+        legacy_systemctl("daemon-reload")
+        compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
+        compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+        roots = tuple(self.paths[n] for n, rows in record["entries"].items() if rows["."]["kind"] == "directory")
+        legacy_container(self.root, self.expected_mounts(record["local"]), roots)
+        if record["timer_active"]:
+            legacy_systemctl("start", TIMER_NAME)
+        self.finish_directory()
+
+    def finalize(self, record):
+        require(record["phase"] == "activated", "Migration activation has not been committed")
+        state = self.life.state()
+        require(state and state["active"], "New adapter state is missing; retain legacy quarantine")
+        self.life.verify(state, self.life.credentials())
+        self.life.verify_live(self.life.config(True), True)
+        # The new transaction journal is deliberately kept until a durable
+        # migration commit marker exists. Never recover it to unsigned state.
+        if os.path.lexists(self.life.journal):
+            atomic(self.life.journal, None)
+        for name, inventory in record["entries"].items():
+            item = self.directory / name
+            if not os.path.lexists(item):
+                continue
+            actual = legacy_tree_check(item, inventory, partial=True)
+            for rel, row in sorted(actual.items(), key=lambda entry: (len(Path(entry[0]).parts), entry[0]), reverse=True):
+                path = item / rel
+                if row["kind"] == "directory":
+                    path.rmdir()
+                else:
+                    path.unlink()
+                sync_directory(path.parent)
+        self.finish_directory()
+
+    def finish_directory(self):
+        require(set(self.directory.iterdir()) == {self.journal, self.directory / ".gitignore"}, "Unexpected migration quarantine contents; retain for review")
+        require(regular(self.directory / ".gitignore") == b"# Private OpenSigWeave migration recovery data\n*\n", "Changed migration quarantine marker")
+        atomic(self.journal, None)
+        atomic(self.directory / ".gitignore", None)
+        self.directory.rmdir()
+        sync_directory(self.directory.parent)
+
+    def migrate(self, credentials, target, desired, policy, files):
+        import secrets
+        try:
+            record, baseline = self.audit(credentials, target, desired)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            raise Refused("Incomplete or unreadable legacy ownership evidence; run the previous manager verify and review its local state") from error
+        require(policy["generated_at"] > record["policy_generated_at"] or
+                (policy["generated_at"] == record["policy_generated_at"] and policy["policy_version"] == record["policy_version"]),
+                "Engine policy is older than or conflicts with the active legacy snapshot; retry after verifying Engine time")
+        # Enforce the budget before any mutation or timer stop.
+        require(len(canonical(record)) <= LIMIT_JOURNAL, "Legacy migration journal exceeds recovery budget")
+        new_state = {"schema": 2, "active": True, "installation_id": record["installation_id"] or secrets.token_hex(16), **self.life.worker}
+        try:
+            self.prepare(record)
+            require(not legacy_present(self.root, self.life.store), "Legacy references remain; refusing activation")
+            changes = self.life.generation("active", target, desired, files)
+            changes.update(ignore=IGNORE, credentials=canonical(credentials), state=canonical(new_state), script=files[SCRIPT],
+                           ucl=ucl(desired, credentials["key"], target, new_state), override=self.life.override(),
+                           reference=self.life.reference(False) + REF, policy=canonical(policy))
+            self.life.transaction(changes, False, True, True, migration=self, baseline=baseline)
+        except BaseException:
+            if os.path.lexists(self.journal):
+                self.recover(record)
+            raise
+        record["phase"] = "activated"
+        atomic(self.journal, canonical(record))
+        self.finalize(record)
+        report_action("install", new_state, target, desired, credentials, policy, "success")
+        print("Verified legacy migration completed; SMTP unverified")
+
+
+def bootstrap_credentials(script, args, credentials=None):
+    require(args.action == "install" and args.engine_url and args.key_stdin and args.commit and args.channel
+            and args.engine_version and args.script_sha256, "Use the complete Engine-generated bootstrap command")
+    require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(regular(Path(os.path.abspath(script)))),
+            args.script_sha256), "Bootstrap script SHA-256 mismatch")
+    endpoint(args.engine_url)
+    with os.fdopen(3, "rb", closefd=False) as input_stream:
+        require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
+        key = input_stream.read(4097).rstrip(b"\n")
+    require(re.fullmatch(rb"[!-~]{32,4096}", key), "Invalid Engine key")
+    requested = {"engine_url": args.engine_url, "key": key.decode("ascii")}
+    require(credentials is None or requested == credentials, "Credential or Engine replacement requires migration review")
+    credentials = requested
+    return credentials
 
 
 def post_report(engine, key, payload):
@@ -867,8 +1436,60 @@ def main(script, argv):
             raise Refused("Another adapter operation is active") from None
         if os.path.lexists(life.store):
             trusted_directory(life.store)
-        require(not legacy_present(root, life.store, managed=True),
-                "Legacy or mixed installation detected; no changes made. Verify the previous manager locally and follow the documented maintenance migration procedure")
+        migration = LegacyMigration(life)
+        if os.path.lexists(migration.directory):
+            trusted_directory(migration.directory)
+            if not os.path.lexists(migration.journal):
+                require(set(migration.directory.iterdir()) <= {migration.directory / ".gitignore"}, "Unknown migration quarantine contents; review manually")
+                if os.path.lexists(migration.directory / ".gitignore"):
+                    require(regular(migration.directory / ".gitignore") == b"# Private OpenSigWeave migration recovery data\n*\n", "Unknown migration quarantine marker")
+                    atomic(migration.directory / ".gitignore", None)
+                migration.directory.rmdir()
+                sync_directory(migration.directory.parent)
+            else:
+                require(args.action not in ("status", "verify"), "Interrupted migration; run rollback to recover or finish cleanup")
+                with legacy_lock():
+                    record = migration.read_record()
+                    if record["phase"] == "prepared":
+                        migration.recover(record)
+                        print("Interrupted migration restored the previous adapter; SMTP unverified")
+                    else:
+                        migration.finalize(record)
+                        print("Committed migration cleanup completed; SMTP unverified")
+                return 0
+        if legacy_present(root, life.store, managed=True):
+            require(args.action == "install", "Legacy installation detected; run a complete Engine-generated install command after old manager verify")
+            require(not os.path.lexists(life.paths["state"]) and not os.path.lexists(life.journal),
+                    "Mixed old/new adapter installation; recover before migration")
+            # Get the complete authenticated candidate before stopping the old
+            # timer or making changes to the running integration.
+            credentials = bootstrap_credentials(script, args)
+            engine, key = credentials["engine_url"], credentials["key"]
+            target = retrieve_manifest(endpoint(engine), key)
+            require((target["source_commit"], target["channel"], target["engine_version"]) ==
+                    (args.commit, args.channel, args.engine_version) and target["files"][-1]["sha256"] == args.script_sha256,
+                    "Engine target changed; regenerate bootstrap command")
+            require(target["installable"], "Engine manifest is not installable; runtime integration pending")
+            desired, policy = fetch_settings(root, engine, key)
+            with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
+                directory = Path(temporary)
+                download(target, directory)
+                check_generation(directory, target)
+                files = {path: regular(directory / path) for path in FILES}
+            require(life.read("script") in (None, files[SCRIPT]), "Untracked root management script; no overwrite")
+            with legacy_lock():
+                life.worker = worker_identity(root)
+                # Local legacy overrides are exact symlinks; their protected
+                # content and effective/live project are checked by audit.
+                regular(root / "docker-compose.yml")
+                regular(root / "mailcow.conf", allow_empty=True)
+                for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
+                             "compose.override.yaml", "docker-compose.override.yaml"):
+                    require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review")
+                compose(root, "version", "--short")
+                compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+                migration.migrate(credentials, target, desired, policy, files)
+            return 0
         if os.path.lexists(life.store) or args.action == "install":
             life.worker = worker_identity(root)
         # Recovery is only available to a trusted root operator. Read-only
@@ -976,18 +1597,7 @@ def main(script, argv):
             require(active, "Install the adapter before updating")
         bootstrap = any((args.engine_url, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
         if bootstrap or credentials is None:
-            require(args.action == "install" and args.engine_url and args.key_stdin and args.commit and args.channel
-                    and args.engine_version and args.script_sha256, "Use the complete Engine-generated bootstrap command")
-            require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(regular(Path(os.path.abspath(script)))),
-                    args.script_sha256), "Bootstrap script SHA-256 mismatch")
-            endpoint(args.engine_url)
-            with os.fdopen(3, "rb", closefd=False) as input_stream:
-                require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
-                key = input_stream.read(4097).rstrip(b"\n")
-            require(re.fullmatch(rb"[!-~]{32,4096}", key), "Invalid Engine key")
-            requested = {"engine_url": args.engine_url, "key": key.decode("ascii")}
-            require(credentials is None or requested == credentials, "Credential or Engine replacement requires migration review")
-            credentials = requested
+            credentials = bootstrap_credentials(script, args, credentials)
         engine, key = credentials["engine_url"], credentials["key"]
         target = retrieve_manifest(endpoint(engine), key)
         if bootstrap:

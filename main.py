@@ -1757,7 +1757,8 @@ def _desired_mailcow_config(row):
         raise ValueError("Mailcow adapter not configured")
     settings = host_settings(row.adapter_bootstrap)
     return desired_config(settings.root, MailAdapterSystemSettings.validate_engine_url(row.engine_url or ""),
-                          row.failure_policy or "enabled", settings.policy_sync_interval_seconds)
+                          row.failure_policy or "enabled", settings.policy_sync_interval_seconds,
+                          settings.adapter_settings)
 
 
 @app.get("/api/v1/engine/adapter-config")
@@ -2708,10 +2709,15 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
         if errors:
             return setup_errors.invalid(errors)
         next_bootstrap = payload.bootstrap.without_release().model_dump()
-        # Older clients omit the new interval; do not silently reset it.
-        if "policy_sync_interval_seconds" not in payload.bootstrap.model_fields_set and previous_bootstrap is not None:
+        # Older clients omit new host preferences; do not silently reset them.
+        if previous_bootstrap is not None:
             try:
-                next_bootstrap["policy_sync_interval_seconds"] = host_settings(previous_bootstrap).policy_sync_interval_seconds
+                previous_preferences = host_settings(previous_bootstrap)
+                if "policy_sync_interval_seconds" not in payload.bootstrap.model_fields_set:
+                    next_bootstrap["policy_sync_interval_seconds"] = previous_preferences.policy_sync_interval_seconds
+                if "adapter_settings" not in payload.bootstrap.model_fields_set:
+                    previous_options = previous_preferences.adapter_settings
+                    next_bootstrap["adapter_settings"] = previous_options.model_dump() if previous_options is not None else None
             except ValueError:
                 return setup_errors.invalid([setup_errors.field_error("bootstrap")])
     elif payload.mail_server != "mailcow_rspamd":

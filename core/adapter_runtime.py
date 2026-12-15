@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -32,7 +33,30 @@ def unique_fields(pairs):
     return result
 
 
-def desired_config(root: str, endpoint: str, failure_policy: str, interval: int) -> dict:
+class AdapterSettings(BaseModel):
+    """The actual Rspamd options, including the previous managed defaults."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    inline_images: Literal["external", "cid"] = "external"
+    max_response_size: int = Field(default=6291456, ge=1024, le=8388608)
+    timeout: float = Field(default=5.0, ge=0.5, le=15.0, allow_inf_nan=False)
+    max_message_size_mib: int = Field(default=50, ge=1, le=100)
+    max_output_size_mib: int = Field(default=50, ge=1, le=125)
+    system_mail_senders: list[str] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def coherent(self):
+        if (("max_message_size_mib" in self.model_fields_set) != ("max_output_size_mib" in self.model_fields_set)
+                or self.max_output_size_mib < self.max_message_size_mib):
+            raise ValueError("Both MIME limits are required; output must be at least input")
+        if (len(set(self.system_mail_senders)) != len(self.system_mail_senders)
+                or any(len(sender) > 254 or not re.fullmatch(r"[a-z0-9._%+\-]+@[a-z0-9][a-z0-9.\-]*\.[a-z]{2,63}", sender)
+                       for sender in self.system_mail_senders)):
+            raise ValueError("Use unique exact system sender mailboxes")
+        return self
+
+
+def desired_config(root: str, endpoint: str, failure_policy: str, interval: int,
+                   adapter_settings: AdapterSettings | None = None) -> dict:
     # Root and endpoint have already passed the same administrative validators.
     if not root or not endpoint or failure_policy not in ("enabled", "disabled"):
         raise ValueError("MAILCOW_CONFIGURATION_INCOMPLETE")
@@ -40,6 +64,8 @@ def desired_config(root: str, endpoint: str, failure_policy: str, interval: int)
         raise ValueError("INVALID_POLICY_SYNC_INTERVAL")
     settings = {"mailcow_root": root, "engine_url": endpoint, "failure_policy": failure_policy,
                 "policy_sync_interval_seconds": interval}
+    if adapter_settings is not None:
+        settings["adapter_settings"] = adapter_settings.model_dump()
     return {"schema_version": 1, "adapter_type": "mailcow_rspamd", "settings": settings,
             "config_revision": digest(canonical(settings))}
 

@@ -184,8 +184,12 @@ worker-owned runtime cache is writable.
 
 See [Shell adapter lifecycle](MAILCOW_SHELL_LIFECYCLE.md) for the updated
 contract, source-level Rspamd compatibility evidence and test scope.
-Migration of a running legacy host and removal of legacy runtime components
-remain blocked on a safe, ownership-proven migration path. The earlier
-phase handoff is historical, not evidence that these remaining tasks have
-been completed. The manifest remains installable=false. Live Mailcow
-acceptance remains outstanding.
+Canonical active managed legacy local/global layouts now have an ownership-
+proven, journaled migration path with rollback and verified cleanup. Unknown,
+mixed, altered or unsupported layouts are refused. The new host lifecycle
+does not install or execute legacy management components. Centrally validated
+MIME/CID settings participate in the desired revision and migration checks.
+The previous source-level legacy UI/command/status dependencies remain for
+the transition and regression coverage. The manifest remains installable=false
+pending live Mailcow acceptance and the UI replacement; the earlier phase
+handoff is historical.

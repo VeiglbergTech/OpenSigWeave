@@ -96,24 +96,36 @@ software download or recreate merely because the Engine commit changed.
 Actual Mailcow image entrypoint behavior and runtime mount permissions
 remain to be validated on a real host.
 
-## Legacy installation boundary
+## Legacy migration
 
-The shell detects previous global launchers, runtime/trust directories,
-systemd components, Lua references and unmanaged OpenSigWeave sections.
-It refuses a legacy or mixed installation without removing anything.
-Existing working legacy installations must not be dismantled during this
-draft. A fully journaled, ownership-proven migration of old installations
-is still required before legacy components can be deleted. In particular,
-do not blindly delete a foreign override, disable arbitrary units, or
-restore a credential from an old backup. Inspect the old manager's
-verified state, record owned paths and plan recovery before the migration.
-The previous manager and legacy regression fixtures remain temporarily.
+For canonical active managed installations using either the former local
+or global external layout, the shell checks the old root-owned installation
+record, file hashes, exact control references, effective and live mounts,
+and exact systemd unit content. It verifies the new candidate and obtains
+authenticated policy and desired settings before changing the old installation.
+
+The migration requires the same Engine endpoint, credentials, channel and
+normalized administrative settings, including existing MIME and CID options.
+Unknown, mixed, manually adopted, inactive, altered or incomplete layouts
+are refused. Cross-filesystem quarantine moves are not supported. Do not
+uninstall an existing working adapter to circumvent these checks.
+
+The verified legacy inventory is moved into a root-only journaled quarantine
+under `data/conf/.osw-adapter-migration/`. Only verified legacy systemd units
+are stopped. The new integration is activated without first recreating an
+unsigned Rspamd generation. Failed activation or explicit `rollback` restores
+the old files, references, configuration and timer. After successful activation
+and verification, the owned quarantine is removed, with recoverable cleanup.
+Foreign files or references are never deleted to make migration succeed.
+
+The old implementation remains in the source tree for legacy compatibility
+and regression coverage; the new host lifecycle does not execute it.
 
 ## Runtime/API boundary and evidence
 
 The shell consumes the phase-1 contract for authenticated
-GET /api/v1/engine/adapter-config (schema 1, exact validated settings and
-canonical config_revision), the existing domain-policy endpoint, and the
+GET /api/v1/engine/adapter-config (schema 1, exact validated settings,
+optional centrally validated MIME/CID adapter_settings and canonical config_revision), the existing domain-policy endpoint, and the
 manifest/compatibility endpoints. The administrative config endpoint and authenticated v2 host status are
 implemented. The shell reports after successful administrative operations
 and a failed sync where evidence is available. The desired revision is
@@ -139,8 +151,9 @@ and taskless asynchronous HTTPS using the config/event base
 ([lua_http.c](https://github.com/rspamd/rspamd/blob/4.2.3/src/lua/lua_http.c)).
 The [Mailcow Rspamd Dockerfile](https://github.com/mailcow/mailcow-dockerized/blob/master/data/Dockerfiles/rspamd/Dockerfile)
 inspected during development uses Rspamd 4.2.3 and the _rspamd identity.
-These are source-level findings, not proof of runtime compatibility on a
-specific installed Mailcow image.
+The host preflight conservatively accepts Rspamd 4.2.3 (including package
+suffixes) only. These are source-level findings, not proof of runtime
+compatibility on a specific installed Mailcow image.
 
 The primary controller polls every 30 seconds by default (configurable
 30–3600 seconds), with at most one poll/report cycle in flight. HTTPS
@@ -158,19 +171,14 @@ time independently.
 
 ## Remaining acceptance blockers
 
-The previous active legacy installation is still detected and refused;
-ownership-proven, journaled migration and removal of the old global manager,
-timer and synchronizer are not complete. Do not uninstall a functioning
-legacy adapter just to bypass this safeguard. A controlled migration must
-preserve mandatory-signature enforcement and rollback capability across
-activation and failure. The legacy implementation is retained temporarily
-for existing installations and regression coverage. Keep the manifest
-non-installable until the migration and live Rspamd/Compose validation are
-completed. No protected-branch merge or beta promotion is authorized.
+Keep the manifest non-installable until actual Mailcow/Rspamd/Compose
+activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
+have been validated. Source-level legacy command/status dependencies and
+historical regression fixtures still require cleanup with the phase-4 UI
+and API replacement. No protected-branch merge or beta promotion is authorized.
 
-Local evidence for this change: 20 Python tests (15 shell lifecycle, five
-runtime contract) passed with simulated Engine and Docker interactions;
-Bash syntax validation and the mocked Lua controller fixture passed
-using texlua. The CI additionally runs Lua 5.1 and the full repository
-regression suite. A real Mailcow instance, multiple actual workers,
-SMTP, MIME delivery and DKIM still require live acceptance.
+Local evidence for the migration and runtime change: 27 targeted Python
+tests passed using real filesystem transactions and simulated Engine,
+Docker and systemd interactions; Bash syntax validation passed. The previous
+runtime commit passed full repository CI, including the Lua controller fixture.
+The combined API integration and migration changes require fresh CI.

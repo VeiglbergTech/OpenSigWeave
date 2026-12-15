@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from core.adapter_runtime import AdapterSettings
 from scripts import adapter_package as pkg
 from scripts.adapter_bootstrap_command import command
 
@@ -22,6 +23,7 @@ class BootstrapSettings(BaseModel):
     adopt_unmanaged: bool = False
     switch_channel: bool = False
     policy_sync_interval_seconds: int = Field(default=30, ge=30, le=3600)
+    adapter_settings: AdapterSettings | None = None
 
     @field_validator("root")
     @classmethod
@@ -76,7 +78,8 @@ class BootstrapSettings(BaseModel):
         return BootstrapSettings(root=self.root, action=self.action,
                                  adopt_unmanaged=self.adopt_unmanaged,
                                  switch_channel=self.switch_channel,
-                                 policy_sync_interval_seconds=self.policy_sync_interval_seconds)
+                                 policy_sync_interval_seconds=self.policy_sync_interval_seconds,
+                                 adapter_settings=self.adapter_settings)
 
     def render(self, engine_url: str, failure_policy: str) -> str:
         if not self.ready:
