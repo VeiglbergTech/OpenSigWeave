@@ -52,6 +52,8 @@ from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
 from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
+from core.adapter_bootstrap_settings import BootstrapSettings, read_settings, approved_change
+from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status, summarize as summarize_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
 from core.group_selection_repository import get_group_preview_signature
@@ -386,6 +388,10 @@ class MailAdapterSystemSettings(BaseModel):
     monitoring_interval: int = Field(default=300, ge=30, le=3600)
     controller_url: str = Field(default="", max_length=255)
     engine_url: str = Field(default="", max_length=512)
+    # Omitted by older clients; never overwrite existing release approval implicitly.
+    bootstrap: Optional[BootstrapSettings] = None
+    bootstrap_pins_confirmed: bool = Field(default=False, strict=True)
+    reset_adapter_status: bool = Field(default=False, strict=True)
 
     @field_validator("engine_url")
     @classmethod
@@ -707,7 +713,8 @@ app.add_middleware(
     default_max_body_size=1024 * 1024,
     path_limits={
         "/setup": 4096,
-        "/api/admin/mail-adapter-setup": 2048,
+        "/api/admin/mail-adapter-setup": 4096,
+        "/api/v1/engine/adapter-status": 4096,
         "/api/admin/imports/preview": MAX_EXPORT_BYTES,
         "/api/admin/imports/apply": MAX_EXPORT_BYTES,
         # Branding uploads are base64-encoded in JSON; keep a bounded budget
@@ -1681,6 +1688,57 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         for item in domains
     ]
 
+@app.get("/api/v1/engine/compatibility")
+def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str] = Header(None)):
+    """Minimal authenticated release facts for adapter compatibility checks."""
+    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
+    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
+    if (not re.fullmatch(r"20[0-9]{2}\.(?:0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?", tag)
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise HTTPException(status_code=503, detail="Verified release identity unavailable")
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"schema_version": 1, "engine_version": tag, "source_commit": revision,
+            "engine_api": "v1", "policy_write": "v2"}
+
+
+@app.post("/api/v1/engine/adapter-status")
+async def report_adapter_status(request: Request, response: Response,
+                                x_engine_key: Optional[str] = Header(None),
+                                db: Session = Depends(get_db)):
+    """Bounded self-report only; never execute host actions or grant mailflow proof."""
+    if not ENGINE_API_KEY or not hmac.compare_digest((x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    # Authenticate before parsing and never echo invalid report values.
+    try:
+        from scripts.adapter_package import _unique
+        raw = await request.body()
+        if len(raw) > 4096:
+            raise ValueError("report too large")
+        report = AdapterStatusReport.model_validate(json.loads(raw, object_pairs_hook=_unique))
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid adapter status report") from None
+    def persist():
+        row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
+        if row is None or row.mail_server != "mailcow_rspamd":
+            raise HTTPException(status_code=409, detail="Mailcow adapter not configured")
+        try:
+            settings = read_settings(row.adapter_bootstrap)
+            record, status = receive_adapter_status(row.adapter_status_report, report,
+                                                     expected_root=settings.root,
+                                                     now=int(datetime.now(timezone.utc).timestamp()))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock") from None
+        row.adapter_status_report = record
+        db.commit()
+        return status
+    status = await to_thread.run_sync(persist)
+    portal_realtime_hub.publish("/api/admin/mail-adapter-setup")
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"status": status, "evidence": "host_self_reported", "smtp_verified": False}
+
+
 @app.get("/api/v1/mail/domain-policy")
 def download_domain_failure_policy(
     request: Request,
@@ -2468,15 +2526,26 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         }, now=now),
     }
 
+def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
+    result = _public_system_settings(row)
+    stored = row.adapter_bootstrap if row is not None else None
+    try:
+        result["bootstrap"] = read_settings(stored).model_dump()
+    except ValueError:
+        # Display no corrupted input or unapproved generated command.
+        result["bootstrap"] = BootstrapSettings().model_dump()
+    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
+                                                  result["failure_policy"], bootstrap=stored)
+    result["host_report"] = summarize_adapter_status(row.adapter_status_report if row is not None else None,
+                                                       stored, now=int(datetime.now(timezone.utc).timestamp()))
+    return result
+
+
 @app.get("/api/admin/mail-adapter-setup")
 def get_mail_adapter_setup(request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    row = db.get(SystemSetupDB, 1)
-    result = _public_system_settings(row)
-    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
-                                                  result["failure_policy"])
-    return result
+    return _admin_adapter_configuration(db.get(SystemSetupDB, 1))
 
 
 @app.put("/api/admin/mail-adapter-setup")
@@ -2484,10 +2553,35 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
                             db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
-    row = db.get(SystemSetupDB, 1)
+    row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
+    previous_bootstrap = row.adapter_bootstrap if row is not None else None
+    next_bootstrap = previous_bootstrap
+    if payload.bootstrap is not None:
+        if payload.mail_server != "mailcow_rspamd":
+            raise HTTPException(status_code=422, detail="Bootstrap settings require Mailcow / Rspamd")
+        try:
+            next_bootstrap = approved_change(previous_bootstrap, payload.bootstrap,
+                                             confirmed=payload.bootstrap_pins_confirmed)
+        except ValueError:
+            raise HTTPException(status_code=422, detail=(
+                "Independently verify and confirm the release and both fingerprints before saving"
+            )) from None
+    elif payload.mail_server != "mailcow_rspamd":
+        next_bootstrap = None
     if row is None:
         row = SystemSetupDB(id=1)
         db.add(row)
+    # A release-version change must not erase the last observed installation.
+    # A root, server type or endpoint change invalidates that host binding.
+    try:
+        old_root = read_settings(previous_bootstrap).root
+        new_root = read_settings(next_bootstrap).root
+    except ValueError:
+        old_root, new_root = None, ""
+    if (payload.reset_adapter_status or old_root != new_root or row.mail_server != payload.mail_server
+            or (row.engine_url or "") != payload.engine_url):
+        row.adapter_status_report = None
+    row.adapter_bootstrap = next_bootstrap
     # Changing only advanced monitoring must not revoke a verified adapter.
     changed_adapter = (row.mail_server != payload.mail_server or
                        (row.engine_url or "") != payload.engine_url)
@@ -2510,10 +2604,7 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     db.commit()
     if changed_adapter:
         reset_activity_cache()
-    result = _public_system_settings(row)
-    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
-                                                  result["failure_policy"])
-    return result
+    return _admin_adapter_configuration(row)
 
 
 @app.post("/api/admin/mail-adapter-check")
@@ -2616,6 +2707,10 @@ def _admin_system_status_snapshot(db: Session) -> dict:
         "counts": counts,
         "support_alerts": support_alerts,
         "mail_adapter": _public_system_settings(setup_row),
+        "adapter_host_report": summarize_adapter_status(
+            setup_row.adapter_status_report if setup_row is not None else None,
+            setup_row.adapter_bootstrap if setup_row is not None else None,
+            now=int(datetime.now(timezone.utc).timestamp())),
         "configuration": {
             "local_admin_enabled": LOCAL_ADMIN_CONFIGURED or has_local_admin,
             "management_api_enabled": bool(MANAGEMENT_API_KEY),

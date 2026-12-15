@@ -92,6 +92,22 @@ class SyncTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.atomic_install(prior, target, now=1000)
 
+    def test_symlinked_ancestor_and_hardlinked_policy_are_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            trusted = base / "trusted"
+            trusted.mkdir()
+            alias = base / "alias"
+            alias.symlink_to(trusted, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                sync.atomic_install(self.example(), alias / "policy.json", now=1000)
+            target = trusted / "policy.json"
+            sync.atomic_install(self.example(), target, now=1000)
+            import os
+            os.link(target, trusted / "duplicate.json")
+            with self.assertRaises(ValueError):
+                sync.atomic_install(self.example(), target, now=1000)
+
     def test_legacy_policy_only_valid_until_expiry(self):
         old = {"format": sync.LEGACY_FORMAT, "generated_at": 1000,
                "expires_at": 2000, "domains": {"one.test": False}}

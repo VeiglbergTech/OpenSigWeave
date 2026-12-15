@@ -71,6 +71,7 @@ jobs:
         run: |
           node tests/identity_management_smoke.cjs
           node tests/identity_provider_editor_smoke.cjs
+          node tests/adapter_setup_ui_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n install.sh generate_config.sh update.sh
@@ -178,6 +179,10 @@ jobs:
           SESSION_COOKIE_NAME: __Host-opensigweave-session
           SESSION_COOKIE_SECURE: "true"
         run: python -m unittest discover -s tests -v
+      - name: Verify disposable Compose external policy bind lifecycle
+        run: |
+          sudo env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PATH_SEPARATOR -u COMPOSE_PROFILES \
+            PYTHONPATH="$PWD:$PWD/src" python3 tests/mailcow_policy_mount_docker_smoke.py
 
   browser_e2e:
     name: Browser and container integration

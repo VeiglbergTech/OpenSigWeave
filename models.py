@@ -243,6 +243,10 @@ class SystemSetupDB(Base):
     setup_completed = Column(Boolean, nullable=False, default=False)
     last_authenticated_at = Column(DateTime(timezone=True), nullable=True)
     engine_url = Column(String(512), nullable=False, default="")
+    # Non-secret, explicitly approved release identity and desired host settings.
+    adapter_bootstrap = Column(JSON, nullable=True)
+    # Authenticated host self-report, not trusted SMTP or signing evidence.
+    adapter_status_report = Column(JSON, nullable=True)
     last_monitor_status = Column(String(32), nullable=False, default="not_checked")
     last_monitor_detail = Column(String(255), nullable=False, default="")
     last_monitored_at = Column(DateTime(timezone=True), nullable=True)

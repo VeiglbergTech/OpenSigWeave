@@ -19,9 +19,11 @@ class MailcowSetupTests(unittest.TestCase):
         (self.conf / "local.d").mkdir()
         self.config_path = self.conf / "rspamd.conf.local"
         self.config_path.write_text('foo { enabled = true; }\n', encoding="utf-8")
+        (self.root / "docker-compose.yml").write_text("services: {}\n")
+        (base / "bin").mkdir()
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py"):
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
@@ -29,12 +31,13 @@ class MailcowSetupTests(unittest.TestCase):
             "revision": "a" * 40,
             "files": {name: setup.digest((self.source / name).read_bytes())
                       for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py")},
+                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
         self.patches = [
             patch.object(setup, "RUNTIME", base / "runtime"),
+            patch.object(setup, "LAUNCHER", base / "bin/osw-adapter"),
             patch.object(setup, "UPDATE_BACKUP", base / "etc/previous-managed.json"),
             patch.object(setup, "JOURNAL", base / "etc/transaction-pending.json"),
             patch.object(setup, "SERVICE", base / "etc/opensigweave-mailcow-policy.service"),
@@ -43,24 +46,123 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "LEGACY_BACKUP", base / "etc/legacy-backup.json"),
             patch.object(setup, "TIMER", base / "etc/opensigweave-mailcow-policy.timer"),
             patch.object(setup, "_key", return_value="k" * 40),
-            patch.object(setup, "sync_policy"),
+            patch.object(setup, "sync_policy", side_effect=self._sync_fixture),
             patch.object(setup, "run"),
+            patch.object(setup.mount, "POLICY_DIRECTORY", base / "external-policy"),
+            patch.object(setup.mount, "_trusted_directory"),
+            patch.object(setup.mount, "_protected_regular", side_effect=setup.checked_regular),
+            patch.object(setup.mount, "effective_config", side_effect=self._effective_config),
+            patch.object(setup.mount, "ensure_policy_directory", side_effect=self._ensure_policy_directory),
+            patch.object(setup.mount, "verify_running"),
+            patch.object(setup, "_timer_runtime", side_effect=lambda: {
+                "timer_enabled": setup.TIMER.exists(), "timer_active": setup.TIMER.exists(),
+                "recreate": False}),
         ]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
+
+    def _sync_fixture(self, root, url, *, dry_run=False, external=None):
+        if not dry_run:
+            if external is None:
+                external = bool((setup.load_state() or {}).get("override_hash"))
+            path = (setup.mount.POLICY_DIRECTORY / "policy.json" if external
+                    else self.conf / setup.POLICY_REL)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"verified-policy-fixture")
+
+    def _effective_config(self, root):
+        volumes = []
+        if (root / setup.mount.OVERRIDE_NAME).exists():
+            volumes = [{"type": "bind", "source": str(setup.mount.POLICY_DIRECTORY),
+                        "target": setup.mount.POLICY_TARGET, "read_only": True}]
+        return {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": volumes}}}
+
+    def _ensure_policy_directory(self):
+        setup.mount.POLICY_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        return setup.mount.POLICY_DIRECTORY / "policy.json"
 
     def _set_revision(self, revision, *, change_files=False):
         if change_files:
             (self.source / "rspamd/opensigweave.lua").write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py")
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
                               "files": {name: setup.digest((self.source / name).read_bytes())
                                         for name in files}}),
             encoding="utf-8")
+
+    def test_signed_key_is_written_only_inside_recoverable_transaction(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        key = "fresh-signed-install-key-" + "x" * 24
+        def fail_sync(*args, **kwargs):
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual(setup.SECRET.read_text(), key + "\n")
+            self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o600)
+            raise RuntimeError("controlled sync failure")
+        with patch.object(setup, "sync_policy", side_effect=fail_sync):
+            with self.assertRaisesRegex(RuntimeError, "controlled"):
+                setup.prepare(self.root, self.source, "a" * 40, url, engine_key=key)
+        self.assertFalse(setup.SECRET.exists())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIsNone(setup.load_state())
+        setup.prepare(self.root, self.source, "a" * 40, url, engine_key=key)
+        self.assertEqual(setup.SECRET.read_text(), key + "\n")
+        self.assertEqual(setup.SECRET.stat().st_mode & 0o777, 0o600)
+
+    def test_generic_backend_rejects_unprotected_candidate(self):
+        from scripts.mailcow_lifecycle import MailcowLifecycle
+        from scripts.osw_adapter import Candidate, LifecycleError, Exit
+        backend = MailcowLifecycle()
+        candidate = Candidate(self.source, "a" * 40)
+        backend.verify_source(candidate)
+        with patch.object(setup.mount, "_trusted_directory",
+                          side_effect=ValueError("unsafe nested directory")):
+            with self.assertRaises(LifecycleError) as ctx:
+                backend.verify_source(candidate)
+        self.assertEqual(ctx.exception.code, Exit.INTEGRITY)
+        with patch.object(setup.mount, "_protected_regular", return_value=None):
+            with self.assertRaises(LifecycleError):
+                backend.verify_source(candidate)
+
+    def test_global_launcher_installed_and_foreign_launcher_refused(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.LAUNCHER.write_bytes(b"foreign program")
+        with self.assertRaisesRegex(ValueError, "Foreign"):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(setup.LAUNCHER.read_bytes(), b"foreign program")
+        self.assertIsNone(setup.load_state())
+        setup.LAUNCHER.unlink()
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        self.assertEqual(setup.LAUNCHER.read_bytes(), setup.launcher_bytes())
+        self.assertEqual(setup.LAUNCHER.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(setup.load_state()["launcher_hash"], setup.digest(setup.launcher_bytes()))
+        self.assertIn(b"#!/usr/bin/python3 -IB", setup.LAUNCHER.read_bytes())
+        for path, name, label, mode in setup._manager_assets():
+            self.assertEqual(path.read_bytes(), (self.source / name).read_bytes())
+            self.assertEqual(setup.load_state()[label], setup.digest(path.read_bytes()))
+
+    def test_legacy_timer_is_quiesced_before_replacing_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+            state = setup.load_state()
+            for name in ("lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
+                         "package_hash", "distribution_hash", "trust_hash"):
+                state.pop(name)
+            setup.atomic(setup.STATE, (setup.json.dumps(state) + "\n").encode(), 0o600)
+            self._set_revision("b" * 40, change_files=True)
+            setup.run.reset_mock()
+            setup.prepare(self.root, self.source, "b" * 40, url)
+        calls = [x.args[0] for x in setup.run.call_args_list]
+        self.assertIn(["systemctl", "disable", "--now", setup.TIMER.name], calls)
+        self.assertIn(["systemctl", "stop", setup.SERVICE.name], calls)
+        self.assertIn(["systemctl", "enable", "--now", setup.TIMER.name], calls)
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIn("lock_hash", setup.load_state())
 
     def test_prepare_preserves_unrelated_configuration_and_is_repeatable(self):
         setup.prepare(self.root, self.source, "a" * 40,
@@ -669,6 +771,7 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertFalse(setup.JOURNAL.exists())
         self.assertTrue(setup.SERVICE.exists())
         self.assertTrue(setup.TIMER.exists())
+        self.assertIn("--report-status", setup.SERVICE.read_text())
 
     def test_activation_failure_before_restart_restores_original_units(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
@@ -696,7 +799,7 @@ class MailcowSetupTests(unittest.TestCase):
         policy.write_bytes(b"verified-existing-policy")
         self._set_revision("b" * 40)
         calls = []
-        def mock_sync(_root, _url, *, dry_run=False):
+        def mock_sync(_root, _url, *, dry_run=False, external=None):
             calls.append(dry_run)
             if not dry_run:
                 policy.write_bytes(b"new-synced-policy")
@@ -708,22 +811,60 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_explicit_activation_performs_first_policy_write(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
-        policy = self.conf / setup.POLICY_REL
-        mock_calls = []
-        def mock_sync(_root, _url, *, dry_run=False):
-            mock_calls.append(dry_run)
-            if not dry_run:
-                policy.parent.mkdir(parents=True, exist_ok=True)
-                policy.write_bytes(b"activated-policy")
+        old_policy = self.conf / setup.POLICY_REL
+        new_policy = setup.mount.POLICY_DIRECTORY / "policy.json"
+        calls = []
+        def mock_sync(root, engine, *, dry_run=False, external=None):
+            calls.append((dry_run, external))
+            self._sync_fixture(root, engine, dry_run=dry_run, external=external)
         with patch.object(setup, "sync_policy", side_effect=mock_sync), \
              patch.object(setup, "_systemd_available", return_value=True):
             setup.prepare(self.root, self.source, "a" * 40, url)
-            self.assertFalse(policy.exists(), "Prepare must not alter active policy")
+            self.assertFalse(old_policy.exists(), "Prepare must not alter active policy")
+            self.assertFalse(new_policy.exists())
             setup.activate(self.root)
-        self.assertEqual(mock_calls, [True, False])
-        self.assertEqual(policy.read_bytes(), b"activated-policy")
+        self.assertEqual(calls, [(True, None), (False, True)])
+        self.assertFalse(old_policy.exists())
+        self.assertEqual(new_policy.read_bytes(), b"verified-policy-fixture")
+        self.assertIn('domain_policy_file = "/etc/opensigweave-policy/policy.json";',
+                      self.config_path.read_text())
+        self.assertIn(str(new_policy), setup.SERVICE.read_text())
+        override = self.root / setup.mount.OVERRIDE_NAME
+        self.assertEqual(override.read_bytes(), setup.mount.override_bytes())
+        self.assertEqual(setup.load_state()["override_hash"], setup.digest(override.read_bytes()))
         self.assertEqual(setup.load_state()["activation_status"], "configured-unverified")
+        self.assertIn(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+                       "rspamd-mailcow"], [x.args[0] for x in setup.run.call_args_list])
 
+    def test_migration_retains_old_policy_and_repeated_activation_is_noop(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        legacy = self.conf / setup.POLICY_REL
+        legacy.write_bytes(b"original-legacy-policy")
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+            self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+            setup.run.reset_mock()
+            setup.activate(self.root)
+        self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+        self.assertNotIn("--force-recreate", " ".join(
+            " ".join(x.args[0]) for x in setup.run.call_args_list))
+        self.assertFalse(setup.JOURNAL.exists())
+
+    def test_external_fetch_failure_retains_original_legacy_policy(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        old = self.config_path.read_bytes()
+        legacy = self.conf / setup.POLICY_REL
+        legacy.write_bytes(b"original-legacy-policy")
+        with patch.object(setup, "_systemd_available", return_value=True), \
+             patch.object(setup, "sync_policy", side_effect=RuntimeError("controlled API failure")):
+            with self.assertRaisesRegex(RuntimeError, "API failure"):
+                setup.activate(self.root)
+        self.assertEqual(legacy.read_bytes(), b"original-legacy-policy")
+        self.assertEqual(self.config_path.read_bytes(), old)
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertFalse(setup.JOURNAL.exists())
 
     def test_failed_activation_after_restart_is_unknown_until_recovery(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
@@ -741,6 +882,7 @@ class MailcowSetupTests(unittest.TestCase):
             setup.status(self.root)
         setup.recover(self.root)
         self.assertEqual(setup.load_state()["activation_status"], "prepared")
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
         self.assertFalse(setup.JOURNAL.exists())
 
     def test_failed_managed_rollback_after_restart_can_recover_new_revision(self):
@@ -789,10 +931,9 @@ class MailcowSetupTests(unittest.TestCase):
     def test_rollback_update_reloads_systemd_timer_definition(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         policy = self.conf / setup.POLICY_REL
-        def mock_sync(_root, _url, *, dry_run=False):
+        def mock_sync(_root, _url, *, dry_run=False, external=None):
             if not dry_run:
-                policy.parent.mkdir(parents=True, exist_ok=True)
-                policy.write_bytes(b"controlled-valid-policy-fixture")
+                self._sync_fixture(_root, _url, dry_run=dry_run, external=external)
         with patch.object(setup, "sync_policy", side_effect=mock_sync), \
              patch.object(setup, "_systemd_available", return_value=True):
             setup.prepare(self.root, self.source, "a" * 40, url)
@@ -807,6 +948,91 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertTrue(setup.TIMER.exists())
         self.assertEqual(setup.load_state()["revision"], "a" * 40)
 
+
+    def test_external_rollback_retains_latest_policy_and_recovers_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.activate(self.root)
+            self._set_revision("b" * 40, change_files=True)
+            setup.prepare(self.root, self.source, "b" * 40, url)
+            setup.activate(self.root)
+            target = setup.mount.POLICY_DIRECTORY / "policy.json"
+            target.write_bytes(b"latest-authenticated-policy")
+            def fail_recreate(args, cwd=None):
+                if "--force-recreate" in args:
+                    raise RuntimeError("controlled recreate failure")
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "recreate failure"):
+                    setup.rollback_update(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            setup.recover(self.root)
+            self.assertEqual(setup.load_state()["revision"], "b" * 40)
+            self.assertEqual(target.read_bytes(), b"latest-authenticated-policy")
+            self.assertFalse(setup.JOURNAL.exists())
+            setup.rollback_update(self.root)
+            self.assertEqual(setup.load_state()["revision"], "a" * 40)
+            self.assertEqual(target.read_bytes(), b"latest-authenticated-policy")
+
+    def test_external_uninstall_removes_only_owned_override_and_preserves_legacy_bytes(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        base = (self.root / "docker-compose.yml").read_bytes()
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            old_policy = self.conf / setup.POLICY_REL
+            old_policy.write_bytes(b"prior-policy")
+            setup.activate(self.root)
+            setup.rollback(self.root)
+        self.assertIsNone(setup.load_state())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertFalse((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertFalse(setup.TIMER.exists())
+        self.assertFalse(setup.SERVICE.exists())
+        self.assertFalse((setup.mount.POLICY_DIRECTORY / "policy.json").exists())
+        self.assertEqual(old_policy.read_bytes(), b"prior-policy")
+        self.assertEqual((self.root / "docker-compose.yml").read_bytes(), base)
+        self.assertIn("foo { enabled = true; }", self.config_path.read_text())
+        self.assertNotIn(setup.BEGIN, self.config_path.read_text())
+
+    def test_external_uninstall_recreate_failure_is_recoverable(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url)
+            setup.activate(self.root)
+            def fail_recreate(args, cwd=None):
+                if "--force-recreate" in args:
+                    raise RuntimeError("controlled uninstall failure")
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "uninstall failure"):
+                    setup.rollback(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            setup.recover(self.root)
+        self.assertTrue(setup.load_state()["override_hash"])
+        self.assertTrue((self.root / setup.mount.OVERRIDE_NAME).exists())
+        self.assertTrue(setup.TIMER.exists())
+        self.assertFalse(setup.JOURNAL.exists())
+        self.assertIn(setup.BEGIN, self.config_path.read_text())
+
+    def test_legacy_rollback_policy_must_be_equivalent_and_trusted(self):
+        from core.domain_failure_policy import build_snapshot
+        from types import SimpleNamespace
+        legacy = self.conf / setup.POLICY_REL
+        legacy.parent.mkdir()
+        target = self._ensure_policy_directory()
+        rows = [SimpleNamespace(domain_name="example.test", is_active=True,
+                                signature_required=True)]
+        snapshot = build_snapshot(rows)
+        raw = setup.json.dumps(snapshot).encode()
+        legacy.write_bytes(raw)
+        target.write_bytes(raw)
+        setup._require_equivalent_legacy_policy(self.root)
+        with patch.object(setup, "_legacy_policy_untrusted", return_value=True):
+            with self.assertRaisesRegex(ValueError, "not trusted"):
+                setup._require_equivalent_legacy_policy(self.root)
+        rows[0].signature_required = False
+        legacy.write_bytes(setup.json.dumps(build_snapshot(rows)).encode())
+        with self.assertRaisesRegex(ValueError, "differs"):
+            setup._require_equivalent_legacy_policy(self.root)
 
     def test_managed_unit_drift_blocks_status_activation_and_update(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
