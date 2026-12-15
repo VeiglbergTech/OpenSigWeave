@@ -131,6 +131,14 @@ def verify_central_storage(base: Path) -> None:
         sync.atomic_install(first, target)
         setup.atomic(setup.SECRET, b"k" * 40 + b"\n", 0o600)
         assert setup.LAUNCHER.is_symlink() and setup.SERVICE.is_symlink()
+        wanted = setup.TIMER.parent / "timers.target.wants" / setup.TIMER.name
+        wanted.parent.mkdir()
+        wanted.symlink_to(setup._control_reference(setup.TIMER))
+        with patch.object(setup, "run"), patch.object(setup.subprocess, "run",
+                return_value=SimpleNamespace(stdout="linked\n")):
+            setup._disable_timer()
+        assert not os.path.lexists(wanted) and setup.TIMER.is_symlink()
+        assert setup.checked_regular(setup.TIMER) == b"timer fixture\n"
         assert not setup.rspamd_references(root)
         override_sha = mount.publish_override(root)
         assert (root / mount.OVERRIDE_NAME).is_symlink()

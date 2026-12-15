@@ -536,6 +536,8 @@ class MailcowLifecycle:
                 raise ValueError("Rspamd adapter references remain present")
             if self.discover(ctx).state != "absent":
                 raise ValueError("Mailcow integration remains present")
+            if os.path.lexists(setup.TIMER.parent / "timers.target.wants" / setup.TIMER.name):
+                raise ValueError("Policy timer activation link remains present")
             setup._verify_no_active_mount(ctx.root)
             setup.run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
                        "rspamadm", "configtest"], ctx.root)

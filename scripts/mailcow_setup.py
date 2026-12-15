@@ -828,7 +828,8 @@ def _timer_runtime() -> dict:
         return {"timer_enabled": False, "timer_active": False, "recreate": False}
     results = {}
     for action, field, accepted, positive in (
-        ("is-enabled", "timer_enabled", {"enabled", "disabled"}, "enabled"),
+        ("is-enabled", "timer_enabled", {"enabled", "disabled", "linked"} if STORAGE_ROOT is not None
+         else {"enabled", "disabled"}, "enabled"),
         ("is-active", "timer_active", {"active", "inactive", "failed"}, "active"),
     ):
         result = subprocess.run(["systemctl", action, TIMER.name], capture_output=True,
@@ -854,13 +855,43 @@ def _stop_policy_units() -> None:
         run(["systemctl", "stop", SERVICE.name])
 
 
+def _disable_timer(*, stop: bool = False) -> None:
+    if STORAGE_ROOT is None:
+        run(["systemctl", "disable", *(["--now"] if stop else []), TIMER.name])
+        return
+    # systemctl disable removes the *primary* linked unit as well as Wants
+    # links when the unit is outside the search path. Preserve the journaled
+    # primary reference; remove only our known activation link.
+    if stop and checked_regular(TIMER) is not None:
+        run(["systemctl", "stop", TIMER.name])
+    target = _control_reference(TIMER)
+    if target is None:
+        raise ValueError("Missing timer reference target")
+    wanted = TIMER.parent / "timers.target.wants" / TIMER.name
+    if os.path.lexists(wanted):
+        mount._trusted_directory(wanted.parent)
+        if (not wanted.is_symlink() or wanted.lstat().st_uid != 0
+                or os.readlink(wanted) not in (str(target), str(TIMER))):
+            raise ValueError("Unrecognized policy timer activation link")
+        wanted.unlink()
+        mount._fsync_directory(wanted.parent)
+    run(["systemctl", "daemon-reload"])
+    result = subprocess.run(["systemctl", "is-enabled", TIMER.name], capture_output=True,
+                            text=True, timeout=30, check=False)
+    if result.stdout.strip() not in ("linked", "disabled", "not-found"):
+        raise ValueError("Policy timer remains enabled or its status is uncertain")
+
+
 def _restore_timer_runtime(runtime: dict) -> None:
     run(["systemctl", "daemon-reload"])
     if checked_regular(TIMER) is not None:
         if runtime["timer_enabled"] and runtime["timer_active"]:
             run(["systemctl", "enable", "--now", TIMER.name])
         else:
-            run(["systemctl", "enable" if runtime["timer_enabled"] else "disable", TIMER.name])
+            if runtime["timer_enabled"]:
+                run(["systemctl", "enable", TIMER.name])
+            else:
+                _disable_timer()
             run(["systemctl", "start" if runtime["timer_active"] else "stop", TIMER.name])
 
 
@@ -906,7 +937,7 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
     _restore_snapshot(root, payload, retain=retain, validate_only=True)
     _stop_policy_units()
     if checked_regular(TIMER) is not None and data["files"]["timer"] is None:
-        run(["systemctl", "disable", TIMER.name])
+        _disable_timer()
     _restore_snapshot(root, payload, retain=retain)
     if runtime["recreate"]:
         run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
@@ -1301,7 +1332,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     atomic(JOURNAL, journal, 0o600)
     try:
         if migrating_lock:
-            run(["systemctl", "disable", "--now", TIMER.name])
+            _disable_timer(stop=True)
             _stop_policy_units()
         if provision_key:
             mount._trusted_directory(SECRET.parent)
@@ -1659,7 +1690,7 @@ def rollback_update(root: Path) -> None:
             if TIMER.exists():
                 run(["systemctl", "enable", "--now", TIMER.name])
             else:
-                run(["systemctl", "disable", "--now", TIMER.name])
+                _disable_timer(stop=True)
         if cross_layout:
             # The legacy file has been independently validated after
             # recreation and is equivalent to the current external policy.
@@ -1722,7 +1753,7 @@ def rollback(root: Path) -> None:
         _rollback_external(root, state, raw, old, backup_payload)
         return
     if TIMER.exists():
-        run(["systemctl", "disable", "--now", TIMER.name])
+        _disable_timer(stop=True)
     managed_snapshot = _legacy_archive(root, raw.encode()) if backup_payload is not None else None
     if backup_payload is not None:
         _restore_legacy(root, backup_payload)
@@ -1766,7 +1797,7 @@ def _rollback_external(root: Path, state: dict, raw: str, old: str,
     try:
         _stop_policy_units()
         if TIMER.exists():
-            run(["systemctl", "disable", TIMER.name])
+            _disable_timer()
         mount.remove_owned_override(root, state["override_hash"])
         if backup_payload is not None:
             _restore_legacy(root, backup_payload, preserve_policy=True)
