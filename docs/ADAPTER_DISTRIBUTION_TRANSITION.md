@@ -62,3 +62,102 @@ No automatic software update or channel switch is permitted.
 
 The inventory alone does not establish host compatibility, SMTP/DKIM
 acceptance, immutable build provenance or successful installation.
+
+## Phase 1 handoff
+
+The implemented distribution boundary is the verified inventory of the current
+Engine, not a separately published adapter. Phase 1 does not authorize an
+installation, claim live acceptance, or require the new host lifecycle to be
+implemented before phase 2. Source/CI baseline:
+`941f860bd9f0cf83fd7516aa0293bb81eda355ed` (both PR workflows passed).
+PR #57 remains a draft and excluded from automated integration.
+
+### Component disposition
+
+| Component | Decision and completion phase |
+| --- | --- |
+| `Dockerfile`, `compose.build.yaml`, `scripts/deploy_common.py`, `scripts/install_manager.py`, `scripts/update_manager.py` | Keep exact Engine identity, trusted build and managed Engine lifecycle. |
+| `core/adapter_manifest.py`, `core/adapter_build_manifest.py`, `core/adapter_release_selection.py` | Keep the Engine-owned manifest, frozen hashes and local target selection; add the shell script to the allowlist in phase 2. |
+| `.github/workflows/release.yml`, `scripts/adapter_release.py`, `tests/test_adapter_release.py` | Independent publication removed; retain protected Engine release gates. |
+| `scripts/adapter_package.py`, `scripts/adapter_distribution.py`, `scripts/adapter_trust.py`, `scripts/adapter_publisher.py`, `scripts/adapter_bootstrap.py` | Retain only for the existing host lifecycle and historical regression fixtures during transition; replace/remove their runtime callers in phase 2, finish cleanup in phase 3/4. Do not introduce any new dependency on the legacy distribution. |
+| `scripts/osw_adapter.py`, `scripts/mailcow_setup.py`, `scripts/mailcow_lifecycle.py`, `scripts/adapter_lock.py`, `scripts/mailcow_policy_mount.py` | Replace with one shell lifecycle in phase 2. Preserve ownership checks, safe locking, effective/live mounts, migration journals, and rollback semantics. |
+| `scripts/sync_domain_policy.py`, systemd service/timer definitions | Replace in phase 3 with in-process Lua and manual sync; no new legacy timer installations after the replacement. |
+| Existing four Rspamd Lua modules and domain policy contract | Keep MIME, CID, signing, DKIM ordering and fail-safe behavior; extend runtime in phase 3 without rewriting working MIME logic. |
+| `main.py`, `core/adapter_setup_errors.py` | Keep structured/redacted validation, independent configuration saves and authenticated APIs. Replace legacy command and status dependencies in phases 3/4. Preserve duplicate JSON field rejection when removing the package parser. |
+| `core/adapter_bootstrap_settings.py`, `scripts/adapter_bootstrap_command.py`, `core/adapter_status.py`, `core/adapter_monitor.py` | Migrate stored host preferences and evidence; replace legacy identity, candidate and publisher fields and command rendering in phases 3/4. Do not treat legacy status as proof of the new lifecycle. |
+| `SystemSetupDB.adapter_bootstrap`, `SystemSetupDB.adapter_status_report` | Migrate JSON contracts without losing root, endpoint or valid host preferences; discard obsolete trust pins and never convert old evidence into new verified evidence. Keep historical schema migrations. |
+| `static/css/portal.css`, `static/js/portal.js`, `templates/index.html` | Keep current validation and clipboard safeguards; phase 4 replaces legacy controls with Configuration and System Status tabs. |
+| `tests/adapter_browser.cjs`, `tests/adapter_browser.py`, `tests/adapter_distribution_smoke.py`, `tests/adapter_probe_fixture.py`, `tests/legacy_adapter_release_selection.py`, `tests/test_adapter_release_selection.py` | Keep existing lifecycle regression coverage while transitioning. Replace the signed-release fixture and host probes with the new lifecycle tests in phases 2–5; never report fixture success as real Mailcow acceptance. |
+| `tests/test_adapter_manifest.py`, `tests/test_adapter_build_manifest.py`, `tests/test_engine_manifest_selection.py`, `tests/test_adapter_monitor.py`, `tests/test_first_run_setup.py`, `tests/test_rbac_prompt03_matrix.py`, `tests/test_deployment_manager.py`, `tests/frontend_csp_smoke.cjs`, `.github/workflows/tests.yml` | Keep regression coverage and security assertions; adapt contracts with their replacements. Seven workflow files remain. |
+| Adapter release, bootstrap, distribution and manager checkpoint docs; setup acceptance docs and index | Retain historical migration information, not active instructions for separate releases. Rewrite operational runbook against the replacement in phases 2–5. |
+
+### Stable interface contract for the next phases
+
+All host calls use HTTPS with full certificate validation and the existing
+`X-Engine-Key` header. Never put secrets into URLs, logs or process arguments.
+All sensitive responses use `Cache-Control: no-store, private`. JSON input
+must be bounded, schema-validated and reject duplicate keys.
+
+**Manifest (implemented): GET /api/v1/engine/adapter-manifest.**
+Schema version 1 includes repository, adapter_type, engine_version, channel,
+source_commit, content_sha256, engine_api, policy_write, installable and files.
+Each file contains path, size, sha256 and url. The allowlist is fixed in source;
+phase 2 adds the actual `osw-adapter.sh` repository path and any indispensable
+static configuration file. Never use a host-supplied path or redirect to an
+unapproved origin. Each file URL is derived from the exact 40-character commit
+and the official repository. Verify byte count and hash before activation or
+execution. The bootstrap script itself must be verified before running it.
+
+**Compatibility (existing): GET /api/v1/engine/compatibility.**
+Keep schema version 1, engine_version, source_commit, engine_api and
+policy_write. The manifest must match these Engine facts. Host preflight must
+verify Mailcow, Rspamd and effective/live Compose compatibility before changing
+anything. Current inventory is not a tested host compatibility matrix; do not
+invent supported version ranges. The manifest remains installable=false until
+the replacement lifecycle and required compatibility checks are available.
+
+**Desired configuration (phase 3): GET /api/v1/engine/adapter-config.**
+Return schema_version, adapter_type, config_revision and a validated settings
+object containing the normalized mailcow_root, engine_url, failure_policy and
+policy_sync_interval_seconds (default 30). Additional settings, including
+policy age limits, must correspond to actual runtime support and preserve
+the existing security semantics. Revision is SHA-256 of canonical UTF-8 JSON
+of the validated settings (sorted keys, compact separators); no secrets or
+timestamps in the hash input. Never return the Engine API key in this endpoint.
+Keep the admin save and actual applied revision separate.
+
+**Dynamic policy (existing): GET /api/v1/mail/domain-policy.**
+Keep the existing v2 format, policy version, validity constraints and domain
+semantics. The periodic worker changes only the dynamic policy cache, never
+the desired admin settings or installed software. Explicit install/update/sync
+may apply administrative settings, and sync must not change software.
+
+**Host status (phase 3): POST /api/v1/engine/adapter-status.**
+Keep the existing authenticated v1 report for transition; introduce a v2
+schema with installation_id, root_sha256, observed_at, installation_state,
+source_commit, content_sha256, engine_version, channel, rspamd_version,
+applied_config_revision, policy_version, last_sync_result, last_successful_sync_at,
+integrity, integrity_checked_at and compatibility. Use null/unknown for
+unavailable evidence rather than claiming success. Preserve root binding,
+replay and conflict checks. Distinguish Engine-observed receipt time from
+host time. Reports are host assertions, not SMTP, DKIM or independent integrity
+proof. A missing/stale report alone cannot establish mailserver downtime.
+
+**Version/update selection (phase 2):** the only target is the current Engine
+manifest; compare channel and content_sha256 with the installed manifest and
+verify the installed files and required API/policy compatibility. If compatible
+and unchanged, report no software update required even if source_commit or
+engine_version changed. If hashes differ, stage and verify each target file
+before an explicit update. Channel mismatch requires explicit operator action;
+never switch automatically. A failed manifest or compatibility check must not
+trigger an installation or overwrite a working generation.
+
+### Completion boundary
+
+The separate publication infrastructure, production release discovery and
+publisher prerequisite are removed. A clean host install, actual individual
+file downloads, shell self-update, removal of old host files and timers, v2
+status/configuration APIs, and the final UI are intentionally deferred to their
+assigned phases. A complete local checkout is unavailable in the current
+execution environment; the exact code baseline above has passed the repository
+CI. No live SMTP/DKIM/Mailcow acceptance or production readiness is claimed.
