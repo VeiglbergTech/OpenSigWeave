@@ -3,7 +3,7 @@ import io
 import json
 from contextlib import redirect_stderr, nullcontext
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, MagicMock
 
 from core.adapter_status import AdapterStatusReport, receive, summarize, root_digest
 from scripts import sync_domain_policy as sync
@@ -116,6 +116,7 @@ class AdapterEvidenceTests(unittest.TestCase):
         response = Mock(status=200)
         response.read.return_value = b'{"status":"accepted"}'
         opener = Mock()
+        opener.open.return_value = MagicMock()
         opener.open.return_value.__enter__.return_value = response
         key = "k"*40
         with patch.object(sync, "_collect_host_status", return_value=payload) as collect, \
