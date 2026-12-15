@@ -1,6 +1,7 @@
 """Adapter health and setup contract tests."""
 import json
 import subprocess
+import shlex
 import unittest
 from urllib.request import ProxyHandler
 from urllib.error import HTTPError, URLError
@@ -136,52 +137,54 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertTrue(data["supported"])
         self.assertEqual(data["commands"], "", "Unversioned builds must fail closed")
 
-    def test_pinned_release_instructions_include_verified_domain_policy(self):
+    def test_engine_image_identity_alone_cannot_authorize_bootstrap(self):
         with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.11",
-                                     "OSW_RELEASE_SHA": "a" * 40}):
+                                      "OSW_RELEASE_SHA": "a" * 40}):
             info = adapter_instructions("mailcow_rspamd",
                                         "https://osw.example.org/api/v1/engine/signatures/")
+        self.assertEqual(info["commands"], "")
+        self.assertEqual(info["verify"], "")
+        self.assertFalse(info["smtp_verified"])
+
+    def test_independently_approved_release_generates_one_verified_host_command(self):
+        settings = {"root": "/opt/mailcow", "channel": "beta", "version": "0.1.0",
+                    "bootstrap_sha256": "a"*64, "publisher_key_id": "b"*64,
+                    "action": "auto", "adopt_unmanaged": False, "switch_channel": False}
+        endpoint = "https://osw.example.org/api/v1/engine/signatures/"
+        info = adapter_instructions("mailcow_rspamd", endpoint, bootstrap=settings)
         cmd = info["commands"]
-        self.assertIn("opensigweave_domain_policy.lua", cmd)
-        self.assertIn("scripts/sync_domain_policy.py", cmd)
-        self.assertIn("scripts/mailcow_setup.py", cmd)
-        self.assertIn("scripts/mailcow_policy_mount.py", cmd)
-        self.assertIn("scripts/adapter_lock.py", cmd)
-        self.assertIn("scripts/osw_adapter.py", cmd)
-        self.assertIn("scripts/mailcow_lifecycle.py", cmd)
-        self.assertIn("scripts/adapter_package.py", cmd)
-        self.assertIn("scripts/adapter_distribution.py", cmd)
-        self.assertIn("scripts/adapter_trust.py", cmd)
-        self.assertIn("sha256sum -c --status", cmd)
-        self.assertIn("releases/tags/", cmd)
-        self.assertIn("raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "a" * 40, cmd)
-        self.assertNotIn("REPLACE_WITH_TESTED_COMMIT", cmd)
-        self.assertNotIn("ENGINE_API_KEY=", cmd)
-        self.assertIn("activate", info["verify"])
-        # One host install block plus exactly two Mailcow terminal blocks.
-        self.assertEqual(sum(bool(x.strip()) for x in
-                             ("./install.sh", info["commands"], info["verify"])), 3)
-        self.assertEqual(cmd.count("sha256sum -c --status"), 13)
-        self.assertIn(".opensigweave-mailcow-source.json", cmd)
-        self.assertIn("Release asset hash changed during preparation", cmd)
-        self.assertIn('diff --mailcow-root', cmd)
-        self.assertIn('read -r OSW_CONFIRM', cmd)
-        self.assertIn('[ "$OSW_CONFIRM" = PREPARE ]', cmd)
-        subprocess.run(["bash", "-n"], input=cmd, text=True, check=True,
-                       capture_output=True)
+        argv = shlex.split(cmd)
+        self.assertEqual(argv[:4], ["sudo", "/usr/bin/python3", "-IB", "-c"])
+        self.assertIn("Bootstrap SHA-256 mismatch", argv[4])
+        self.assertIn("Unapproved bootstrap download origin", argv[4])
+        self.assertEqual(argv[5], "https://github.com/VeiglbergTech/OpenSigWeave/releases/download/"
+                                 "adapter-mailcow-rspamd-0.1.0-beta/adapter-mailcow-rspamd-0.1.0-beta.bootstrap.py")
+        self.assertEqual(argv[6], settings["bootstrap_sha256"])
+        self.assertEqual(argv[argv.index("--publisher-key-id")+1], settings["publisher_key_id"])
+        self.assertEqual(argv[argv.index("--mailserver-root")+1], settings["root"])
+        self.assertEqual(argv[argv.index("--engine-url")+1], endpoint)
+        self.assertEqual(argv[argv.index("--failure-policy")+1], "enabled")
+        self.assertNotIn("--yes", argv)
+        self.assertNotIn("--key-file", argv)
+        self.assertNotIn("--adopt-unmanaged", argv)
+        self.assertNotIn("raw.githubusercontent.com", cmd)
+        self.assertEqual(info["verify"], "")
         self.assertEqual(info["config"], "")
-        self.assertIn('OSW_FAILURE_POLICY=enabled', cmd)
-        self.assertIn('--failure-policy "$OSW_FAILURE_POLICY"', cmd)
-        with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.11",
-                                     "OSW_RELEASE_SHA": "a" * 40}):
-            disabled = adapter_instructions(
-                "mailcow_rspamd", "https://osw.example.org/api/v1/engine/signatures/",
-                "disabled",
-            )
-        self.assertIn("OSW_FAILURE_POLICY=disabled", disabled["commands"])
+        self.assertEqual(info["approval_source"], "administrator_attestation")
+        self.assertFalse(info["smtp_verified"])
+        subprocess.run(["bash", "-n"], input=cmd, text=True, check=True, capture_output=True)
+        disabled = adapter_instructions("mailcow_rspamd", endpoint, "disabled",
+                                        bootstrap=dict(settings, adopt_unmanaged=True))
+        args = shlex.split(disabled["commands"])
+        self.assertEqual(args[args.index("--failure-policy")+1], "disabled")
+        self.assertIn("--adopt-unmanaged", args)
+        for changes in ({"publisher_key_id": ""}, {"root": "/opt/../foreign"},
+                        {"root": "/opt/mailcow;touch"}, {"url": "https://other.invalid"}):
+            result = adapter_instructions("mailcow_rspamd", endpoint,
+                                          bootstrap=dict(settings, **changes))
+            self.assertEqual(result["commands"], "")
         with self.assertRaises(ValueError):
-            adapter_instructions("mailcow_rspamd", "https://osw.example.org/api/v1/engine/signatures/",
-                                 "strict")
+            adapter_instructions("mailcow_rspamd", endpoint, "strict")
 
 
 if __name__ == "__main__":

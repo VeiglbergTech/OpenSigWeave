@@ -9,12 +9,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
-import hashlib
 import re
 import secrets
 import socket
-import shlex
-from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request
 from urllib.error import URLError, HTTPError
@@ -157,141 +154,46 @@ def probe(server: str, url: str, *, fetch=None, password: str | None = None) -> 
                       "CONTROLLER_UNVERIFIED")
 
 
-MAILCOW_ARTIFACTS = (
-    "rspamd/opensigweave.lua",
-    "rspamd/opensigweave_mime.lua",
-    "rspamd/opensigweave_cid.lua",
-    "rspamd/opensigweave_domain_policy.lua",
-    "scripts/sync_domain_policy.py",
-    "scripts/mailcow_setup.py",
-    "scripts/mailcow_policy_mount.py",
-    "scripts/adapter_lock.py",
-    "scripts/osw_adapter.py",
-    "scripts/mailcow_lifecycle.py",
-    "scripts/adapter_package.py",
-    "scripts/adapter_distribution.py",
-    "scripts/adapter_trust.py",
-)
-
-
-def _mailcow_install_commands(engine_url: str, failure_policy: str = "enabled") -> tuple[str, str, str]:
-    """Two commands for the deployed, published release; never use moving branches."""
+def adapter_instructions(server: str, engine_url: str = "",
+                         failure_policy: str = "enabled", *, bootstrap=None) -> dict[str, object]:
+    """Admin-only copy instruction, no remote access or credential material."""
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
-    tag = os.environ.get("OSW_RELEASE_TAG", "").strip()
-    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
-    if not (re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])(?:-(?:alpha|beta)[1-9]\d*)?", tag)
-            and re.fullmatch(r"[a-f0-9]{40}", revision)):
-        return "", "", ("No immutable published release identity is available in this "
-                        "development/older image. Do not copy unverified adapters: deploy "
-                        "an approved release with built-in revision metadata.")
-    if not engine_url or not engine_url.startswith("https://"):
-        return "", "", "Save a valid engine HTTPS endpoint first."
-    root = Path(__file__).resolve().parents[1]
-    hashes = {}
-    try:
-        for path in MAILCOW_ARTIFACTS:
-            file = root / path
-            if file.is_symlink() or not file.is_file():
-                raise OSError("Missing adapter file")
-            hashes[path] = hashlib.sha256(file.read_bytes()).hexdigest()
-    except OSError:
-        return "", "", "The deployed image lacks required matching adapter files."
-    lines = [
-        "# Run from the Mailcow Docker Compose directory (on the Mailcow HOST).",
-        "(",
-        "set -eu",
-        "OSW_TAG=" + shlex.quote(tag),
-        "OSW_REV=" + shlex.quote(revision),
-        "OSW_ENGINE_URL=" + shlex.quote(engine_url),
-        "OSW_FAILURE_POLICY=" + shlex.quote(failure_policy),
-        "OSW_CHANNEL=" + shlex.quote("beta" if "-beta" in tag else ("stable" if "-" not in tag else "")),
-        "# Confirm that the release tag actually resolves to the image's pinned commit.",
-        "python3 - \"$OSW_TAG\" \"$OSW_REV\" <<'PY'",
-        "import json, sys, urllib.request",
-        "tag, expected = sys.argv[1:]",
-        "base = 'https://api.github.com/repos/VeiglbergTech/OpenSigWeave'",
-        "def get(path):",
-        "    req = urllib.request.Request(base + path, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'OpenSigWeave-Mailcow-installer'})",
-        "    with urllib.request.urlopen(req, timeout=15) as result:",
-        "        return json.load(result)",
-        "release = get('/releases/tags/' + tag)",
-        "if release.get('draft') or release.get('tag_name') != tag or not release.get('published_at'):",
-        "    raise SystemExit('Not a published release')",
-        "obj = get('/git/ref/tags/' + tag)['object']",
-        "if obj.get('type') == 'tag':",
-        "    obj = get('/git/tags/' + obj['sha'])['object']",
-        "if obj.get('type') != 'commit' or obj.get('sha') != expected:",
-        "    raise SystemExit('Deployed release/revision mismatch; refusing to install')",
-        "PY",
-        "OSW_TMP=\"$(mktemp -d)\"",
-        "trap 'rm -rf \"$OSW_TMP\"' EXIT",
-    ]
-    for path in MAILCOW_ARTIFACTS:
-        lines.extend((
-            "mkdir -p \"$OSW_TMP/" + path.rsplit("/", 1)[0] + "\"",
-            "curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 2 "
-            + shlex.quote("https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + revision + "/" + path)
-            + " -o \"$OSW_TMP/" + path + "\"",
-            "printf '%s  %s\\n' " + shlex.quote(hashes[path]) + " \"$OSW_TMP/" + path
-            + "\" | sha256sum -c --status",
-        ))
-    lines.extend((
-        "# Bind the independently verified asset hashes and pinned release",
-        "# revision to the installer's own read-only source verification.",
-        "python3 - \"$OSW_TMP\" \"$OSW_REV\" <<'PY'",
-        "import json, pathlib, sys",
-        "directory, revision = pathlib.Path(sys.argv[1]), sys.argv[2]",
-        "expected = " + repr(hashes),
-        "for name, checksum in expected.items():",
-        "    import hashlib",
-        "    if hashlib.sha256((directory / name).read_bytes()).hexdigest() != checksum:",
-        "        raise SystemExit('Release asset hash changed during preparation')",
-        "manifest = {'revision': revision, 'files': expected}",
-        "(directory / '.opensigweave-mailcow-source.json').write_text(json.dumps(manifest, sort_keys=True))",
-        "PY",
-        "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" diff "
-        "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\"",
-        "if [ ! -t 0 ]; then echo 'Interactive review required before preparation' >&2; exit 1; fi",
-        "printf 'Type PREPARE to apply the verified adapter files and managed configuration: '",
-        "IFS= read -r OSW_CONFIRM",
-        "[ \"$OSW_CONFIRM\" = PREPARE ] || { echo 'Preparation cancelled'; exit 1; }",
-        "sudo python3 \"$OSW_TMP/scripts/mailcow_setup.py\" prepare "
-        "--mailcow-root \"$PWD\" --source \"$OSW_TMP\" --revision \"$OSW_REV\" "
-        "--engine-url \"$OSW_ENGINE_URL\" --failure-policy \"$OSW_FAILURE_POLICY\" "
-        "${OSW_CHANNEL:+--channel \"$OSW_CHANNEL\"}",
-        ")",
-    ))
-    activation = (
-        "# Run from the same Mailcow Docker Compose directory after preparation.\n"
-        "sudo python3 /usr/local/lib/opensigweave-mailcow/mailcow_setup.py "
-        "activate --mailcow-root \"$PWD\""
-    )
-    return "\n".join(lines), activation, ""
-
-
-def adapter_instructions(server: str, engine_url: str = "",
-                         failure_policy: str = "enabled") -> dict[str, object]:
-    """Administrator-only, no-secret release-pinned Mailcow setup instructions."""
     if server == "mailcow_rspamd":
-        commands, verify, issue = _mailcow_install_commands(engine_url, failure_policy)
+        from core.adapter_bootstrap_settings import read_settings
+        from scripts.adapter_package import PackageError
+
+        commands = ""
+        release_id = None
+        issue = ""
+        try:
+            settings = read_settings(bootstrap)
+            if not settings.ready:
+                issue = ("Save the Mailcow directory, release channel, exact published adapter "
+                         "version and independently confirmed bootstrap/publisher fingerprints. "
+                         "No installation command is available until these are configured.")
+            elif not engine_url:
+                issue = "Save a valid Engine HTTPS endpoint first."
+            else:
+                commands = settings.render(engine_url, failure_policy)
+                release_id = ("adapter-mailcow-rspamd-" + settings.version + "-" + settings.channel)
+        except (ValueError, PackageError, TypeError):
+            issue = "Invalid saved bootstrap settings. Review and save the approved release configuration."
         return {
             "supported": True, "title": "Mailcow / Rspamd",
             "description": issue or (
-                "Run both blocks from your Mailcow Compose checkout, regardless of "
-                "whether OpenSigWeave is on the same host. The first block verifies "
-                "the published release revision and SHA-256 of all thirteen adapter assets, "
-                "installs four Lua modules, fetches the authenticated offline domain "
-                "policy and asks for ENGINE_API_KEY via masked terminal entry. "
-                "The second validates, activates Rspamd and enables 5-minute "
-                "host-side domain-policy synchronization using a separate read-only policy directory. You must securely transfer "
-                "the Engine API key from the OpenSigWeave host; it never appears here. "
-                "The selected Failure Policy is written to the host only when the "
-                "administrator runs preparation and activation. Editing the UI "
-                "does not remotely change Mailcow. TLS must be valid; verify "
-                "a real received SMTP message separately."
+                "Copy the single verified bootstrap command and run it on the Mailcow host. "
+                "The host checks the approved bootstrap SHA-256, pinned publisher, signed release, "
+                "compatibility and local installation state. It asks for explicit approval and "
+                "prompts for an Engine key only if needed. No installation or update runs from this page. "
+                "The pins are administrator-attested; publication, compatibility and SMTP delivery "
+                "are not verified by OpenSigWeave's web interface."
             ),
-            "commands": commands, "verify": verify, "config": "",
+            "commands": commands, "verify": "", "config": "",
+            "release_id": release_id,
+            "distribution": "signed_bootstrap",
+            "approval_source": "administrator_attestation" if commands else None,
+            "smtp_verified": False,
         }
     if server == "rspamd":
         return {"supported": True, "title": "Rspamd / other MTA",
