@@ -7,9 +7,11 @@
   CSP controller compatibility.
 - Alpine CSP 3.17.5 is self-hosted from its pinned npm package. No external
   runtime CDN is needed; no inline scripts were added.
-- Default branding logo is proportionally resized to at most 512×512 and PNG
-  recompressed at image build time. Dedicated 48×48 PNG favicon replaces the
-  full-size fallback. Custom administrator branding uploads remain unchanged.
+- The default branding logo is the repository's `branding/logo.svg`, served
+  unchanged as `image/svg+xml`. The Docker build generates a dedicated 48×48
+  PNG favicon from that same SVG. Source-only runs fall back to the SVG when
+  the generated favicon is absent. Existing branding URLs are retained;
+  custom administrator branding uploads remain PNG/ICO only.
 - CSS/JS and lazy editor URLs use a shared content SHA-256 prefix generated from
   **deployed bytes**; only matching revision queries get
   `Cache-Control: public, max-age=31536000, immutable`. Old, absent, malformed

@@ -1,4 +1,4 @@
-// Build-time frontend minification and lossless image encoding; no runtime JS tooling.
+// Build-time frontend minification and favicon rasterization; no runtime JS tooling.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -30,13 +30,12 @@ async function run(){
   fs.copyFileSync("/tmp/ckeditor5/node_modules/@alpinejs/csp/dist/cdn.min.js",path.join(out,"alpine-csp.min.js"));
   for(const file of scripts) await minify("js",file,"js");
   for(const file of styles) await minify("css",file,"css");
-  const logo=path.join(root,"logo.png");
-  await sharp(logo).rotate().resize({width:512,height:512,fit:"inside",withoutEnlargement:true})
-    .png({compressionLevel:9,palette:false}).toFile(path.join(out,"logo.png"));
-  await sharp(logo).rotate().resize(48,48,{fit:"contain",background:{r:0,g:0,b:0,alpha:0}})
+  // Keep the repository SVG byte-for-byte; only the small favicon needs rasterization.
+  const logo=path.join(root,"logo.svg");
+  await sharp(logo).resize(48,48,{fit:"contain",background:{r:0,g:0,b:0,alpha:0}})
     .png({compressionLevel:9}).toFile(path.join(out,"favicon.png"));
-  measurements.push({file:"branding/logo.png",source_bytes:fs.statSync(logo).size,
-    optimized_bytes:fs.statSync(path.join(out,"logo.png")).size});
+  const logoBytes=fs.statSync(logo).size;
+  measurements.push({file:"branding/logo.svg",source_bytes:logoBytes,optimized_bytes:logoBytes});
   fs.writeFileSync(path.join(out,"asset-metrics.json"),JSON.stringify({
     method:"build-time file size, not actual browser-transferred bytes",
     files:measurements,source_bytes:measurements.reduce((s,x)=>s+x.source_bytes,0),

@@ -2285,11 +2285,13 @@ async function main() {
     }
     const bundledLogo = await page.request.get(baseURL + "/branding/logo.png");
     assert.equal(bundledLogo.status(), 200, "built-in logo must remain available after restoring defaults");
+    assert.equal(bundledLogo.headers()["content-type"], "image/svg+xml", "default logo must use SVG");
     assert.deepEqual(await (await page.request.get(baseURL + "/branding/logo-dark.png")).body(), await bundledLogo.body(), "dark mode must fall back to standard logo");
     assert.notDeepEqual(await bundledLogo.body(), brandingLogoBytes, "built-in image must replace the custom logo");
     const restoredFavicon = await page.request.get(baseURL + "/branding/favicon");
     const bundledFavicon = await page.request.get(baseURL + "/branding/builtin/favicon");
     assert.equal(bundledFavicon.status(), 200, "dedicated bundled favicon must remain available");
+    assert.equal(bundledFavicon.headers()["content-type"], "image/png", "Docker must rasterize the SVG favicon");
     assert.deepEqual(await restoredFavicon.body(), await bundledFavicon.body(),
       "reset favicon must restore the bundled favicon, not the original logo image");
     assert.notDeepEqual(await restoredFavicon.body(), await bundledLogo.body(),

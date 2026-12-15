@@ -166,11 +166,16 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('DEFAULT_SIGNATURE_IMAGE_BYTES', self.source)
         dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        self.assertNotIn("branding/logo.png", dockerignore)
-        self.assertNotIn("branding/logo.png", gitignore)
-        logo = (ROOT / "branding" / "logo.png").read_bytes()
-        self.assertTrue(logo.startswith(b"\x89PNG\r\n\x1a\n"))
+        from xml.etree import ElementTree
+
+        self.assertNotIn("branding/logo.svg", dockerignore)
+        self.assertNotIn("branding/logo.svg", gitignore)
+        logo = ROOT / "branding" / "logo.svg"
+        self.assertEqual(ElementTree.parse(logo).getroot().tag,
+                         "{http://www.w3.org/2000/svg}svg")
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY branding/logo.svg ./logo.svg", dockerfile)
+        self.assertNotIn("COPY branding/logo.png", dockerfile)
         self.assertRegex(dockerfile, r"(?m)^FROM node:[0-9]+\.[0-9]+\.[0-9]+-alpine[0-9]+\.[0-9]+ AS ckeditor$")
         self.assertNotIn("FROM node:22-alpine AS ckeditor", dockerfile)
         for obsolete in (

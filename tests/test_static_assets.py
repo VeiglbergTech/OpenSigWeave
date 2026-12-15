@@ -45,6 +45,28 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('<script src="/static/js/theme.js?v={{ static_version() }}"',source)
         self.assertIn('<script src="/static/js/portal.js?v={{ static_version() }}"',source)
 
+    def test_bundled_svg_is_the_runtime_branding_source(self):
+        from xml.etree import ElementTree
+        logo = ROOT / "branding" / "logo.svg"
+        self.assertEqual(ElementTree.parse(logo).getroot().tag,
+                         "{http://www.w3.org/2000/svg}svg")
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("COPY branding/logo.svg ./logo.svg", dockerfile)
+        self.assertNotIn("COPY branding/logo.png", dockerfile)
+        self.assertNotIn("/assets/logo.png", dockerfile)
+        script = (ROOT / "scripts" / "build_frontend_assets.cjs").read_text()
+        self.assertIn('path.join(root,"logo.svg")', script)
+        self.assertIn('path.join(out,"favicon.png")', script)
+
+    def test_readme_banner_is_documentation_only(self):
+        banner = ROOT / "branding" / "banner.png"
+        with banner.open("rb") as image:
+            self.assertEqual(image.read(8), b"\x89PNG\r\n\x1a\n")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn('src="branding/banner.png"', readme)
+        self.assertNotIn('src="branding/logo.svg"', readme)
+        self.assertIn("branding/banner.png", (ROOT / ".dockerignore").read_text().splitlines())
+
     def test_only_public_assets_minified(self):
         script=(ROOT/"scripts"/"build_frontend_assets.cjs").read_text()
         self.assertIn("minifyIdentifiers:false",script)

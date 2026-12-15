@@ -844,8 +844,15 @@ def _bundled_branding_response(*, favicon: bool = False, request: Request | None
     path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
-    media_type = "image/png" if path.suffix.lower() == ".png" else "image/x-icon"
+    media_type = {
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
+    }[path.suffix.lower()]
     headers = _branding_cache_headers(path.read_bytes())
+    # Only the trusted bundled SVG is served; uploaded branding remains PNG/ICO.
+    if media_type == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     if _branding_not_modified(request, headers["ETag"]):
         return Response(status_code=304, headers=headers)
     return FileResponse(path, media_type=media_type, headers=headers)
@@ -1007,7 +1014,7 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "app_name": DEFAULT_APP_NAME,
         "app_color": DEFAULT_APP_COLOR,
         "has_logo": BUILTIN_LOGO_PATH.is_file(),
-        "has_favicon": BUILTIN_FAVICON_PATH.is_file() or os.path.isfile("branding/logo.png"),
+        "has_favicon": BUILTIN_FAVICON_PATH.is_file() or BUILTIN_LOGO_PATH.is_file(),
         "has_custom_logo": False,
         "has_custom_favicon": False,
     }
