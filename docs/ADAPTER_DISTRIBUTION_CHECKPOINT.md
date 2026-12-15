@@ -21,11 +21,17 @@ The first implementation introduces a separate signed package format in
 - Offline tests generate temporary Ed25519 keys; no production key is
   generated or stored in Git.
 
-Remaining phase 04 work: bounded GitHub release downloads and tag
-provenance; persistent high-water marks and trusted key provisioning/
-rotation; protected versioned staging and manager integration; actual
-compatibility detection and evidence validation; stable/main and
-beta/beta publication gate in the existing release workflow. The manager
+The distribution module adds fixed-origin bounded anonymous GitHub downloads,
+published channel and exact tag/commit checks, asset digests, versioned protected
+staging, and persistent per-channel monotonic acceptance. A retry of the exact
+accepted manifest is permitted; a lower sequence, lower or reused version, or
+changed bytes under the same identity is refused. No execution occurs in these
+helpers.
+
+Remaining phase 04 work: trusted key provisioning/rotation, integration of
+these helpers into the installed manager, actual compatibility detection
+and evidence validation, stable/main and beta/beta publication gate in the
+existing release workflow. The manager
 still uses the existing local pinned source path until these are wired.
 Production signer and independent root approval are operator prerequisites.
 No live tests, release publication, or beta promotion.
