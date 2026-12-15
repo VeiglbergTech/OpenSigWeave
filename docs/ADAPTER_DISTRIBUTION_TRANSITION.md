@@ -191,7 +191,18 @@ does not install or execute legacy management components. Centrally validated
 MIME/CID settings participate in the desired revision and migration checks.
 The old host programs and publisher are excluded from the Engine image;
 CI injects them only into its isolated historical regression container.
-The previous source-level legacy UI/command/status compatibility dependencies
-remain for the transition, with historical fixtures retained for regression. The manifest remains installable=false
-pending live Mailcow acceptance and the UI replacement; the earlier phase
-handoff is historical.
+The phase-4 replacement removes legacy release selection, package command
+rendering and candidate status from the production Engine path. Historical
+regression fixtures are kept out of the Engine image. The manifest remains
+installable=false pending live Mailcow acceptance; earlier handoffs are historical.
+
+## Phase 4 management replacement
+
+The Engine exposes current target identity, saved/applied revisions, command
+eligibility and bounded status evidence. It generates administrative commands
+only on an authenticated, CSRF-protected HTTPS POST; the install key is neither
+included in settings responses nor rendered in the browser. The new two-tab
+page and API are described in [Shell adapter lifecycle](MAILCOW_SHELL_LIFECYCLE.md).
+Legacy v1 host reports remain migration evidence only. No package publisher,
+independent adapter release or legacy manager is needed in the Engine image.
+The phase-5 live acceptance gate is unchanged.

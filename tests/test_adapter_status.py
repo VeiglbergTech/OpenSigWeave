@@ -5,7 +5,8 @@ from contextlib import redirect_stderr, nullcontext
 import unittest
 from unittest.mock import patch, Mock, MagicMock
 
-from core.adapter_status import AdapterStatusReport, receive, summarize, root_digest, current_host_profile
+from core.adapter_status import AdapterStatusReport, receive, root_digest
+from tests.legacy_adapter_status import summarize, current_host_profile
 from scripts import adapter_package as pkg
 from scripts import sync_domain_policy as sync
 from scripts import adapter_lock

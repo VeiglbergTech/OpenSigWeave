@@ -14,13 +14,13 @@ unit, cron job, or resident adapter process are installed by the new script.
 The embedded Python is part of the single shell file and is executed only
 for an administrative command. Static analysis explicitly extracts its body.
 
-The future Engine-generated installation command must verify the script's
+The Engine-generated installation command verifies the script's
 SHA-256 before execution from a trusted root-owned location. The initial
 install also validates its own hash, Engine URL, Engine release version,
 channel, exact source commit, and Engine compatibility response. The key
 is supplied noninteractively via original stdin (`--key-stdin`), not argv,
 environment variables, or URL. Use a protected terminal/clipboard; the
-future copied command may leave a secret in shell history. Do not copy
+copied command may leave a secret in shell history. Do not copy
 credentials into issue reports. Later commands use the protected local key.
 
 The default root is the script's containing directory. Initial bootstrap
@@ -176,9 +176,9 @@ time independently.
 
 Keep the manifest non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated. Source-level historical fixtures and legacy API/UI compatibility modules
-remain pending the phase-4 replacement. These fixtures are not new runtime
-components and must not be used for installation. No protected-branch merge or beta promotion is authorized.
+have been validated. Historical distribution programs remain solely as regression fixtures and
+are excluded from the Engine image. Legacy report parsing is retained only
+for migration; it never certifies the current lifecycle. No protected-branch merge or beta promotion is authorized.
 
 Local evidence for the migration and runtime change: 27 targeted Python
 tests passed using real filesystem transactions and simulated Engine,
@@ -190,3 +190,34 @@ CI baseline `2931c9a4009f6e54b28872bf91ae879cc1b8b618`: both PR workflows passed
 the Lua controller fixture and all six legacy migration tests. The image
 exclusion change requires a fresh CI run. Live mailserver acceptance is
 not implied by those results.
+
+## Phase 4: Mailserver management
+
+The administration page has two tabs: **Configuration** and **System Status**.
+Configuration contains Mail Server Settings, Adapter Settings and Adapter
+Management. Save desired settings independently of release eligibility or host
+contact. Disabled controller monitoring does not validate unused probe values.
+The saved revision covers the supported host settings, including policy interval,
+MIME size and response limits, timeout, inline image mode and system senders.
+Only `sync` or explicit installation/update applies these settings on the host.
+
+The eight management actions are install, update, sync, status, verify, rollback,
+uninstall and uninstall --all. The browser requests a command on demand with
+POST `/api/admin/mail-adapter-command`, the saved revision and current target
+commit/content hash. The endpoint requires an authenticated administrator
+browser session, CSRF token and HTTPS; it rejects stale configuration or target
+identity. It never executes a command. GET/PUT settings expose eligibility,
+not credentials or secret-bearing commands. The key stays masked in the UI;
+only the explicit installation clipboard action receives the complete command.
+Responses are no-store. Protect the clipboard, terminal history and any host
+sudo input/output logging because the copied installation script contains the
+key. The bootstrap passes the key via stdin, not an argument or environment
+variable, and checks the exact downloaded bytes before execution.
+
+The System Status tab has eight compact evidence rows. Missing or stale host
+reports are Unknown, not Online, and a previous integrity scan does not become
+a new scan on heartbeat. Advanced Diagnostics is collapsed by default and
+shows revisions, hashes, report timestamps and detailed evidence. Installation
+and update remain blocked while `installable: false`; the eligible-target
+path, including initial copy before the first host report, is covered by test
+fixtures. Live SMTP, DKIM and Mailcow acceptance remain phase-5 gates.

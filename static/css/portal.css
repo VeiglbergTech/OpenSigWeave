@@ -2062,3 +2062,26 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
 html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-invalid="true"] {
     outline-color: #b91c1c;
 }
+
+/* Compact mailserver management. Keep status meaning in text, not color alone. */
+.osw-adapter-field {
+    display: block; width: 100%; margin-top: .25rem; padding: .5rem .75rem;
+    border: 1px solid var(--osw-border, #4b5563); border-radius: .375rem;
+    background: var(--osw-input-bg, transparent); color: inherit;
+}
+.osw-adapter-field[aria-invalid="true"] { border-color: #ef4444; }
+.osw-adapter-field:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+.osw-adapter-command-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
+.osw-adapter-command-grid button { justify-content: center; }
+.osw-adapter-status-table { width: 100%; border-collapse: collapse; }
+.osw-adapter-status-table th, .osw-adapter-status-table td {
+    text-align: left; padding: .55rem .5rem; border-bottom: 1px solid var(--osw-border, #64748b55);
+}
+.osw-adapter-status-table th[scope="row"] { font-weight: 400; }
+.osw-adapter-indicator { display: inline-flex; gap: .45rem; align-items: center; font-weight: 500; }
+.osw-adapter-indicator::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: #94a3b8; }
+.osw-adapter-indicator[data-tone="ok"]::before { background: #16a34a; }
+.osw-adapter-indicator[data-tone="error"]::before { background: #dc2626; }
+.osw-adapter-diagnostic-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 16rem),1fr)); gap: .75rem; }
+.osw-adapter-diagnostic-grid dt { font-weight: 500; }
+.osw-adapter-diagnostic-grid dd { margin: .2rem 0 0; }

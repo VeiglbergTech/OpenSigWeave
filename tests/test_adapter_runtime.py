@@ -68,6 +68,22 @@ class RuntimeContractTests(unittest.TestCase):
         new, _ = self.receive(record, **dict(heartbeat, content_sha256="f"*64))
         self.assertIsNone(new["last_integrity"])
 
+    def test_heartbeat_preserves_generation_evidence_and_freshness(self):
+        record, _ = self.receive()
+        changes = dict(event="heartbeat", integrity="unknown", integrity_checked_at=None,
+                       compatibility="unknown", last_sync_result="unknown",
+                       last_successful_sync_at=None, observed_at=self.now+1)
+        fresh, _ = self.receive(record, **changes)
+        summary = summarize_runtime(fresh, self.desired, self.selected, now_ms=self.now+10000)
+        self.assertEqual(summary["compatibility"], "host_reported_preflight_passed")
+        self.assertEqual(summary["compatibility_checked_at"], self.now)
+        self.assertEqual(summary["sync_result"], "success")
+        self.assertEqual(summary["last_successful_sync_at"], self.now//1000)
+        self.assertEqual(summary["fresh_until"], (self.now+115000)//1000)
+        changed, _ = self.receive(record, **dict(changes, content_sha256="f"*64))
+        self.assertIsNone(changed["last_compatibility"])
+        self.assertIsNone(changed["last_sync"])
+
     def test_summary_drift_stale_and_no_smtp_claim(self):
         record, _ = self.receive()
         summary = summarize_runtime(record, self.desired, self.selected, now_ms=self.now+10000)

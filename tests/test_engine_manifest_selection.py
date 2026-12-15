@@ -39,11 +39,9 @@ class EngineManifestSelectionTests(unittest.TestCase):
         self.assertEqual(result.source_commit, "a" * 40)
         self.assertEqual(result.channel, "beta")
         self.assertEqual(result.content_sha256, source.build_manifest(self.root)["content_sha256"])
-        self.assertFalse(result.verified)
         self.assertFalse(result.public()["installable"])
-        self.assertFalse(result.public()["signature_verified"])
-        self.assertIsNone(result.public()["release_id"])
-        self.assertIsNone(result.public()["version"])
+        for obsolete in ("signature_verified", "release_id", "version"):
+            self.assertNotIn(obsolete, result.public())
 
     def test_invalid_engine_identity_does_not_read_manifest(self):
         with patch.dict(os.environ, {"OSW_RELEASE_TAG": "dev"}):
@@ -64,5 +62,5 @@ class EngineManifestSelectionTests(unittest.TestCase):
         self.record.unlink()
         result = selection.resolve_release()
         self.assertEqual(result.status, "manifest_unavailable")
-        self.assertFalse(result.verified)
+        self.assertFalse(result.manifest_verified)
         self.assertEqual(result.source_commit, "")

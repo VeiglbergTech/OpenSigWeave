@@ -1,5 +1,7 @@
 # Universal adapter installation and lifecycle — architecture (Prompt 01)
 
+> **Historical baseline:** PR #57 supersedes this proposed package/global-manager/timer architecture with the [Engine-owned shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md). Retained for migration and regression evidence, not current installation instructions.
+
 Status: proposed implementation contract for 2026.12-beta; documentation only.
 Baseline: dev f65cb12cce49cccf126e193a0ed0d192f53b49fd (2026-12-14).
 This extends [mail adapter architecture](MAIL_ADAPTER_ARCHITECTURE.md) and

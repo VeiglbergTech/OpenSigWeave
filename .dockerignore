@@ -42,3 +42,6 @@ scripts/mailcow_setup.py
 scripts/osw_adapter.py
 scripts/sync_domain_policy.py
 scripts/adapter_publisher.json
+core/adapter_bootstrap_settings.py
+scripts/adapter_bootstrap_command.py
+scripts/adapter_package.py

@@ -123,6 +123,8 @@ def receive_runtime(previous, report: RuntimeReport, *, expected_root: str, now_
     if not expected_root or report.root_sha256 != digest(expected_root.encode("utf-8")):
         raise ValueError("REPORT_ROOT_NOT_CONFIGURED")
     last_integrity = None
+    last_compatibility = None
+    last_sync = None
     if previous:
         old = previous["report"]
         if previous.get("conflict") or old["installation_id"] != report.installation_id:
@@ -133,10 +135,20 @@ def receive_runtime(previous, report: RuntimeReport, *, expected_root: str, now_
         if is_runtime_record(previous) and all(old.get(k) == getattr(report, k) for k in
                 ("source_commit", "content_sha256", "applied_config_revision", "installation_state")):
             last_integrity = previous.get("last_integrity")
+            last_compatibility = previous.get("last_compatibility")
+            last_sync = previous.get("last_sync")
+    if report.compatibility != "unknown":
+        last_compatibility = {"result": report.compatibility, "checked_at": report.observed_at}
+    if report.last_sync_result != "unknown":
+        last_sync = {"result": report.last_sync_result, "policy_version": report.policy_version,
+                     "last_successful_sync_at": report.last_successful_sync_at or (last_sync or {}).get("last_successful_sync_at")}
+    elif last_sync and last_sync.get("policy_version") != report.policy_version:
+        last_sync = None
     if report.integrity != "unknown":
         last_integrity = {"result": report.integrity, "checked_at": report.integrity_checked_at}
     return {"report": report.model_dump(), "received_at_ms": now_ms, "conflict": False,
-            "last_integrity": last_integrity}, "accepted"
+            "last_integrity": last_integrity, "last_compatibility": last_compatibility,
+            "last_sync": last_sync}, "accepted"
 
 
 def summarize_runtime(stored, desired, selected, *, now_ms: int) -> dict:
@@ -157,20 +169,27 @@ def summarize_runtime(stored, desired, selected, *, now_ms: int) -> dict:
         stale_ms = (desired["settings"]["policy_sync_interval_seconds"] * 3 + 15) * 1000
         fresh = now_ms - received <= stale_ms
         evidence = stored.get("last_integrity") or {}
+        compatibility = stored.get("last_compatibility") or {}
+        sync = stored.get("last_sync") or {}
+        last_success = report.last_successful_sync_at or sync.get("last_successful_sync_at")
         result.update(status="reported" if fresh else "stale", installation_state=report.installation_state,
+                      fresh_until=(received + stale_ms) // 1000,
+                      target_installable=bool(getattr(selected, "installable", False)),
                       last_contact_at=received // 1000, reported_at=report.observed_at // 1000,
-                      installed_revision=report.source_commit, installed_adapter_version=report.engine_version,
-                      installed_content_sha256=report.content_sha256, release_channel=report.channel,
+                      installed_revision=report.source_commit, installed_engine_version=report.engine_version,
+                      installed_content_sha256=report.content_sha256, channel=report.channel,
                       rspamd_version=report.rspamd_version, policy_version=report.policy_version,
-                      sync_result=report.last_sync_result, applied_config_revision=report.applied_config_revision,
-                      last_successful_sync_at=(report.last_successful_sync_at // 1000 if report.last_successful_sync_at else None),
+                      sync_result=sync.get("result", report.last_sync_result), applied_config_revision=report.applied_config_revision,
+                      last_successful_sync_at=(last_success // 1000 if last_success else None),
+                      event=report.event, compatibility_checked_at=compatibility.get("checked_at"),
                       integrity=evidence.get("result", "unknown"), integrity_checked_at=evidence.get("checked_at"))
         if not fresh or report.installation_state != "installed":
             return result
         result["configuration_status"] = ("synchronized" if report.applied_config_revision == desired["config_revision"] else "out_of_sync")
-        if report.compatibility == "host_preflight_passed":
+        compatibility_result = compatibility.get("result", report.compatibility)
+        if compatibility_result == "host_preflight_passed":
             result["compatibility"] = "host_reported_preflight_passed"
-        elif report.compatibility == "failed":
+        elif compatibility_result == "failed":
             result["compatibility"] = "failed"
         if result["integrity"] == "failed":
             result["update_status"] = "local_review_required"

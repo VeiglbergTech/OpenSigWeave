@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tests.test_first_run_setup import BrowserBootstrapTests, main
 from fastapi.testclient import TestClient
 from tests import legacy_adapter_release_selection as selection
+from tests.legacy_adapter_management import legacy_configuration
 from unittest.mock import patch
 from scripts import adapter_package as pkg, adapter_bootstrap, adapter_publisher
 from scripts.osw_adapter import VERSION
@@ -240,7 +241,7 @@ if __name__ == "__main__":
     case = BrowserBootstrapTests()
     try:
         case.setUp()
-        with patch.object(main, "resolve_release", selection.resolve_release):
+        with patch.object(main, "_admin_adapter_configuration", legacy_configuration):
             exercise(case, endpoint)
     finally:
         case.doCleanups()

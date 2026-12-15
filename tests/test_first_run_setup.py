@@ -342,7 +342,7 @@ class BrowserBootstrapTests(unittest.TestCase):
         path = "/api/admin/mail-adapter-setup"
         payload.update(mail_server="mailcow_rspamd", bootstrap={"root": "/opt/../bad"},
                        engine_url="https://user:never-reflect@engine.example.org",
-                       controller_url="http://rspamd:11334", monitoring_interval=15)
+                       controller_url="http://rspamd:11334", monitoring_interval=15, monitoring_enabled=True)
         self.assertEqual(self.client.put(path, json=payload).json()["code"], "csrf_failed")
         def save():
             return self.client.put(path, json=payload, headers={"X-CSRF-Token": csrf})
@@ -353,12 +353,15 @@ class BrowserBootstrapTests(unittest.TestCase):
                          {"bootstrap.root", "monitoring_interval", "controller_url", "engine_url"})
         payload.update(engine_url="", bootstrap={}, controller_url="", monitoring_interval=300)
         self.assertEqual([e["code"] for e in save().json()["errors"]], ["required", "required"])
-        payload.update(engine_url="https://app.example.org", bootstrap={"root": "/opt/mailcow/"})
+        payload.update(engine_url="https://app.example.org", bootstrap={"root": "/opt/mailcow/"},
+                       monitoring_enabled=False, controller_url="http://invalid-host", monitoring_interval=1)
         with patch("scripts.adapter_distribution.download", side_effect=AssertionError("network on PUT")):
             saved = save()
             self.assertEqual(saved.status_code, 200)
             self.assertEqual(saved.json()["bootstrap"]["root"], "/opt/mailcow")
             self.assertEqual(saved.json()["host_report"]["status"], "not_reported")
+            self.assertEqual(saved.json()["controller_url"], "")
+            self.assertEqual(saved.json()["monitoring_interval"], 300)
         with patch.object(self.Session.class_, "commit", side_effect=main.SQLAlchemyError("never-reflect")):
             result = save()
             self.assertEqual(result.status_code, 503)
@@ -384,13 +387,15 @@ class BrowserBootstrapTests(unittest.TestCase):
             row = db.get(SystemSetupDB, 1)
             row.mail_server = payload["mail_server"] = "mailcow_rspamd"
             row.adapter_bootstrap = {"root": "/opt/existing/", "version": "legacy",
-                                     "publisher_key_id": "untrusted", "action": "update"}
+                                     "publisher_key_id": "untrusted", "action": "update",
+                                     "policy_sync_interval_seconds": 60}
             db.commit()
         for _ in range(2):
             data = self.client.put(path, json=payload, headers={"X-CSRF-Token": csrf}).json()
             self.assertEqual(data["bootstrap"]["root"], "/opt/existing")
-            self.assertEqual(data["bootstrap"]["action"], "update")
-            self.assertFalse(data["bootstrap"]["publisher_key_id"])
+            self.assertEqual(data["bootstrap"]["policy_sync_interval_seconds"], 60)
+            self.assertNotIn("action", data["bootstrap"])
+            self.assertNotIn("publisher_key_id", data["bootstrap"])
         with self.Session() as db:
             self.assertNotIn("untrusted", str(db.get(SystemSetupDB, 1).adapter_bootstrap))
 

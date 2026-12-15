@@ -7,7 +7,8 @@ import unittest
 from urllib.request import ProxyHandler
 from urllib.error import HTTPError, URLError
 from unittest.mock import patch
-from core.adapter_monitor import probe, validate_controller_url, adapter_instructions
+from core.adapter_monitor import probe, validate_controller_url
+from tests.legacy_adapter_management import adapter_instructions
 from tests.legacy_adapter_release_selection import ReleaseSelection
 
 

@@ -16,24 +16,14 @@ class ReleaseSelection:
     content_sha256: str = ""
     manifest_verified: bool = False
 
-    # The legacy installation command must not treat a source inventory as
-    # a signed package or permission to execute a bootstrap.
-    verified = False
-    valid_until = 0
-    manifest_sha256 = ""
-
-    def effective_settings(self, stored):
-        from core.adapter_bootstrap_settings import host_settings
-        return host_settings(stored).without_release()
+    installable: bool = False
 
     def public(self) -> dict:
         return {
             "status": self.status, "engine_version": self.engine_version or None,
             "channel": self.channel or None, "source_commit": self.source_commit or None,
             "content_sha256": self.content_sha256 or None,
-            "manifest_verified": self.manifest_verified, "installable": False,
-            "version": None, "signature_verified": False, "valid_until": None,
-            "compatibility_scope": "engine_source_only", "release_id": None,
+            "manifest_verified": self.manifest_verified, "installable": self.installable,
         }
 
 
@@ -52,4 +42,4 @@ def resolve_release(*, detected: dict | None = None, allow_network: bool = True)
     except (OSError, ValueError):
         return ReleaseSelection("manifest_unavailable", version, channel)
     return ReleaseSelection("manifest_ready", version, channel, revision,
-                            manifest["content_sha256"], True)
+                            manifest["content_sha256"], True, manifest["installable"])

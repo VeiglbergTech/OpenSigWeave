@@ -413,59 +413,54 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.doesNotMatch(template, /x-data="\{ showHtml: false \}"/);
   assert.doesNotMatch(template, /document\.getElementById\(/);
   assert.doesNotMatch(template, /https:\/\/cdn\.jsdelivr\.net\/npm\/@alpinejs/);
-  // Exercise the real Configure Mailserver markup with the CSP evaluator.
-  // This is a DOM-only fixture: the API and clipboard are mocked and the
-  // component's real network/timer initialization is not invoked.
+  // Exercise real two-tab mailserver markup with the CSP evaluator.
   const adapterController = vm.runInNewContext("systemStatusManager()", signatureContext);
   const approvedAdapter = {
-    mail_server: "mailcow_rspamd", failure_policy: "enabled",
-    monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
-    engine_url: "https://engine.example.test/api/v1/engine/signatures/",
-    bootstrap: { root: "/opt/mailcow", action: "auto", adopt_unmanaged: false, switch_channel: false },
-    release_selection: { engine_version: "2026.12-beta", channel: "beta", version: "0.1.0",
-      signature_verified: true, valid_until: Math.floor(Date.now()/1000)+300, compatibility_scope: "engine_only" },
-    instructions: { commands: "fixture exact command", release_id: "fixture", valid_until: Math.floor(Date.now()/1000)+300 }
+    mail_server:"mailcow_rspamd", failure_policy:"enabled", monitoring_enabled:false, monitoring_interval:300,
+    controller_url:"", engine_url:"https://engine.example.test/api/v1/engine/signatures/",
+    bootstrap:{root:"/opt/mailcow",policy_sync_interval_seconds:30,adapter_settings:null},
+    target:{engine_version:"2026.12-beta",channel:"beta",source_commit:"a".repeat(40),content_sha256:"b".repeat(64),manifest_verified:true,installable:true},
+    desired_config_revision:"c".repeat(64),
+    management:{available:{install:true,update:true,sync:true,status:true,verify:true,rollback:true,uninstall:true,"uninstall-all":true},reason:""},
+    host_report:{status:"not_reported"}
   };
   delete adapterController.init;
   delete adapterController.destroy;
   adapterController.applyAdapterConfiguration(approvedAdapter);
   Alpine.data("adapterCspFixture", () => adapterController);
   const adapterDom = new JSDOM(template);
-  const originalField = adapterDom.window.document.getElementById("osw-mailcow-root");
-  const originalCommand = adapterDom.window.document.getElementById("osw-copy-adapter-command");
-  assert.ok(originalField && originalCommand);
+  const configPanel = adapterDom.window.document.getElementById("osw-mail-configuration");
+  const statusPanel = adapterDom.window.document.getElementById("osw-mail-status");
+  assert.ok(configPanel && statusPanel);
   const fixture = document.createElement("section");
   fixture.setAttribute("x-data", "adapterCspFixture");
-  fixture.innerHTML = originalField.closest("section").querySelector("details").outerHTML +
-    originalField.closest("fieldset").outerHTML +
-    originalCommand.closest("[x-show]").outerHTML;
+  fixture.innerHTML = configPanel.outerHTML + statusPanel.outerHTML;
   document.body.appendChild(fixture);
   await tick();
   await tick();
   const field = fixture.querySelector("#osw-mailcow-root");
-  const commandButton = fixture.querySelector("#osw-copy-adapter-command");
-  const versionField = fixture.querySelector("#osw-adapter-version");
-  const approval = fixture.querySelector("#osw-adapter-pin-approval");
-  assert.equal(approval, null, "Manual fingerprint approval no longer appears");
-  assert.equal(versionField.tagName, "DD", "Automatically selected adapter version is read-only");
-  assert.equal(versionField.textContent, "0.1.0");
-  assert.equal(fixture.querySelector("#osw-engine-release").textContent, "2026.12-beta");
-  assert.equal(field.value, "/opt/mailcow");
-  assert.equal(commandButton.disabled, false);
-  assert.equal(fixture.querySelector("#osw-adapter-command").textContent, "fixture exact command");
+  const commandButton = fixture.querySelector('[data-action="install"]');
+  assert.ok(commandButton);
+  assert.equal(fixture.querySelectorAll("[data-action]").length,8);
+  assert.equal(field.value,"/opt/mailcow");
+  assert.equal(commandButton.disabled,false);
+  assert.ok(fixture.querySelector('[aria-label="Masked Engine API key"]'));
   field.value = "/opt/another-mailcow";
-  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  field.dispatchEvent(new window.Event("input",{bubbles:true}));
   await tick();
-  assert.equal(commandButton.disabled, true, "Unsaved host path must disable the real CSP copy button");
+  assert.equal(commandButton.disabled,true);
   field.value = "/opt/mailcow";
-  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  field.dispatchEvent(new window.Event("input",{bubbles:true}));
   await tick();
-  assert.equal(commandButton.disabled, false, "Saved settings and verified metadata permit copying");
+  assert.equal(commandButton.disabled,false);
   Alpine.$data(fixture).applyAdapterConfiguration({...approvedAdapter,
-    release_selection: {engine_version:"2026.12-beta", channel:"beta", signature_verified:false},
-    instructions: {commands:""}});
+      target:{...approvedAdapter.target,installable:false},management:{available:{install:false},reason:"Not released"}});
   await tick();
-  assert.equal(commandButton.disabled, true, "No verified compatible release blocks copying");
+  assert.equal(commandButton.disabled,true);
+  Alpine.$data(fixture).managementTab="status";
+  await tick();
+  assert.equal(fixture.querySelectorAll("#osw-mail-status-table tbody tr").length,8);
+  assert.equal(fixture.querySelector("#osw-mail-advanced-diagnostics").open,false);
   fixture.remove();
   adapterDom.window.close();
 
