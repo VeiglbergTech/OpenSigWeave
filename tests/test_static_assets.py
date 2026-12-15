@@ -45,6 +45,20 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('<script src="/static/js/theme.js?v={{ static_version() }}"',source)
         self.assertIn('<script src="/static/js/portal.js?v={{ static_version() }}"',source)
 
+    def test_bundled_svg_is_the_shared_branding_source(self):
+        from xml.etree import ElementTree
+        logo = ROOT / "branding" / "logo.svg"
+        self.assertEqual(ElementTree.parse(logo).getroot().tag,
+                         "{http://www.w3.org/2000/svg}svg")
+        self.assertIn('src="branding/logo.svg"', (ROOT / "README.md").read_text())
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("COPY branding/logo.svg ./logo.svg", dockerfile)
+        self.assertNotIn("COPY branding/logo.png", dockerfile)
+        self.assertNotIn("/assets/logo.png", dockerfile)
+        script = (ROOT / "scripts" / "build_frontend_assets.cjs").read_text()
+        self.assertIn('path.join(root,"logo.svg")', script)
+        self.assertIn('path.join(out,"favicon.png")', script)
+
     def test_only_public_assets_minified(self):
         script=(ROOT/"scripts"/"build_frontend_assets.cjs").read_text()
         self.assertIn("minifyIdentifiers:false",script)

@@ -304,7 +304,7 @@ jobs:
           docker compose exec -T opensigweave python -m backup_cli preupdate | \
             python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
           docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
-          docker compose exec -T opensigweave test -s /app/branding/logo.png
+          docker compose exec -T opensigweave test -s /app/branding/logo.svg
           docker compose exec -T opensigweave test -s /app/branding/favicon.png
           docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
           # Resolve the CKEditor asset version from the checked-out Dockerfile so
@@ -312,13 +312,10 @@ jobs:
           ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+[.][0-9]+[.][0-9]+) esbuild@.*/\1/p' Dockerfile)"
           test -n "$ckeditor_version"
           docker compose exec -T opensigweave test -s "/app/static/vendor/ckeditor5/$ckeditor_version/ckeditor5.css"
-          curl --fail --silent --show-error -H 'Host: signature.example.test'             http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.png
-          python - <<'PY'
-          from pathlib import Path
-          data = Path("/tmp/opensigweave-logo.png").read_bytes()
-          assert data.startswith(b"\x89PNG\r\n\x1a\n"), "Bundled branding logo is not a PNG"
-          assert len(data) > 8, "Bundled branding logo is empty"
-          PY
+          curl --fail --silent --show-error -H 'Host: signature.example.test' \
+            -D /tmp/opensigweave-logo.headers http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.svg
+          grep -qi '^content-type: image/svg+xml' /tmp/opensigweave-logo.headers
+          cmp branding/logo.svg /tmp/opensigweave-logo.svg
           if ! login_page="$(curl --fail --silent --show-error -H 'Host: signature.example.test' http://127.0.0.1:8085/login)"; then
             docker compose logs --no-color opensigweave
             exit 1

@@ -5,7 +5,7 @@ WORKDIR /build
 COPY static/js/ckeditor-entry.js ./ckeditor-entry.js
 COPY static/js/ ./static/js/
 COPY static/css/ ./static/css/
-COPY branding/logo.png ./logo.png
+COPY branding/logo.svg ./logo.svg
 COPY scripts/build_frontend_assets.cjs ./build_frontend_assets.cjs
 RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
         ckeditor5@49.2.1 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
@@ -50,7 +50,6 @@ COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/c
 COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md
 COPY --from=ckeditor /assets/static/ /app/static/
 COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/cdn.min.js
-COPY --from=ckeditor /assets/logo.png /app/branding/logo.png
 COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png
 COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 
