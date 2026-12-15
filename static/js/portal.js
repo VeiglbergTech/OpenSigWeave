@@ -3485,7 +3485,11 @@ function systemStatusManager() {
                 if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Invalid settings");
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
-                notify("Mail-server settings saved in OpenSigWeave. Run the verified command on the host if available; SMTP signing is not yet verified.");
+                if (this.adapterInstructions.commands) {
+                    notify("Mail-server settings saved in OpenSigWeave. Apply the generated server steps; SMTP signing is not yet verified.");
+                } else {
+                    notify("Mail-server settings saved in OpenSigWeave. No approved host command is available; SMTP signing is not yet verified.");
+                }
                 return true;
             } catch (error) {
                 this.adapterInstructions = {};

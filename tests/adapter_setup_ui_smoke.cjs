@@ -29,7 +29,7 @@ const context = {
     calls.push(opts);
     if (opts.method === "PUT") {
       const body = JSON.parse(opts.body);
-      data = { ...data, ...body, instructions: { commands: "new exact\nverified command" } };
+      data = { ...data, ...body, instructions: { commands: body.mail_server === "mailcow_rspamd" ? "new exact\nverified command" : "" } };
     }
     return { ok: true, json: async () => structuredClone(data) };
   }
@@ -55,6 +55,7 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   ui.bootstrapPinsConfirmed = true;
   assert.equal(await ui.saveAdapterSettings(), true);
   const payload = JSON.parse(calls.at(-1).body);
+  assert.match(notices.at(-1).message, /Apply the generated server steps; SMTP signing is not yet verified\./);
   assert.equal(payload.bootstrap_pins_confirmed, true);
   assert.equal(payload.bootstrap.version, "0.2.0");
   assert.equal(payload.bootstrap.root, "/opt/mailcow-other");
@@ -69,6 +70,10 @@ vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;
   ui.mailServer = "stalwart";
   assert.equal(ui.adapterCommandsReady, false);
   assert.equal("bootstrap" in ui.adapterFormPayload(), false);
+  assert.equal(await ui.saveAdapterSettings(), true);
+  assert.match(notices.at(-1).message, /No approved host command is available; SMTP signing is not yet verified\./);
+  assert.equal(ui.adapterCommandsReady, false);
+  assert.equal(await ui.copyAdapterCommands(), false);
   const template = fs.readFileSync("templates/index.html", "utf8");
   assert.match(template, /id="osw-copy-adapter-command"[^>]+:disabled="!adapterCommandsReady"/);
   assert.match(template, /id="osw-adapter-command" x-text="adapterInstructions.commands"/);
