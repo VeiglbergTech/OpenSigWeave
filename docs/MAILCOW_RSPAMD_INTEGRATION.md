@@ -43,10 +43,10 @@ OpenSigWeave runs in its own Compose stack. The adapter runs inside Mailcow's Rs
 2. On the Mailcow host, open a terminal **inside the existing Mailcow Compose
    checkout directory** (not necessarily /opt/mailcow-dockerized).
    Copy the **first** terminal block from the UI. It checks the published
-   GitHub Release tag against the exact image revision, downloads **seven small
+   GitHub Release tag against the exact image revision, downloads **eight small
    files** only from that immutable revision and independently validates the
    SHA-256 digest of every file before running the installer. The bootstrap
-   writes a private source manifest binding the seven files to that revision;
+   writes a private source manifest binding the eight files to that revision;
    `mailcow_setup.py prepare` and `diff` reject missing or changed manifests.
    A pre-prepare **hash-only diff** is printed without displaying the Engine
    key or the complete configuration. An interactive `PREPARE` confirmation

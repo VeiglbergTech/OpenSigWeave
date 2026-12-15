@@ -165,6 +165,7 @@ MAILCOW_ARTIFACTS = (
     "scripts/sync_domain_policy.py",
     "scripts/mailcow_setup.py",
     "scripts/mailcow_policy_mount.py",
+    "scripts/adapter_lock.py",
 )
 
 
@@ -272,7 +273,7 @@ def adapter_instructions(server: str, engine_url: str = "",
             "description": issue or (
                 "Run both blocks from your Mailcow Compose checkout, regardless of "
                 "whether OpenSigWeave is on the same host. The first block verifies "
-                "the published release revision and SHA-256 of all seven adapter assets, "
+                "the published release revision and SHA-256 of all eight adapter assets, "
                 "installs four Lua modules, fetches the authenticated offline domain "
                 "policy and asks for ENGINE_API_KEY via masked terminal entry. "
                 "The second validates, activates Rspamd and enables 5-minute "

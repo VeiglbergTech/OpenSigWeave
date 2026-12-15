@@ -25,8 +25,11 @@ hashes match the verified source; modified or untracked files are refused.
 Current checkpoint invocation from a protected, independently verified
 source tree: sudo python3 scripts/osw_adapter.py version
 and sudo python3 scripts/osw_adapter.py status --mailserver-root /opt/mailcow-dockerized.
-The manager does not yet publish the global osw-adapter entry point or its
-runtime via the seven-file installer; this and shared locking of legacy
-installer/timer entry points are remaining phase-03 gates. Do not mix the
-new CLI with concurrent legacy installer or timer operations before that
-coordination is implemented. No live server changes or beta promotion.
+The shared adapter_lock.py now participates in the pinned eight-file
+installer distribution. The current legacy CLI, generic CLI and managed
+policy synchronization use the same host lock; nested synchronization
+inherits a verified descriptor rather than deadlocking. Old installed
+timer/installer releases predating this lock still need an explicit
+quiescence/migration procedure. The manager does not yet publish the
+global osw-adapter entry point or its runtime. These are remaining
+phase-03 gates. No live server changes or beta promotion.

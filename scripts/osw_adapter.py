@@ -6,21 +6,30 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
 from typing import Protocol
 import uuid
 
+if __package__:
+    from . import adapter_lock
+else:
+    import adapter_lock
+
+# A direct script or -m invocation must share the same exception/enum classes
+# with its lazily imported backend.
+if __name__ == "__main__":
+    sys.modules[(__package__ + "." if __package__ else "") + "osw_adapter"] = sys.modules[__name__]
+
 VERSION = "0.1.0"
 CONFIG = Path("/etc/opensigweave-adapter/config.json")
-LOCK_DIR = Path("/run/lock/opensigweave-adapter")
 BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
 READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version"})
 ACTIONS = ("install", "update", "check", "status", "verify", "repair", "rollback",
@@ -177,22 +186,12 @@ def _write_private(path: Path, payload: bytes, *, exclusive: bool = False) -> No
 
 @contextmanager
 def lifecycle_lock():
-    """Nonblocking host-wide lock, never unlink the lock file."""
-    _secure_dir(LOCK_DIR, create=True, private=True)
-    path = LOCK_DIR / "lifecycle.lock"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    """The same lock is used by the legacy CLI and managed policy timer."""
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) != 0o600):
-            raise LifecycleError(Exit.INTEGRITY, "UNSAFE_LOCK_FILE")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise LifecycleError(Exit.BUSY, "LIFECYCLE_BUSY") from None
-        yield
-    finally:
-        os.close(fd)
+        with adapter_lock.hold():
+            yield
+    except adapter_lock.LockError as exc:
+        raise LifecycleError(Exit.BUSY if exc.busy else Exit.INTEGRITY, exc.reason) from None
 
 
 def _strict_object(pairs):
@@ -433,7 +432,7 @@ def main(argv=None, *, backends=None) -> int:
     except LifecycleError as exc:
         _emit(_report(action, code=exc.code, reason=exc.reason), args.json)
         return int(exc.code)
-    except (OSError, ValueError, UnicodeError) as exc:
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError) as exc:
         # Never render foreign exception text or raw subprocess output in JSON.
         _emit(_report(action, code=Exit.FAILED, reason="LOCAL_OPERATION_FAILED",
                       error_type=type(exc).__name__), args.json)

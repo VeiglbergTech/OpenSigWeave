@@ -8,6 +8,7 @@ TLS, the Engine key and root-owned local files are the trust boundary.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -233,6 +234,19 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit sanitized JSON with --status only")
     parser.add_argument("--expect-version", help="Require a specific 64-character desired policy version")
     args = parser.parse_args(argv)
+    # The timer and manual writes to a managed store share the lifecycle lock.
+    # Generic policy validation and isolated fixtures remain read-only/standalone.
+    managed_destination = (args.output == Path("/var/lib/opensigweave-adapter/policy/policy.json")
+                           or args.output.as_posix().endswith("/data/conf/rspamd/local.d/opensigweave-policy/policy.json"))
+    lock = nullcontext()
+    lock_error = ()
+    if managed_destination and not args.dry_run and not args.status:
+        if __package__:
+            from . import adapter_lock
+        else:
+            import adapter_lock
+        lock = adapter_lock.hold(allow_inherited=True)
+        lock_error = (adapter_lock.LockError,)
     try:
         if args.expect_version and not VERSION.fullmatch(args.expect_version):
             raise ValueError("Invalid --expect-version fingerprint")
@@ -261,19 +275,23 @@ def main(argv=None) -> int:
             raise ValueError("--url and --key-file are required for synchronization")
         if not args.dry_run and os.geteuid() != 0:
             raise ValueError("Installation requires root privileges; use --dry-run to validate")
-        key = _read_key(args.key_file)
-        snapshot = fetch_snapshot(args.url, key)
-        version = snapshot["policy_version"]
-        if args.expect_version and version != args.expect_version:
-            raise PendingPolicyError("WARNING: desired policy version is NOT served by OpenSigWeave")
-        if args.dry_run:
-            state = "dry-run"
-        else:
-            state = "installed" if atomic_install(snapshot, args.output) else "unchanged"
-        print("ACK policy_version=%s domains=%d state=%s checked_at=%s" % (
-            version, len(snapshot["domains"]), state,
-            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
-        return 0
+        with lock:
+            key = _read_key(args.key_file)
+            snapshot = fetch_snapshot(args.url, key)
+            version = snapshot["policy_version"]
+            if args.expect_version and version != args.expect_version:
+                raise PendingPolicyError("WARNING: desired policy version is NOT served by OpenSigWeave")
+            if args.dry_run:
+                state = "dry-run"
+            else:
+                state = "installed" if atomic_install(snapshot, args.output) else "unchanged"
+            print("ACK policy_version=%s domains=%d state=%s checked_at=%s" % (
+                version, len(snapshot["domains"]), state,
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+            return 0
+    except lock_error:
+        print("Domain policy sync deferred; lifecycle lock unavailable", file=sys.stderr)
+        return 6
     except PendingPolicyError as exc:
         print(str(exc) + "; existing local policy retained", file=sys.stderr)
         return 3

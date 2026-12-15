@@ -164,6 +164,7 @@ class MailcowLifecycle:
             (setup.RUNTIME / "sync_domain_policy.py", "scripts/sync_domain_policy.py", "sync_hash", 0o644),
             (setup.RUNTIME / "mailcow_setup.py", "scripts/mailcow_setup.py", "installer_hash", 0o755),
             (setup.RUNTIME / "mailcow_policy_mount.py", setup.MOUNT_HELPER, "mount_hash", 0o644),
+            (setup.RUNTIME / "adapter_lock.py", setup.LOCK_HELPER, "lock_hash", 0o644),
         ):
             if state.get(label):
                 entries.append((path, name, state[label], mode))

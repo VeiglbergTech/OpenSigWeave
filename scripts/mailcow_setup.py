@@ -24,9 +24,10 @@ import tempfile
 from urllib.parse import urlsplit
 
 if __package__:
-    from . import mailcow_policy_mount as mount
+    from . import mailcow_policy_mount as mount, adapter_lock
 else:
     import mailcow_policy_mount as mount
+    import adapter_lock
 
 FILES = {
     "rspamd/opensigweave.lua": "plugins.d/opensigweave.lua",
@@ -47,6 +48,7 @@ TIMER = Path("/etc/systemd/system/opensigweave-mailcow-policy.timer")
 POLICY_REL = "local.d/opensigweave-policy/policy.json"
 LEGACY_POLICY_TARGET = "/etc/rspamd/local.d/opensigweave-policy/policy.json"
 MOUNT_HELPER = "scripts/mailcow_policy_mount.py"
+LOCK_HELPER = "scripts/adapter_lock.py"
 ENGINE_SUFFIX = "/api/v1/engine/signatures/"
 MAX_SIZE = 1024 * 1024
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -61,10 +63,12 @@ QUIET_COMMANDS = False
 
 
 def run(args: list[str], cwd: Path | None = None) -> None:
+    options = {}
+    if len(args) > 1 and args[0] == sys.executable and args[1] == str(RUNTIME / "sync_domain_policy.py"):
+        options.update(adapter_lock.sync_subprocess_options())
     if QUIET_COMMANDS:
-        subprocess.run(args, cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
-        subprocess.run(args, cwd=cwd, check=True)
+        options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(args, cwd=cwd, check=True, **options)
 
 
 def checked_regular(path: Path) -> bytes | None:
@@ -143,7 +147,7 @@ def load_state() -> dict | None:
             or set(value) - {"root", "revision", "engine_url", "files", "sync_hash",
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
-                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision"}
+                             "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -156,7 +160,7 @@ def load_state() -> dict | None:
             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
-                   for name in ("service_hash", "timer_hash", "mount_hash", "override_hash"))
+                   for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash"))
             or ("management_revision" in value and not COMMIT.fullmatch(str(value["management_revision"])))
             or ("override_hash" in value and "mount_hash" not in value)
             or ("activation_status" in value and value["activation_status"] not in
@@ -398,10 +402,14 @@ def _legacy_policy_untrusted(root: Path) -> bool:
 
 
 def _verify_mount_helper(state: dict) -> None:
-    if state.get("mount_hash"):
-        content = checked_regular(RUNTIME / "mailcow_policy_mount.py")
-        if content is None or digest(content) != state["mount_hash"]:
-            raise ValueError("Missing or modified managed policy mount helper")
+    for label, name, description in (
+        ("mount_hash", "mailcow_policy_mount.py", "policy mount helper"),
+        ("lock_hash", "adapter_lock.py", "lifecycle lock helper"),
+    ):
+        if state.get(label):
+            content = checked_regular(RUNTIME / name)
+            if content is None or digest(content) != state[label]:
+                raise ValueError("Missing or modified managed " + description)
 
 
 def _check_mount_plan(root: Path, state: dict | None) -> None:
@@ -449,6 +457,7 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "external-policy": mount.POLICY_DIRECTORY / mount.POLICY_FILENAME,
         "override": root / mount.OVERRIDE_NAME,
         "runtime:mount": RUNTIME / "mailcow_policy_mount.py",
+        "runtime:lock": RUNTIME / "adapter_lock.py",
     }
 
 
@@ -460,7 +469,7 @@ def _snapshot(root: Path) -> bytes:
         # Never copy its bytes into trusted storage or replace its ownership.
         contents = None if label == "policy" and preserve_legacy else checked_regular(path)
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    return (json.dumps({"version": 2, "root": str(root), "files": entries,
+    return (json.dumps({"version": 3, "root": str(root), "files": entries,
                         "preserve_legacy_policy": preserve_legacy},
                        sort_keys=True, separators=(",", ":")) + "\n").encode()
 
@@ -469,13 +478,15 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
     paths = _transaction_paths(root)
-    if not isinstance(data, dict) or data.get("version") not in (1, 2):
+    if not isinstance(data, dict) or data.get("version") not in (1, 2, 3):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
     if data["version"] == 1:
         paths = {k: v for k, v in paths.items() if k not in
-                 {"external-policy", "override", "runtime:mount"}}
+                 {"external-policy", "override", "runtime:mount", "runtime:lock"}}
     else:
+        if data["version"] == 2:
+            paths.pop("runtime:lock")
         required.add("preserve_legacy_policy")
         if type(data.get("preserve_legacy_policy")) is not bool:
             raise ValueError("Invalid legacy policy recovery metadata")
@@ -649,7 +660,7 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
     """
     if not COMMIT.fullmatch(revision):
         raise ValueError("A pinned 40-character release revision is required")
-    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER)
+    files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER, LOCK_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -926,6 +937,15 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             raise ValueError("Untracked policy mount helper; explicit recovery required")
     if previous and revision == previous["revision"] and previous.get("mount_hash") != digest(values[MOUNT_HELPER]):
         raise ValueError("Policy mount helper changed without changing pinned revision")
+    local_lock = RUNTIME / "adapter_lock.py"
+    if not (previous and previous.get("lock_hash")):
+        existing_lock = checked_regular(local_lock)
+        if existing_lock is not None and (existing_lock != values[LOCK_HELPER]
+                or local_lock.stat().st_mode & 0o022
+                or (os.geteuid() == 0 and local_lock.stat().st_uid != 0)):
+            raise ValueError("Untracked lifecycle lock helper; explicit recovery required")
+    if previous and revision == previous["revision"] and previous.get("lock_hash") != digest(values[LOCK_HELPER]):
+        raise ValueError("Lifecycle lock helper changed without changing pinned revision")
     before = _snapshot(root)
     atomic(JOURNAL, before, 0o600)
     try:
@@ -940,6 +960,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             RUNTIME.mkdir(mode=0o755, parents=True, exist_ok=True)
             atomic(local_sync, values["scripts/sync_domain_policy.py"], 0o644)
             atomic(local_mount, values[MOUNT_HELPER], 0o644)
+            atomic(local_lock, values[LOCK_HELPER], 0o644)
             # Do not publish a new mount or replace the active policy in prepare.
             # Keep the existing layout until explicit activation.
             if not (previous and previous.get("override_hash")):
@@ -991,6 +1012,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "sync_hash": digest(values["scripts/sync_domain_policy.py"]),
                 "installer_hash": digest(values["scripts/mailcow_setup.py"]),
                 "mount_hash": digest(values[MOUNT_HELPER]),
+                "lock_hash": digest(values[LOCK_HELPER]),
                 "activation_status": "prepared",
             }
             if adapter_settings:
@@ -1220,13 +1242,14 @@ def rollback_update(root: Path) -> None:
         if external:
             _stop_policy_units()
         if cross_layout:
-            retain += ("runtime:installer", "runtime:mount", "runtime:sync", "override")
+            retain += ("runtime:installer", "runtime:mount", "runtime:sync", "runtime:lock", "override")
         _restore_snapshot(root, archive, retain=retain)
         if cross_layout:
             mount.remove_owned_override(root, state["override_hash"])
             prior_state["management_revision"] = state.get("management_revision", state["revision"])
-            for label in ("installer_hash", "mount_hash", "sync_hash"):
-                prior_state[label] = state[label]
+            for label in ("installer_hash", "mount_hash", "sync_hash", "lock_hash"):
+                if label in state:
+                    prior_state[label] = state[label]
             atomic(STATE, (json.dumps(prior_state, sort_keys=True) + "\n").encode(), 0o600)
         run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
              "rspamadm", "configtest"], root)
@@ -1428,41 +1451,45 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         root_only()
-        root = mailcow_root(args.mailcow_root)
-        if args.action == "recover":
-            recover(root)
-        elif args.action == "diff":
-            if args.source is None:
-                raise ValueError("--source is required for diff")
-            diff(root, args.source, args.revision)
-        elif args.action == "prepare":
-            if args.source is None:
-                raise ValueError("--source is required")
-            prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
-                    adopt_unmanaged=args.adopt_unmanaged,
-                    system_senders=[] if args.clear_system_senders else args.allow_system_sender,
-                    max_message_size_mib=args.max_message_size_mib,
-                    max_output_size_mib=args.max_output_size_mib,
-                    confirm_isolated_capacity_test=args.confirm_isolated_capacity_test)
-        elif args.action == "activate":
-            activate(root)
-        elif args.action == "status":
-            status(root)
-        elif args.action == "sync":
-            _require_no_pending_transaction()
-            state = load_state()
-            if not state or state["root"] != str(root):
-                raise ValueError("Mailcow integration not installed")
-            _verify_mount_helper(state)
-            if state.get("override_hash"):
-                _check_mount_plan(root, state)
-                mount.ensure_policy_directory()
-            sync_policy(root, state["engine_url"])
-        elif args.action == "rollback-update":
-            rollback_update(root)
-        else:
-            rollback(root)
+        with adapter_lock.hold():
+            root = mailcow_root(args.mailcow_root)
+            if args.action == "recover":
+                recover(root)
+            elif args.action == "diff":
+                if args.source is None:
+                    raise ValueError("--source is required for diff")
+                diff(root, args.source, args.revision)
+            elif args.action == "prepare":
+                if args.source is None:
+                    raise ValueError("--source is required")
+                prepare(root, args.source, args.revision, args.engine_url, args.failure_policy,
+                        adopt_unmanaged=args.adopt_unmanaged,
+                        system_senders=[] if args.clear_system_senders else args.allow_system_sender,
+                        max_message_size_mib=args.max_message_size_mib,
+                        max_output_size_mib=args.max_output_size_mib,
+                        confirm_isolated_capacity_test=args.confirm_isolated_capacity_test)
+            elif args.action == "activate":
+                activate(root)
+            elif args.action == "status":
+                status(root)
+            elif args.action == "sync":
+                _require_no_pending_transaction()
+                state = load_state()
+                if not state or state["root"] != str(root):
+                    raise ValueError("Mailcow integration not installed")
+                _verify_mount_helper(state)
+                if state.get("override_hash"):
+                    _check_mount_plan(root, state)
+                    mount.ensure_policy_directory()
+                sync_policy(root, state["engine_url"])
+            elif args.action == "rollback-update":
+                rollback_update(root)
+            else:
+                rollback(root)
         return 0
+    except adapter_lock.LockError as exc:
+        print("Mailcow setup blocked: " + exc.reason, file=sys.stderr)
+        return 1
     except (ValueError, OSError, subprocess.CalledProcessError, UnicodeError) as exc:
         print("Mailcow setup failed: " + str(exc), file=sys.stderr)
         return 1
