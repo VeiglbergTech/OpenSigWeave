@@ -3296,16 +3296,30 @@ function systemStatusManager() {
         get hostContactDisplay() { return this.hostReportTime(this.hostReport.last_contact_at); },
         get hostSyncDisplay() { return this.hostReportTime(this.hostReport.last_successful_sync_at); },
         get hostObservedDisplay() { return this.hostReportTime(this.hostReport.reported_at); },
+        get hostCandidateStatus() {
+            const status = this.hostReport.candidate_check_status;
+            if (status === "verified") return this.hostReport.candidate_scope === "latest"
+                ? "Newest release checked locally" : "Exact release checked locally";
+            return ({ failed: "Local release check failed", stale: "Outdated check",
+                not_checked: "Not checked" })[status] || "Not checked";
+        },
+        get hostCompatibilityDisplay() {
+            return this.hostReport.compatibility === "host_reported_candidate_compatible"
+                ? "Approved candidate checked compatible by host (self-report)"
+                : "Recheck on host before update";
+        },
+        get hostCandidateCheckedDisplay() { return this.hostReportTime(this.hostReport.candidate_checked_at); },
         get hostCheckCommand() {
             // Fixed local command; no remote execution or secret interpolation.
             return this.hostReport.status === "reported" && this.hostReport.integrity === "verified"
-                ? "sudo /usr/local/bin/osw-adapter check --json" : "";
+                && this.hostReport.installed_adapter_version
+                ? "sudo /usr/local/bin/osw-adapter check --report-status --json" : "";
         },
         async copyHostCheck() {
             if (!this.hostCheckCommand || this.adapterSettingsDirty || this.adapterSettingsBusy) return false;
             try {
                 await navigator.clipboard.writeText(this.hostCheckCommand);
-                notify("Local read-only update check copied.");
+                notify("Local signed update check with status reporting copied.");
                 return true;
             } catch (_error) {
                 notify("Clipboard unavailable; copy the command manually.", "error");

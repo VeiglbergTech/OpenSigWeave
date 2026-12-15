@@ -170,6 +170,35 @@ class ManagerTests(unittest.TestCase):
             distribution.record_installed.assert_called_once()
             self.assertEqual(self.fake.state.revision, "b" * 40)
 
+    def test_signed_check_reports_only_on_explicit_request_without_applying(self):
+        from scripts import adapter_package as pkg
+        self.install()
+        release = pkg.VerifiedPackage(
+            {"source_commit": "b"*40, "adapter_version": "0.2.0",
+             "release_id": "adapter-mailcow-rspamd-0.2.0-beta", "channel": "beta"},
+            "c"*64, {})
+        verifier, distribution = Mock(), Mock()
+        verifier.PackageError = pkg.PackageError
+        distribution.update_status.return_value = {"update_available": True, "installed_adapter_version": "0.1.0"}
+        with patch.object(manager, "publisher_trust_exists", return_value=True), \
+             patch.object(manager, "_signed_candidate", return_value=(verifier, distribution, release)), \
+             patch.object(self.fake, "report_candidate", create=True, return_value=True) as report:
+            self.assertEqual(self.run_cli("check", "--json")[0], 0)
+            report.assert_not_called()
+            code, output = self.run_cli("check", "--report-status", "--json")
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(output)["host_report_sent"])
+            self.assertEqual(report.call_args.args[1], release)
+            self.assertFalse(report.call_args.kwargs["exact"])
+            code, output = self.run_cli("check", "--release-version", "0.2.0", "--report-status", "--json")
+            self.assertEqual(code, 0)
+            self.assertTrue(report.call_args.kwargs["exact"])
+            distribution.accept.assert_not_called()
+            distribution.stage.assert_not_called()
+            self.assertEqual(self.fake.state.revision, "a"*40)
+        self.assertEqual(self.run_cli("check", "--report-status", "--json")[0], manager.Exit.INPUT)
+        self.assertEqual(self.run_cli("update", "--report-status", "--yes")[0], manager.Exit.INPUT)
+
     def test_signed_update_stops_before_apply_when_revalidation_fails(self):
         from scripts import adapter_package as pkg
         self.install()

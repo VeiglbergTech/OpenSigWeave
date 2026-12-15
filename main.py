@@ -1708,7 +1708,7 @@ async def report_adapter_status(request: Request, response: Response,
                                 x_engine_key: Optional[str] = Header(None),
                                 db: Session = Depends(get_db)):
     """Bounded self-report only; never execute host actions or grant mailflow proof."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+    if not ENGINE_API_KEY or not hmac.compare_digest((x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Unauthorized")
     # Authenticate before parsing and never echo invalid report values.
     try:

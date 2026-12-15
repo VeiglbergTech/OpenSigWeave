@@ -1194,17 +1194,20 @@
                   <div><dt class="text-xs text-gray-400">Installed / desired channel</dt><dd><span x-text="hostReport.release_channel || 'Unknown'"></span> / <span x-text="hostReport.desired_channel || 'Not configured'"></span></dd></div>
                   <div><dt class="text-xs text-gray-400">Manager version (reported)</dt><dd x-text="hostReport.manager_version || 'Unknown'"></dd></div>
                   <div><dt class="text-xs text-gray-400">Local integrity (reported)</dt><dd x-text="hostReport.integrity || 'Unknown'"></dd></div>
-                  <div><dt class="text-xs text-gray-400">Compatibility</dt><dd>Recheck on host before update</dd></div>
+                  <div><dt class="text-xs text-gray-400">Compatibility</dt><dd x-text="hostCompatibilityDisplay"></dd></div>
                   <div><dt class="text-xs text-gray-400">Last contact (Engine clock)</dt><dd x-text="hostContactDisplay"></dd></div>
                   <div><dt class="text-xs text-gray-400">Observed at (host clock)</dt><dd x-text="hostObservedDisplay"></dd></div>
                   <div><dt class="text-xs text-gray-400">Last successful policy sync (reported)</dt><dd x-text="hostSyncDisplay"></dd></div>
                   <div><dt class="text-xs text-gray-400">Last sync result (reported)</dt><dd x-text="hostReport.sync_result || 'Unknown'"></dd></div>
                   <div class="md:col-span-2 min-w-0"><dt class="text-xs text-gray-400">Local policy version (reported)</dt><dd class="break-all font-mono text-xs" x-text="hostReport.policy_version || 'Unknown'"></dd><dd class="text-xs" x-text="hostPolicyComparison"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Signed candidate (host report)</dt><dd x-text="hostReport.candidate_version || 'Unknown'"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Candidate check</dt><dd x-text="hostCandidateStatus"></dd></div>
+                  <div><dt class="text-xs text-gray-400">Candidate check time</dt><dd x-text="hostCandidateCheckedDisplay"></dd></div>
                   <div class="md:col-span-2"><dt class="text-xs text-gray-400">Update assessment</dt><dd x-text="hostUpdateStatus"></dd></div>
                 </dl>
                 <p x-show="hostReport.status === 'host_conflict'" class="text-sm text-amber-300" role="alert">Multiple installations reported with the shared Engine credential. Review the hosts, then explicitly reset the binding in Configure Mailserver. No report is treated as authoritative.</p>
                 <div x-show="hostCheckCommand" class="space-y-2">
-                  <p class="text-xs text-gray-400">Check the newest signed release in the installed channel locally. This does not install or activate anything. Approve an exact release and its fingerprints before using the installation command below.</p>
+                  <p class="text-xs text-gray-400">Check the newest signed release in the installed channel locally and report the check to OpenSigWeave. This does not install or activate anything. Approve an exact release and its fingerprints before using the installation command below. An exact approved target can also be checked locally with --release-version and --report-status.</p>
                   <code class="block break-all text-xs select-text" x-text="hostCheckCommand"></code>
                   <button type="button" class="osw-button osw-button--secondary" @click="copyHostCheck()" :disabled="adapterSettingsDirty || adapterSettingsBusy">Copy read-only update check</button>
                 </div>

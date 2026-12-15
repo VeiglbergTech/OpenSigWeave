@@ -189,6 +189,71 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         self.assertNotIn("bootstrap_sha256", status.text)
         self.assertNotIn("publisher_key_id", status.text)
 
+    def test_host_status_authentication_persistence_and_no_smtp_claim(self):
+        import secrets
+        from core.adapter_status import root_digest
+        admin_path = "/api/admin/mail-adapter-setup"
+        status_path = "/api/v1/engine/adapter-status"
+        csrf = {"X-CSRF-Token": "matrix-csrf"}
+        settings = {"mail_server": "mailcow_rspamd",
+                    "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+                    "bootstrap": {"root": "/opt/mailcow", "channel": "beta", "version": "0.2.0",
+                                  "bootstrap_sha256": "a"*64, "publisher_key_id": "b"*64},
+                    "bootstrap_pins_confirmed": True}
+        self.login({Role.ADMINISTRATOR})
+        response = self.client.put(admin_path, json=settings, headers=csrf)
+        self.assertEqual(response.status_code, 200, response.text[:300])
+        now = int(time.time())
+        payload = {"schema_version": 1, "adapter": "mailcow_rspamd", "installation_id": "a"*32,
+                   "root_sha256": root_digest("/opt/mailcow"), "observed_at": now,
+                   "manager_version": "0.1.0", "channel": "beta", "state": "managed",
+                   "integrity": "verified", "activation": "configured-unverified",
+                   "revision": "c"*40, "version": "0.1.0", "manifest_sha256": "d"*64,
+                   "publisher_key_id": "b"*64, "policy_version": "e"*64,
+                   "sync_result": "success"}
+        self.assertEqual(self.client.post(status_path, json=payload, headers=csrf).status_code, 401)
+        self.client.cookies.clear()
+        key = secrets.token_hex(32)
+        with patch.object(main, "ENGINE_API_KEY", key):
+            headers = {"X-Engine-Key": key}
+            bad = self.client.post(status_path, json=dict(payload, arbitrary=key), headers=headers)
+            self.assertEqual(bad.status_code, 422)
+            self.assertNotIn(key, bad.text)
+            self.assertEqual(self.client.post(status_path, json=dict(payload, root_sha256="f"*64),
+                                              headers=headers).status_code, 409)
+            accepted = self.client.post(status_path, json=payload, headers=headers)
+            self.assertEqual(accepted.status_code, 200, accepted.text[:300])
+            self.assertFalse(accepted.json()["smtp_verified"])
+            self.assertEqual(self.client.post(status_path, json=payload, headers=headers).status_code, 409)
+            check = dict(payload, observed_at=now+1, sync_result="not_checked",
+                         candidate={"result": "verified", "scope": "exact", "version": "0.2.0",
+                                    "revision": "f"*40, "manifest_sha256": "f"*64, "expires_at": now+86400})
+            verified = self.client.post(status_path, json=check, headers=headers)
+            self.assertEqual(verified.status_code, 200, verified.text[:300])
+            self.login({Role.ADMINISTRATOR})
+            data = self.client.get(admin_path).json()
+            self.assertFalse(data["setup_completed"])
+            self.assertFalse(data["smtp_verified"])
+            self.assertEqual(data["host_report"]["installed_adapter_version"], "0.1.0")
+            self.assertTrue(data["host_report"]["update_available"])
+            self.assertEqual(data["host_report"]["last_successful_sync_at"], now)
+            self.assertEqual(data["host_report"]["compatibility"], "host_reported_candidate_compatible")
+            self.assertNotIn("installation_id", data["host_report"])
+            self.client.cookies.clear()
+            conflict = self.client.post(status_path, json=dict(payload, observed_at=now+2,
+                                                               installation_id="b"*32), headers=headers)
+            self.assertEqual(conflict.status_code, 200)
+            self.assertEqual(conflict.json()["status"], "host_conflict")
+            self.login({Role.ADMINISTRATOR})
+            self.assertEqual(self.client.get(admin_path).json()["host_report"]["status"], "host_conflict")
+            self.login({Role.AUDITOR})
+            self.assertEqual(self.client.put(admin_path, json=dict(settings, reset_adapter_status=True),
+                                             headers=csrf).status_code, 403)
+            self.login({Role.ADMINISTRATOR})
+            cleared = self.client.put(admin_path, json=dict(settings, reset_adapter_status=True), headers=csrf)
+            self.assertEqual(cleared.status_code, 200, cleared.text[:300])
+            self.assertEqual(cleared.json()["host_report"]["status"], "not_reported")
+
     def test_backup_admin_cannot_export_sensitive_components_or_edit_providers(self):
         self.login({Role.BACKUP_ADMINISTRATOR})
         self.assertEqual(self.client.get(

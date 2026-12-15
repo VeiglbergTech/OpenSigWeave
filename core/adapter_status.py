@@ -61,6 +61,8 @@ class AdapterStatusReport(BaseModel):
 
     @model_validator(mode="after")
     def coherent_evidence(self):
+        if type(self.schema_version) is not int:
+            raise ValueError("Invalid report schema version")
         if self.integrity == "verified" and (
                 self.state != "managed" or self.activation != "configured-unverified" or not self.revision):
             raise ValueError("Invalid local integrity evidence")
