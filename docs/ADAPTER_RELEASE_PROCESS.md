@@ -1,4 +1,12 @@
-# Independent adapter release procedure
+# Independent adapter release procedure (historical)
+
+> **Historical procedure — retired in PR #57.** This document describes the
+> former independently signed distribution for migration and audit only.
+> Do not create a publisher key, dispatch an adapter release, or provision
+> a signing environment for the new architecture. The corresponding release
+> jobs and publication CLI have been removed. See the
+> [Engine-owned distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md).
+> Existing live acceptance requirements remain mandatory.
 
 Do not publish from dev or a feature branch. This is separate from Engine
 calendar releases and does not change the existing GHCR release process.

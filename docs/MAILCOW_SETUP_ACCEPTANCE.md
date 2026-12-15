@@ -1,5 +1,10 @@
 # Mailcow setup and WAL-TEST-01 acceptance
 
+> The independent release/publication steps below are historical during PR #57's
+> [Engine-owned distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md).
+> Do not run those steps. The new lifecycle needs a revised live runbook;
+> the existing mailflow and security acceptance requirements remain mandatory.
+
 **Live results pending.** Use disposable accounts, an isolated mail route and
 a controlled external recipient. Record UTC times, Git SHAs, run IDs and
 sanitized results. Keep credentials, raw messages, addresses and local logs

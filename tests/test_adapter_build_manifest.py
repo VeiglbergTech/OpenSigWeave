@@ -68,3 +68,20 @@ class AdapterBuildManifestTests(unittest.TestCase):
     def test_release_build_requires_exact_revision(self):
         with patch.dict(os.environ, {"OSW_RELEASE_SHA": "beta"}), self.assertRaises(ValueError):
             build.write_build_manifest(self.record, self.root)
+
+    def test_engine_workflow_has_no_independent_adapter_publication(self):
+        workflow = (source.ROOT / ".github/workflows/release.yml").read_text()
+        for removed in ("  verify_adapter:", "  publish_adapter:",
+                        "OSW_ADAPTER_SIGNING_KEY", "OSW_ADAPTER_PUBLISHER_KEY_ID",
+                        "adapter_acceptance_sha256", "environment: adapter-release",
+                        "scripts.adapter_release", "scripts.adapter_publisher"):
+            self.assertNotIn(removed, workflow)
+        for retained in ("Verify exact tag, current main and completed main push CI",
+                         "Reconfirm tagged commit and protected main after release approval",
+                         "environment: ghcr-release",
+                         '--build-arg "OSW_RELEASE_TAG=$VERSION"',
+                         '--build-arg "OSW_RELEASE_SHA=$REVISION"',
+                         "Reconfirm approved tag, published release and main ancestry",
+                         "Run offline release packaging regression tests",
+                         "!startsWith(github.event.release.tag_name || inputs.release_tag, 'adapter-')"):
+            self.assertIn(retained, workflow)

@@ -36,9 +36,14 @@ does not independently attest the checkout or claim host compatibility.
 - Migrate local configuration and status fields without losing valid host
   preferences. Distinguish desired and applied configuration revisions.
 - Preserve safe file ownership, mount checks, rollback and transaction recovery.
-- Remove independent signing, publication jobs, package archives, publisher
-  keys, SemVer and discovery once their callers are replaced. Existing
-  legacy components remain operational in this intermediate commit.
+- Independent adapter publication and signing jobs, their publication CLI
+  and publication-only tests have been removed. Engine releases no longer
+  require a separate publisher key. Existing Engine release approval and
+  provenance checks remain in place.
+- Keep the old signed-package reader, publisher validation, bootstrap and
+  host manager temporarily for the existing lifecycle and its regression
+  tests. Remove those remaining callers together with their replacements.
+  No independent adapter release can be published by the current workflow.
 - Remove global launcher, Python host lifecycle and systemd integration
   only with the replacement lifecycle and migration in place.
 - Retain generic Engine release, promotion and security gates unchanged.

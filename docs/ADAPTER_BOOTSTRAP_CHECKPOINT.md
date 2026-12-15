@@ -1,5 +1,10 @@
 # Universal signed adapter bootstrap — phase 05 checkpoint
 
+> Historical checkpoint: the independent publication workflow is retired.
+> The legacy reader remains temporarily for migration and regression tests;
+> see [the transition](ADAPTER_DISTRIBUTION_TRANSITION.md). Do not publish
+> or provision a publisher for the new architecture.
+
 The bootstrap is generated as a deterministic, self-contained Python
 release asset from the exact reviewed management modules and pinned
 publisher public key. The caller must independently verify its SHA-256

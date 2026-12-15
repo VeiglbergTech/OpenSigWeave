@@ -15,6 +15,7 @@ import threading
 import time
 
 from scripts.adapter_publisher import bundled_publisher
+from core.adapter_manifest import engine_identity
 from core.adapter_bootstrap_settings import BootstrapSettings, read_settings
 from scripts import adapter_distribution as distribution, adapter_package as pkg
 
@@ -56,14 +57,6 @@ class ReleaseSelection:
                 "signature_verified": self.verified, "valid_until": self.valid_until or None,
                 "compatibility_scope": self.compatibility_scope,
                 "release_id": pkg.release_id(self.version, self.channel) if self.verified else None}
-
-
-def engine_identity() -> tuple[str, str, str]:
-    version = os.environ.get("OSW_RELEASE_TAG", "").strip()
-    revision = os.environ.get("OSW_RELEASE_SHA", "").strip().lower()
-    if not pkg._match(pkg.ENGINE, version) or not pkg._match(pkg.COMMIT, revision):
-        return "", "", ""
-    return version, revision, "beta" if "-beta" in version else "stable"
 
 
 def _trust_material() -> tuple[bytes, str]:

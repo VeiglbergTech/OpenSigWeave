@@ -40,7 +40,8 @@ remain stable until an independently tested migration is available.
 - [CI architecture and promotion guarantees](CI_ARCHITECTURE.md)
 - [Release process](RELEASE_PROCESS.md)
 - [Mailcow setup repair and WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
-- [Independent adapter release procedure](ADAPTER_RELEASE_PROCESS.md)
+- [Engine-owned adapter distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md)
+- [Former independent adapter release procedure (historical)](ADAPTER_RELEASE_PROCESS.md)
 - [Verified adapter bootstrap](ADAPTER_BOOTSTRAP_CHECKPOINT.md)
 
 ## Release status and evidence

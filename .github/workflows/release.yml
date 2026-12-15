@@ -10,12 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Exact stable Engine tag or pre-created independent adapter release tag"
+        description: "Exact stable Engine tag"
         required: true
-        type: string
-      adapter_acceptance_sha256:
-        description: "Approved canonical live acceptance receipt SHA-256 (adapter releases only)"
-        required: false
         type: string
 
 permissions:
@@ -25,7 +21,7 @@ permissions:
 
 # Keep all GHCR alias publications serialized, and installers per stable tag.
 concurrency:
-  group: opensigweave-release-${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'adapter-') && 'adapter-global' || github.event_name == 'push' && 'ghcr-global' || github.event.release.tag_name || inputs.release_tag }}
+  group: opensigweave-release-${{ github.event_name == 'push' && 'ghcr-global' || github.event.release.tag_name || inputs.release_tag }}
   cancel-in-progress: false
 
 env:
@@ -90,9 +86,6 @@ jobs:
           if not main_matches_sha(os.environ['GH_TOKEN'], os.environ['REVISION']):
               raise SystemExit('Release blocked: main advanced during approval')
           PY
-      - name: Require reviewed adapter publisher in beta and stable Engine images
-        if: needs.verify.outputs.alias != 'alpha'
-        run: python3 -c 'from scripts.adapter_publisher import bundled_publisher; bundled_publisher()'
       - name: Build and publish exact version plus matching channel alias
         shell: bash
         env:
@@ -329,61 +322,3 @@ jobs:
             exit 1
           fi
           echo "Published verified installer $ASSET sha256:$LOCAL_DIGEST" >> "$GITHUB_STEP_SUMMARY"
-
-  verify_adapter:
-    name: Verify independent adapter tag and exact protected-branch CI
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'VeiglbergTech/OpenSigWeave' && startsWith(inputs.release_tag, 'adapter-mailcow-rspamd-') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      revision: ${{ steps.gate.outputs.revision }}
-      archive_sha256: ${{ steps.gate.outputs.archive_sha256 }}
-    steps:
-      - name: Check out the exact requested protected branch revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify immutable tag, exact push CI and build deterministic archive
-        id: gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ADAPTER_RELEASE_TAG: ${{ inputs.release_tag }}
-        run: python3 -m scripts.adapter_release verify
-
-  publish_adapter:
-    name: Sign and publish explicitly approved adapter package
-    needs: verify_adapter
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'VeiglbergTech/OpenSigWeave' && startsWith(inputs.release_tag, 'adapter-mailcow-rspamd-') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: adapter-release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Check out exact verified revision after approval
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.verify_adapter.outputs.revision }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Match the protected signing pin to the reviewed Engine trust anchor
-        env:
-          OSW_ADAPTER_PUBLISHER_KEY_ID: ${{ vars.OSW_ADAPTER_PUBLISHER_KEY_ID }}
-        run: python3 -m scripts.adapter_publisher
-      - name: Reconfirm gates, reviewed live acceptance, sign and publish complete draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ADAPTER_RELEASE_TAG: ${{ inputs.release_tag }}
-          ADAPTER_ARCHIVE_SHA256: ${{ needs.verify_adapter.outputs.archive_sha256 }}
-          ADAPTER_ACCEPTANCE_SHA256: ${{ inputs.adapter_acceptance_sha256 }}
-          OSW_ADAPTER_RELEASE_ENABLED: ${{ vars.OSW_ADAPTER_RELEASE_ENABLED }}
-          OSW_ADAPTER_LIVE_ACCEPTANCE: ${{ vars.OSW_ADAPTER_LIVE_ACCEPTANCE }}
-          OSW_ADAPTER_PUBLISHER_KEY_ID: ${{ vars.OSW_ADAPTER_PUBLISHER_KEY_ID }}
-          OSW_ADAPTER_SIGNING_KEY: ${{ secrets.OSW_ADAPTER_SIGNING_KEY }}
-        run: python3 -m scripts.adapter_release publish
