@@ -245,7 +245,7 @@ jobs:
           docker compose up -d --build --wait --wait-timeout 120
           docker compose exec -T opensigweave alembic current
           # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
-          tar cf - tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py |
+          tar cf - tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py |
             docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
               --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
               -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \

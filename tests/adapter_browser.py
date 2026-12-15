@@ -12,6 +12,8 @@ from sqlalchemy import create_engine
 
 from tests.test_first_run_setup import BrowserBootstrapTests, main
 from tests.test_adapter_release_selection import ReleaseSelectionTests
+from tests import legacy_adapter_release_selection
+from unittest.mock import patch
 from tests.test_adapter_status import report
 
 
@@ -31,6 +33,9 @@ def run():
         case.setUp()
         case._login_and_configure_for_activity()
         releases.setUp()
+        legacy = patch.object(main, "resolve_release", legacy_adapter_release_selection.resolve_release)
+        legacy.start()
+        case.addCleanup(legacy.stop)
         releases.publish("0.2.0")
         with tempfile.TemporaryDirectory() as d, socket.socket() as sock:
             key, cert = Path(d)/"key", Path(d)/"cert"

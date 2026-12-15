@@ -3292,6 +3292,8 @@ function systemStatusManager() {
         },
         get adapterUpdate() {
             if (this.adapterSettingsDirty) return "Save changes to check compatibility.";
+            if (this.releaseSelection.manifest_verified) return "Engine source verified; host lifecycle migration pending.";
+            if (this.releaseSelection.status === "manifest_unavailable") return "Engine build manifest unavailable.";
             if (this.releaseSelection.status === "no_compatible_release") return "No compatible signed release for this configuration.";
             if (!this.releaseSelection.signature_verified || this.releaseSelection.valid_until * 1000 <= this.statusClock)
                 return "Update check pending.";
@@ -3390,9 +3392,10 @@ function systemStatusManager() {
         },
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
         get selectedEngineVersion() { return this.releaseSelection.engine_version || "Unavailable"; },
-        get selectedAdapterVersion() { return this.releaseSelection.version || "Awaiting verified release"; },
+        get selectedAdapterVersion() { return this.releaseSelection.source_commit || this.releaseSelection.version || "Unavailable"; },
         get selectedAdapterChannel() { return this.releaseSelection.channel || "Unavailable"; },
         get selectedAdapterVerification() {
+            if (this.releaseSelection.manifest_verified) return "Build manifest verified";
             return this.releaseSelection.signature_verified && Number(this.releaseSelection.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now())
                 ? "Signature verified" : "Not currently verified";
         },

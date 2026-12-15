@@ -1185,7 +1185,7 @@
                 <p x-text="adapterInstallation" role="status"></p>
                 <dl class="grid gap-3 md:grid-cols-3">
                   <div><dt>Installed version (reported)</dt><dd x-text="hostReport.installed_adapter_version || 'Awaiting report'"></dd></div>
-                  <div><dt>Latest compatible version</dt><dd x-text="selectedAdapterVersion"></dd></div>
+                  <div><dt>Target source</dt><dd class="break-all" x-text="selectedAdapterVersion"></dd></div>
                   <div><dt>Release channel</dt><dd x-text="selectedAdapterChannel"></dd></div>
                 </dl>
                 <p x-text="adapterUpdate"></p>
@@ -1197,7 +1197,7 @@
                 <p class="text-sm">Release discovery <span x-text="releaseSelection.status || 'Pending'"></span></p>
                   <dl class="grid md:grid-cols-2 gap-3 text-sm rounded border border-gray-700 p-3">
                     <div><dt class="text-gray-400">Engine version</dt><dd id="osw-engine-release" x-text="selectedEngineVersion"></dd></div>
-                    <div><dt class="text-gray-400">Compatible adapter version</dt><dd id="osw-adapter-version" x-text="selectedAdapterVersion"></dd></div>
+                    <div><dt class="text-gray-400">Target source</dt><dd class="break-all" id="osw-adapter-version" x-text="selectedAdapterVersion"></dd></div>
                     <div><dt class="text-gray-400">Release channel (automatic)</dt><dd id="osw-adapter-channel" x-text="selectedAdapterChannel"></dd></div>
                     <div><dt class="text-gray-400">Manifest verification</dt><dd id="osw-adapter-release-verification" x-text="selectedAdapterVerification"></dd></div>
                   </dl>

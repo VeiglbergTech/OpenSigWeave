@@ -8,7 +8,7 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from core import adapter_release_selection as resolver
+from tests import legacy_adapter_release_selection as resolver
 from scripts import adapter_distribution as dist, adapter_package as pkg
 
 

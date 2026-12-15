@@ -31,8 +31,11 @@ does not independently attest the checkout or claim host compatibility.
 
 - Keep structured validation, save/discovery separation, Engine identity,
   authenticated status, domain policy and MIME handling.
-- Replace package selection and bootstrap command generation with a
-  manifest-backed selection and a hash-verified shell script.
+- Production target selection now reads only the verified build manifest;
+  it does not contact GitHub Releases, require a publisher, or select a
+  separate adapter version. Installation commands remain disabled until
+  the replacement shell lifecycle is implemented. Historical signed-release
+  discovery is retained only as an explicit test fixture.
 - Migrate local configuration and status fields without losing valid host
   preferences. Distinguish desired and applied configuration revisions.
 - Preserve safe file ownership, mount checks, rollback and transaction recovery.
@@ -41,8 +44,8 @@ does not independently attest the checkout or claim host compatibility.
   require a separate publisher key. Existing Engine release approval and
   provenance checks remain in place.
 - Keep the old signed-package reader, publisher validation, bootstrap and
-  host manager temporarily for the existing lifecycle and its regression
-  tests. Remove those remaining callers together with their replacements.
+  host manager temporarily for existing installations and explicit legacy
+  regression fixtures. The Engine no longer selects their releases. Remove those remaining callers together with their replacements.
   No independent adapter release can be published by the current workflow.
 - Remove global launcher, Python host lifecycle and systemd integration
   only with the replacement lifecycle and migration in place.
