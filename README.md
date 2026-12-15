@@ -2,7 +2,7 @@
   <img src="branding/banner.png" alt="OpenSigWeave – Email Signature Management" width="100%">
 </p>
 
-# OpenSigWeave – Open-Source Email Signature Manager for Mailcow & Rspamd
+# OpenSigWeave – Open-Source Email Signature Manager
 
 **Source layout:** Most internal Python helper modules now live under [`src/`](src/) while retaining their original import names. For local tests use `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. The Docker image, GitHub Actions and root shell entrypoints set the corresponding paths automatically. See [source layout](docs/SOURCE_LAYOUT.md).
 
