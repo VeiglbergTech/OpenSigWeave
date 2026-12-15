@@ -51,6 +51,127 @@ def _safe_key() -> str:
     return key
 
 
+def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
+    """Only enumerate known, dedicated OSW storage. Never follow links/mounts."""
+    if __package__:
+        from . import osw_adapter as manager
+    else:
+        import osw_adapter as manager
+    pkg, distribution, trust = manager._signed_modules()
+    config = manager.read_config()
+    if not config or config["root"] != str(ctx.root) or config["adapter"] != ctx.adapter:
+        raise ValueError("Unbound adapter storage")
+    setup.mount._trusted_directory(setup.LAUNCHER.parent)
+    if (setup.mount._protected_regular(setup.LAUNCHER) != setup.launcher_bytes()
+            or stat.S_IMODE(setup.LAUNCHER.lstat().st_mode) != 0o755):
+        raise ValueError("Global adapter launcher ownership not verified")
+    if os.path.lexists(setup.JOURNAL) or os.path.lexists(setup.LEGACY_BACKUP):
+        raise ValueError("Pending transaction or adopted legacy integration requires explicit review")
+
+    fixed = {
+        setup.SECRET, setup.STATE, setup.UPDATE_BACKUP, manager.CONFIG,
+        manager.PUBLISHER_TRUST, manager.RELEASE_HISTORY,
+        distribution.INSTALLED_RELEASE,
+        distribution.INSTALLED_RELEASE.with_name("status-installation-id"),
+        setup.mount.POLICY_DIRECTORY / setup.mount.POLICY_FILENAME,
+        *(setup.RUNTIME / Path(name).name for name in pkg.ASSETS if name.startswith("scripts/")),
+    }
+    if setup.STORAGE_ROOT is not None:
+        if setup.STORAGE_ROOT != ctx.root / "data/conf/osw-adapter":
+            raise ValueError("Different Mailcow storage root")
+        roots = (setup.STORAGE_ROOT,)
+    else:
+        roots = (setup.RUNTIME, setup.SECRET.parent, manager.CONFIG.parent,
+                 distribution.RELEASES.parent, manager.BACKUP_DIR.parent.parent)
+    allowed_dirs = {setup.RUNTIME / "__pycache__", manager.BACKUP_DIR, distribution.RELEASES,
+                    setup.mount.POLICY_DIRECTORY}
+    if setup.STORAGE_ROOT is None:
+        allowed_dirs.add(manager.BACKUP_DIR.parent.parent / "bootstrap")
+    for item in fixed | allowed_dirs:
+        for directory in item.parents:
+            if any(directory == root or directory.is_relative_to(root) for root in roots):
+                allowed_dirs.add(directory)
+    runtime_modules = {Path(name).stem for name in pkg.ASSETS if name.startswith("scripts/")}
+    # Refuse mountpoints, including bind mounts on the same filesystem.
+    # A missing/unreadable kernel inventory is a failure, not permission to delete.
+    mounted = set()
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 10:
+            raise ValueError("Invalid kernel mount inventory")
+        mountpoint = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        mounted.add(Path(mountpoint))
+    if not mounted:
+        raise ValueError("Missing kernel mount inventory")
+
+    def release_path(path: Path, *, directory: bool) -> bool:
+        if not path.is_relative_to(distribution.RELEASES):
+            return False
+        parts = path.relative_to(distribution.RELEASES).parts
+        if not parts or not re.fullmatch(r"adapter-mailcow-rspamd-\d+\.\d+\.\d+-(?:stable|beta)-[a-f0-9]{64}", parts[0]):
+            return False
+        rel = "/".join(parts[1:])
+        if directory:
+            return rel in ("", "scripts", "rspamd")
+        return rel in (*pkg.ASSETS, ".opensigweave-mailcow-source.json")
+
+    files, directories = [], []
+    def visit(path: Path) -> None:
+        info = path.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or path in mounted:
+            raise ValueError("Unsafe adapter storage entry")
+        if stat.S_ISDIR(info.st_mode):
+            if path not in allowed_dirs and path not in roots and not release_path(path, directory=True):
+                raise ValueError("Unrecognized adapter storage directory")
+            directories.append(path)
+            for child in sorted(path.iterdir()):
+                visit(child)
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Unsafe adapter storage file")
+            backup = (path.parent == manager.BACKUP_DIR and
+                      re.fullmatch(r"\d+-[a-f0-9]{32}\.json", path.name))
+            bytecode = (path.parent == setup.RUNTIME / "__pycache__" and
+                        any(re.fullmatch(re.escape(name) + r"\.cpython-\d+(?:\.opt-[12])?\.pyc", path.name)
+                            for name in runtime_modules))
+            if path not in fixed and not backup and not bytecode and not release_path(path, directory=False):
+                raise ValueError("Unrecognized adapter storage file")
+            files.append(path)
+
+    for root in roots:
+        if os.path.lexists(root):
+            setup.mount._trusted_directory(root)
+            if any(p == root or p.is_relative_to(root) for p in mounted):
+                raise ValueError("Adapter storage contains a mounted filesystem")
+            visit(root)
+    return files, directories
+
+
+def _remove_uninstall_inventory(ctx: Context) -> None:
+    if __package__:
+        from . import osw_adapter as manager
+    else:
+        import osw_adapter as manager
+    files, directories = _uninstall_inventory(ctx)
+    # Delete only the validated entries, not a recursive rm of an arbitrary path.
+    # Retain the launcher/config/runtime until the data deletion succeeds.
+    def order(path):
+        return (2 if path == manager.CONFIG else 1 if path.is_relative_to(setup.RUNTIME) else 0, str(path))
+    for path in sorted(files, key=order):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ValueError("Adapter storage changed during uninstall")
+        path.unlink()
+        setup.mount._fsync_directory(path.parent)
+    for path in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        path.rmdir()
+        setup.mount._fsync_directory(path.parent)
+    if setup.mount._protected_regular(setup.LAUNCHER) != setup.launcher_bytes():
+        raise ValueError("Global adapter launcher changed during uninstall")
+    setup.LAUNCHER.unlink()
+    setup.mount._fsync_directory(setup.LAUNCHER.parent)
+
+
 class MailcowLifecycle:
     def __init__(self):
         self._provisioning_key: str | None = None
@@ -390,6 +511,26 @@ class MailcowLifecycle:
         self._state(ctx)
         _safe_key()
         self._call(setup.rollback, ctx)
+
+    def uninstall_all(self, ctx: Context) -> None:
+        """Remove verified mail integration first, then dedicated local data."""
+        try:
+            state = setup.load_state()
+            if state is not None and (not state.get("override_hash")
+                    or self.discover(ctx).integrity != "verified"):
+                raise ValueError("Verified active external layout required")
+            _uninstall_inventory(ctx)
+            if state is not None:
+                self.uninstall(ctx)
+            if self.discover(ctx).state != "absent":
+                raise ValueError("Mailcow integration remains present")
+            setup._verify_no_active_mount(ctx.root)
+            setup.run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+                       "rspamadm", "configtest"], ctx.root)
+            _remove_uninstall_inventory(ctx)
+        except (OSError, ValueError, UnicodeError, subprocess.SubprocessError) as exc:
+            code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
+            raise LifecycleError(code, "FULL_UNINSTALL_BLOCKED_REVIEW_LOCAL_STATE") from None
 
     def report_candidate(self, ctx: Context, package, *, exact: bool) -> bool:
         """Explicit outbound diagnostics only; never installs a release."""

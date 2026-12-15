@@ -96,6 +96,7 @@ class Adapter(Protocol):
     def repair(self, ctx: Context, candidate: Candidate) -> None: ...
     def rollback(self, ctx: Context) -> None: ...
     def uninstall(self, ctx: Context) -> None: ...
+    def uninstall_all(self, ctx: Context) -> None: ...
     def sync(self, ctx: Context) -> None: ...
     def recover(self, ctx: Context) -> None: ...
     def backup(self, ctx: Context) -> bytes: ...
@@ -377,6 +378,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--confirm-unordered-revision", action="store_true",
                    help="Legacy only: explicitly accept an unordered local revision before publisher trust is configured")
     p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
+    p.add_argument("--all", action="store_true", help="Uninstall only: also delete local keys, trust, backups and manager")
     p.add_argument("--json", action="store_true", help="JSON for read-only commands")
     p.add_argument("--report-status", action="store_true",
                    help="Explicitly report a signed check result to the configured Engine; no installation")
@@ -386,6 +388,8 @@ def parser() -> argparse.ArgumentParser:
 def _execute(args, backends: dict[str, Adapter]) -> dict:
     config = read_config()
     action = args.action
+    if args.all and action != "uninstall":
+        raise LifecycleError(Exit.INPUT, "ALL_REQUIRES_UNINSTALL")
     if args.report_status and action != "check":
         raise LifecycleError(Exit.INPUT, "STATUS_REPORT_REQUIRES_SIGNED_CHECK")
     if action in ("trust-init", "trust-rotate"):
@@ -434,6 +438,13 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         raise LifecycleError(Exit.INPUT, "NO_CHANNEL_CHANGE_REQUESTED")
     ctx = Context(adapter_id, root, channel)
     state = backend.discover(ctx)
+    if action == "uninstall" and args.all:
+        if not config or state.state not in ("managed", "absent"):
+            raise LifecycleError(Exit.CONFLICT, "BOUND_VERIFIED_OR_REMOVED_INSTALLATION_REQUIRED")
+        print("Full uninstall permanently removes local Engine key, trust, release history, backups and manager.")
+        _approve(args, action="uninstall --all")
+        backend.uninstall_all(ctx)
+        return _report(action, ctx, Discovery("absent"), removed_all=True)
     if action in READ_ACTIONS:
         if action == "check":
             if args.release_version or trusted:
@@ -610,6 +621,8 @@ def main(argv=None, *, backends=None) -> int:
     args = parser().parse_args(argv)
     action = args.action
     try:
+        if args.all and action != "uninstall":
+            raise LifecycleError(Exit.INPUT, "ALL_REQUIRES_UNINSTALL")
         if action == "version":
             _emit(_report(action, supported_adapters=["mailcow_rspamd"],
                           distribution="signed_github_release_supported"), args.json)
