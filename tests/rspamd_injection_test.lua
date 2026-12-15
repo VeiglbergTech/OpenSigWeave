@@ -479,27 +479,29 @@ cid_fixture:write(cid_result.modified)
 cid_fixture:close()
 assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
 assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == nil, 'old/manual adapter mode unchanged')
-managed_image_mode = true
-dofile('rspamd/opensigweave.lua')
-local managed_task, managed_result = task_case(
-  'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
-managed_task.get_parts=br_task.get_parts
-managed_task.get_text_parts=br_task.get_text_parts
-managed_task.get_rawbody=br_task.get_rawbody
-assert(callback(managed_task))
-assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
-assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == '1')
-assert(managed_result.modified and managed_result.modified:find('multipart/related',1,true))
-response.inline_assets = nil
-response.html = '<b>OpenSigWeave Footer</b><img src="https://example.test/logo.png">'
-local linked_task, linked_result = task_case(
-  'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
-linked_task.get_parts=br_task.get_parts
-linked_task.get_text_parts=br_task.get_text_parts
-linked_task.get_rawbody=br_task.get_rawbody
-assert(callback(linked_task))
-assert(linked_result.modified and not linked_result.modified:find('multipart/related',1,true),
-  'managed external-domain response must not add a CID attachment')
+do
+  managed_image_mode = true
+  dofile('rspamd/opensigweave.lua')
+  local managed_task, managed_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+  managed_task.get_parts=br_task.get_parts
+  managed_task.get_text_parts=br_task.get_text_parts
+  managed_task.get_rawbody=br_task.get_rawbody
+  assert(callback(managed_task))
+  assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
+  assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == '1')
+  assert(managed_result.modified and managed_result.modified:find('multipart/related',1,true))
+  response.inline_assets = nil
+  response.html = '<b>OpenSigWeave Footer</b><img src="https://example.test/logo.png">'
+  local linked_task, linked_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+  linked_task.get_parts=br_task.get_parts
+  linked_task.get_text_parts=br_task.get_text_parts
+  linked_task.get_rawbody=br_task.get_rawbody
+  assert(callback(linked_task))
+  assert(linked_result.modified and not linked_result.modified:find('multipart/related',1,true),
+    'managed external-domain response must not add a CID attachment')
+end
 managed_image_mode = false
 response.html = prior_signature_html
 response.inline_assets = nil
@@ -1104,27 +1106,29 @@ assert(callback(unknown_large) == false and unknown_large_r.pre_result
   and unknown_large_r.pre_result.action == 'soft reject',
   'unknown domain must never inherit an Off exception')
 
--- An API failure must never rewrite even a plain message containing a selector.
-local tagged = '<---[Sales]--[a1b2]--->'
-local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)
-marked.get_header_count = function(_, field)
-  return field:lower() == 'x-opensigweave-mode' and 1 or 0
+do
+  -- An API failure must never rewrite even a plain message containing a selector.
+  local tagged = '<---[Sales]--[a1b2]--->'
+  local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)
+  marked.get_header_count = function(_, field)
+    return field:lower() == 'x-opensigweave-mode' and 1 or 0
+  end
+  marked.modify_header = function() marked_result.header_mutated = true end
+  assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
+    and not marked_result.header_mutated,
+    'verified-Off outage must retain original header, selector and body')
+  offline_policy_fixture.domains['required.test']=false
+  local tampered, tampered_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  tampered.get_from = function() return {{addr='someone@required.test'}} end
+  assert(callback(tampered) and tampered_result.pre_result
+    and tampered_result.pre_result.action == 'soft reject',
+    'forged Off exemption for required domain fails digest verification')
+  offline_policy_fixture.domains['required.test']=true
+  offline_policy_fixture.policy_version='corrupt'
+  local corrupted, corrupted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(corrupted) and corrupted_result.pre_result
+    and corrupted_result.pre_result.action == 'soft reject',
+    'invalid local policy must never be treated as an exemption')
 end
-marked.modify_header = function() marked_result.header_mutated = true end
-assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
-  and not marked_result.header_mutated,
-  'verified-Off outage must retain original header, selector and body')
-offline_policy_fixture.domains['required.test']=false
-local tampered, tampered_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-tampered.get_from = function() return {{addr='someone@required.test'}} end
-assert(callback(tampered) and tampered_result.pre_result
-  and tampered_result.pre_result.action == 'soft reject',
-  'forged Off exemption for required domain fails digest verification')
-offline_policy_fixture.domains['required.test']=true
-offline_policy_fixture.policy_version='corrupt'
-local corrupted, corrupted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(corrupted) and corrupted_result.pre_result
-  and corrupted_result.pre_result.action == 'soft reject',
-  'invalid local policy must never be treated as an exemption')
 io.open = original_open
 io.stderr:write('OpenSigWeave disabled/enabled/domain-specific fixtures passed\n')
