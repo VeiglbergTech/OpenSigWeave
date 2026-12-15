@@ -73,6 +73,12 @@ class BootstrapSettings(BaseModel):
     def ready(self) -> bool:
         return bool(self.root and self.has_identity)
 
+    def without_release(self) -> "BootstrapSettings":
+        """Preserve desired host settings, never browser/database-provided trust."""
+        return BootstrapSettings(root=self.root, action=self.action,
+                                 adopt_unmanaged=self.adopt_unmanaged,
+                                 switch_channel=self.switch_channel)
+
     def render(self, engine_url: str, failure_policy: str) -> str:
         if not self.ready:
             raise pkg.PackageError("APPROVED_BOOTSTRAP_CONFIGURATION_REQUIRED")

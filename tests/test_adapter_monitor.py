@@ -2,11 +2,13 @@
 import json
 import subprocess
 import shlex
+import time
 import unittest
 from urllib.request import ProxyHandler
 from urllib.error import HTTPError, URLError
 from unittest.mock import patch
 from core.adapter_monitor import probe, validate_controller_url, adapter_instructions
+from core.adapter_release_selection import ReleaseSelection
 
 
 class AdapterHealthTests(unittest.TestCase):
@@ -146,12 +148,14 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertEqual(info["verify"], "")
         self.assertFalse(info["smtp_verified"])
 
-    def test_independently_approved_release_generates_one_verified_host_command(self):
+    def test_automatically_selected_release_generates_one_verified_host_command(self):
         settings = {"root": "/opt/mailcow", "channel": "beta", "version": "0.1.0",
                     "bootstrap_sha256": "a"*64, "publisher_key_id": "b"*64,
                     "action": "auto", "adopt_unmanaged": False, "switch_channel": False}
         endpoint = "https://osw.example.org/api/v1/engine/signatures/"
-        info = adapter_instructions("mailcow_rspamd", endpoint, bootstrap=settings)
+        selection = ReleaseSelection("verified", "2026.12-beta", "beta", "0.1.0",
+                                     "a"*64, "b"*64, "c"*64, "d"*40, int(time.time())+300)
+        info = adapter_instructions("mailcow_rspamd", endpoint, bootstrap=settings, selection=selection)
         cmd = info["commands"]
         argv = shlex.split(cmd)
         self.assertEqual(argv[:4], ["sudo", "/usr/bin/python3", "-IB", "-c"])
@@ -170,19 +174,25 @@ class AdapterHealthTests(unittest.TestCase):
         self.assertNotIn("raw.githubusercontent.com", cmd)
         self.assertEqual(info["verify"], "")
         self.assertEqual(info["config"], "")
-        self.assertEqual(info["approval_source"], "administrator_attestation")
+        self.assertEqual(info["approval_source"], "verified_release_metadata")
         self.assertFalse(info["smtp_verified"])
         subprocess.run(["bash", "-n"], input=cmd, text=True, check=True, capture_output=True)
         disabled = adapter_instructions("mailcow_rspamd", endpoint, "disabled",
-                                        bootstrap=dict(settings, adopt_unmanaged=True))
+                                        bootstrap=dict(settings, adopt_unmanaged=True), selection=selection)
         args = shlex.split(disabled["commands"])
         self.assertEqual(args[args.index("--failure-policy")+1], "disabled")
         self.assertIn("--adopt-unmanaged", args)
         for changes in ({"publisher_key_id": ""}, {"root": "/opt/../foreign"},
                         {"root": "/opt/mailcow;touch"}, {"url": "https://other.invalid"}):
             result = adapter_instructions("mailcow_rspamd", endpoint,
-                                          bootstrap=dict(settings, **changes))
+                                          bootstrap=dict(settings, **changes), selection=selection)
             self.assertEqual(result["commands"], "")
+        # Old manually attested pins cannot authorize a command anymore.
+        for unavailable in (ReleaseSelection("publisher_unconfigured"), ReleaseSelection("no_compatible_release"),
+                            ReleaseSelection("verified", "2026.12-beta", "beta", "0.1.0",
+                                             "a"*64, "b"*64, "c"*64, "d"*40, 1)):
+            self.assertEqual(adapter_instructions("mailcow_rspamd", endpoint, bootstrap=settings,
+                                                  selection=unavailable)["commands"], "")
         with self.assertRaises(ValueError):
             adapter_instructions("mailcow_rspamd", endpoint, "strict")
 

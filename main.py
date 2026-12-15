@@ -52,7 +52,9 @@ from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
 from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url, adapter_instructions
-from core.adapter_bootstrap_settings import BootstrapSettings, read_settings, approved_change
+from core.adapter_bootstrap_settings import BootstrapSettings, read_settings
+from core.adapter_release_selection import resolve_release
+from core.adapter_status import current_host_profile
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status, summarize as summarize_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -388,7 +390,7 @@ class MailAdapterSystemSettings(BaseModel):
     monitoring_interval: int = Field(default=300, ge=30, le=3600)
     controller_url: str = Field(default="", max_length=255)
     engine_url: str = Field(default="", max_length=512)
-    # Omitted by older clients; never overwrite existing release approval implicitly.
+    # Older clients may omit host settings. Release identity is derived by the Engine.
     bootstrap: Optional[BootstrapSettings] = None
     bootstrap_pins_confirmed: bool = Field(default=False, strict=True)
     reset_adapter_status: bool = Field(default=False, strict=True)
@@ -2526,30 +2528,53 @@ def _public_system_settings(row: SystemSetupDB | None) -> dict:
         }, now=now),
     }
 
-def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
-    result = _public_system_settings(row)
+def _selected_adapter_release(row, *, allow_network: bool):
     stored = row.adapter_bootstrap if row is not None else None
     try:
-        result["bootstrap"] = read_settings(stored).model_dump()
+        settings = read_settings(stored).without_release()
     except ValueError:
-        # Display no corrupted input or unapproved generated command.
-        result["bootstrap"] = BootstrapSettings().model_dump()
-    result["instructions"] = adapter_instructions(result["mail_server"], result["engine_url"],
-                                                  result["failure_policy"], bootstrap=stored)
-    result["host_report"] = summarize_adapter_status(row.adapter_status_report if row is not None else None,
-                                                       stored, now=int(datetime.now(timezone.utc).timestamp()))
+        settings = BootstrapSettings()
+    reported = row.adapter_status_report if row is not None else None
+    now = int(datetime.now(timezone.utc).timestamp())
+    if row is None or row.mail_server != "mailcow_rspamd":
+        return settings, None, summarize_adapter_status(reported, settings.model_dump(), now=now)
+    profile = current_host_profile(reported, settings.root, now=now)
+    selection = resolve_release(detected=profile, allow_network=allow_network)
+    effective = selection.effective_settings(settings.model_dump())
+    summary = summarize_adapter_status(reported, effective.model_dump(), now=now,
+        selected_manifest=selection.manifest_sha256 or None,
+        selected_revision=selection.source_commit or None)
+    return settings, selection, summary
+
+
+def _admin_adapter_configuration(row: SystemSetupDB | None) -> dict:
+    result = _public_system_settings(row)
+    settings, selection, summary = _selected_adapter_release(row, allow_network=True)
+    result["bootstrap"] = settings.model_dump()
+    result["release_selection"] = selection.public() if selection is not None else None
+    instructions = adapter_instructions(result["mail_server"], result["engine_url"],
+        result["failure_policy"], bootstrap=settings.model_dump(), selection=selection)
+    # A fresh host report can block an unsafe offered command. Local preflight
+    # remains authoritative even if the Engine has no current report.
+    if summary["status"] in ("host_conflict", "invalid_evidence") or summary["update_status"] in (
+            "approved_release_older", "publisher_mismatch", "local_review_required") or (
+            summary["update_status"] == "channel_mismatch" and not settings.switch_channel):
+        instructions.update(commands="", approval_source=None, valid_until=None,
+            description="Review the reported host state, publisher, channel or release order before installing.")
+    result["instructions"] = instructions
+    result["host_report"] = summary
     return result
 
-
 @app.get("/api/admin/mail-adapter-setup")
-def get_mail_adapter_setup(request: Request, db: Session = Depends(get_db)):
+def get_mail_adapter_setup(request: Request, response: Response, db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
+    response.headers["Cache-Control"] = "no-store, private"
     return _admin_adapter_configuration(db.get(SystemSetupDB, 1))
 
 
 @app.put("/api/admin/mail-adapter-setup")
-def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request,
+def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request, response: Response,
                             db: Session = Depends(get_db)):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
@@ -2559,15 +2584,16 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     if payload.bootstrap is not None:
         if payload.mail_server != "mailcow_rspamd":
             raise HTTPException(status_code=422, detail="Bootstrap settings require Mailcow / Rspamd")
-        try:
-            next_bootstrap = approved_change(previous_bootstrap, payload.bootstrap,
-                                             confirmed=payload.bootstrap_pins_confirmed)
-        except ValueError:
-            raise HTTPException(status_code=422, detail=(
-                "Independently verify and confirm the release and both fingerprints before saving"
-            )) from None
+        if payload.bootstrap.has_identity or payload.bootstrap.channel or payload.bootstrap_pins_confirmed:
+            raise HTTPException(status_code=422, detail="Adapter release identity is selected automatically by the Engine")
+        next_bootstrap = payload.bootstrap.without_release().model_dump()
     elif payload.mail_server != "mailcow_rspamd":
         next_bootstrap = None
+    elif previous_bootstrap is not None:
+        try:
+            next_bootstrap = read_settings(previous_bootstrap).without_release().model_dump()
+        except ValueError:
+            next_bootstrap = None
     if row is None:
         row = SystemSetupDB(id=1)
         db.add(row)
@@ -2604,6 +2630,7 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
     db.commit()
     if changed_adapter:
         reset_activity_cache()
+    response.headers["Cache-Control"] = "no-store, private"
     return _admin_adapter_configuration(row)
 
 
@@ -2707,10 +2734,7 @@ def _admin_system_status_snapshot(db: Session) -> dict:
         "counts": counts,
         "support_alerts": support_alerts,
         "mail_adapter": _public_system_settings(setup_row),
-        "adapter_host_report": summarize_adapter_status(
-            setup_row.adapter_status_report if setup_row is not None else None,
-            setup_row.adapter_bootstrap if setup_row is not None else None,
-            now=int(datetime.now(timezone.utc).timestamp())),
+        "adapter_host_report": _selected_adapter_release(setup_row, allow_network=False)[2],
         "configuration": {
             "local_admin_enabled": LOCAL_ADMIN_CONFIGURED or has_local_admin,
             "management_api_enabled": bool(MANAGEMENT_API_KEY),

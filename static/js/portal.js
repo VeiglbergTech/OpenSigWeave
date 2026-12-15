@@ -3266,9 +3266,8 @@ function systemStatusManager() {
         adapterSettingsError: "", adapterSetupCompleted: false, adapterReconfigureOpen: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
-        bootstrap: { root: "", channel: "", version: "", bootstrap_sha256: "",
-            publisher_key_id: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
-        bootstrapPinsConfirmed: false, savedAdapterForm: "", savedBootstrapIdentity: "",
+        bootstrap: { root: "", action: "auto", adopt_unmanaged: false, switch_channel: false },
+        releaseSelection: {}, savedAdapterForm: "",
         hostReport: {}, resetHostBinding: false,
         get hostReportStatus() {
             return ({ reported: "Reported by host", stale: "Outdated report",
@@ -3306,7 +3305,7 @@ function systemStatusManager() {
         get hostCandidateAvailability() {
             if (this.hostReport.candidate_check_status !== "verified") return "Unknown";
             if (this.hostReport.candidate_update_available === true)
-                return "Newer signed candidate — approve exact release before install";
+                return "Newer signed candidate — local preflight required";
             if (this.hostReport.candidate_update_available === false)
                 return "Checked candidate is not newer";
             return "Installed version unknown";
@@ -3335,9 +3334,17 @@ function systemStatusManager() {
             }
         },
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings; },
-        bootstrapIdentity() {
-            return JSON.stringify([this.bootstrap.channel, this.bootstrap.version,
-                this.bootstrap.bootstrap_sha256, this.bootstrap.publisher_key_id]);
+        get selectedEngineVersion() { return this.releaseSelection.engine_version || "Unavailable"; },
+        get selectedAdapterVersion() { return this.releaseSelection.version || "No compatible release"; },
+        get selectedAdapterChannel() { return this.releaseSelection.channel || "Unavailable"; },
+        get selectedAdapterVerification() {
+            return this.releaseSelection.signature_verified && Number(this.releaseSelection.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now())
+                ? "Signature verified" : "Not currently verified";
+        },
+        get selectedCompatibilityScope() {
+            return this.releaseSelection.compatibility_scope === "host_reported_profile"
+                ? "Matches Engine and fresh host-reported profile; local preflight required"
+                : "Engine version matched; exact host compatibility requires local preflight";
         },
         adapterFormPayload() {
             const payload = {
@@ -3348,27 +3355,21 @@ function systemStatusManager() {
             };
             if (this.mailServer === "mailcow_rspamd") {
                 payload.bootstrap = {
-                    root: this.bootstrap.root, channel: this.bootstrap.channel,
-                    version: this.bootstrap.version, bootstrap_sha256: this.bootstrap.bootstrap_sha256,
-                    publisher_key_id: this.bootstrap.publisher_key_id, action: this.bootstrap.action,
+                    root: this.bootstrap.root, action: this.bootstrap.action,
                     adopt_unmanaged: this.bootstrap.adopt_unmanaged, switch_channel: this.bootstrap.switch_channel
                 };
             }
             return payload;
-        },
-        get bootstrapApprovalRequired() {
-            return this.mailServer === "mailcow_rspamd" &&
-                Boolean(this.bootstrap.version || this.bootstrap.bootstrap_sha256 || this.bootstrap.publisher_key_id) &&
-                this.bootstrapIdentity() !== this.savedBootstrapIdentity;
         },
         get adapterSettingsDirty() {
             return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
         },
         get adapterCommandsReady() {
             return !this.adapterSettingsBusy && !this.adapterSettingsDirty &&
+                this.releaseSelection.signature_verified === true &&
+                Number(this.adapterInstructions.valid_until || 0) * 1000 > Math.max(this.statusClock, Date.now()) &&
                 typeof this.adapterInstructions.commands === "string" && Boolean(this.adapterInstructions.commands);
         },
-        resetBootstrapConfirmation() { this.bootstrapPinsConfirmed = false; },
         applyAdapterConfiguration(data) {
             this.mailServer = data.mail_server;
             this.failurePolicy = data.failure_policy || "enabled";
@@ -3379,15 +3380,12 @@ function systemStatusManager() {
             this.controllerUrl = data.controller_url || "";
             const boot = data.bootstrap || {};
             this.bootstrap = {
-                root: boot.root || "", channel: boot.channel || "", version: boot.version || "",
-                bootstrap_sha256: boot.bootstrap_sha256 || "", publisher_key_id: boot.publisher_key_id || "",
-                action: boot.action || "auto", adopt_unmanaged: !!boot.adopt_unmanaged,
+                root: boot.root || "", action: boot.action || "auto", adopt_unmanaged: !!boot.adopt_unmanaged,
                 switch_channel: !!boot.switch_channel
             };
-            this.bootstrapPinsConfirmed = false;
+            this.releaseSelection = data.release_selection || {};
             this.resetHostBinding = false;
             this.hostReport = data.host_report || {};
-            this.savedBootstrapIdentity = this.bootstrapIdentity();
             this.savedAdapterForm = JSON.stringify(this.adapterFormPayload());
             this.adapterInstructions = data.instructions || {};
             this.setAdapterMonitorState(data);
@@ -3535,12 +3533,7 @@ function systemStatusManager() {
         },
         async saveAdapterSettings() {
             if (this.adapterSettingsBusy) return;
-            if (this.bootstrapApprovalRequired && !this.bootstrapPinsConfirmed) {
-                this.adapterSettingsError = "Independently verify and confirm the release fingerprints before saving.";
-                return false;
-            }
             const payload = this.adapterFormPayload();
-            if (payload.bootstrap) payload.bootstrap_pins_confirmed = this.bootstrapPinsConfirmed;
             if (this.resetHostBinding) payload.reset_adapter_status = true;
             this.savingAdapterSettings = true;
             try {
@@ -3592,6 +3585,14 @@ function systemStatusManager() {
         },
         async copyAdapterCommands() {
             if (!this.adapterCommandsReady) return false;
+            const savedForm = this.savedAdapterForm;
+            const savedCommand = this.adapterInstructions.commands;
+            // Revalidate the server-side selection and saved configuration before copying.
+            if (!await this.loadAdapterSettings() || this.savedAdapterForm !== savedForm ||
+                    this.adapterInstructions.commands !== savedCommand || !this.adapterCommandsReady) {
+                notify("Release or settings changed. Review the refreshed command before copying.", "error");
+                return false;
+            }
             const command = this.adapterInstructions.commands;
             try {
                 await navigator.clipboard.writeText(command);

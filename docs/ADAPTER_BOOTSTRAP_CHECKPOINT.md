@@ -34,11 +34,13 @@ independent SHA-256 check, private temporary staging and an inherited
 terminal for masked key entry. The command contains no Engine key and
 does not implicitly approve installation or adoption.
 
-Phase 06 integrates the approved bootstrap identity and command generation
-into Configure Mailserver. The administration API stores only non-secret
-settings, requires independent pin confirmation, and never executes the
-command. The clipboard action is available only for saved settings. The approved bootstrap hash must come from an
-independent trusted release approval, not solely from the download origin.
+Phase 06 originally integrated manual approval of the bootstrap identity.
+The automatic release-selection follow-up supersedes this input flow: the
+Engine derives the channel from its own release identity and verifies signed
+compatibility metadata using independently provisioned publisher trust.
+The administration API saves only host settings, and never executes the
+command. The copy action requires current verification and saved settings.
+See ADAPTER_RELEASE_PROCESS.md for the current publisher trust configuration.
 No release published, no live host changes, no beta promotion.
 
 ## Security CI false-positive correction
@@ -80,10 +82,10 @@ release ordering, current compatibility and package integrity. The check is
 explicit; without the reporting flag the check remains read-only. Reported
 candidate evidence expires after 15 minutes or at manifest expiry and is
 invalidated by a different installation receipt, channel or publisher.
-Approving a version in the UI is separate from checking its compatibility.
-A local check never authorizes or installs a release. To apply an update,
-independently approve the exact release and public fingerprints, save the
-configuration and execute the verified bootstrap command on the host. The
+A local check never authorizes or installs a release. Current host profile
+facts can narrow automatic Engine-side release selection, but do not grant
+publisher trust. To apply an update, save the host configuration and execute
+the automatically selected verified bootstrap command on the host. The
 manager requires local approval, preflight, signed compatibility revalidation,
 transactional backup/rollback and final verification. No automatic update,
 remote shell, automatic channel switch or implicit downgrade is introduced.

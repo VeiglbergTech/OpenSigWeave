@@ -5,7 +5,8 @@ from contextlib import redirect_stderr, nullcontext
 import unittest
 from unittest.mock import patch, Mock, MagicMock
 
-from core.adapter_status import AdapterStatusReport, receive, summarize, root_digest
+from core.adapter_status import AdapterStatusReport, receive, summarize, root_digest, current_host_profile
+from scripts import adapter_package as pkg
 from scripts import sync_domain_policy as sync
 from scripts import adapter_lock
 
@@ -110,6 +111,22 @@ class AdapterEvidenceTests(unittest.TestCase):
         older = summarize(checked, dict(APPROVED, version="0.0.9"), now=NOW+10)
         self.assertEqual(older["update_status"], "approved_release_older")
         self.assertFalse(older["update_available"])
+
+    def test_fresh_bound_host_profile_and_exact_manifest_identity(self):
+        facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
+                     "255", "2.40.0", "fixture-mailcow", "4.2.3", "2026.12-beta")))
+        checked = ingest(ingest(), observed_at=NOW+10, sync_result="not_checked",
+                         candidate=check(profile=facts))
+        self.assertEqual(current_host_profile(checked, ROOT, now=NOW+10), facts)
+        self.assertIsNone(current_host_profile(checked, ROOT, now=NOW+911))
+        self.assertIsNone(current_host_profile(checked, "/opt/foreign", now=NOW+10))
+        self.assertIsNone(current_host_profile(dict(checked, conflict=True), ROOT, now=NOW+10))
+        self.assertEqual(summarize(checked, APPROVED, now=NOW+10, selected_manifest="a"*64)
+                         ["compatibility"], "not_currently_verified")
+        self.assertEqual(summarize(checked, APPROVED, now=NOW+10, selected_manifest="f"*64,
+                                   selected_revision="f"*40)["compatibility"], "host_reported_candidate_compatible")
+        with self.assertRaises(ValueError):
+            report(sync_result="not_checked", candidate=check(profile=dict(facts, unknown="value")))
 
     def test_report_transport_posts_only_to_same_https_origin_and_redacts_errors(self):
         payload = report().model_dump()
