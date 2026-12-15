@@ -421,10 +421,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     mail_server: "mailcow_rspamd", failure_policy: "enabled",
     monitoring_enabled: false, monitoring_interval: 300, controller_url: "",
     engine_url: "https://engine.example.test/api/v1/engine/signatures/",
-    bootstrap: { root: "/opt/mailcow", channel: "beta", version: "0.1.0",
-      bootstrap_sha256: "a".repeat(64), publisher_key_id: "b".repeat(64),
-      action: "auto", adopt_unmanaged: false, switch_channel: false },
-    instructions: { commands: "fixture exact command", release_id: "fixture" }
+    bootstrap: { root: "/opt/mailcow", action: "auto", adopt_unmanaged: false, switch_channel: false },
+    release_selection: { engine_version: "2026.12-beta", channel: "beta", version: "0.1.0",
+      signature_verified: true, valid_until: Math.floor(Date.now()/1000)+300, compatibility_scope: "engine_only" },
+    instructions: { commands: "fixture exact command", release_id: "fixture", valid_until: Math.floor(Date.now()/1000)+300 }
   };
   delete adapterController.init;
   delete adapterController.destroy;
@@ -445,6 +445,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   const commandButton = fixture.querySelector("#osw-copy-adapter-command");
   const versionField = fixture.querySelector("#osw-adapter-version");
   const approval = fixture.querySelector("#osw-adapter-pin-approval");
+  assert.equal(approval, null, "Manual fingerprint approval no longer appears");
+  assert.equal(versionField.tagName, "DD", "Automatically selected adapter version is read-only");
+  assert.equal(versionField.textContent, "0.1.0");
+  assert.equal(fixture.querySelector("#osw-engine-release").textContent, "2026.12-beta");
   assert.equal(field.value, "/opt/mailcow");
   assert.equal(commandButton.disabled, false);
   assert.equal(fixture.querySelector("#osw-adapter-command").textContent, "fixture exact command");
@@ -452,12 +456,15 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   field.dispatchEvent(new window.Event("input", { bubbles: true }));
   await tick();
   assert.equal(commandButton.disabled, true, "Unsaved host path must disable the real CSP copy button");
-  versionField.value = "0.2.0";
-  versionField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  field.value = "/opt/mailcow";
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
   await tick();
-  assert.notEqual(approval.closest("label").style.display, "none",
-    "A different release identity requires independent confirmation");
-  assert.equal(approval.checked, false);
+  assert.equal(commandButton.disabled, false, "Saved settings and verified metadata permit copying");
+  adapterController.applyAdapterConfiguration({...approvedAdapter,
+    release_selection: {engine_version:"2026.12-beta", channel:"beta", signature_verified:false},
+    instructions: {commands:""}});
+  await tick();
+  assert.equal(commandButton.disabled, true, "No verified compatible release blocks copying");
   fixture.remove();
   adapterDom.window.close();
 
