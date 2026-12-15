@@ -28,8 +28,13 @@ accepted manifest is permitted; a lower sequence, lower or reused version, or
 changed bytes under the same identity is refused. No execution occurs in these
 helpers.
 
-Remaining phase 04 work: trusted key provisioning/rotation, integration of
-these helpers into the installed manager, actual compatibility detection
+Publisher trust is implemented in adapter_trust.py: a one-time independently
+pinned Ed25519 public key, protected atomic local record, and old-key-signed
+rotation with strictly increasing generation and bounded expiry. Rotation
+never resets release history. Lost-root recovery is deliberately not automatic.
+
+Remaining phase 04 work: integration of these helpers into the installed
+manager, actual compatibility detection
 and evidence validation, stable/main and beta/beta publication gate in the
 existing release workflow. The manager
 still uses the existing local pinned source path until these are wired.
