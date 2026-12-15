@@ -57,8 +57,14 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+QUIET_COMMANDS = False
+
+
 def run(args: list[str], cwd: Path | None = None) -> None:
-    subprocess.run(args, cwd=cwd, check=True)
+    if QUIET_COMMANDS:
+        subprocess.run(args, cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        subprocess.run(args, cwd=cwd, check=True)
 
 
 def checked_regular(path: Path) -> bytes | None:

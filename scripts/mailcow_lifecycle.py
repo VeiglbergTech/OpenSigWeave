@@ -1,0 +1,243 @@
+"""Mailcow implementation of the generic adapter lifecycle contract."""
+from __future__ import annotations
+
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
+import io
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+if __package__:
+    from . import mailcow_setup as setup
+    from .osw_adapter import Candidate, Context, Discovery, Exit, LifecycleError
+else:
+    import mailcow_setup as setup
+    from osw_adapter import Candidate, Context, Discovery, Exit, LifecycleError
+
+
+@contextmanager
+def _quiet():
+    previous = setup.QUIET_COMMANDS
+    setup.QUIET_COMMANDS = True
+    try:
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            yield
+    finally:
+        setup.QUIET_COMMANDS = previous
+
+
+def _safe_key() -> str:
+    setup._safe_parents(setup.SECRET)
+    try:
+        info = setup.SECRET.lstat()
+    except FileNotFoundError:
+        raise ValueError("missing Engine key") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
+            or stat.S_IMODE(info.st_mode) != 0o600):
+        raise ValueError("unsafe Engine key")
+    key = setup.checked_regular(setup.SECRET).decode("utf-8").strip()
+    if len(key) < 32 or any(ch.isspace() or ord(ch) < 33 for ch in key):
+        raise ValueError("invalid Engine key")
+    return key
+
+
+class MailcowLifecycle:
+    def resolve_root(self, value: str) -> Path:
+        try:
+            return setup.mailcow_root(value)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
+
+    def _state(self, ctx: Context) -> dict:
+        state = setup.load_state()
+        if not state or state["root"] != str(ctx.root):
+            raise LifecycleError(Exit.CONFLICT, "MATCHING_MANAGED_STATE_REQUIRED")
+        return state
+
+    def discover(self, ctx: Context) -> Discovery:
+        try:
+            if setup.checked_regular(setup.JOURNAL) is not None:
+                # The actual recovery operation validates the bound root.
+                return Discovery("interrupted", findings=("TRANSACTION_JOURNAL_PRESENT",))
+            state = setup.load_state()
+            if state is None:
+                base = ctx.root / "data/conf/rspamd"
+                config = setup.checked_regular(base / "rspamd.conf.local")
+                raw = config.decode("utf-8") if config else ""
+                if setup.BEGIN in raw or setup.END in raw:
+                    return Discovery("conflict", findings=("MANAGED_BLOCK_WITHOUT_STATE",))
+                if re.search(r"(?m)^\s*opensigweave\s*\{", raw):
+                    return Discovery("legacy", findings=("MANUAL_CONFIG_REQUIRES_REVIEW",))
+                if any(os.path.lexists(base / rel) for rel in (*setup.FILES.values(), setup.POLICY_REL)):
+                    return Discovery("conflict", findings=("UNTRACKED_ADAPTER_RESOURCES",))
+                if any(os.path.lexists(path) for path in (setup.SERVICE, setup.TIMER, setup.LEGACY_BACKUP)):
+                    return Discovery("conflict", findings=("UNTRACKED_MANAGEMENT_RESOURCES",))
+                setup._check_mount_plan(ctx.root, None)
+                return Discovery("absent")
+            if state["root"] != str(ctx.root):
+                return Discovery("conflict", findings=("DIFFERENT_MAILSERVER_ROOT",))
+            revision = state["revision"]
+            activation = state.get("activation_status")
+            layout = "external" if state.get("override_hash") else "legacy"
+            if activation == "uncertain":
+                return Discovery("damaged", revision, activation, "failed", layout,
+                                 ("UNCERTAIN_RUNTIME",))
+            try:
+                _safe_key()
+                with _quiet():
+                    setup.status(ctx.root, allow_legacy_migration=True)
+                if layout == "legacy" and setup._legacy_policy_untrusted(ctx.root):
+                    return Discovery("migration_required", revision, activation, "pending", layout,
+                                     ("LEGACY_POLICY_OWNERSHIP_CHANGED",))
+                return Discovery("managed", revision, activation,
+                                 "verified" if activation == "configured-unverified" else "pending",
+                                 layout, ("SMTP_NOT_VERIFIED",))
+            except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+                return Discovery("damaged", revision, activation, "failed", layout,
+                                 ("MANAGED_RESOURCE_VALIDATION_FAILED",))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, UnicodeError):
+            return Discovery("conflict", findings=("LOCAL_STATE_OR_RESOURCE_CONFLICT",))
+
+    def verify_source(self, candidate: Candidate) -> None:
+        try:
+            setup._assert_source(candidate.source, candidate.revision)
+        except (OSError, ValueError, UnicodeError):
+            raise LifecycleError(Exit.INTEGRITY, "PINNED_SOURCE_VALIDATION_FAILED") from None
+
+    def _url(self, ctx: Context, provided: str | None) -> str:
+        state = setup.load_state()
+        value = provided or (state.get("engine_url") if state else None)
+        if not value:
+            raise LifecycleError(Exit.INPUT, "ENGINE_URL_REQUIRED")
+        try:
+            url = setup.engine_url(value)
+        except (ValueError, TypeError):
+            raise LifecycleError(Exit.INPUT, "INVALID_ENGINE_URL") from None
+        if state and state["root"] != str(ctx.root):
+            raise LifecycleError(Exit.CONFLICT, "DIFFERENT_MAILSERVER_ROOT")
+        if state and url != state["engine_url"]:
+            raise LifecycleError(Exit.CONFLICT, "ENGINE_CHANGE_REQUIRES_SEPARATE_MIGRATION")
+        return url
+
+    def plan(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
+             adopt: bool, failure_policy: str | None) -> None:
+        self._url(ctx, engine_url)
+        if not setup._systemd_available():
+            raise LifecycleError(Exit.UNAVAILABLE, "SYSTEMD_REQUIRED")
+        try:
+            setup.diff(ctx.root, candidate.source, candidate.revision)
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+            raise LifecycleError(Exit.INTEGRITY, "MAILCOW_PREFLIGHT_FAILED") from None
+
+    def apply(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
+              adopt: bool, failure_policy: str | None) -> None:
+        url = self._url(ctx, engine_url)
+        if setup.load_state():
+            _safe_key()
+        try:
+            setup.prepare(ctx.root, candidate.source, candidate.revision, url,
+                          failure_policy, adopt_unmanaged=adopt)
+            setup.activate(ctx.root)
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+            code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
+            raise LifecycleError(code, "MAILCOW_APPLY_FAILED_CHECK_LOCAL_STATE") from None
+
+    def repair(self, ctx: Context, candidate: Candidate) -> None:
+        """Restore only absent, hash-proven immutable files; never overwrite drift."""
+        state = self._state(ctx)
+        if state["revision"] != candidate.revision:
+            raise LifecycleError(Exit.CONFLICT, "REPAIR_REQUIRES_INSTALLED_REVISION")
+        setup._require_no_pending_transaction()
+        _safe_key()
+        setup._verify_managed_units(state)
+        setup._require_legacy_backup(state)
+        setup._check_mount_plan(ctx.root, state)
+        config = setup.checked_regular(ctx.root / "data/conf/rspamd/rspamd.conf.local")
+        if config is None or setup.split_config(config.decode(), state, key=_safe_key())[1] is None:
+            raise LifecycleError(Exit.INTEGRITY, "REPAIR_CONFIG_NOT_TRUSTED")
+        values = setup._assert_source(candidate.source, candidate.revision)
+        entries = [(ctx.root / "data/conf/rspamd" / rel, name, state["files"][name], 0o644)
+                   for name, rel in setup.FILES.items()]
+        for path, name, label, mode in (
+            (setup.RUNTIME / "sync_domain_policy.py", "scripts/sync_domain_policy.py", "sync_hash", 0o644),
+            (setup.RUNTIME / "mailcow_setup.py", "scripts/mailcow_setup.py", "installer_hash", 0o755),
+            (setup.RUNTIME / "mailcow_policy_mount.py", setup.MOUNT_HELPER, "mount_hash", 0o644),
+        ):
+            if state.get(label):
+                entries.append((path, name, state[label], mode))
+        missing = []
+        for path, name, expected, mode in entries:
+            setup._safe_parents(path)
+            if setup.digest(values[name]) != expected:
+                raise LifecycleError(Exit.INTEGRITY, "REPAIR_SOURCE_DIFFERS_FROM_INSTALLED_HASH")
+            current = setup.checked_regular(path)
+            if current is None:
+                missing.append((path, values[name], mode))
+            elif setup.digest(current) != expected:
+                raise LifecycleError(Exit.INTEGRITY, "LOCAL_FILE_MODIFIED_REPAIR_REFUSED")
+        if not missing:
+            raise LifecycleError(Exit.CONFLICT, "NO_REPAIRABLE_MISSING_IMMUTABLE_FILES")
+        before = setup._snapshot(ctx.root)
+        setup.atomic(setup.JOURNAL, before, 0o600)
+        try:
+            for path, data, mode in missing:
+                if setup.checked_regular(path) is not None:
+                    raise LifecycleError(Exit.CONFLICT, "REPAIR_TARGET_APPEARED")
+                setup.atomic(path, data, mode)
+            setup.run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+                       "rspamadm", "configtest"], ctx.root)
+            import json
+            state["activation_status"] = "prepared"
+            setup.atomic(setup.STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+        except Exception:
+            setup._restore_snapshot(ctx.root, before)
+            setup.JOURNAL.unlink()
+            raise
+        setup.JOURNAL.unlink()
+        setup.activate(ctx.root)
+
+    def rollback(self, ctx: Context) -> None:
+        self._state(ctx)
+        _safe_key()
+        self._call(setup.rollback_update, ctx)
+
+    def uninstall(self, ctx: Context) -> None:
+        self._state(ctx)
+        _safe_key()
+        self._call(setup.rollback, ctx)
+
+    def sync(self, ctx: Context) -> None:
+        state = self._state(ctx)
+        if self.discover(ctx).integrity != "verified":
+            raise LifecycleError(Exit.INTEGRITY, "VERIFIED_ACTIVE_INSTALLATION_REQUIRED")
+        try:
+            setup.sync_policy(ctx.root, state["engine_url"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise LifecycleError(Exit.UNAVAILABLE, "POLICY_SYNC_FAILED_LAST_GOOD_RETAINED") from None
+
+    def recover(self, ctx: Context) -> None:
+        # Validate root before recovery can stop any systemd units.
+        import json
+        try:
+            data = json.loads(setup.checked_regular(setup.JOURNAL))
+            if data["root"] != str(ctx.root):
+                raise ValueError("foreign root")
+        except (OSError, ValueError, TypeError, KeyError):
+            raise LifecycleError(Exit.INTEGRITY, "INVALID_OR_FOREIGN_RECOVERY_JOURNAL") from None
+        self._call(setup.recover, ctx)
+
+    def backup(self, ctx: Context) -> bytes:
+        self._state(ctx)
+        if self.discover(ctx).integrity != "verified":
+            raise LifecycleError(Exit.INTEGRITY, "VERIFIED_INSTALLATION_REQUIRED")
+        return setup._snapshot(ctx.root)
+
+    @staticmethod
+    def _call(function, ctx):
+        try:
+            function(ctx.root)
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+            code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
+            raise LifecycleError(code, "MAILCOW_OPERATION_FAILED_CHECK_LOCAL_STATE") from None

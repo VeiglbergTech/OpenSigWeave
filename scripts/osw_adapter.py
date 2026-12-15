@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Local adapter lifecycle CLI. No network package acquisition in phase 03."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import IntEnum
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+from typing import Protocol
+import uuid
+
+VERSION = "0.1.0"
+CONFIG = Path("/etc/opensigweave-adapter/config.json")
+LOCK_DIR = Path("/run/lock/opensigweave-adapter")
+BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
+READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version"})
+ACTIONS = ("install", "update", "check", "status", "verify", "repair", "rollback",
+           "backup", "uninstall", "sync", "doctor", "version", "recover")
+REVISION = re.compile(r"[a-f0-9]{40}\Z")
+CHANNELS = ("stable", "beta")
+MAX_CONFIG = 16384
+MAX_BACKUP = 16 * 1024 * 1024
+
+
+class Exit(IntEnum):
+    OK = 0
+    INPUT = 2
+    PENDING = 3
+    CONFLICT = 4
+    INTEGRITY = 5
+    BUSY = 6
+    UNAVAILABLE = 7
+    RECOVERY = 8
+    FAILED = 9
+
+
+class LifecycleError(Exception):
+    def __init__(self, code: Exit, reason: str):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Context:
+    adapter: str
+    root: Path
+    channel: str | None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    source: Path
+    revision: str
+
+
+@dataclass(frozen=True)
+class Discovery:
+    state: str
+    revision: str | None = None
+    activation: str | None = None
+    integrity: str = "unknown"
+    policy_layout: str | None = None
+    findings: tuple[str, ...] = ()
+
+
+class Adapter(Protocol):
+    def resolve_root(self, value: str) -> Path: ...
+    def discover(self, ctx: Context) -> Discovery: ...
+    def verify_source(self, candidate: Candidate) -> None: ...
+    def plan(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
+             adopt: bool, failure_policy: str | None) -> None: ...
+    def apply(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
+              adopt: bool, failure_policy: str | None) -> None: ...
+    def repair(self, ctx: Context, candidate: Candidate) -> None: ...
+    def rollback(self, ctx: Context) -> None: ...
+    def uninstall(self, ctx: Context) -> None: ...
+    def sync(self, ctx: Context) -> None: ...
+    def recover(self, ctx: Context) -> None: ...
+    def backup(self, ctx: Context) -> bytes: ...
+
+
+def registry() -> dict[str, Adapter]:
+    # Explicit registration only. No plugin loading or arbitrary import paths
+    # supplied by configuration, network data or the command line.
+    if __package__:
+        from .mailcow_lifecycle import MailcowLifecycle
+    else:
+        from mailcow_lifecycle import MailcowLifecycle
+    return {"mailcow_rspamd": MailcowLifecycle()}
+
+
+def _require_root() -> None:
+    if os.geteuid() != 0:
+        raise LifecycleError(Exit.INPUT, "ROOT_REQUIRED")
+
+
+def _secure_dir(path: Path, *, create: bool = False, private: bool = False) -> None:
+    if not path.is_absolute() or ".." in path.parts:
+        raise LifecycleError(Exit.INPUT, "INVALID_LOCAL_PATH")
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        try:
+            meta = current.lstat()
+        except FileNotFoundError:
+            if not create:
+                raise
+            current.mkdir(mode=0o700 if current == path and private else 0o755)
+            meta = current.lstat()
+        # /run/lock may be a root-owned sticky world-writable directory.
+        # Root-owned private descendants cannot be replaced by other users.
+        sticky_lock = (current == Path("/run/lock") and bool(meta.st_mode & stat.S_ISVTX))
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0
+                or (meta.st_mode & 0o022 and not sticky_lock)
+                or (private and current == path and meta.st_mode & 0o077)):
+            raise LifecycleError(Exit.INTEGRITY, "UNSAFE_LOCAL_DIRECTORY")
+
+
+def _read_private(path: Path, *, limit: int = MAX_CONFIG) -> bytes | None:
+    try:
+        _secure_dir(path.parent, private=True)
+    except FileNotFoundError:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit):
+            raise LifecycleError(Exit.INTEGRITY, "UNSAFE_PRIVATE_FILE")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise LifecycleError(Exit.INTEGRITY, "OVERSIZED_PRIVATE_FILE")
+    return data
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_private(path: Path, payload: bytes, *, exclusive: bool = False) -> None:
+    _secure_dir(path.parent, create=True, private=True)
+    previous = _read_private(path, limit=MAX_BACKUP)
+    if exclusive and previous is not None:
+        raise LifecycleError(Exit.CONFLICT, "BACKUP_ALREADY_EXISTS")
+    fd, temp = tempfile.mkstemp(prefix=".osw-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if exclusive:
+            os.link(temp, path, follow_symlinks=False)
+        else:
+            os.replace(temp, path)
+        _fsync_dir(path.parent)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+@contextmanager
+def lifecycle_lock():
+    """Nonblocking host-wide lock, never unlink the lock file."""
+    _secure_dir(LOCK_DIR, create=True, private=True)
+    path = LOCK_DIR / "lifecycle.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise LifecycleError(Exit.INTEGRITY, "UNSAFE_LOCK_FILE")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LifecycleError(Exit.BUSY, "LIFECYCLE_BUSY") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def read_config() -> dict | None:
+    raw = _read_private(CONFIG)
+    if raw is None:
+        return None
+    try:
+        result = json.loads(raw, object_pairs_hook=_strict_object)
+        if (not isinstance(result, dict) or set(result) !=
+                {"schema_version", "adapter", "root", "release_channel"}
+                or type(result["schema_version"]) is not int or result["schema_version"] != 1
+                or not isinstance(result["adapter"], str)
+                or not isinstance(result["root"], str) or not Path(result["root"]).is_absolute()
+                or result["release_channel"] not in CHANNELS):
+            raise ValueError("invalid config")
+        return result
+    except (ValueError, TypeError, UnicodeError):
+        raise LifecycleError(Exit.INTEGRITY, "INVALID_MANAGER_CONFIG") from None
+
+
+def save_config(ctx: Context) -> None:
+    if ctx.channel not in CHANNELS:
+        raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
+    payload = {"schema_version": 1, "adapter": ctx.adapter, "root": str(ctx.root),
+               "release_channel": ctx.channel}
+    _write_private(CONFIG, (json.dumps(payload, sort_keys=True) + "\n").encode())
+
+
+def _candidate(args, *, required: bool = False) -> Candidate | None:
+    if args.source is None and args.revision is None and not required:
+        return None
+    if args.source is None or not REVISION.fullmatch(args.revision or ""):
+        raise LifecycleError(Exit.INPUT, "PINNED_SOURCE_AND_REVISION_REQUIRED")
+    if args.source.is_symlink() or not args.source.is_dir():
+        raise LifecycleError(Exit.INTEGRITY, "INVALID_SOURCE_DIRECTORY")
+    source = args.source.resolve(strict=True)
+    # This phase accepts only an administrator-provided, independently
+    # verified source directory. Hash equality is not a publisher signature.
+    _secure_dir(source)
+    return Candidate(source, args.revision)
+
+
+def _report(action: str, ctx: Context | None = None, state: Discovery | None = None,
+            *, code: Exit = Exit.OK, **extra) -> dict:
+    result = {"schema_version": 1, "action": action, "code": int(code),
+              "checked_at": int(time.time()), "manager_version": VERSION,
+              "smtp_verified": False}
+    if ctx:
+        result.update(adapter=ctx.adapter, release_channel=ctx.channel)
+    if state:
+        result.update(state=state.state, installed_revision=state.revision,
+                      activation_status=state.activation, integrity=state.integrity,
+                      policy_layout=state.policy_layout, findings=list(state.findings))
+    result.update(extra)
+    return result
+
+
+def _emit(report: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        for key, value in report.items():
+            if value is not None:
+                print(f"{key}: {value}")
+
+
+def _approve(args, *, action: str) -> None:
+    if args.yes:
+        return
+    if not sys.stdin.isatty():
+        raise LifecycleError(Exit.PENDING, "EXPLICIT_APPROVAL_REQUIRED")
+    print(f"Review the plan; type {action.upper()} to continue: ", end="", flush=True)
+    if input().strip() != action.upper():
+        raise LifecycleError(Exit.PENDING, "CANCELLED")
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="osw-adapter",
+        description="Local adapter lifecycle manager (pinned local sources; no remote shell)")
+    p.add_argument("action", choices=ACTIONS)
+    p.add_argument("--adapter", choices=("mailcow_rspamd",))
+    p.add_argument("--mailserver-root", "--mailcow-root", dest="root")
+    p.add_argument("--channel", choices=CHANNELS)
+    p.add_argument("--source", type=Path)
+    p.add_argument("--revision")
+    p.add_argument("--engine-url")
+    p.add_argument("--failure-policy", choices=("enabled", "disabled"))
+    p.add_argument("--adopt-unmanaged", action="store_true")
+    p.add_argument("--switch-channel", action="store_true")
+    p.add_argument("--confirm-unordered-revision", action="store_true",
+                   help="Explicitly accept a different local revision; signed ordering is not available yet")
+    p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
+    p.add_argument("--json", action="store_true", help="JSON for read-only commands")
+    return p
+
+
+def _execute(args, backends: dict[str, Adapter]) -> dict:
+    config = read_config()
+    action = args.action
+    if args.json and action not in READ_ACTIONS:
+        raise LifecycleError(Exit.INPUT, "JSON_READ_COMMANDS_ONLY")
+    if action not in ("install", "update") and (
+            args.engine_url or args.failure_policy or args.adopt_unmanaged or args.switch_channel
+            or args.confirm_unordered_revision):
+        raise LifecycleError(Exit.INPUT, "INSTALL_UPDATE_OPTIONS_ONLY")
+    if action not in ("install", "update", "repair", "check") and (
+            args.source is not None or args.revision is not None):
+        raise LifecycleError(Exit.INPUT, "SOURCE_NOT_ACCEPTED_FOR_ACTION")
+    adapter_id = args.adapter or (config["adapter"] if config else "mailcow_rspamd")
+    if adapter_id not in backends or (config and config["adapter"] != adapter_id):
+        raise LifecycleError(Exit.CONFLICT, "UNSUPPORTED_OR_DIFFERENT_ADAPTER")
+    backend = backends[adapter_id]
+    root_value = args.root or (config["root"] if config else None)
+    if not root_value:
+        raise LifecycleError(Exit.INPUT, "MAILSERVER_ROOT_REQUIRED")
+    root = backend.resolve_root(root_value)
+    if config and Path(config["root"]) != root:
+        raise LifecycleError(Exit.CONFLICT, "DIFFERENT_MAILSERVER_ROOT")
+    channel = args.channel or (config["release_channel"] if config else None)
+    changing_channel = bool(config and channel != config["release_channel"])
+    if changing_channel and (not args.switch_channel or action not in ("install", "update")):
+        raise LifecycleError(Exit.CONFLICT, "CHANNEL_SWITCH_REQUIRES_APPROVAL")
+    if args.switch_channel and not changing_channel:
+        raise LifecycleError(Exit.INPUT, "NO_CHANNEL_CHANGE_REQUESTED")
+    ctx = Context(adapter_id, root, channel)
+    state = backend.discover(ctx)
+    if action in READ_ACTIONS:
+        if action == "check":
+            candidate = _candidate(args)
+            if candidate:
+                backend.verify_source(candidate)
+            return _report(action, ctx, state, candidate_revision=candidate.revision if candidate else None,
+                           candidate_differs=(candidate.revision != state.revision) if candidate and state.revision else None,
+                           update_available=None, version_order_verified=False,
+                           distribution="local_pinned_source_only", publisher_signature_verified=False)
+        code = Exit.OK
+        if action == "verify":
+            if state.state == "interrupted":
+                code = Exit.RECOVERY
+            elif state.integrity != "verified":
+                code = Exit.INTEGRITY if state.state == "damaged" else Exit.PENDING
+        return _report(action, ctx, state, code=code)
+    if state.state == "interrupted" and action != "recover":
+        raise LifecycleError(Exit.RECOVERY, "INTERRUPTED_TRANSACTION")
+    if state.state == "conflict":
+        raise LifecycleError(Exit.CONFLICT, "LOCAL_RESOURCE_CONFLICT")
+    if action in ("install", "update"):
+        if not channel:
+            raise LifecycleError(Exit.INPUT, "RELEASE_CHANNEL_REQUIRED")
+        candidate = _candidate(args, required=True)
+        if action == "install" and state.state not in ("absent", "legacy", "managed", "migration_required"):
+            raise LifecycleError(Exit.CONFLICT, "INSTALL_STATE_NOT_SUPPORTED")
+        if action == "update" and state.state not in ("managed", "migration_required"):
+            raise LifecycleError(Exit.CONFLICT, "MANAGED_INSTALLATION_REQUIRED")
+        if state.state == "legacy" and not args.adopt_unmanaged:
+            raise LifecycleError(Exit.PENDING, "EXPLICIT_LEGACY_ADOPTION_REQUIRED")
+        if args.adopt_unmanaged and state.state != "legacy":
+            raise LifecycleError(Exit.CONFLICT, "NO_ADOPTABLE_LEGACY_INSTALLATION")
+        if state.revision and candidate.revision != state.revision:
+            if action != "update":
+                raise LifecycleError(Exit.CONFLICT, "USE_UPDATE_FOR_DIFFERENT_REVISION")
+            if not args.confirm_unordered_revision:
+                raise LifecycleError(Exit.PENDING, "UNVERIFIED_REVISION_ORDER_REQUIRES_APPROVAL")
+        backend.verify_source(candidate)
+        backend.plan(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
+                     failure_policy=args.failure_policy)
+        print("Local pinned candidate; publisher signature and release ordering not verified.")
+        _approve(args, action=action)
+        # Bind the host/channel before mutation so interrupted installations
+        # can be recovered using the same context. This records desired state,
+        # not a claim that the release was successfully installed.
+        save_config(ctx)
+        backend.apply(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
+                      failure_policy=args.failure_policy)
+    elif action == "repair":
+        if state.state != "damaged" or not state.revision:
+            raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")
+        candidate = _candidate(args, required=True)
+        if candidate.revision != state.revision:
+            raise LifecycleError(Exit.CONFLICT, "REPAIR_REQUIRES_INSTALLED_REVISION")
+        backend.verify_source(candidate)
+        _approve(args, action=action)
+        backend.repair(ctx, candidate)
+    elif action == "recover":
+        if state.state != "interrupted":
+            raise LifecycleError(Exit.CONFLICT, "NO_INTERRUPTED_TRANSACTION")
+        _approve(args, action=action)
+        backend.recover(ctx)
+    elif action == "backup":
+        if state.integrity != "verified":
+            raise LifecycleError(Exit.INTEGRITY, "VERIFIED_INSTALLATION_REQUIRED")
+        _approve(args, action=action)
+        payload = backend.backup(ctx)
+        if not isinstance(payload, bytes) or len(payload) > MAX_BACKUP:
+            raise LifecycleError(Exit.INTEGRITY, "INVALID_BACKUP_PAYLOAD")
+        import hashlib
+        backup_id = f"{int(time.time())}-{uuid.uuid4().hex}"
+        # Self-contained checksum envelope; secrets remain in a 0600 local file.
+        import base64
+        envelope = json.dumps({"schema_version": 1, "adapter": ctx.adapter,
+                               "sha256": hashlib.sha256(payload).hexdigest(),
+                               "snapshot": base64.b64encode(payload).decode("ascii")},
+                              sort_keys=True).encode()
+        _write_private(BACKUP_DIR / (backup_id + ".json"), envelope, exclusive=True)
+        return _report(action, ctx, state, backup_id=backup_id, backup_scope="local_adapter")
+    elif action in ("rollback", "uninstall", "sync"):
+        if state.state not in ("managed", "migration_required", "damaged"):
+            raise LifecycleError(Exit.CONFLICT, "MANAGED_INSTALLATION_REQUIRED")
+        _approve(args, action=action)
+        getattr(backend, action)(ctx)
+    else:
+        raise LifecycleError(Exit.INPUT, "UNSUPPORTED_ACTION")
+    return _report(action, ctx, backend.discover(ctx))
+
+
+def main(argv=None, *, backends=None) -> int:
+    args = parser().parse_args(argv)
+    action = args.action
+    try:
+        if action == "version":
+            _emit(_report(action, supported_adapters=["mailcow_rspamd"],
+                          distribution="local_pinned_source_only"), args.json)
+            return int(Exit.OK)
+        _require_root()
+        with lifecycle_lock():
+            report = _execute(args, registry() if backends is None else backends)
+        _emit(report, args.json)
+        return report["code"]
+    except LifecycleError as exc:
+        _emit(_report(action, code=exc.code, reason=exc.reason), args.json)
+        return int(exc.code)
+    except (OSError, ValueError, UnicodeError) as exc:
+        # Never render foreign exception text or raw subprocess output in JSON.
+        _emit(_report(action, code=Exit.FAILED, reason="LOCAL_OPERATION_FAILED",
+                      error_type=type(exc).__name__), args.json)
+        return int(Exit.FAILED)
+    except KeyboardInterrupt:
+        _emit(_report(action, code=Exit.PENDING, reason="INTERRUPTED_CHECK_LOCAL_JOURNAL"), args.json)
+        return int(Exit.PENDING)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
