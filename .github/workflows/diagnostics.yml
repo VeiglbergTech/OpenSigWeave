@@ -592,6 +592,7 @@ jobs:
     timeout-minutes: 55
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         runtime: [debian-current, debian-clean, alpine, wolfi, dhi-debian-dev]
     env:
@@ -627,7 +628,13 @@ jobs:
           set -Eeuo pipefail
           evidence="$RUNNER_TEMP/runtime-evidence"
           start=$(date +%s)
-          docker build --pull --tag opensigweave-source-test:local .
+          for attempt in 1 2 3; do
+            if docker build --tag opensigweave-source-test:local .; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
           echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
           docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
           docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
@@ -704,7 +711,7 @@ jobs:
           docker compose config --format json > /tmp/osw-compose-effective.json
           python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --no-build --wait --wait-timeout 120
-          test "$(docker compose images -q opensigweave | sed 's/^sha256://')" = "$(cut -c8-19 "$RUNNER_TEMP/runtime-evidence/image-id.txt")" || docker inspect "$(docker compose ps -q opensigweave)" --format '{{.Image}}' | grep -Fx "$(cat "$RUNNER_TEMP/runtime-evidence/image-id.txt")"
+          docker inspect "$(docker compose ps -q opensigweave)" --format '{{.Image}}' | grep -Fx "$(cat "$RUNNER_TEMP/runtime-evidence/image-id.txt")"
           docker compose exec -T opensigweave alembic current
           # Retired host programs must not be shipped in the Engine image.
           # Explicitly inject them only into the isolated historical regression.

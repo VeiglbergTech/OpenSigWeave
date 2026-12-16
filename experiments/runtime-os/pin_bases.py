@@ -3,13 +3,20 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 path, out = Path(sys.argv[1]), Path(sys.argv[2])
 records = []
 def resolve(match):
     image = match.group(1)
-    subprocess.run(["docker", "pull", image], check=True)
+    for attempt in range(5):
+        result = subprocess.run(["docker", "pull", image])
+        if result.returncode == 0:
+            break
+        if attempt == 4:
+            raise RuntimeError(f"Registry pull failed after five attempts: {image}")
+        time.sleep(10 * (2 ** attempt))
     data = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
     digests = data.get("RepoDigests") or []
     if not digests:
