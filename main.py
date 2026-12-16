@@ -612,7 +612,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Enforce a strict script policy on password and first-run setup pages.
         # The interactive CKEditor/Alpine portal stays report-only until its
         # dynamic styles and CSP-compatible controls are regression-tested.
-        if request.url.path in {"/login", "/setup"}:
+        if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; script-src 'self'; script-src-attr 'none'; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -996,7 +996,8 @@ def required_admin_capability(path: str, method: str = "GET") -> AccessCapabilit
     if path.startswith(("/api/admin/exports", "/api/admin/imports")):
         return AccessCapability.IMPORT_EXPORT
     if path.startswith(("/api/admin/identity-providers", "/api/admin/oidc-",
-                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-")):
+                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-",
+                        "/api/admin/local-browser-session-settings")):
         return AccessCapability.PROVIDER_CONFIG
     # User-directory enumeration, identity settings, mail adapters, branding,
     # domains and unknown admin endpoints stay exclusive to full admins.

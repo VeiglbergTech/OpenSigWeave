@@ -62,6 +62,8 @@ class AuthBrowserUITests(unittest.TestCase):
         self.assertIn("BrowserSessionMiddleware", main)
         self.assertIn("browser_session_record_valid", main)
         self.assertIn("revoke_browser_session", main)
+        self.assertIn('"/api/admin/local-browser-session-settings"', main)
+        self.assertIn('"/login/stay-signed-in", "/setup"', main)
 
 
 if __name__ == "__main__":

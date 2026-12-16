@@ -170,7 +170,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         chooser, result = self._finish_pending(True)
         self.assertIn("Stay signed in?", chooser.text)
         self.assertIn("7 days", chooser.text)
-        self.assertIn("1 hours", chooser.text) if False else None
+        self.assertIn("1 hour", chooser.text)
         self.assertEqual(result.status_code, 303)
         self.assertIn("max-age=", result.headers["set-cookie"].lower())
         self.assertEqual(self.client.get("/api/session/status").status_code, 204)
