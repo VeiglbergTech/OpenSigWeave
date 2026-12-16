@@ -2,6 +2,7 @@
 import copy
 import os
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,63 @@ class PolicyMountTests(unittest.TestCase):
             {"type": "bind", "source": str(mount.POLICY_DIRECTORY),
              "target": mount.POLICY_TARGET, "read_only": True}
         ]}}}
+
+
+    @staticmethod
+    def acl(*entries):
+        return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+    def test_acl_mask_and_named_untrusted_writer(self):
+        acl = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0), (16, 5, 0), (32, 5, 0))
+        def xattr(path, name, **kwargs):
+            if name.endswith("_access"):
+                return acl
+            raise OSError(__import__("errno").ENODATA, "no default")
+        with patch.object(mount.os, "getxattr", side_effect=xattr):
+            self.assertIsNone(mount._acl_writer(Path("/opt/mailcow-dockerized")))
+        acl = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0), (16, 7, 0), (32, 5, 0))
+        with patch.object(mount.os, "getxattr", side_effect=xattr):
+            self.assertEqual(mount._acl_writer(Path("/opt/mailcow-dockerized")),
+                             "ACCESS_ACL_UID_1000_WRITABLE")
+
+    def test_acl_default_inheritance_and_rejection(self):
+        default = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0), (16, 7, 0), (32, 5, 0))
+        def xattr(path, name, **kwargs):
+            if name.endswith("_default"):
+                return default
+            raise OSError(__import__("errno").ENODATA, "no access")
+        with patch.object(mount.os, "getxattr", side_effect=xattr):
+            self.assertEqual(mount._acl_writer(Path("/opt")), "DEFAULT_ACL_UID_1000_WRITABLE")
+
+    def test_acl_parser_rejects_bad_binary_and_unreadable_metadata(self):
+        with patch.object(mount.os, "getxattr", return_value=b"unsafe"):
+            with self.assertRaisesRegex(ValueError, "MALFORMED_POSIX_ACL"):
+                mount._acl_writer(Path("/opt"))
+        with patch.object(mount.os, "getxattr", side_effect=OSError(__import__("errno").EACCES, "denied")):
+            with self.assertRaisesRegex(ValueError, "ACL_READ_FAILED"):
+                mount._acl_writer(Path("/opt"))
+
+    def test_root_group_membership_must_be_exclusive(self):
+        from types import SimpleNamespace
+        with patch.object(mount.grp, "getgrgid", return_value=SimpleNamespace(gr_mem=[])), patch.object(
+                mount.pwd, "getpwall", return_value=[SimpleNamespace(pw_uid=0,pw_gid=0)]):
+            self.assertTrue(mount._root_group_private())
+        with patch.object(mount.grp, "getgrgid", return_value=SimpleNamespace(gr_mem=[])), patch.object(
+                mount.pwd, "getpwall", return_value=[SimpleNamespace(pw_uid=0,pw_gid=0),
+                                                      SimpleNamespace(pw_uid=1000,pw_gid=0)]):
+            self.assertFalse(mount._root_group_private())
+
+    def test_path_diagnostic_and_symlink_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "outside"
+            outside.mkdir()
+            linked = root / "linked"
+            linked.symlink_to(outside, target_is_directory=True)
+            with patch.object(mount.os, "geteuid", return_value=0), patch.object(
+                    mount.os, "getxattr", side_effect=OSError(__import__("errno").ENODATA,"no acl")):
+                with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=.*linked reason=NOT_ROOT_OWNED_DIRECTORY"):
+                    mount._trusted_directory(linked)
 
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")

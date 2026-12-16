@@ -193,7 +193,15 @@ def main():
                 return fail(exc.reason, int(exc.code))
             except pkg.PackageError as exc:
                 return fail(str(exc))
-    except (OSError, ValueError, UnicodeError, KeyError, TypeError):
+    except ValueError as exc:
+        # Only the dedicated ACL verifier may supply an operator-visible path.
+        # All other exception payloads remain redacted.
+        reason = str(exc)
+        if reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200 and all(
+                32 <= ord(ch) < 127 for ch in reason):
+            return fail(reason)
+        return fail("BOOTSTRAP_LOCAL_PREFLIGHT_FAILED")
+    except (OSError, UnicodeError, KeyError, TypeError):
         return fail("BOOTSTRAP_LOCAL_PREFLIGHT_FAILED")
     except KeyboardInterrupt:
         return fail("INTERRUPTED_CHECK_LOCAL_JOURNAL", 3)
