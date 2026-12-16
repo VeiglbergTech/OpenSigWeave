@@ -66,7 +66,7 @@ class LifecycleMetadataTests(unittest.TestCase):
 
 class LifecycleCliTests(unittest.TestCase):
     def test_invalid_flags_rejected(self):
-        for arguments in (["update", "--beta", "--stable"], ["repair", "--beta"], ["repair", "--stable"]):
+        for arguments in (["update", "--beta", "--stable"], ["update", "--check", "--dry-run"], ["repair", "--beta"], ["repair", "--stable"]):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 cli._args(arguments)
 
