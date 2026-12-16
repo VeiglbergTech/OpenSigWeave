@@ -134,6 +134,15 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update", "--check", "--prefetch"]), 4)
         execute.assert_not_called()
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute", return_value=0)
+    def test_read_only_beta_dry_run_delegates_to_existing_preflight(
+            self, execute, verify, read_metadata):
+        self.assertEqual(cli.main(["update", "--dry-run"]), 0)
+        execute.assert_called_once_with("update_manager.py", "--dry-run", "--beta")
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
