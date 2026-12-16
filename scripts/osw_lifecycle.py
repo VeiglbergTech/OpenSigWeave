@@ -107,8 +107,25 @@ def dispatch(argv: list[str] | None = None) -> int:
     target = "beta" if args.beta else "stable" if args.stable else record["channel"]
     if target != record["channel"]:
         raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
-    # Explicit same-channel update is also gated until metadata is integrated
-    # with the existing update manager's journal and health verification.
+    if args.check:
+        # Legacy --check only reads the remote revision and prints a plan.
+        # It is safe to delegate solely after verifying the installed source,
+        # Compose selection, runtime image and recorded metadata.
+        # Unbundled main checkouts have a legacy prerelease selector that
+        # cannot establish Stable eligibility, so refuse those.
+        try:
+            from scripts.deploy_common import bundle_mode
+        except ModuleNotFoundError:
+            from deploy_common import bundle_mode
+        if target == "stable" and not bundle_mode():
+            raise LifecycleBlocked("Stable update checks require a verified Stable release bundle")
+        # Do not silently downgrade safety when unrelated options are given.
+        if (args.dry_run or args.prefetch or args.resume or args.yes
+                or args.approve_breaking or args.continue_without_backup or args.skip_start):
+            raise LifecycleBlocked("--check must not be combined with mutating update options")
+        return _execute("update_manager.py", "--check", *(["--beta"] if target == "beta" else []))
+    # No deployment mutation is permitted until the legacy updater's journal
+    # and the persistent channel metadata are committed as one verified lifecycle.
     raise LifecycleBlocked("Unified channel update requires verified metadata commit and Compose pinning; use the existing audited update manager until migration is completed")
 
 
