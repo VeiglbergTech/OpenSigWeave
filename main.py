@@ -1277,9 +1277,14 @@ async def stay_signed_in_page(request: Request, db: Session = Depends(get_db)):
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
     def duration_label(seconds):
-        return (f"{seconds // 86400} days" if seconds >= 86400
-                else f"{seconds // 3600} hours" if seconds >= 3600
-                else f"{seconds // 60} minutes")
+        if seconds >= 86400:
+            days = seconds // 86400
+            return f"{days} day" + ("s" if days != 1 else "")
+        if seconds >= 3600:
+            hours = seconds // 3600
+            return f"{hours} hour" + ("s" if hours != 1 else "")
+        minutes = seconds // 60
+        return f"{minutes} minute" + ("s" if minutes != 1 else "")
     return templates.TemplateResponse(request, "stay_signed_in.html", {
         "request": request, "csrf_token": csrf,
         "standard_duration": duration_label(settings["duration_seconds"]),
