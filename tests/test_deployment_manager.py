@@ -667,6 +667,13 @@ class BetaImageAndMigrationTests(unittest.TestCase):
         with self.assertRaises(common.DeploymentError):
             update.parse_alembic_revision("0019_previous\n0020_system_setup (head)\n")
 
+    def test_persistent_beta_image_selection_has_safe_legacy_defaults(self):
+        base = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
+        self.assertIn("OSW_IMAGE_REF:-ghcr.io/veiglbergtech/opensigweave:", base)
+        self.assertIn("OSW_PULL_POLICY:-missing", base)
+        self.assertIn("OSW_LOCAL_IMAGE:-opensigweave-source-test:local", overlay)
+
     def test_overlay_does_not_auto_build_on_migration_run(self):
         overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
         self.assertIn("pull_policy: never", overlay)
