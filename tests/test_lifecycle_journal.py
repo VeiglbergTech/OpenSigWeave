@@ -53,6 +53,34 @@ class JournalTests(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertIsNone(read(metadata))
 
+    def test_stage_sequence_and_finalization(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "private"
+            folder.mkdir(mode=0o700)
+            path = folder / "transaction.json"
+            metadata = folder / "lifecycle.json"
+            j.begin(path, operation="update", target_channel="beta", target_commit=SHA)
+            stages = ("preflight", "backup-verified", "artifact-verified",
+                      "migration", "restart-verify", "commit-metadata")
+            for previous, following in zip(stages, stages[1:]):
+                j.advance(path, expected_stage=previous, next_stage=following)
+                self.assertEqual(j.read_transaction(path)["stage"], following)
+            j.finalize(path, metadata, record())
+            self.assertFalse(path.exists())
+            self.assertEqual(read(metadata)["channel"], "beta")
+
+    def test_skipped_or_stale_stage_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "private"
+            folder.mkdir(mode=0o700)
+            path = folder / "transaction.json"
+            j.begin(path, operation="update", target_channel="beta", target_commit=SHA)
+            with self.assertRaises(MetadataError):
+                j.advance(path, expected_stage="preflight", next_stage="migration")
+            with self.assertRaises(MetadataError):
+                j.advance(path, expected_stage="backup-verified", next_stage="artifact-verified")
+            self.assertEqual(j.read_transaction(path)["stage"], "preflight")
+
     def test_finalization_rejects_mismatched_target(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "private"
