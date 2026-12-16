@@ -1625,7 +1625,8 @@ async def oidc_backchannel_logout(provider_id: str, request: Request, db: Sessio
     except Exception as exc:
         db.rollback()
         logger.warning("OIDC logout rejected (%s)", type(exc).__name__)
-        return JSONResponse({"error": "invalid_request"}, status_code=400)
+        return JSONResponse({"error": "invalid_request"}, status_code=400,
+                            headers={**diagnostic_headers("OSW-REQ-001"), "Cache-Control": "no-store"})
     return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 

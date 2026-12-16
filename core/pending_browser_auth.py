@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -58,12 +59,18 @@ def start_pending_authentication(session: dict, db, identity: dict, secret: str,
     payload = json.dumps({
         "identity": protected, "redirect_path": safe_return_path(redirect_path),
     }, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    sealed = nonce + AESGCM(_key(secret)).encrypt(nonce, payload, AAD)
+    token_hash = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    sealed = nonce + AESGCM(_key(secret)).encrypt(nonce, payload, AAD + token_hash.encode("ascii"))
     now = int(time.time())
     db.query(PendingBrowserAuthenticationDB).filter(
         PendingBrowserAuthenticationDB.expires_at <= now).delete(synchronize_session=False)
+    previous = session.get("pending_browser_auth")
+    if isinstance(previous, str) and len(previous) == 43:
+        db.query(PendingBrowserAuthenticationDB).filter(
+            PendingBrowserAuthenticationDB.token_hash == hashlib.sha256(previous.encode("utf-8")).hexdigest()
+        ).delete(synchronize_session=False)
     db.add(PendingBrowserAuthenticationDB(
-        token_hash=hashlib.sha256(ticket.encode("ascii")).hexdigest(),
+        token_hash=token_hash,
         sealed_identity=base64.urlsafe_b64encode(sealed).decode("ascii"),
         expires_at=now + PENDING_AUTH_SECONDS, auth_source=source,
         auth_provider_id=provider_id, oidc_subject_hash=identity.get("oidc_subject_hash"),
@@ -84,7 +91,7 @@ def consume_pending_authentication(session: dict, db, secret: str, csrf_token: s
     """
     ticket = session.get("pending_browser_auth")
     csrf = session.get("pending_browser_csrf")
-    if (not isinstance(ticket, str) or len(ticket) != 43
+    if (not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket)
             or not isinstance(csrf, str) or len(csrf) != 43
             or not isinstance(csrf_token, str) or not hmac.compare_digest(csrf, csrf_token)
             or selection not in {"standard", "remember"}):
@@ -96,10 +103,12 @@ def consume_pending_authentication(session: dict, db, secret: str, csrf_token: s
         raise ValueError("Pending authentication expired or already used")
     try:
         sealed = base64.urlsafe_b64decode(row.sealed_identity.encode("ascii"))
-        payload = json.loads(AESGCM(_key(secret)).decrypt(sealed[:12], sealed[12:], AAD))
+        payload = json.loads(AESGCM(_key(secret)).decrypt(sealed[:12], sealed[12:], AAD + token_hash.encode("ascii")))
         identity = payload["identity"]
         if (not isinstance(identity, dict) or identity.get("auth_source") != row.auth_source
-                or identity.get("auth_provider_id") != row.auth_provider_id):
+                or identity.get("auth_provider_id") != row.auth_provider_id
+                or identity.get("oidc_subject_hash") != row.oidc_subject_hash
+                or identity.get("oidc_sid_hash") != row.oidc_sid_hash):
             raise ValueError("Pending authentication source mismatch")
         redirect_path = safe_return_path(payload.get("redirect_path", "/"))
     except (ValueError, KeyError, TypeError, UnicodeError, InvalidTag) as exc:

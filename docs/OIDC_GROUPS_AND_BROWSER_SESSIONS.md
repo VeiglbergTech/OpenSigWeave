@@ -157,3 +157,5 @@ Existing sessions created before correlation was introduced require a fresh
 login to participate. Remote account disablement or group changes are not
 universally delivered by OIDC; configure the provider to send logout events
 where supported. Provider-specific delivery must be verified in live acceptance.
+
+Pending authentication ciphertext is bound to its individual random ticket by authenticated encryption. Replacing a pending login invalidates the previous ticket; deployments upgrading during a pending login require a fresh sign-in. Parallel consumption is covered by a two-connection regression test. The effective expiry migration removes reduced sessions on downgrade instead of restoring their earlier ceiling.

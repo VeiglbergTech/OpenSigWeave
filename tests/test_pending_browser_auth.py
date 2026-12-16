@@ -43,6 +43,28 @@ class PendingAuthenticationTests(unittest.TestCase):
                                            browser["pending_browser_csrf"],"standard")
         self.assertNotIn("user",browser)
 
+    def test_replaced_pending_login_cannot_be_consumed(self):
+        browser = {}
+        start_pending_authentication(browser,self.db,self.identity,self.secret)
+        old = dict(browser)
+        start_pending_authentication(browser,self.db,self.identity,self.secret)
+        with self.assertRaises(ValueError):
+            consume_pending_authentication(old,self.db,self.secret,
+                                           old["pending_browser_csrf"],"standard")
+        self.assertEqual(self.db.query(PendingBrowserAuthenticationDB).count(),1)
+
+    def test_ciphertext_cannot_be_swapped_between_tickets(self):
+        first, second = {}, {}
+        start_pending_authentication(first,self.db,self.identity,self.secret)
+        start_pending_authentication(second,self.db,self.identity,self.secret)
+        rows = self.db.query(PendingBrowserAuthenticationDB).all()
+        rows[0].sealed_identity, rows[1].sealed_identity = rows[1].sealed_identity, rows[0].sealed_identity
+        self.db.commit()
+        for browser in (first,second):
+            with self.assertRaises(ValueError):
+                consume_pending_authentication(browser,self.db,self.secret,
+                                               browser["pending_browser_csrf"],"standard")
+
     def test_open_redirects_rejected(self):
         for url in ("//attacker.example", "/\\attacker", "https://evil.example", "/api/admin", "/admin/#fragment"):
             self.assertEqual(safe_return_path(url),"/")
