@@ -87,6 +87,21 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update", "--stable"]), 4)
         self.assertEqual(cli.main(["update"]), 4)
 
+    def test_persisted_channel_requires_matching_live_deployment(self):
+        record = fixture("beta")
+        installed = {**record, "image_id": "sha256:" + "d" * 64}
+        with patch("scripts.lifecycle_legacy.inspect_legacy", return_value=installed):
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._verify_recorded_deployment(record)
+        with patch("scripts.lifecycle_legacy.inspect_legacy", return_value=record):
+            self.assertIsNone(cli._verify_recorded_deployment(record))
+
+    def test_persisted_compose_project_is_immutable(self):
+        record = {**fixture("beta"), "compose_project": "osw-1"}
+        with patch("scripts.lifecycle_legacy.inspect_legacy", return_value={**record, "compose_project": "osw-2"}):
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._verify_recorded_deployment(record)
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
