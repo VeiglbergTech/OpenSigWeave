@@ -506,7 +506,7 @@ def beta_image_current(revision: str) -> bool:
             beta_local_image(),
         )
         identity = docker("image", "inspect", "--format",
-                          '{{range .Config.Env}}{{println .}}{{end}}', BETA_LOCAL_IMAGE).splitlines()
+                          '{{range .Config.Env}}{{println .}}{{end}}', beta_local_image()).splitlines()
         if (label.strip() != revision or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in identity
                 or "OSW_RELEASE_SHA=" + revision not in identity):
             return False
