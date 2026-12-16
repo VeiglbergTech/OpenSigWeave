@@ -101,7 +101,7 @@ def advance(path: Path, *, expected_stage: str, next_stage: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(record, handle, sort_keys=True)
-            handle.write("\\n")
+            handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temporary, 0o600)
