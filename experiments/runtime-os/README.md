@@ -1,0 +1,19 @@
+# Runtime OS comparison (experiment only)
+
+Source baseline: 8f5224078152838a2430be75d382860398693c86. No release or promotion; do not merge this experimental workflow into dev. The existing diagnostics workflow is extended only on this branch to preserve the eight-file CI inventory. A push to this branch runs an independent matrix; failure of one candidate does not cancel others.
+
+| Candidate | Purpose |
+| --- | --- |
+| debian-current | Unchanged production Dockerfile, including current Sid workaround |
+| debian-clean | Python 3.15.3 / Debian 13 stable only |
+| alpine | Python 3.15.3 / Alpine 3.24 musl |
+| wolfi | Public Wolfi base, Python 3.15, glibc; package availability is tested |
+| dhi-debian-dev | DHI Debian 13 developer image compatibility prototype, **not** final shell-less hardening |
+
+DHI requires registry credentials configured as OSW_DHI_USERNAME and OSW_DHI_TOKEN; absent credentials produce explicit blocked evidence, not a pass. Do not commit credentials. No secrets are needed for other candidates. Use an appropriately scoped registry read token.
+
+Every candidate uses the same application, frontend stage, pinned Python requirements and existing browser/Compose/backup integration job. The current reference remains on Python 3.15.2; the other candidates use 3.15.3 or current Wolfi Python 3.15. Record actual versions: this is an operational comparison, not a controlled OS-only benchmark. Native extensions, pg_dump/restore, migrations, UI, RBAC, backup, restart, non-root and read-only Compose configuration are exercised; the existing browser job is reused without removing its assertions. Live SMTP, OIDC/LDAP server interoperability, ARM64 and native HTTPS are separate follow-up acceptance tests. No production traffic or data.
+
+Each job resolves base image digests, records exact candidate image ID, build time, size (image inspect), OS/runtime/library/tool inventory, full Trivy JSON (including unfixed), CycloneDX SBOM and test outcome. Findings are observational, not suppressed or accepted. Different advisory coverage, vendor backports and VEX can alter counts; manually triage applicable CVEs. The DHI developer image includes extra tools and is not representative of the final minimized runtime.
+
+Patch latency cannot be inferred from one snapshot. Repeat runs on future dates and compare the same CVE's first vendor fix availability, package/image rebuild time and fixable versus unfixed findings. No guaranteed update SLA is assumed. Require verified package provenance and successful functional tests before choosing a candidate; then remove unnecessary build tools/shell/package manager where possible and retest. No automated image publication or production deployment.

@@ -4,7 +4,7 @@ name: Diagnostics - Rspamd Integrity and Performance
 # experiments require an explicit manual dispatch on dev.
 on:
   push:
-    branches: [dev]
+    branches: [dev, experiment/runtime-os-comparison]
     paths:
       - "rspamd/opensigweave.lua"
       - "rspamd/opensigweave_mime.lua"
@@ -16,6 +16,7 @@ on:
       - "tests/rspamd_phase06_integrity_case.lua"
       - "tests/test_rspamd_mime_benchmark.py"
       - ".github/workflows/diagnostics.yml"
+      - "experiments/runtime-os/**"
   workflow_dispatch:
     inputs:
       task:
@@ -153,7 +154,7 @@ jobs:
           retention-days: 14
 
   integrity:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.task == 'rspamd-load')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.task == 'rspamd-load')
     name: Synthetic MIME parser and streaming SHA-256 integrity
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -583,3 +584,339 @@ jobs:
           path: ${{ runner.temp }}/opensigweave-signature-benchmark.json
           if-no-files-found: warn
           retention-days: 7
+
+  runtime_comparison:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/experiment/runtime-os-comparison'
+    name: Runtime comparison (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [debian-current, debian-clean, alpine, wolfi, dhi-debian-dev]
+    env:
+      CANDIDATE: ${{ matrix.runtime }}
+      COMPOSE_FILE: compose.yaml:compose.build.yaml
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare candidate and resolve exact base images
+        env:
+          DHI_USERNAME: ${{ secrets.OSW_DHI_USERNAME }}
+          DHI_TOKEN: ${{ secrets.OSW_DHI_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/runtime-evidence"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/runtime-evidence/source-sha.txt"
+          printf '%s\n' "$CANDIDATE" > "$RUNNER_TEMP/runtime-evidence/candidate.txt"
+          if [[ "$CANDIDATE" == dhi-debian-dev ]]; then
+            if [[ -z "$DHI_USERNAME" || -z "$DHI_TOKEN" ]]; then
+              echo "BLOCKED: DHI registry credentials not configured" | tee "$RUNNER_TEMP/runtime-evidence/blocker.txt"
+              exit 1
+            fi
+            printf '%s' "$DHI_TOKEN" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin
+          fi
+          if [[ "$CANDIDATE" != debian-current ]]; then
+            cp "experiments/runtime-os/$CANDIDATE.Dockerfile" Dockerfile
+          fi
+          python3 experiments/runtime-os/pin_bases.py Dockerfile "$RUNNER_TEMP/runtime-evidence"
+      - name: Build candidate and record runtime facts
+        run: |
+          set -Eeuo pipefail
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          start=$(date +%s)
+          docker build --pull --tag opensigweave-source-test:local .
+          echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
+          docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
+          docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import os,sys,ssl,sqlite3,shutil,json,platform,importlib.util; assert os.getuid()==os.getgid()==10001; assert sys.version_info[:2]==(3,15); assert importlib.util.find_spec("pip") is None; print(json.dumps({"python":sys.version,"libc":platform.libc_ver(),"openssl":ssl.OPENSSL_VERSION,"sqlite":sqlite3.sqlite_version,"os_release":open("/etc/os-release").read(),"tools":{x:shutil.which(x) for x in ["sh","bash","apt","apt-get","apk","dpkg","pip","npm","node","gcc","age","age-keygen","pg_dump","pg_restore","openssl"]}},indent=2)); assert all(shutil.which(x) for x in ["age","age-keygen","pg_dump","pg_restore","openssl"])' > "$evidence/runtime.json"
+      - name: Scan exact candidate including unfixed CVEs
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: opensigweave-source-test:local
+          scanners: vuln
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '0'
+          format: json
+          output: ${{ runner.temp }}/runtime-evidence/trivy.json
+      - name: Generate candidate SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: opensigweave-source-test:local
+          scanners: vuln
+          format: cyclonedx
+          exit-code: '0'
+          output: ${{ runner.temp }}/runtime-evidence/sbom.cdx.json
+      - name: Summarize vulnerabilities (not a release gate)
+        run: python3 experiments/runtime-os/summarize.py "$RUNNER_TEMP/runtime-evidence"
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install application and Playwright test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
+      - name: Install only Chromium headless shell on the runner
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Exercise mail server setup over HTTPS in Chromium
+        run: python tests/adapter_browser.py
+      - name: Test standalone Docker stack and browser end-to-end
+        timeout-minutes: 20
+        run: |
+          postgres_password='ci-password'
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          local_admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("ci-local-admin-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave
+          POSTGRES_USER=opensigweave
+          POSTGRES_PASSWORD=$postgres_password
+          SECRET_KEY=$session_key
+          SESSION_COOKIE_NAME=opensigweave-session
+          SESSION_COOKIE_SECURE=false
+          ENGINE_API_KEY=$engine_key
+          APP_ALLOWED_HOSTS=signature.example.test,localhost
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$local_admin_hash'
+          EOF
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if [ "$status" -ne 0 ]; then
+              echo "::group::Docker Compose status after smoke-test failure"
+              docker compose ps || true
+              echo "::endgroup::"
+              echo "::group::Docker Compose logs after smoke-test failure"
+              docker compose logs --no-color --tail=250 || true
+              echo "::endgroup::"
+            fi
+            docker compose down --volumes || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          docker compose config --quiet
+          docker compose config --format json > /tmp/osw-compose-effective.json
+          python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
+          docker compose up -d --no-build --wait --wait-timeout 120
+          test "$(docker compose images -q opensigweave | sed 's/^sha256://')" = "$(cut -c8-19 "$RUNNER_TEMP/runtime-evidence/image-id.txt")" || docker inspect "$(docker compose ps -q opensigweave)" --format '{{.Image}}' | grep -Fx "$(cat "$RUNNER_TEMP/runtime-evidence/image-id.txt")"
+          docker compose exec -T opensigweave alembic current
+          # Retired host programs must not be shipped in the Engine image.
+          # Explicitly inject them only into the isolated historical regression.
+          legacy_files=(scripts/adapter_bootstrap.py scripts/adapter_distribution.py scripts/adapter_lock.py scripts/adapter_publisher.py scripts/adapter_trust.py scripts/mailcow_lifecycle.py scripts/mailcow_policy_mount.py scripts/mailcow_setup.py scripts/osw_adapter.py scripts/sync_domain_policy.py core/adapter_bootstrap_settings.py scripts/adapter_bootstrap_command.py scripts/adapter_package.py)
+          docker compose exec -T opensigweave sh -ec '
+            for path do test ! -e "$path"; done
+            test ! -e scripts/adapter_publisher.json
+            test -f scripts/osw-adapter.sh
+            test -f rspamd/opensigweave_runtime.lua
+          ' sh "${legacy_files[@]}"
+          # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
+          tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py tests/legacy_adapter_management.py tests/legacy_adapter_status.py |
+            docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
+              --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
+              -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
+              "$(docker compose images -q opensigweave)" sh -ec 'tar xf -; python tests/adapter_distribution_smoke.py'
+          # Real container-native age/pg_dump/snapshot/recovery smoke test.
+          # The temporary key exists only for the CI environment.
+          age_pair="$(docker compose exec -T opensigweave age-keygen)"
+          age_identity="$(printf '%s\n' "$age_pair" | sed -n '/^AGE-SECRET-KEY-/p' | head -n 1)"
+          age_recipient="$(printf '%s\n' "$age_pair" | sed -n 's/^# public key: //p' | head -n 1)"
+          test -n "$age_identity" && test -n "$age_recipient"
+          ci_snapshot="opensigweave-before-update-20261123T000000Z-aaaaaaaaaaaa.age"
+          docker compose exec -T -e BACKUP_AGE_RECIPIENT="$age_recipient" \
+            -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
+            python -m backup_cli create-application --filename "$ci_snapshot"
+          docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
+            python -m backup_cli verify-application --filename "$ci_snapshot"
+          docker compose exec -T -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave python - <<'PY'
+          from pathlib import Path
+          import os
+          import shutil
+          from backup_engine import restore_application_to_new_directory
+          root = Path("/app/backups")
+          identity = root / ".ci-recovery-identity"
+          target = root / ".ci-recovery-staging"
+          assert not identity.exists() and not target.exists()
+          try:
+              identity.write_text(os.environ["BACKUP_AGE_IDENTITY"] + "\n", encoding="ascii")
+              identity.chmod(0o600)
+              restored = restore_application_to_new_directory(
+                  root / "opensigweave-before-update-20261123T000000Z-aaaaaaaaaaaa.age",
+                  identity, target,
+              )
+              assert restored["metadata"]["backup_kind"] == "application"
+              assert (target / "database" / "opensigweave.dump").read_bytes().startswith(b"PGDMP")
+              assert (target / "manifest.json").exists()
+              assert (target / "data" / "signatures").is_dir() or (
+                  target / "data" / "idp-config"
+              ).is_dir() or restored["files"], "Expected a versioned snapshot manifest"
+          finally:
+              identity.unlink(missing_ok=True)
+              if target.exists():
+                  shutil.rmtree(target)
+          PY
+          # Exercise optional rule-managed pre-update backups end-to-end with
+          # no manually configured age keys or backup destinations.
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
+            python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "not_configured"'
+          docker compose exec -T opensigweave python - <<'PY'
+          import uuid
+          from database import SessionLocal
+          from models import BackupLocationDB, BackupRuleDB
+          with SessionLocal() as db:
+              local_id, rule_id = uuid.uuid4().hex, uuid.uuid4().hex
+              db.add(BackupLocationDB(id=local_id, name="CI Preupdate Local", type="local", is_enabled=True))
+              db.add(BackupRuleDB(
+                  id=rule_id, name="CI Preupdate Backup", location_id=local_id,
+                  is_enabled=True, content="full", schedule_kind="daily",
+                  retention_count=2,
+              ))
+              db.commit()
+          PY
+          docker compose exec -T opensigweave python -m backup_cli preupdate --check | \
+            python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "configured" and x["rule_name"] == "CI Preupdate Backup"'
+          docker compose exec -T opensigweave python -m backup_cli preupdate | \
+            python -c 'import json,sys; x=json.load(sys.stdin); assert x["status"] == "verified" and x["file_key"].endswith(".age"), x'
+          docker compose exec -T opensigweave test -s /app/backups/.recovery/age-identity.txt
+          docker compose exec -T opensigweave test -s /app/branding/logo.svg
+          docker compose exec -T opensigweave test -s /app/branding/favicon.png
+          docker compose exec -T opensigweave test -s /app/static/vendor/alpine/3.17.5/cdn.min.js
+          # Resolve the CKEditor asset version from the checked-out Dockerfile so
+          # frontend updates cannot leave this container smoke test stale.
+          ckeditor_version="$(sed -nE 's/.*ckeditor5@([0-9]+[.][0-9]+[.][0-9]+) esbuild@.*/\1/p' Dockerfile)"
+          test -n "$ckeditor_version"
+          docker compose exec -T opensigweave test -s "/app/static/vendor/ckeditor5/$ckeditor_version/ckeditor5.css"
+          curl --fail --silent --show-error -H 'Host: signature.example.test' \
+            -D /tmp/opensigweave-logo.headers http://127.0.0.1:8085/branding/logo.png -o /tmp/opensigweave-logo.svg
+          grep -qi '^content-type: image/svg+xml' /tmp/opensigweave-logo.headers
+          cmp branding/logo.svg /tmp/opensigweave-logo.svg
+          if ! login_page="$(curl --fail --silent --show-error -H 'Host: signature.example.test' http://127.0.0.1:8085/login)"; then
+            docker compose logs --no-color opensigweave
+            exit 1
+          fi
+          # Verify functioning login controls instead of optional explanatory copy.
+          grep -q 'id="email"' <<<"$login_page"
+          grep -q 'id="password"' <<<"$login_page"
+          grep -q '/branding/logo.png' <<<"$login_page"
+          normal_user_session="$(python -c 'import base64,json,sys,time; from itsdangerous import TimestampSigner; now=int(time.time()); payload={"user":{"email":"normal@example.test","name":"Normal User","groups":["signature-users"],"attributes":{},"auth_source":"oidc","auth_provider_id":"browser-smoke-web-idp","oidc_groups":["CI-Web-Users"],"idp_roles":["signature_user"],"issued_at":now,"auth_expires_at":now+1800},"csrf_token":"ci-normal-user-csrf-token"}; encoded=base64.b64encode(json.dumps(payload,separators=(",",":")).encode()); print(TimestampSigner(sys.argv[1]).sign(encoded).decode())' "$session_key")"
+          restricted_user_session="$(python -c 'import base64,json,sys,time; from itsdangerous import TimestampSigner; now=int(time.time()); payload={"user":{"email":"restricted@restricted.test","name":"Restricted User","groups":["signature-users"],"attributes":{},"auth_source":"oidc","auth_provider_id":"browser-smoke-web-idp","oidc_groups":["CI-Web-Users"],"idp_roles":["signature_user"],"issued_at":now,"auth_expires_at":now+1800},"csrf_token":"ci-restricted-user-csrf-token"}; encoded=base64.b64encode(json.dumps(payload,separators=(",",":")).encode()); print(TimestampSigner(sys.argv[1]).sign(encoded).decode())' "$session_key")"
+          docker compose exec -T opensigweave python -c 'from database import SessionLocal; from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB; db=SessionLocal(); db.add(IdentityProviderDB(id="browser-smoke-web-idp",display_name="CI Web IdP",provider_type="oidc",is_enabled=True)); db.flush(); db.add_all([DomainDB(domain_name="example.test", is_active=True, allow_overrides=True,authentication_provider_id="browser-smoke-web-idp"),DomainDB(domain_name="restricted.test",is_active=True,allow_overrides=False,authentication_provider_id="browser-smoke-web-idp"),IdentityProviderDB(id="browser-smoke-profile-provider",display_name="Browser Smoke Profile Provider",provider_type="ldap",is_enabled=True),OIDCGroupRoleMappingDB(id="c"*32,provider_id="browser-smoke-web-idp",group_value="CI-Web-Users",role="signature_user",is_enabled=True)]);db.commit();db.close()'
+          # The profile-provider picker lists configured identity sources only.
+          # This offline LDAPS fixture is never contacted by the browser assignment test.
+          docker compose exec -T opensigweave python -c 'from main import identity_provider_registry; identity_provider_registry.save("browser-smoke-profile-provider", "Browser Smoke Profile Provider", "ldap", {"LDAP_URL": "ldaps://directory.example.invalid", "LDAP_BASE_DN": "dc=example,dc=invalid"}, True)'
+          engine_header="$(printf '%s: %s' 'X-Engine-Key' "$engine_key")"
+          response="$(curl --fail --silent --show-error -H 'Host: signature.example.test' -H "$engine_header" http://127.0.0.1:8085/api/signature/smoke@example.test)"
+          printf 'Signature engine smoke response: %s\n' "$response"
+          python -c 'import json,sys; result=json.loads(sys.argv[1]); assert result["html"] == "", "An unconfigured domain must not inject its retired master template"' "$response"
+          BROWSER_TEST_EMAIL="admin@example.test" BROWSER_TEST_PASSWORD="ci-local-admin-password" \
+            BROWSER_TEST_NORMAL_USER_SESSION="$normal_user_session" \
+            BROWSER_TEST_RESTRICTED_USER_SESSION="$restricted_user_session" \
+            timeout --signal=TERM --kill-after=30s 12m node tests/browser_smoke.cjs
+          # Verify administrator-provided branding survives a real application-container restart.
+          # PostgreSQL is kept running; only the stateless web container is restarted.
+          docker compose exec -T opensigweave python - <<'PY'
+          import base64
+          from database import SessionLocal
+          from models import BrandingSettingsDB
+          db = SessionLocal()
+          settings = db.get(BrandingSettingsDB, 1)
+          if settings is None:
+              settings = BrandingSettingsDB(id=1)
+              db.add(settings)
+          settings.app_name = "Branding restart test"
+          settings.app_color = "#123456"
+          settings.logo_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+          settings.dark_logo_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==")
+          settings.favicon_data = settings.logo_png
+          settings.favicon_mime = "image/png"
+          # Scheduling data lives in PostgreSQL, not in the application container.
+          from datetime import datetime, timezone
+          from models import DomainDB, SignatureDB, SignatureScheduleDB
+          domain = db.query(DomainDB).filter(DomainDB.domain_name == "example.test").one()
+          signature = SignatureDB(id="c" * 32, name="CI Restart Signature", domain_id=None,
+                                  scope="GLOBAL", mode="UNUSED", is_active=True)
+          db.add(signature)
+          db.flush()
+          db.add(SignatureScheduleDB(
+              id="d" * 32, name="CI Schedule Restart", domain_id=domain.id,
+              target_type="SIGNATURE", signature_id=signature.id,
+              starts_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+              ends_at=datetime(2026, 12, 27, tzinfo=timezone.utc),
+              priority=70, is_enabled=True,
+          ))
+          db.commit()
+          db.close()
+          PY
+          docker compose restart opensigweave
+          docker compose up -d --wait --wait-timeout 120
+          curl -fsS -H 'Host: signature.example.test' http://127.0.0.1:8085/login | grep -q 'Branding restart test'
+          curl -fsS -H 'Host: signature.example.test' http://127.0.0.1:8085/branding/logo.png -o /tmp/osw-restart-logo.png
+          curl -fsS -H 'Host: signature.example.test' http://127.0.0.1:8085/branding/logo-dark.png -o /tmp/osw-restart-dark-logo.png
+          curl -fsS -H 'Host: signature.example.test' http://127.0.0.1:8085/branding/favicon -o /tmp/osw-restart-favicon.png
+          docker compose exec -T opensigweave python - <<'PY'
+          from datetime import datetime, timezone
+          from database import SessionLocal
+          from models import DomainDB, SignatureScheduleDB
+          from core.schedule_repository import load_active_schedule
+          db = SessionLocal()
+          domain = db.query(DomainDB).filter(DomainDB.domain_name == "example.test").one()
+          schedule = db.get(SignatureScheduleDB, "d" * 32)
+          assert schedule is not None and schedule.name == "CI Schedule Restart"
+          assert schedule.priority == 70 and schedule.is_enabled
+          assert load_active_schedule(db, domain.id, now=datetime(2026, 12, 1, tzinfo=timezone.utc)).id == schedule.id
+          assert load_active_schedule(db, domain.id, now=datetime(2026, 12, 27, tzinfo=timezone.utc)) is None
+          db.close()
+          PY
+          python - <<'PY'
+          import base64
+          from pathlib import Path
+          expected = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+          assert Path("/tmp/osw-restart-logo.png").read_bytes() == expected
+          expected_dark = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==")
+          assert Path("/tmp/osw-restart-dark-logo.png").read_bytes() == expected_dark
+          assert Path("/tmp/osw-restart-favicon.png").read_bytes() == expected
+          PY
+          docker compose exec -T opensigweave python - <<'PY'
+          from database import SessionLocal
+          from models import BrandingSettingsDB
+          db = SessionLocal()
+          settings = db.get(BrandingSettingsDB, 1)
+          settings.app_name = "OpenSigWeave"
+          settings.app_color = "#ff7043"
+          settings.logo_png = None
+          settings.dark_logo_png = None
+          settings.favicon_data = None
+          settings.favicon_mime = None
+          db.commit()
+          db.close()
+          PY
+      - name: Upload UI theme and modal screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-dialogs-${{ matrix.runtime }}
+          path: |
+            test-artifacts/dialogs/
+            test-artifacts/themes/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Record compatibility result and upload evidence
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/runtime-evidence"
+          printf '%s\n' "${{ job.status }}" > "$RUNNER_TEMP/runtime-evidence/job-status.txt"
+          echo "Candidate $CANDIDATE: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload candidate evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-evidence-${{ matrix.runtime }}-${{ github.sha }}
+          path: ${{ runner.temp }}/runtime-evidence/
+          if-no-files-found: error
+          retention-days: 30
