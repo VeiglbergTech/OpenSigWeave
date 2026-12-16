@@ -2832,7 +2832,7 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
         else:
             command = local_command(settings.root, payload.action)
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
-        return setup_errors.error("command_unavailable", "Could not verify the current command. Review the Engine target.", 409)
+        return setup_errors.error("command_integrity", "Could not verify the current command. Review the Engine target.", 409)
     response.headers["Cache-Control"] = "no-store, private"
     return {"command": command}
 
