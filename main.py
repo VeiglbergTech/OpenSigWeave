@@ -54,7 +54,7 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
+from models import (IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB, IdPBrowserSessionPolicyDB, BrowserSessionDB, PendingBrowserAuthenticationDB)
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
 from fastapi.exceptions import RequestValidationError
 from core import adapter_setup_errors as setup_errors
@@ -2192,24 +2192,35 @@ class BrowserSessionSettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
     offer_remember_me: bool
+    remember_duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
+
+    @model_validator(mode="after")
+    def check_remember_duration(self):
+        if self.offer_remember_me and self.remember_duration_seconds <= self.duration_seconds:
+            raise ValueError("Remember me duration must exceed the standard session duration")
+        return self
 
 
-@app.get("/api/admin/browser-session-settings")
+@app.get("/api/admin/local-browser-session-settings")
+@app.get("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def get_browser_session_settings(request: Request, db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
     return read_browser_settings(db)
 
 
-@app.put("/api/admin/browser-session-settings")
+@app.put("/api/admin/local-browser-session-settings")
+@app.put("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
                                  db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
-    row = db.get(BrowserSessionSettingsDB, 1)
+    row = db.query(BrowserSessionSettingsDB).filter(
+        BrowserSessionSettingsDB.id == 1).with_for_update().one_or_none()
     if row is None:
         row = BrowserSessionSettingsDB(id=1)
         db.add(row)
     row.duration_seconds = payload.duration_seconds
     row.offer_remember_me = payload.offer_remember_me
+    row.remember_duration_seconds = payload.remember_duration_seconds
     db.commit()
     return read_browser_settings(db)
 
@@ -2609,7 +2620,13 @@ def list_identity_providers(request: Request, db: Session = Depends(get_db)):
             "id": row.id, "display_name": row.display_name, "provider_type": row.provider_type,
             "is_enabled": row.is_enabled, "settings": {}, "secret_configured": False,
         }
-        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk})
+        policy = db.get(IdPBrowserSessionPolicyDB, row.id)
+        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk,
+                       "browser_session_settings": {
+                           "duration_seconds": policy.duration_seconds if policy else 3600,
+                           "offer_remember_me": policy.offer_remember_me if policy else False,
+                           "remember_duration_seconds": policy.remember_duration_seconds if policy else 28800,
+                       }})
     return result
 
 
@@ -2619,6 +2636,36 @@ class IdentityProviderCreateRequest(BaseModel):
     provider_type: Literal["authentik", "oidc", "ldap"]
     settings: dict = Field(default_factory=dict)
     is_enabled: bool = True
+    configuration_section: Literal["web", "provisioning"] | None = None
+    browser_session_settings: BrowserSessionSettingsInput | None = None
+
+    @model_validator(mode="after")
+    def enforce_editor_boundary(self):
+        if self.browser_session_settings is not None and self.configuration_section != "web":
+            raise ValueError("Browser session settings belong exclusively to Web Interface")
+        return self
+
+
+def _write_provider_browser_policy(db: Session, provider_id: str,
+                                   policy: BrowserSessionSettingsInput | None):
+    row = db.query(IdPBrowserSessionPolicyDB).filter(
+        IdPBrowserSessionPolicyDB.provider_id == provider_id).with_for_update().one_or_none()
+    if row is None:
+        row = IdPBrowserSessionPolicyDB(provider_id=provider_id, duration_seconds=3600,
+                                         offer_remember_me=False, remember_duration_seconds=28800)
+        db.add(row)
+    if policy is not None:
+        row.duration_seconds = policy.duration_seconds
+        row.offer_remember_me = policy.offer_remember_me
+        row.remember_duration_seconds = policy.remember_duration_seconds
+
+
+def _revoke_provider_sessions(db: Session, provider_id: str):
+    db.query(BrowserSessionDB).filter(BrowserSessionDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
+    db.query(PendingBrowserAuthenticationDB).filter(
+        PendingBrowserAuthenticationDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
 
 
 @app.post("/api/admin/identity-providers", status_code=201)
@@ -2628,6 +2675,7 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
     try: item = identity_provider_registry.save(payload.id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
     db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"], provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
+    _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
     try: db.commit()
     except Exception:
         db.rollback(); identity_provider_registry.delete(payload.id); raise
@@ -2642,7 +2690,10 @@ def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRe
     if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.", headers=diagnostic_headers("OSW-IDP-014"))
     try: item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
+    if row.is_enabled and not item["is_enabled"]:
+        _revoke_provider_sessions(db, provider_id)
     row.display_name, row.provider_type, row.is_enabled = item["display_name"], item["provider_type"], item["is_enabled"]
+    _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
     db.commit()
     return item
 
@@ -2666,6 +2717,7 @@ def delete_identity_provider(provider_id: str, request: Request, db: Session = D
     if db.query(DomainDB).filter((DomainDB.identity_provider_id == provider_id) | (DomainDB.authentication_provider_id == provider_id)).first():
         raise HTTPException(status_code=409, detail="Unassign this provider from all domains before deleting it.", headers=diagnostic_headers("OSW-IDP-016"))
     identity_provider_registry.delete(provider_id)
+    _revoke_provider_sessions(db, provider_id)
     db.delete(row); db.commit()
     return {"status": "deleted"}
 
