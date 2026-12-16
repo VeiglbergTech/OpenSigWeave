@@ -43,7 +43,7 @@ class LegacyInspectionTests(unittest.TestCase):
         mocks["parse_env"].return_value = {"OSW_IMAGE_TAG": "2026.12"}
         mocks["compose"].side_effect = lambda *a: (compose("opensigweave-beta:local", "never")
                                                     if a[:1] == ("config",) else CID)
-        mocks["docker"].side_effect = lambda *a: (IMAGE if ".Id" in a or ".Image" in a else SHA)
+        mocks["docker"].side_effect = lambda *a: (IMAGE if any(".Id" in str(x) or ".Image" in str(x) for x in a) else SHA)
         mocks["check_migration"].return_value = "abc123"
         self.journal = patch.object(legacy, "read_update_journal", return_value=None)
         self.journal.start()
