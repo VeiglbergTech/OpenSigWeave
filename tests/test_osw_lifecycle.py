@@ -146,8 +146,10 @@ class LifecycleCliTests(unittest.TestCase):
     @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     def test_existing_install_requires_explicit_verified_adoption(self):
-        with patch.object(cli, "ROOT", Path("/tmp")):
-            with patch("pathlib.Path.exists", return_value=True), patch.object(
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / ".env").write_text("APP_PORT=8085\\n", encoding="utf-8")
+            with patch.object(cli, "ROOT", root), patch.object(
                     cli, "_adopt_verified_existing_installation") as adopt:
                 self.assertEqual(cli.main(["install", "--beta"]), 0)
                 adopt.assert_called_once_with("beta")
