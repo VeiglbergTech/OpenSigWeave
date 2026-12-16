@@ -57,7 +57,7 @@ from core import adapter_setup_errors as setup_errors
 from core.adapter_management import (HostSettings, CommandRequest, host_settings,
                                      legacy_summary, command_options, install_command, local_command)
 from core.adapter_release_selection import engine_identity, resolve_release
-from core.adapter_runtime import RuntimeReport, desired_config, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
+from core.adapter_runtime import RuntimeReport, desired_config, managed_adapter_settings, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status
 from core.operations_diagnostics import adapter_evidence, desired_policy_evidence, unknown_policy_evidence
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
@@ -251,6 +251,7 @@ class DomainCreate(DomainFallbackSettings):
     domain_name: str = Field(min_length=3, max_length=253)
     is_active: bool = True
     signature_required: bool = False
+    inline_image_mode: Literal["cid", "external"] = "cid"
     identity_provider_id: Optional[str] = Field(default=None, max_length=64)
     authentication_provider_id: Optional[str] = Field(default=None, max_length=64)
 
@@ -261,6 +262,7 @@ class DomainUpdate(DomainFallbackSettings):
     trim_whitespace: bool
     strip_device_signatures: bool
     signature_required: Optional[bool] = None  # Older API clients may omit this setting.
+    inline_image_mode: Optional[Literal["cid", "external"]] = None
     template_html: Optional[str] = Field(default=None, max_length=65536)  # Retired, accepted for old clients only
     identity_provider_id: Optional[str] = Field(default=None, max_length=64)
     authentication_provider_id: Optional[str] = Field(default=None, max_length=64)
@@ -1738,6 +1740,7 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
             "trim_whitespace": item.trim_whitespace,
             "strip_device_signatures": item.strip_device_signatures,
             "signature_required": item.signature_required,
+            "inline_image_mode": item.inline_image_mode,
             "identity_provider_id": item.identity_provider_id,
             "authentication_provider_id": item.authentication_provider_id,
             "fallback_values": item.fallback_values or {},
@@ -1781,7 +1784,7 @@ def _desired_mailcow_config(row):
     settings = host_settings(row.adapter_bootstrap)
     return desired_config(settings.root, MailAdapterSystemSettings.validate_engine_url(row.engine_url or ""),
                           row.failure_policy or "enabled", settings.policy_sync_interval_seconds,
-                          settings.adapter_settings)
+                          managed_adapter_settings(settings.adapter_settings))
 
 
 @app.get("/api/v1/engine/adapter-config")
@@ -1868,7 +1871,7 @@ def create_domain(domain: DomainCreate, request: Request, db: Session = Depends(
     for provider_id in (domain.identity_provider_id, domain.authentication_provider_id):
         if provider_id and db.get(IdentityProviderDB, provider_id) is None:
             raise HTTPException(status_code=422, detail="Identity provider not found")
-    db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, signature_required=domain.signature_required, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
+    db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, signature_required=domain.signature_required, inline_image_mode=domain.inline_image_mode, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
     db.add(db_domain)
     db.commit()
     db.refresh(db_domain)
@@ -1887,6 +1890,8 @@ def update_domain(domain_id: int, domain_update: DomainUpdate, request: Request,
     db_domain.strip_device_signatures = domain_update.strip_device_signatures
     if "signature_required" in domain_update.model_fields_set and domain_update.signature_required is not None:
         db_domain.signature_required = domain_update.signature_required
+    if domain_update.inline_image_mode is not None:
+        db_domain.inline_image_mode = domain_update.inline_image_mode
     if "fallback_values" in domain_update.model_fields_set:
         db_domain.fallback_values = domain_update.fallback_values or {}
     # Legacy master-template data is retained for rollback, but no longer edited by the UI.
@@ -2717,8 +2722,6 @@ def save_mail_adapter_setup(payload: MailAdapterSystemSettings, request: Request
         errors = []
         if not payload.engine_url:
             errors.append(setup_errors.field_error("engine_url", "required"))
-        if not payload.bootstrap.root:
-            errors.append(setup_errors.field_error("bootstrap.root", "required"))
         if errors:
             return setup_errors.invalid(errors)
         next_bootstrap = payload.bootstrap.model_dump()
@@ -2816,16 +2819,16 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
                                       key_available=bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or "")))
     if not options[payload.action]:
         return setup_errors.error("command_unavailable", reason or "The requested command is unavailable.", 409)
-    if payload.action in ("install", "update") and (
+    if payload.action in ("install", "update", "repair") and (
             payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
         return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
     try:
-        if payload.action == "install":
+        if payload.action in ("install", "repair"):
             from core.adapter_build_manifest import load_build_manifest
             manifest = load_build_manifest()
             if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
                 raise ValueError("Engine target changed")
-            command = install_command(desired, manifest, ENGINE_API_KEY)
+            command = install_command(desired, manifest, ENGINE_API_KEY, action=payload.action)
         else:
             command = local_command(settings.root, payload.action)
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
@@ -4651,6 +4654,7 @@ async def get_engine_signature(
     x_signature_code: Optional[str] = Header(None, alias="X-OpenSigWeave-Signature-Code"),
     db: Session = Depends(get_db),
     x_inline_images: Optional[str] = Header(None, alias="X-OpenSigWeave-Inline-Images"),
+    x_domain_images: Optional[str] = Header(None, alias="X-OpenSigWeave-Domain-Images"),
 ):
     """HTTP transport wrapper; all selection and rendering lives in the service."""
     response.headers["Cache-Control"] = "no-store, private"
@@ -4677,6 +4681,16 @@ async def get_engine_signature(
         want_cid = inline_mode == "cid"
         if inline_mode is not None and not want_cid:
             raise HTTPException(status_code=400, detail="Unsupported inline image mode")
+        # New managed Rspamd declares domain-mode capability alongside CID.
+        # Older engines ignore that extra header and safely retain CID behavior;
+        # old/manual adapters keep their explicit transport-level behavior.
+        if isinstance(x_domain_images, str):
+            if x_domain_images != "1" or not want_cid:
+                raise HTTPException(status_code=400, detail="Unsupported domain image capability")
+            sender_domain = engine_request.sender_email.rsplit("@", 1)[1]
+            domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == sender_domain).first()
+            if domain is not None:
+                want_cid = domain.inline_image_mode == "cid"
         result = await resolve_signature_engine(
             db, engine_request, commit_selection=not want_cid
         )

@@ -22,8 +22,8 @@ environment variables, or URL. Use a protected terminal/clipboard; the
 copied command may leave a secret in shell history. Do not copy
 credentials into issue reports. Later commands use the protected local key.
 
-The default root is the script's containing directory. Initial bootstrap
-may specify `--root`. Paths and ancestors must be root-owned, normalized,
+The default root for a blank or omitted Engine Mailcow directory is `/opt/mailcow`.
+The local script derives its root from its own containing directory; initial bootstrap may specify `--root`. Paths and ancestors must be root-owned, normalized,
 not symlinked, and not writable by other users. Only the local Docker
 socket is selected. Root-level Mailcow Compose and mailcow.conf are not
 modified. A canonical block-style YAML override may contain foreign settings: the
@@ -44,6 +44,7 @@ without modifying them.
 | `rollback` | Recover an interrupted journal or swap to the verified previous generation; retain current credentials and current dynamic policy. |
 | `uninstall` | Remove the owned integration reference and Compose override; retain local generation, configuration, key and script for reinstallation. |
 | `uninstall --all` | Remove only the fixed, verified adapter inventory and root script; abort on unknown files or foreign changes. |
+| `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Copy Repair from the portal to recover an older or damaged root script. |
 | `help` | Usage without root or mailserver access. |
 
 The initial bootstrap options are `--root`, `--engine-url`,
@@ -259,3 +260,27 @@ controller-synchronized version. No command proves SMTP delivery or DKIM.
 ### Recover a damaged administrative policy snapshot
 
 If the protected administrative snapshot is missing or corrupt, the runtime refuses to use a worker cache as an independent exemption anchor. Run `osw-adapter.sh sync` with an available authenticated Engine to restore a verified snapshot without changing software. Unsafe ownership, symlinks, or other integrity violations still require operator investigation; sync does not override them. An unsuccessful repair must not report a valid policy or verified integrity.
+
+## Simplified configuration and domain images
+
+The System Status tab opens first. Configuration no longer exposes input/output
+MIME size, request timeout, response size or transport-wide image mode controls.
+Managed configuration uses the existing maximum bounds of 100 MiB input and
+125 MiB output. This does not raise Postfix or Mailcow message limits. Hidden
+legacy timeout/response preferences are retained for compatible migration.
+Domain Management controls CID (default, including existing domains after the
+schema migration) versus external links. Update the adapter software to use
+this mode; older managed adapters use the CID transport fallback after sync.
+The new managed Rspamd declares an additional domain capability header alongside
+its existing CID request, so older Engines continue the legacy CID behavior.
+Domain setting changes take effect on subsequent signature lookups without an
+adapter restart. Other adapters keep their explicitly supported image mode.
+
+Repair downloads and verifies every candidate before mutation, rebuilds known
+local configuration and reloads/recreates Rspamd. It deliberately does not run
+an unguarded uninstall followed by install: that would create a possible unsigned
+mail window and destroy recovery data. Protected state, manifest/config metadata,
+credentials and ownership references must still be valid. Repair can replace
+missing or damaged owned regular files; foreign files, symlinks, conflicts,
+ambiguous layouts and unavailable Rspamd preflight require manual review. A failed
+repair retains its recovery journal if the previous state cannot be reactivated.

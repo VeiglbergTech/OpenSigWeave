@@ -7,6 +7,8 @@ local policy_file = nil
 local offline_policy_fixture = nil
 local request_error, request_scheduled = nil, true
 local request_calls = 0
+local managed_image_mode = false
+local last_request_headers = nil
 local system_sender_allowlist = nil
 local response = {
   html = '<b>OpenSigWeave Footer</b> <a href="https://example.test/contact">Contact</a>',
@@ -34,6 +36,7 @@ package.preload['rspamd_http'] = function()
   return { request=function(opts)
     if not request_scheduled then return false end
     request_calls = request_calls + 1
+    last_request_headers = opts.headers
     opts.callback(request_error, status, '{}', {})
     return true
   end }
@@ -98,6 +101,7 @@ rspamd_config = {
     engine_api_key=string.rep('x',40),
     failure_policy=failure_policy,
     inline_images=inline_images_mode,
+    runtime_installation_id=managed_image_mode and string.rep('a',32) or nil,
     domain_policy_file=policy_file,
     system_mail_senders=system_sender_allowlist,
   } end,
@@ -473,6 +477,32 @@ assert(cid_result.mime_actions
 local cid_fixture=assert(io.open(dir..'/multipart_sogo_cid_reply.eml', 'wb'))
 cid_fixture:write(cid_result.modified)
 cid_fixture:close()
+assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
+assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == nil, 'old/manual adapter mode unchanged')
+do
+  managed_image_mode = true
+  dofile('rspamd/opensigweave.lua')
+  local managed_task, managed_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+  managed_task.get_parts=br_task.get_parts
+  managed_task.get_text_parts=br_task.get_text_parts
+  managed_task.get_rawbody=br_task.get_rawbody
+  assert(callback(managed_task))
+  assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
+  assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == '1')
+  assert(managed_result.modified and managed_result.modified:find('multipart/related',1,true))
+  response.inline_assets = nil
+  response.html = '<b>OpenSigWeave Footer</b><img src="https://example.test/logo.png">'
+  local linked_task, linked_result = task_case(
+    'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
+  linked_task.get_parts=br_task.get_parts
+  linked_task.get_text_parts=br_task.get_text_parts
+  linked_task.get_rawbody=br_task.get_rawbody
+  assert(callback(linked_task))
+  assert(linked_result.modified and not linked_result.modified:find('multipart/related',1,true),
+    'managed external-domain response must not add a CID attachment')
+end
+managed_image_mode = false
 response.html = prior_signature_html
 response.inline_assets = nil
 inline_images_mode = 'external'
@@ -863,112 +893,116 @@ assert(callback(incoming) == false)
 assert(not incoming_result.pre_result, 'unauthenticated mail must remain unchanged')
 
 
--- System-mail classifier uses SMTP AUTH/envelope, never untrusted From headers.
--- These are synthetic Rspamd tasks; they are NOT a live Mailcow SMTP test.
-local function mail_case(auto, sender, auth, mime, extra_header)
-  local t, r = task_case(mime or 'text/html; charset=utf-8',
-      '7bit', 'Calendar or notification', 'Calendar or notification', true)
-  t.get_from = function() return {{addr=sender or 'service@example.test'}} end
-  t.get_user = function() return auth or 'service@example.test' end
-  local original = t.get_header_raw
-  t.get_header_raw = function(self, name)
-    local field = name:lower()
-    if field == 'auto-submitted' then return auto end
-    if field == 'content-type' and mime then return mime end
-    return original(self, name)
-  end
-  if extra_header then
-    t.get_header_count = function(_, name)
-      return name:lower() == extra_header:lower() and 1 or 0
+do
+  -- System-mail classifier uses SMTP AUTH/envelope, never untrusted From headers.
+  -- These are synthetic Rspamd tasks; they are NOT a live Mailcow SMTP test.
+  local function mail_case(auto, sender, auth, mime, extra_header)
+    local t, r = task_case(mime or 'text/html; charset=utf-8',
+        '7bit', 'Calendar or notification', 'Calendar or notification', true)
+    t.get_from = function() return {{addr=sender or 'service@example.test'}} end
+    t.get_user = function() return auth or 'service@example.test' end
+    local original = t.get_header_raw
+    t.get_header_raw = function(self, name)
+      local field = name:lower()
+      if field == 'auto-submitted' then return auto end
+      if field == 'content-type' and mime then return mime end
+      return original(self, name)
     end
+    if extra_header then
+      t.get_header_count = function(_, name)
+        return name:lower() == extra_header:lower() and 1 or 0
+      end
+    end
+    return t, r
   end
-  return t, r
+  local function assert_untouched(label, t, r)
+    local before = request_calls
+    assert(callback(t) == false, label .. ' should be an intentional skip')
+    assert(request_calls == before, label .. ' must not reach Engine API')
+    assert(not r.modified and not r.pre_result, label .. ' must remain unchanged, not tempfail')
+  end
+  local dsn, dsn_r = mail_case(nil, 'mailer-daemon@example.test',
+    'mailer-daemon@example.test', 'multipart/report; report-type=delivery-status; boundary="dsn"')
+  assert_untouched('DSN even with SMTP AUTH', dsn, dsn_r)
+  local mdn, mdn_r = mail_case(nil, nil, nil, 'message/disposition-notification')
+  assert_untouched('MDN', mdn, mdn_r)
+  local auto_reply, auto_reply_r = mail_case('auto-replied')
+  assert_untouched('automatic reply', auto_reply, auto_reply_r)
+  local auto_unknown, auto_unknown_r = mail_case('custom-generated')
+  assert_untouched('unrecognized automatic origin', auto_unknown, auto_unknown_r)
+  local automatic, automatic_r = mail_case('auto-generated')
+  assert_untouched('auto-generated without allowlist', automatic, automatic_r)
+  local pre_signed, pre_signed_r = mail_case(nil,nil,nil,nil,'DKIM-Signature')
+  assert_untouched('already DKIM-signed', pre_signed, pre_signed_r)
+  local arc_signed, arc_signed_r = mail_case(nil,nil,nil,nil,'ARC-Seal')
+  assert_untouched('existing ARC chain', arc_signed, arc_signed_r)
+  local empty_sender, empty_sender_r = mail_case(nil,'')
+  empty_sender.get_from = function() return {{addr=''}} end
+  assert_untouched('null envelope sender', empty_sender, empty_sender_r)
+  -- Exact dedicated service identity only, explicitly opted in by root.
+  system_sender_allowlist = {'service@example.test'}
+  dofile('rspamd/opensigweave.lua')
+  status = 200
+  local trusted_auto, trusted_auto_r = mail_case('auto-generated')
+  assert(callback(trusted_auto) and trusted_auto_r.modified and not trusted_auto_r.pre_result,
+    'allowlisted authenticated service sender must sign')
+  local spoofed_auto, spoofed_auto_r = mail_case('auto-generated','service@example.test','other@example.test')
+  assert_untouched('different authenticated principal', spoofed_auto, spoofed_auto_r)
+  local foreign_auto, foreign_auto_r = mail_case('auto-generated','external@example.test','external@example.test')
+  assert_untouched('unallowlisted automated sender', foreign_auto, foreign_auto_r)
+  local user_calendar, user_calendar_r = mail_case(nil,'sender@example.test','sender@example.test')
+  assert(callback(user_calendar) and user_calendar_r.modified,
+    'normal authenticated SOGo user calendar submission remains eligible')
+  system_sender_allowlist = nil
+  dofile('rspamd/opensigweave.lua')
+  io.stderr:write('Synthetic system-mail classification fixtures passed\n')
 end
-local function assert_untouched(label, t, r)
-  local before = request_calls
-  assert(callback(t) == false, label .. ' should be an intentional skip')
-  assert(request_calls == before, label .. ' must not reach Engine API')
-  assert(not r.modified and not r.pre_result, label .. ' must remain unchanged, not tempfail')
+
+do
+  -- A Lua exception before HTTP and another inside the asynchronous callback must
+  -- both be classified as technical failures of authenticated submission.
+  local sync_crash, sync_crash_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  sync_crash.get_from = function() error('mock prefilter fault') end
+  assert(callback(sync_crash) == false)
+  assert(sync_crash_result.pre_result and sync_crash_result.pre_result.action == 'soft reject',
+    'unexpected prefilter error must defer')
+  local previous_response = response
+  response = setmetatable({}, {__index=function() error('mock async callback fault') end})
+  local async_crash, async_crash_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(async_crash))
+  assert(async_crash_result.pre_result and async_crash_result.pre_result.action == 'soft reject',
+    'unexpected callback error must defer')
+  response = previous_response
+
+  -- NONE and reply-disabled are intentional policy skips, not technical failures.
+  response.html = ''
+  local none, none_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(none) and not none_result.pre_result and not none_result.modified,
+    'NONE policy must not tempfail')
+
+  -- Signature-free Engine decisions are intentional, but a failed *cleanup*
+  -- of a selector is a real mutation failure and must never be treated as signed.
+  local marker_cleanup_t, marker_cleanup_r = task_case(
+    'text/html; charset=utf-8','7bit',
+    '<---[Sales]--[a1b2]--->', '<---[Sales]--[a1b2]--->', true)
+  marker_cleanup_t.set_message = function() return false end
+  local before_skip_success = signature_success_events
+  assert(callback(marker_cleanup_t) and marker_cleanup_r.pre_result
+    and marker_cleanup_r.pre_result.action == 'soft reject'
+    and signature_success_events == before_skip_success,
+    'failed marker removal on NONE must tempfail rather than issue a success receipt')
+
+  response.html = '<b>OpenSigWeave Footer</b>'
+  response.inject_on_replies = false
+  local reply_skip, reply_skip_result = task_case('text/html; charset=utf-8','7bit','reply','reply',true,nil,true)
+  assert(callback(reply_skip) and not reply_skip_result.pre_result and not reply_skip_result.modified,
+    'explicit reply exclusion must not tempfail')
+  response.inject_on_replies = true
+
+  local valid, valid_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(valid))
+  assert(valid_result.modified and not valid_result.pre_result, 'healthy submission must pass')
 end
-local dsn, dsn_r = mail_case(nil, 'mailer-daemon@example.test',
-  'mailer-daemon@example.test', 'multipart/report; report-type=delivery-status; boundary="dsn"')
-assert_untouched('DSN even with SMTP AUTH', dsn, dsn_r)
-local mdn, mdn_r = mail_case(nil, nil, nil, 'message/disposition-notification')
-assert_untouched('MDN', mdn, mdn_r)
-local auto_reply, auto_reply_r = mail_case('auto-replied')
-assert_untouched('automatic reply', auto_reply, auto_reply_r)
-local auto_unknown, auto_unknown_r = mail_case('custom-generated')
-assert_untouched('unrecognized automatic origin', auto_unknown, auto_unknown_r)
-local automatic, automatic_r = mail_case('auto-generated')
-assert_untouched('auto-generated without allowlist', automatic, automatic_r)
-local pre_signed, pre_signed_r = mail_case(nil,nil,nil,nil,'DKIM-Signature')
-assert_untouched('already DKIM-signed', pre_signed, pre_signed_r)
-local arc_signed, arc_signed_r = mail_case(nil,nil,nil,nil,'ARC-Seal')
-assert_untouched('existing ARC chain', arc_signed, arc_signed_r)
-local empty_sender, empty_sender_r = mail_case(nil,'')
-empty_sender.get_from = function() return {{addr=''}} end
-assert_untouched('null envelope sender', empty_sender, empty_sender_r)
--- Exact dedicated service identity only, explicitly opted in by root.
-system_sender_allowlist = {'service@example.test'}
-dofile('rspamd/opensigweave.lua')
-status = 200
-local trusted_auto, trusted_auto_r = mail_case('auto-generated')
-assert(callback(trusted_auto) and trusted_auto_r.modified and not trusted_auto_r.pre_result,
-  'allowlisted authenticated service sender must sign')
-local spoofed_auto, spoofed_auto_r = mail_case('auto-generated','service@example.test','other@example.test')
-assert_untouched('different authenticated principal', spoofed_auto, spoofed_auto_r)
-local foreign_auto, foreign_auto_r = mail_case('auto-generated','external@example.test','external@example.test')
-assert_untouched('unallowlisted automated sender', foreign_auto, foreign_auto_r)
-local user_calendar, user_calendar_r = mail_case(nil,'sender@example.test','sender@example.test')
-assert(callback(user_calendar) and user_calendar_r.modified,
-  'normal authenticated SOGo user calendar submission remains eligible')
-system_sender_allowlist = nil
-dofile('rspamd/opensigweave.lua')
-io.stderr:write('Synthetic system-mail classification fixtures passed\n')
-
--- A Lua exception before HTTP and another inside the asynchronous callback must
--- both be classified as technical failures of authenticated submission.
-local sync_crash, sync_crash_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-sync_crash.get_from = function() error('mock prefilter fault') end
-assert(callback(sync_crash) == false)
-assert(sync_crash_result.pre_result and sync_crash_result.pre_result.action == 'soft reject',
-  'unexpected prefilter error must defer')
-local previous_response = response
-response = setmetatable({}, {__index=function() error('mock async callback fault') end})
-local async_crash, async_crash_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(async_crash))
-assert(async_crash_result.pre_result and async_crash_result.pre_result.action == 'soft reject',
-  'unexpected callback error must defer')
-response = previous_response
-
--- NONE and reply-disabled are intentional policy skips, not technical failures.
-response.html = ''
-local none, none_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(none) and not none_result.pre_result and not none_result.modified,
-  'NONE policy must not tempfail')
-
--- Signature-free Engine decisions are intentional, but a failed *cleanup*
--- of a selector is a real mutation failure and must never be treated as signed.
-local marker_cleanup_t, marker_cleanup_r = task_case(
-  'text/html; charset=utf-8','7bit',
-  '<---[Sales]--[a1b2]--->', '<---[Sales]--[a1b2]--->', true)
-marker_cleanup_t.set_message = function() return false end
-local before_skip_success = signature_success_events
-assert(callback(marker_cleanup_t) and marker_cleanup_r.pre_result
-  and marker_cleanup_r.pre_result.action == 'soft reject'
-  and signature_success_events == before_skip_success,
-  'failed marker removal on NONE must tempfail rather than issue a success receipt')
-
-response.html = '<b>OpenSigWeave Footer</b>'
-response.inject_on_replies = false
-local reply_skip, reply_skip_result = task_case('text/html; charset=utf-8','7bit','reply','reply',true,nil,true)
-assert(callback(reply_skip) and not reply_skip_result.pre_result and not reply_skip_result.modified,
-  'explicit reply exclusion must not tempfail')
-response.inject_on_replies = true
-
-local valid, valid_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(valid))
-assert(valid_result.modified and not valid_result.pre_result, 'healthy submission must pass')
 
 -- Public modes: disabled and enabled. Keep legacy aliases.
 failure_policy = 'disabled'
@@ -1076,27 +1110,29 @@ assert(callback(unknown_large) == false and unknown_large_r.pre_result
   and unknown_large_r.pre_result.action == 'soft reject',
   'unknown domain must never inherit an Off exception')
 
--- An API failure must never rewrite even a plain message containing a selector.
-local tagged = '<---[Sales]--[a1b2]--->'
-local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)
-marked.get_header_count = function(_, field)
-  return field:lower() == 'x-opensigweave-mode' and 1 or 0
+do
+  -- An API failure must never rewrite even a plain message containing a selector.
+  local tagged = '<---[Sales]--[a1b2]--->'
+  local marked, marked_result = task_case('text/html; charset=utf-8','7bit', tagged, tagged, true)
+  marked.get_header_count = function(_, field)
+    return field:lower() == 'x-opensigweave-mode' and 1 or 0
+  end
+  marked.modify_header = function() marked_result.header_mutated = true end
+  assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
+    and not marked_result.header_mutated,
+    'verified-Off outage must retain original header, selector and body')
+  offline_policy_fixture.domains['required.test']=false
+  local tampered, tampered_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  tampered.get_from = function() return {{addr='someone@required.test'}} end
+  assert(callback(tampered) and tampered_result.pre_result
+    and tampered_result.pre_result.action == 'soft reject',
+    'forged Off exemption for required domain fails digest verification')
+  offline_policy_fixture.domains['required.test']=true
+  offline_policy_fixture.policy_version='corrupt'
+  local corrupted, corrupted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  assert(callback(corrupted) and corrupted_result.pre_result
+    and corrupted_result.pre_result.action == 'soft reject',
+    'invalid local policy must never be treated as an exemption')
 end
-marked.modify_header = function() marked_result.header_mutated = true end
-assert(callback(marked) and not marked_result.pre_result and not marked_result.modified
-  and not marked_result.header_mutated,
-  'verified-Off outage must retain original header, selector and body')
-offline_policy_fixture.domains['required.test']=false
-local tampered, tampered_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-tampered.get_from = function() return {{addr='someone@required.test'}} end
-assert(callback(tampered) and tampered_result.pre_result
-  and tampered_result.pre_result.action == 'soft reject',
-  'forged Off exemption for required domain fails digest verification')
-offline_policy_fixture.domains['required.test']=true
-offline_policy_fixture.policy_version='corrupt'
-local corrupted, corrupted_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
-assert(callback(corrupted) and corrupted_result.pre_result
-  and corrupted_result.pre_result.action == 'soft reject',
-  'invalid local policy must never be treated as an exemption')
 io.open = original_open
 io.stderr:write('OpenSigWeave disabled/enabled/domain-specific fixtures passed\n')

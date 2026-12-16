@@ -71,6 +71,24 @@ class AdapterManagementTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install_command(self.desired, bad, self.key)
 
+    def test_default_root_and_verified_repair(self):
+        for value in ("", "  ", "/opt/mailcow/"):
+            self.assertEqual(HostSettings(root=value).root, "/opt/mailcow")
+        self.assertEqual(HostSettings().root, "/opt/mailcow")
+        command = install_command(self.desired, self.target, self.key, action="repair")
+        source = command.split("\n", 1)[1].rsplit("\nOSW_INSTALL", 1)[0]
+        invocation = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and
+                          isinstance(n.func, ast.Attribute) and n.func.attr == "run")
+        self.assertEqual(ast.literal_eval(invocation.args[0].elts[1]), "repair")
+        self.assertIn(self.target["files"][0]["sha256"], command)
+        allowed, _ = command_options(self.desired, self.target, {"update_status": "local_review_required"}, key_available=True)
+        self.assertTrue(allowed["repair"])
+        self.assertFalse(allowed["install"])
+        self.assertFalse(allowed["update"])
+        for target, report in ((dict(self.target, installable=False), {}), (self.target, {"status": "host_conflict"}),
+                               (self.target, {"update_status": "channel_mismatch"})):
+            self.assertFalse(command_options(self.desired, target, report, key_available=True)[0]["repair"])
+
     def test_only_fixed_administrative_commands(self):
         for action in ACTIONS[1:]:
             expected = "uninstall --all" if action == "uninstall-all" else action

@@ -186,3 +186,13 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertIn(b'inline_images = "cid";',config)
         self.assertIn(b'max_message_size_mib = 25;',config)
         self.assertIn(b'max_output_size_mib = 30;',config)
+
+    def test_new_fixed_limits_and_domain_cid_migrate_legacy_settings(self):
+        self.populate(options={"inline_images": "external", "max_message_size_mib": 25,
+                               "max_output_size_mib": 30})
+        self.f.settings["settings"]["adapter_settings"] = {
+            "inline_images": "cid", "max_message_size_mib": 100, "max_output_size_mib": 125}
+        self.f.settings["config_revision"] = self.s.sha(self.s.canonical(self.f.settings["settings"]))
+        self.f.install()
+        self.assertIn(b'max_message_size_mib = 100;', self.life.read("ucl"))
+        self.assertIn(b'max_output_size_mib = 125;', self.life.read("ucl"))

@@ -1449,6 +1449,11 @@ local function inject_signature(task)
     local request_headers = { ['X-Engine-Key'] = ENGINE_API_KEY }
     if INLINE_IMAGE_MODE == "cid" then
         request_headers['X-OpenSigWeave-Inline-Images'] = "cid"
+        -- The additional capability header is ignored by older Engines. The
+        -- existing CID header keeps backward-compatible transport behavior.
+        if module_options.runtime_installation_id ~= nil then
+            request_headers['X-OpenSigWeave-Domain-Images'] = "1"
+        end
     end
     if signature_marker then
         request_headers['X-OpenSigWeave-Signature'] = signature_marker.name or ""

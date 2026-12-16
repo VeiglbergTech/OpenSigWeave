@@ -1166,10 +1166,10 @@
             <section class="bg-gray-800 border border-gray-700 rounded-lg p-4 space-y-4" aria-labelledby="mail-adapter-config-title">
               <h2 id="mail-adapter-config-title" class="text-2xl font-semibold">Mailserver</h2>
               <nav class="osw-tabs osw-mail-tabs flex gap-2" aria-label="Mailserver sections">
+                <span class="osw-mail-tab"><button id="osw-mail-tab-status" type="button" class="osw-button osw-button--secondary" :aria-pressed="managementTab === 'status'" @click="managementTab = 'status'">System Status</button></span>
                 {% if can_manage_system %}
-                <button id="osw-mail-tab-configuration" type="button" class="osw-button osw-button--secondary" :aria-pressed="managementTab === 'configuration'" @click="managementTab = 'configuration'">Configuration</button>
+                <span class="osw-mail-tab"><button id="osw-mail-tab-configuration" type="button" class="osw-button osw-button--secondary" :aria-pressed="managementTab === 'configuration'" @click="managementTab = 'configuration'">Configuration</button></span>
                 {% endif %}
-                <button id="osw-mail-tab-status" type="button" class="osw-button osw-button--secondary" :aria-pressed="managementTab === 'status'" @click="managementTab = 'status'">System Status</button>
               </nav>
               {% if can_manage_system %}
               <div id="osw-mail-configuration" x-show="managementTab === 'configuration'" x-cloak class="space-y-4">
@@ -1187,7 +1187,7 @@
                         </select>
                       </label>
                       <label x-show="mailServer === 'mailcow_rspamd'" class="block text-sm">Mailcow directory
-                        <input id="osw-mailcow-root" type="text" x-model.trim="bootstrap.root" :aria-invalid="adapterInvalid('bootstrap.root')" aria-describedby="adapter-errors" maxlength="512" placeholder="/opt/mailcow-dockerized" autocomplete="off" class="osw-adapter-field">
+                        <input id="osw-mailcow-root" type="text" x-model.trim="bootstrap.root" :aria-invalid="adapterInvalid('bootstrap.root')" aria-describedby="adapter-errors" maxlength="512" placeholder="/opt/mailcow" autocomplete="off" class="osw-adapter-field">
                       </label>
                       <label class="block text-sm md:col-span-2">Engine HTTPS endpoint
                         <input type="url" x-model.trim="engineUrl" :aria-invalid="adapterInvalid('engine_url')" aria-describedby="adapter-errors" maxlength="512" placeholder="https://signatures.example.org/api/v1/engine/signatures/" class="osw-adapter-field">
@@ -1219,21 +1219,6 @@
                       </label>
                     </div>
                     <div x-show="mailServer === 'mailcow_rspamd'" class="grid md:grid-cols-2 gap-3">
-                      <label class="block text-sm">Inline images
-                        <select x-model="adapterOptions.inline_images" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.inline_images')" aria-describedby="adapter-errors" class="osw-adapter-field"><option value="external">External</option><option value="cid">CID</option></select>
-                      </label>
-                      <label class="block text-sm">Engine request timeout (seconds)
-                        <input type="number" x-model.number="adapterOptions.timeout" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.timeout')" aria-describedby="adapter-errors" min="0.5" max="15" step="0.1" class="osw-adapter-field">
-                      </label>
-                      <label class="block text-sm">Maximum Engine response (bytes)
-                        <input type="number" x-model.number="adapterOptions.max_response_size" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.max_response_size')" aria-describedby="adapter-errors" min="1024" max="8388608" class="osw-adapter-field">
-                      </label>
-                      <label class="block text-sm">Maximum input message (MiB)
-                        <input type="number" x-model.number="adapterOptions.max_message_size_mib" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.max_message_size_mib')" aria-describedby="adapter-errors" min="1" max="100" class="osw-adapter-field">
-                      </label>
-                      <label class="block text-sm">Maximum output message (MiB)
-                        <input type="number" x-model.number="adapterOptions.max_output_size_mib" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.max_output_size_mib')" aria-describedby="adapter-errors" min="1" max="125" class="osw-adapter-field">
-                      </label>
                       <label class="block text-sm md:col-span-2">System mail senders (one exact mailbox per line)
                         <textarea x-model="systemSenders" :aria-invalid="adapterInvalid('bootstrap.adapter_settings.system_mail_senders')" aria-describedby="adapter-errors" rows="3" maxlength="16384" class="osw-adapter-field"></textarea>
                       </label>
@@ -1255,10 +1240,10 @@
                     <p class="text-sm">Engine API key: <code aria-label="Masked Engine API key">••••••••••••</code>. The complete install command is copied only on request.</p>
                     <div class="osw-adapter-command-grid">
                       <template x-for="item in commandActions" :key="item.id">
-                        <button type="button" class="osw-button osw-button--secondary" :data-action="item.id" @click="copyAdapterCommand(item.id)" :disabled="!commandReady(item.id)" x-text="item.label"></button>
+                        <span class="osw-adapter-action"><button type="button" class="osw-button osw-button--secondary" :data-action="item.id" @click="copyAdapterCommand(item.id)" :disabled="!commandReady(item.id)" x-text="item.label"></button></span>
                       </template>
                     </div>
-                    <p class="text-sm">Run copied commands on the Mailcow host. Installation includes the key; protect your clipboard and shell history. Uninstall --all removes adapter data.</p>
+                    <p class="text-sm">Run copied commands on the Mailcow host. Install and Repair include the key; protect your clipboard and shell history. Repair reinstalls verified adapter files and configuration. Uninstall --all removes adapter data.</p>
                   </div>
                   <p x-show="mailServer !== 'mailcow_rspamd'" class="text-sm" x-text="manualInstructions || 'Select and save a mail server.'"></p>
                 </section>
@@ -1380,6 +1365,12 @@
                             </label>
                             <p class="mb-4 text-xs text-gray-400">On: temporarily reject mail if OpenSigWeave fails. Off: allow unchanged, unsigned mail only with a securely installed local exemption. Both modes still insert normal signatures while OpenSigWeave is healthy. <strong>Important:</strong> Saving an Off → On change is NOT enough to enforce it on Mailcow. Synchronize and acknowledge the new policy version on every host, or apply a Mailcow-local emergency strict override.</p>
 
+                            <label class="block text-sm text-gray-300 mb-4">Signature image delivery
+                                <select x-model="inlineImageMode" class="mt-2 block w-full min-w-0 rounded border border-gray-600 bg-gray-800 px-3 py-2 text-white">
+                                    <option value="cid">CID (embedded)</option>
+                                    <option value="external">External images (linked)</option>
+                                </select>
+                            </label>
                             <label class="flex items-center cursor-pointer mb-4">
                                 <input type="checkbox" x-model="allowOverrides" class="osw-switch" role="switch">
                                 <div class="ml-3 text-sm font-medium text-gray-300">Allow Personal Signature Overrides</div>

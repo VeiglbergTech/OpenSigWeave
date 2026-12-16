@@ -46,7 +46,7 @@ async function test() {
     await monitoring.uncheck();
     await controller.waitFor({state:"hidden"});
     await box.getByLabel("Policy synchronization interval (seconds)").fill("45");
-    await box.locator('[x-model="adapterOptions.inline_images"]').selectOption("cid");
+    await box.locator('[x-model="systemSenders"]').fill("service@example.test");
     const good = await save();
     assert.equal(good.status(),200);
     const settings = await good.json();
@@ -54,6 +54,8 @@ async function test() {
     assert.equal(settings.bootstrap.root,"/opt/mailcow");
     assert.equal(settings.bootstrap.policy_sync_interval_seconds,45);
     assert.equal(settings.bootstrap.adapter_settings.inline_images,"cid");
+    assert.equal(settings.bootstrap.adapter_settings.max_message_size_mib,100);
+    assert.equal(settings.bootstrap.adapter_settings.max_output_size_mib,125);
     assert.equal(settings.host_report.status,"not_reported");
     assert.ok(!JSON.stringify(settings).includes(key));
     const copy = box.locator('[data-action="install"]');
@@ -80,7 +82,17 @@ async function test() {
     assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/scripts/osw-adapter.sh");
     assert.equal(download.username + download.password + download.search + download.hash, "");
     assert.ok(!(await box.textContent()).includes(key), "secret must not be rendered");
-    assert.equal(await box.locator("[data-action]").count(),8);
+    assert.equal(await box.locator("[data-action]").count(),9);
+    const repair = box.locator('[data-action="repair"]');
+    assert.equal(await repair.isEnabled(),true);
+    const repairResponse = page.waitForResponse(r => r.url().endsWith("/mail-adapter-command") && r.request().method()==="POST");
+    await repair.click();
+    const repaired = await repairResponse;
+    assert.equal(repaired.status(),200);
+    const repairCommand = (await repaired.json()).command;
+    assert.ok(repairCommand.includes(key) && repairCommand.includes("--key-stdin"));
+    assert.equal(repaired.request().postDataJSON().action,"repair");
+    await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, repairCommand);
     await root.fill("/opt/unsaved");
     assert.equal(await copy.isDisabled(),true);
     await root.fill("/opt/mailcow");

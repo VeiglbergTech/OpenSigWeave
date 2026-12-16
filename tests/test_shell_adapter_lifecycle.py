@@ -132,6 +132,45 @@ class ShellLifecycleTests(unittest.TestCase):
             return self.run_action("install", "--engine-url", self.engine, "--key-stdin", "--commit", self.manifest["source_commit"],
                                    "--channel", "beta", "--engine-version", "2026.12-beta", "--script-sha256", self.manifest["files"][-1]["sha256"])
 
+    def test_repair_reinstalls_owned_damaged_files_and_preserves_binding(self):
+        from core.adapter_runtime import RuntimeReport
+        self.install()
+        first_id = self.life.state()["installation_id"]
+        self.assets[self.s.FILES[0]] = b"updated module"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+        rollback = self.life.load("rollback")[0]
+        module = self.life.paths["active/" + self.s.FILES[0]]
+        module.write_bytes(b"damaged module")
+        self.life.paths["ucl"].write_bytes(b"damaged configuration")
+        self.fetch.reset_mock()
+        self.activate.reset_mock()
+        self.run_action("repair")
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.assertEqual(module.read_bytes(), self.assets[self.s.FILES[0]])
+        self.assertEqual(self.life.load("rollback")[0], rollback)
+        self.assertEqual(self.activate.call_count, 1)
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).event, "repair")
+        self.assertEqual(sum(call.args[0].startswith("https://raw.githubusercontent.com/")
+                             for call in self.fetch.call_args_list), len(self.s.FILES))
+        self.run_action("verify")
+
+    def test_repair_refuses_foreign_files_and_unavailable_candidate(self):
+        self.install()
+        foreign = self.life.store / "foreign.txt"
+        foreign.write_text("keep")
+        with self.assertRaisesRegex(self.s.Refused, "Foreign file"):
+            self.run_action("repair")
+        self.assertEqual(foreign.read_text(), "keep")
+        foreign.unlink()
+        self.activate.reset_mock()
+        before = self.life.read("ucl")
+        self.assets[self.s.FILES[0]] = b"tampered"
+        with self.assertRaisesRegex(self.s.Refused, "SHA-256 mismatch"):
+            self.run_action("repair")
+        self.assertEqual(self.life.read("ucl"), before)
+        self.activate.assert_not_called()
+
     def test_repeated_install_and_reinstall_after_full_removal(self):
         self.install()
         first_id = self.life.state()["installation_id"]

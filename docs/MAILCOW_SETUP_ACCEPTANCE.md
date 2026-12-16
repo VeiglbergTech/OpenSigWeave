@@ -149,6 +149,8 @@ integrity, compatibility and config from independently verified mail flow.
 | W19 | Reset Engine host binding after confirming full removal; copy Install again | New ID accepted, complete signature/DKIM check; no abandoned old process |
 | W20 | Proven local and global managed legacy layouts, including deliberate migration failure on restored snapshots | Quarantine journal, verified original timer rollback on failure, old owned runtime removed only on success |
 | W21 | Real multiworker Rspamd; inspect runtime cache digest and restart/reload | All workers agree on acknowledged current policy, rejected host binding is logged, no overlapping cycles |
+| W22 | Copy Repair with damaged owned regular source/config in an isolated snapshot | Candidate verified before mutation, original binding retained, foreign files untouched, current settings restored, SMTP/DKIM verified after repair |
+| W23 | Change two domains independently between CID and external | Exact sender domain controls rendering, CID attachments only when configured, no adapter restart, final MIME/DKIM valid |
 
 W15–W16 need a second genuine reviewed source commit supporting acceptance
 mode and a distinct adapter digest. Do not invent a SHA, alter downloaded
@@ -196,7 +198,7 @@ new host; never clear a binding simply to hide conflicting installations.
 
 ## D. Security and release decision
 
-Record all W01–W21 outcomes with UTC timestamps, exact source and content
+Record all W01–W23 outcomes with UTC timestamps, exact source and content
 hashes, image digest, Rspamd version, sanitized error IDs, receipt and host
 clock timestamps, actual SMTP response classes and recipient DKIM result.
 Keep credentials, raw private messages, database contents, personal

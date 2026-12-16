@@ -57,7 +57,7 @@ The endpoint returns `Cache-Control: no-store, private` and JSON:
 }
 ```
 
-For CID delivery, request `X-OpenSigWeave-Inline-Images: cid`. The JSON response adds
+For CID delivery, request `X-OpenSigWeave-Inline-Images: cid`. The managed Rspamd additionally sends `X-OpenSigWeave-Domain-Images: 1` to select the authenticated sender domain's configured image mode (CID by default). Older engines ignore the capability header, and older/manual adapters retain their explicit transport mode. The JSON response adds
 `inline_assets`: locally stored, content-addressed images with their validated
 base64 bytes, MIME type and `Content-ID`. The adapter validates the fields
 again, checks duplicates, wraps the modified HTML MIME body as

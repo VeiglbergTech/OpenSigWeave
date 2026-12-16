@@ -318,7 +318,7 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             self.assertEqual(config["settings"]["policy_sync_interval_seconds"], 60)
             self.assertEqual(config["settings"]["adapter_settings"], {
                 "inline_images": "cid", "timeout": 7.0, "max_response_size": 6291456,
-                "max_message_size_mib": 25, "max_output_size_mib": 40, "system_mail_senders": []})
+                "max_message_size_mib": 100, "max_output_size_mib": 125, "system_mail_senders": []})
             self.assertNotIn(main.ENGINE_API_KEY, result.text)
             self.assertIn("no-store", result.headers["Cache-Control"])
             self.assertEqual(saved.json()["desired_config_revision"], config["config_revision"])
@@ -396,10 +396,10 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
             self.assertNotIn(key, bad.text)
             for action in ACTIONS:
                 response = self.client.post(copy_path, json=dict(body, action=action), headers=csrf)
-                self.assertEqual(response.status_code, 200, response.text[:100] if action != "install" else "install failed")
+                self.assertEqual(response.status_code, 200, response.text[:100] if action not in ("install", "repair") else "bootstrap failed")
                 self.assertIn("no-store", response.headers["Cache-Control"])
                 command = response.json()["command"]
-                if action == "install":
+                if action in ("install", "repair"):
                     self.assertTrue(key in command, "complete key missing from copied command")
                     self.assertIn("--key-stdin", command)
                     self.assertIn(manifest["files"][0]["sha256"], command)

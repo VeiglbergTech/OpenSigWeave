@@ -718,6 +718,8 @@ class Lifecycle:
             if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
                 rows[name] = {"before": encoded(before), "after": encoded(data), "mode": mode}
         if not rows:
+            if recreate:
+                self.activate(new_active)
             return
         raw = canonical({"schema": 1, "old_active": old_active, "new_active": new_active,
                          "recreate": recreate, "rows": rows})
@@ -769,9 +771,10 @@ class Lifecycle:
             self.activate(record["old_active"])
         atomic(self.journal, None)
 
-    def load(self, generation):
+    def load(self, generation, *, verify_files=True):
         manifest = validate_manifest(strict_json(regular(self.paths[generation + "/manifest.json"], MAX_JSON)))
-        check_generation(self.store / generation, manifest)
+        if verify_files:
+            check_generation(self.store / generation, manifest)
         settings = strict_json(regular(self.paths[generation + "/settings.json"], MAX_JSON))
         return manifest, settings
 
@@ -1135,8 +1138,16 @@ class LegacyMigration:
         installation_id = regular(status_id, 33, private=True).decode("ascii").removesuffix("\n") if os.path.lexists(status_id) else None
         require(installation_id is None or re.fullmatch(r"[a-f0-9]{32}", installation_id), "Invalid legacy installation identity")
         block, options = legacy_block(state, key)
+        wanted_options = normalize_adapter_options(desired["settings"].get("adapter_settings"))
+        # New managed Engines deliberately replace the old transport-wide
+        # image mode and size knobs. Preserve strict matching for all other
+        # settings and for older Engine configurations.
+        comparable = dict(options)
+        managed_defaults = {"inline_images": "cid", "max_message_size_mib": 100, "max_output_size_mib": 125}
+        if all(wanted_options[name] == value for name, value in managed_defaults.items()):
+            comparable.update(managed_defaults)
         require(state.get("failure_policy", "enabled") == desired["settings"]["failure_policy"] and
-                options == normalize_adapter_options(desired["settings"].get("adapter_settings")),
+                comparable == wanted_options,
                 "Legacy administrative settings differ from Engine; save matching Adapter Settings before migration")
         raw = self.life.read("reference")
         require(raw.count(LEGACY_BEGIN) == raw.count(LEGACY_END) == raw.count(block) == 1,
@@ -1357,7 +1368,7 @@ class LegacyMigration:
 
 
 def bootstrap_credentials(script, args, credentials=None):
-    require(args.action == "install" and args.engine_url and args.key_stdin and args.commit and args.channel
+    require(args.action in ("install", "repair") and args.engine_url and args.key_stdin and args.commit and args.channel
             and args.engine_version and args.script_sha256, "Use the complete Engine-generated bootstrap command")
     require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(regular(Path(os.path.abspath(script)))),
             args.script_sha256), "Bootstrap script SHA-256 mismatch")
@@ -1406,7 +1417,7 @@ def report_action(action, state, manifest, settings, credentials, policy=None, s
 
 def parse(argv):
     parser = argparse.ArgumentParser(prog="osw-adapter.sh", description="Engine-owned Mailcow adapter administration")
-    parser.add_argument("action", choices=("install", "update", "sync", "status", "verify", "rollback", "uninstall", "help"))
+    parser.add_argument("action", choices=("install", "update", "sync", "status", "verify", "rollback", "uninstall", "repair", "help"))
     parser.add_argument("--root")
     parser.add_argument("--engine-url")
     parser.add_argument("--key-stdin", action="store_true", help="Read Engine key from invoking stdin, never argv")
@@ -1417,8 +1428,8 @@ def parse(argv):
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
-    require(args.action == "install" or not any((args.engine_url, args.key_stdin, args.commit, args.channel,
-                                                 args.engine_version, args.script_sha256)), "Bootstrap options are install-only")
+    require(args.action in ("install", "repair") or not any((args.engine_url, args.key_stdin, args.commit, args.channel,
+                                                 args.engine_version, args.script_sha256)), "Bootstrap options are install/repair-only")
     return parser, args
 
 
@@ -1464,7 +1475,7 @@ def main(script, argv):
                         print("Committed migration cleanup completed; SMTP unverified")
                 return 0
         if legacy_present(root, life.store, managed=True):
-            require(args.action == "install", "Legacy installation detected; run a complete Engine-generated install command after old manager verify")
+            require(args.action in ("install", "repair"), "Legacy installation detected; run a complete Engine-generated install or repair command after old manager verify")
             require(not os.path.lexists(life.paths["state"]) and not os.path.lexists(life.journal),
                     "Mixed old/new adapter installation; recover before migration")
             # Get the complete authenticated candidate before stopping the old
@@ -1496,7 +1507,7 @@ def main(script, argv):
                 compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
                 migration.migrate(credentials, target, desired, policy, files)
             return 0
-        if os.path.lexists(life.store) or args.action == "install":
+        if os.path.lexists(life.store) or args.action in ("install", "repair"):
             life.worker = worker_identity(root)
         # Recovery is only available to a trusted root operator. Read-only
         # commands never recreate a service as a side effect.
@@ -1522,12 +1533,28 @@ def main(script, argv):
             print("Not installed")
             return 0
         if state is None:
-            require(args.action == "install", "No installed generation; no changes made")
+            require(args.action in ("install", "repair"), "No installed generation; no changes made")
             preflight(root)
             life.base_override(False)
             life.verify_live(life.config(False), False)
         credentials = life.credentials() if state is not None else None
-        manifest, settings = life.verify(state, credentials, repair_policy=args.action == "sync") if state is not None else (None, None)
+        manifest, settings = None, None
+        previous_verified = False
+        if state is not None:
+            try:
+                manifest, settings = life.verify(state, credentials, repair_policy=args.action == "sync")
+                previous_verified = True
+            except (Refused, OSError, ValueError, TypeError, KeyError):
+                if args.action != "repair":
+                    raise
+                # Ownership metadata, credentials, references and effective
+                # mounts must still be valid. Repair only the fixed inventory;
+                # never adopt a foreign reference or trust damaged file bytes.
+                manifest, settings = life.load("active", verify_files=False)
+                validate_settings(settings, root, credentials["engine_url"])
+                life.reference(active)
+                life.base_override(active)
+                life.config(active)
         if active:
             life.verify_live(life.config(True), True)
         if args.action in ("status", "verify"):
@@ -1602,7 +1629,7 @@ def main(script, argv):
             report_action("sync", refreshed, manifest, desired, credentials, policy, "success")
             print("Administrative configuration and policy synchronized; SMTP unverified")
             return 0
-        require(args.action in ("install", "update"), "Unsupported lifecycle action")
+        require(args.action in ("install", "update", "repair"), "Unsupported lifecycle action")
         if args.action == "update":
             require(active, "Install the adapter before updating")
         bootstrap = any((args.engine_url, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
@@ -1618,7 +1645,8 @@ def main(script, argv):
         if manifest is not None:
             require(target["channel"] == manifest["channel"], "Release channel differs; automatic switch refused")
         desired, policy = fetch_settings(root, engine, key)
-        same = manifest is not None and manifest["content_sha256"] == target["content_sha256"]
+        repairing = args.action == "repair"
+        same = not repairing and manifest is not None and manifest["content_sha256"] == target["content_sha256"]
         if same:
             files = life.files("active")
             target = manifest
@@ -1631,20 +1659,20 @@ def main(script, argv):
         if state is None:
             require(life.read("script") in (None, files[SCRIPT]), "Untracked root management script; no overwrite")
         changes = life.generation("active", target, desired, files)
-        if active and not same:
+        if active and not same and previous_verified and (not repairing or manifest["content_sha256"] != target["content_sha256"]):
             changes.update(life.generation("rollback", manifest, settings, life.files("active")))
         import secrets
         installed = {"schema": 2, "active": True, "installation_id": state["installation_id"] if state else secrets.token_hex(16), **life.worker}
         original_override = life.base_override(active)
-        override = life.read("override") if active else life.combined_override(original_override)
-        if not active and original_override is not None:
-            life.validate_override_delta(original_override, override, False, True)
+        override = life.read("override") if active and not repairing else life.combined_override(original_override)
+        if (not active and original_override is not None) or (repairing and active and override != life.read("override")):
+            life.validate_override_delta(life.read("override"), override, active, True)
         changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical(installed),
                         "script": files[SCRIPT], "ucl": ucl(desired, key, target, installed), "override": override,
                         "reference": life.reference(active) + REF, "policy": canonical(policy)})
-        life.transaction(changes, active, True, not active or not same or desired != settings or installed != state)
+        life.transaction(changes, active, True, repairing or not active or not same or desired != settings or installed != state)
         report_action(args.action, installed, target, desired, credentials, policy, "success")
-        print("Adapter configuration applied; SMTP unverified")
+        print("Adapter repaired; SMTP unverified" if repairing else "Adapter configuration applied; SMTP unverified")
         return 0
 
 if __name__ == "__main__":

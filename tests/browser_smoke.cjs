@@ -3173,7 +3173,7 @@ async function main() {
           const section = shell(selector);
           await assertAdminSectionLayout(section, prefix + tab);
           if (tab === "System") {
-            // Validate both selected markers and both panels at every viewport
+            // Validate below-button markers and both panels at every viewport
             // and appearance; the shared button-fit assertion remains strict.
             for (const name of ["System Status", "Configuration"]) {
               await section.getByRole("button", { name, exact: true }).click();
@@ -3182,10 +3182,28 @@ async function main() {
               assert.equal(await active.count(), 1);
               assert.equal(await active.textContent(), name);
               const fits = await active.evaluate(button => {
-                const marker = getComputedStyle(button, "::after");
-                return marker.content !== "none" && parseFloat(marker.bottom) >= 0;
+                const wrapper = button.parentElement;
+                const marker = getComputedStyle(wrapper, "::after");
+                const markBottom = wrapper.getBoundingClientRect().bottom - parseFloat(marker.bottom);
+                const markTop = markBottom - parseFloat(marker.height);
+                const brand = document.createElement("span");
+                brand.style.background = "var(--osw-brand-chosen, var(--osw-ui-accent))";
+                wrapper.appendChild(brand);
+                const matchesBrand = marker.backgroundColor === getComputedStyle(brand).backgroundColor;
+                brand.remove();
+                return marker.content !== "none" && markTop >= button.getBoundingClientRect().bottom
+                  && matchesBrand;
               });
-              assert.ok(fits, prefix + name + " active marker must stay inside the button");
+              assert.ok(fits, prefix + name + " active marker must be below the button and follow branding");
+              if (name === "Configuration") {
+                const actions = section.locator(".osw-adapter-action");
+                assert.equal(await actions.count(), 9);
+                assert.ok(await actions.evaluateAll(wrappers => wrappers.every(wrapper => {
+                  const marker = getComputedStyle(wrapper, "::after");
+                  return marker.content !== "none" && parseFloat(marker.height) === 2
+                    && parseFloat(marker.marginTop) > 0;
+                })));
+              }
             }
           }
           const viewportFit = await visualPage.evaluate(() => ({
