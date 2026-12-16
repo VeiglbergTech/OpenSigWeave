@@ -60,8 +60,8 @@ COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/
 COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png
 COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 
-RUN groupadd --gid 10001 opensigweave \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin opensigweave \
+# DHI omits account-management binaries. Add only the service identity.
+RUN python experiments/runtime-os/create_runtime_user.py \
     && mkdir -p /data/signatures /app/.idp /app/backups /app/tls \
     && chown -R 10001:10001 /app /data \
     && chmod 0700 /app/backups /app/tls

@@ -747,10 +747,20 @@ jobs:
           fi
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
           # The temporary key exists only for the CI environment.
+          # Derive the recipient from the key, not human-readable comments;
+          # age releases/distributions can format keygen output differently.
           age_pair="$(docker compose exec -T opensigweave age-keygen)"
-          age_identity="$(printf '%s\n' "$age_pair" | sed -n '/^AGE-SECRET-KEY-/p' | head -n 1)"
-          age_recipient="$(printf '%s\n' "$age_pair" | sed -n 's/^# public key: //p' | head -n 1)"
-          test -n "$age_identity" && test -n "$age_recipient"
+          age_identity="$(printf '%s\n' "$age_pair" | sed -n '/^AGE-SECRET-KEY-[A-Z0-9][A-Z0-9]*$/p')"
+          if [[ ! "$age_identity" =~ ^AGE-SECRET-KEY-[A-Z0-9]+$ ]]; then
+            echo "::error::age-keygen did not emit exactly one supported X25519 identity"
+            exit 1
+          fi
+          echo "::add-mask::$age_identity"
+          age_recipient="$(printf '%s\n' "$age_identity" | docker compose exec -T opensigweave age-keygen -y)"
+          if [[ ! "$age_recipient" =~ ^age1[0-9a-z]+$ ]]; then
+            echo "::error::age-keygen could not derive a supported recipient"
+            exit 1
+          fi
           ci_snapshot="opensigweave-before-update-20261123T000000Z-aaaaaaaaaaaa.age"
           docker compose exec -T -e BACKUP_AGE_RECIPIENT="$age_recipient" \
             -e BACKUP_AGE_IDENTITY="$age_identity" opensigweave \
