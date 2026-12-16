@@ -906,7 +906,11 @@ function identityProviderManager() { return {
         {value:2592000,label:'30 days'}
     ],
     init() { portalTabData.register("identity-providers", this, "fetchAll"); },
-    form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
+    // Ensure every x-model has initialized data before Alpine mounts the hidden editor.
+    form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true,
+           settings:{}, browser_session_settings:{
+               duration_seconds:3600, offer_remember_me:false, remember_duration_seconds:28800
+           }},
     webProviders() {
         // New Authentik API-only provisioning providers are not web logins.
         // Keep previously configured combined Authentik OIDC logins visible

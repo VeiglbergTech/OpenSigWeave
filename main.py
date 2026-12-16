@@ -2702,11 +2702,18 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
     if db.get(IdentityProviderDB, payload.id): raise HTTPException(status_code=409, detail="Identity provider already exists", headers=diagnostic_headers("OSW-IDP-013"))
     try: item = identity_provider_registry.save(payload.id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
-    db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"], provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
-    _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
-    try: db.commit()
+    try:
+        # Persist the parent before inserting the policy's foreign-key row.
+        # Both rows are committed (or rolled back) in one transaction.
+        db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"],
+                                  provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
+        db.flush()
+        _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
+        db.commit()
     except Exception:
-        db.rollback(); identity_provider_registry.delete(payload.id); raise
+        db.rollback()
+        identity_provider_registry.delete(payload.id)
+        raise
     return item
 
 

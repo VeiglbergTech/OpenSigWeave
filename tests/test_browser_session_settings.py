@@ -275,6 +275,37 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("access_token",request.session)
         self.assertNotIn("refresh_token",request.session)
 
+    def test_new_provider_saved_with_owned_browser_policy(self):
+        self.admin()
+        payload = {
+            "id": "browser-test-second",
+            "display_name": "Second Test Provider",
+            "provider_type": "oidc",
+            "is_enabled": True,
+            "configuration_section": "web",
+            "settings": {},
+            "browser_session_settings": {
+                "duration_seconds": 28800,
+                "offer_remember_me": True,
+                "remember_duration_seconds": 604800,
+            },
+        }
+        def fake_save(provider_id, display_name, provider_type, settings, is_enabled):
+            return {"id": provider_id, "display_name": display_name,
+                    "provider_type": provider_type, "is_enabled": is_enabled,
+                    "settings": settings}
+        with patch.object(main.identity_provider_registry, "save", side_effect=fake_save):
+            response = self.client.post("/api/admin/identity-providers", json=payload,
+                                        headers={"X-CSRF-Token": "known-csrf"})
+        self.assertEqual(response.status_code, 201, response.text)
+        with self.Session() as db:
+            row = db.get(IdPBrowserSessionPolicyDB, payload["id"])
+            self.assertIsNotNone(row)
+            self.assertEqual(row.duration_seconds, 28800)
+            self.assertEqual(row.remember_duration_seconds, 604800)
+            self.assertEqual(read_provider_session_policy(db, "oidc", payload["id"])
+                             ["duration_seconds"], 28800)
+
     def test_provider_isolation_and_disablement(self):
         with self.Session.begin() as db:
             db.add(IdentityProviderDB(id="second", display_name="Second", provider_type="ldap",
