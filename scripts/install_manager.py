@@ -166,6 +166,10 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         if release_tag:
             pin_release_image_tag(release_tag)
             env = parse_env(ENV)
+        if selected == "beta" and os.environ.get("OSW_MANAGED_LIFECYCLE") == "1":
+            from lifecycle_compose import pin_fresh_beta_env
+            pin_fresh_beta_env(ENV)
+            env = parse_env(ENV)
         validate_config(env)
         os.chmod(ENV, 0o600)
         bind = env.get("APP_BIND_ADDRESS", "0.0.0.0")  # nosec B104 - configured listening address
