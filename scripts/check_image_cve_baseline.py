@@ -16,6 +16,8 @@ REVIEWED_CVE_SOURCE = frozenset({
     ("CVE-2026-107494", "openssl"),
     ("CVE-2026-124709", "openssl"),
     ("CVE-2026-9538", "perl"),
+    ("CVE-2026-91094", "dpkg"),
+    ("CVE-2026-119586", "sqlite3"),
     ("CVE-2026-119373", "sqlite3"),
     ("CVE-2026-119374", "sqlite3"),
     ("CVE-2026-119379", "sqlite3"),

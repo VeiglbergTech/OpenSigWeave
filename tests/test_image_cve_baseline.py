@@ -13,7 +13,7 @@ def sample(items):
 
 class CveBaselineTests(unittest.TestCase):
     def test_existing_reviewed_and_empty_report(self):
-        self.assertEqual(check(sample(REVIEWED_CVE_SOURCE))["reviewed_present"], 13)
+        self.assertEqual(check(sample(REVIEWED_CVE_SOURCE))["reviewed_present"], 15)
         self.assertEqual(check(sample([]))["reviewed_present"], 0)
 
     def test_unreviewed_cve_blocks(self):
