@@ -102,6 +102,38 @@ class LifecycleCliTests(unittest.TestCase):
             with self.assertRaises(cli.LifecycleBlocked):
                 cli._verify_recorded_deployment(record)
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute", return_value=0)
+    def test_read_only_beta_check_delegates_to_existing_manager(
+            self, execute, verify, read_metadata):
+        self.assertEqual(cli.main(["update", "--check"]), 0)
+        verify.assert_called_once()
+        execute.assert_called_once_with("update_manager.py", "--check", "--beta")
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("stable"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute", return_value=0)
+    def test_stable_check_only_accepts_release_bundle(
+            self, execute, verify, read_metadata):
+        with patch("scripts.deploy_common.bundle_mode", return_value=False):
+            self.assertEqual(cli.main(["update", "--check"]), 4)
+        execute.assert_not_called()
+        with patch("scripts.deploy_common.bundle_mode", return_value=True):
+            self.assertEqual(cli.main(["update", "--check"]), 0)
+        execute.assert_called_once_with("update_manager.py", "--check")
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute")
+    def test_check_refuses_mutating_flags(self, execute, verify, read_metadata):
+        self.assertEqual(cli.main(["update", "--check", "--skip-start"]), 4)
+        self.assertEqual(cli.main(["update", "--check", "--prefetch"]), 4)
+        execute.assert_not_called()
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
