@@ -23,9 +23,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 from typing import List, Optional, Literal
 
 from dotenv import load_dotenv
+from core.pending_browser_auth import (
+    start_pending_authentication, consume_pending_authentication, safe_return_path,
+)
 from core.browser_session import (
     BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
-    read_browser_settings, finish_browser_login, browser_session_allowed,
+    read_browser_settings, read_provider_session_policy, session_policy_for_user,
+    finish_browser_login, browser_session_allowed,
     browser_session_record_valid, revoke_browser_session,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -660,7 +664,10 @@ def _browser_policy_with_remember_setting(user: dict) -> tuple[bool, bool]:
     other ASGI requests from completing and returning their connections.
     """
     with SessionLocal() as db:
-        settings = read_browser_settings(db)
+        try:
+            settings = session_policy_for_user(db, user)
+        except ValueError:
+            return False, False  # Deleted/disabled IdP never inherits local policy.
         valid = (browser_session_allowed(user, settings)
                  and browser_session_record_valid(db, user))
         return valid, settings["offer_remember_me"]
@@ -687,8 +694,8 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
                     valid, offer_remember_me = await to_thread.run_sync(
                         _browser_policy_with_remember_setting, user
                     )
-                    if valid and not offer_remember_me:
-                        request.session.pop("remember_me", None)
+                    # Remember-me deactivation is enforced by the current
+                    # shorter policy, without changing any issued expiry.
                 except SQLAlchemyError as exc:
                     logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
                     return JSONResponse({"detail": "Session verification unavailable"}, status_code=503, headers=diagnostic_headers("OSW-AUTH-004"))
@@ -1072,15 +1079,11 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "has_custom_logo": False,
         "has_custom_favicon": False,
     }
-    session_settings = read_browser_settings(db)
-    duration_minutes = session_settings["duration_seconds"] // 60
     return templates.TemplateResponse(request, "login.html", {
         "request": request,
         "csrf_token": csrf_token,
         "error": error,
         "oidc_providers": configured_login_providers(db),
-        "offer_remember_me": session_settings["offer_remember_me"],
-        "session_duration_minutes": duration_minutes,
         **brand,
     }, status_code=status_code)
 
@@ -1229,15 +1232,113 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
         "groups": ["signature-admins", "signature-users"],
         "attributes": {}, "auth_source": "local",
     }
-    finish_browser_login(request.session, read_browser_settings(db), db=db)
+    return _finish_authenticated_signin(request, db, redirect_path="/admin/system")
+
+
+def _finish_authenticated_signin(request: Request, db: Session, *, redirect_path: str = "/"):
+    """All sign-in methods finalize through one server-verified policy."""
+    identity = request.session.get("user")
+    if not isinstance(identity, dict) or not session_is_active(identity):
+        raise ValueError("No verified browser login")
+    settings = session_policy_for_user(db, identity)
+    redirect_path = safe_return_path(redirect_path)
+    if settings["offer_remember_me"]:
+        start_pending_authentication(request.session, db, identity, session_secret,
+                                     redirect_path=redirect_path)
+        return RedirectResponse("/login/stay-signed-in", status_code=303)
+    request.session.clear()
+    request.session["user"] = identity
+    finish_browser_login(request.session, settings, db=db)
     request.session["csrf_token"] = secrets.token_urlsafe(32)
-    return RedirectResponse(url="/admin/system", status_code=303)
+    return RedirectResponse(redirect_path, status_code=303)
+
+
+@app.get("/login/stay-signed-in")
+async def stay_signed_in_page(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    ticket = request.session.get("pending_browser_auth")
+    csrf = request.session.get("pending_browser_csrf")
+    if not isinstance(ticket, str) or not isinstance(csrf, str):
+        return RedirectResponse("/login", status_code=303)
+    try:
+        from models import PendingBrowserAuthenticationDB
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None or row.expires_at <= int(datetime.now(timezone.utc).timestamp()):
+            raise ValueError("Pending authentication expired")
+        settings = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if not settings["offer_remember_me"]:
+            # Changed while the user was answering: require a fresh login rather
+            # than silently granting a new, unrequested session duration.
+            raise ValueError("The session policy has changed")
+    except (ValueError, UnicodeError):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+    def duration_label(seconds):
+        return (f"{seconds // 86400} days" if seconds >= 86400
+                else f"{seconds // 3600} hours" if seconds >= 3600
+                else f"{seconds // 60} minutes")
+    return templates.TemplateResponse(request, "stay_signed_in.html", {
+        "request": request, "csrf_token": csrf,
+        "standard_duration": duration_label(settings["duration_seconds"]),
+        "remember_duration": duration_label(settings["remember_duration_seconds"]),
+        **branding_context(db),
+    }, headers={"Cache-Control": "no-store, private"})
+
+
+@app.post("/login/stay-signed-in")
+async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(status_code=415, detail="Invalid confirmation form")
+    raw = await request.body()
+    if len(raw) > 2048:
+        raise HTTPException(status_code=413, detail="Confirmation form too large")
+    try:
+        parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=4)
+        if any(len(v) != 1 for v in parsed.values()):
+            raise ValueError("Repeated confirmation field")
+        csrf = parsed.get("csrf_token", [""])[0]
+        selection = parsed.get("selection", [""])[0]
+        # Verify the pending browser binding and CSRF before granting access.
+        ticket = request.session.get("pending_browser_auth")
+        from models import PendingBrowserAuthenticationDB
+        if not isinstance(ticket, str):
+            raise ValueError("No pending authentication")
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None:
+            raise ValueError("Pending authentication not found")
+        policy = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if selection == "remember" and not policy["offer_remember_me"]:
+            raise ValueError("Extended session is no longer available")
+        identity, redirect_path, remember = consume_pending_authentication(
+            request.session, db, session_secret, csrf, selection)
+        if identity.get("auth_source") in {"ldap", "oidc"}:
+            if not managed_login_still_authorized(db, identity):
+                raise ValueError("Identity provider authorization changed")
+        # Re-read in case the policy changed during the pending request.
+        policy = session_policy_for_user(db, identity)
+        if remember and not policy["offer_remember_me"]:
+            raise ValueError("Extended session disabled")
+        request.session["user"] = identity
+        finish_browser_login(request.session, policy, db=db, remember=remember)
+        request.session["csrf_token"] = secrets.token_urlsafe(32)
+        return RedirectResponse(redirect_path, status_code=303)
+    except (ValueError, UnicodeError, KeyError, TypeError):
+        db.rollback()
+        request.session.clear()
+        return RedirectResponse("/login?error=authentication_failed", status_code=303)
 
 
 @app.get("/login")
 async def login(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse(url="/", status_code=303)
+    if request.session.get("pending_browser_auth"):
+        return RedirectResponse(url="/login/stay-signed-in", status_code=303)
     if _web_admin_setup_pending(db):
         return RedirectResponse("/setup", status_code=303)
     return login_page(
@@ -1256,12 +1357,7 @@ async def managed_oidc_login(provider_id: str, request: Request, db: Session = D
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
     try:
         client, config = managed_oidc_client(provider_id)
-        settings = read_browser_settings(db)
-        remember = (settings["offer_remember_me"]
-                    and getattr(request, "query_params", {}).get("remember_me") == "1")
         request.session["pending_managed_login"] = {"provider_id": provider_id}
-        if remember:
-            request.session["pending_managed_login"]["remember_me"] = True
         return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
     except Exception as exc:
         logger.warning("Managed OIDC sign-in could not start (%s)", type(exc).__name__)
@@ -1278,8 +1374,6 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     except (UnicodeDecodeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid login form")
     form = {key: values[0] for key, values in form_data.items() if values}
-    session_settings = read_browser_settings(db)
-    remember_requested = bool(session_settings["offer_remember_me"] and form.get("remember_me") == "on")
     expected_csrf = request.session.pop("login_csrf", None)
     supplied_csrf = form.get("csrf_token", "")
     if (
@@ -1315,9 +1409,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
-        finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
-        return RedirectResponse(url="/", status_code=303)
+        return _finish_authenticated_signin(request, db)
 
     email_domain = submitted_email.rsplit("@", 1)[1]
     domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email_domain).first()
@@ -1367,16 +1459,13 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "auth_provider_id": provider_id,
                 "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
-            finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-            request.session["csrf_token"] = secrets.token_urlsafe(32)
-            return RedirectResponse(url="/", status_code=303)
+            return _finish_authenticated_signin(request, db)
         if provider_meta.provider_type in {"authentik", "oidc"}:
             try:
                 client, config = managed_oidc_client(provider_id)
                 request.session["pending_managed_login"] = {
                     "email": submitted_email,
                     "provider_id": provider_id,
-                    **({"remember_me": True} if remember_requested else {}),
                 }
                 return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
             except Exception as exc:
@@ -1491,13 +1580,7 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
             "issued_at": issued_at,
-            "auth_expires_at": expires_at,
         }
-        finish_browser_login(
-            request.session, read_browser_settings(db), db=db,
-            remember=pending.get("remember_me") is True,
-        )
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
     except Exception as exc:
         logger.warning(
             "Managed OIDC callback rejected for provider %s (reason=%s, type=%s)",
@@ -1505,7 +1588,7 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         )
         request.session.clear()
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
-    return RedirectResponse(url="/", status_code=303)
+    return _finish_authenticated_signin(request, db)
 
 
 app.add_api_route("/auth/{provider_id}", managed_oidc_callback, methods=["GET"], name="managed_oidc_callback")

@@ -26,13 +26,6 @@
             <label class="block text-sm" for="password">Password
                 <input class="mt-1 w-full rounded border border-gray-600 bg-gray-900 p-3 text-white" id="password" name="password" type="password" autocomplete="current-password" maxlength="1024">
             </label>
-            {% if offer_remember_me %}
-            <label class="osw-login-remember" for="remember-me">
-                <input id="remember-me" name="remember_me" value="on" type="checkbox" role="switch" class="osw-switch" autocomplete="off" aria-describedby="remember-me-duration">
-                <span>Stay signed in</span>
-            </label>
-            <p id="remember-me-duration" class="text-sm text-gray-400">Maximum session: {% if session_duration_minutes % 1440 == 0 %}{{ session_duration_minutes // 1440 }} day(s){% elif session_duration_minutes % 60 == 0 %}{{ session_duration_minutes // 60 }} hour(s){% else %}{{ session_duration_minutes }} minute(s){% endif %}. Identity provider expiry or administrator revocation may end it sooner.</p>
-            {% endif %}
             <button class="w-full rounded bg-blue-600 hover:bg-blue-500 p-3 font-medium" type="submit">Sign in</button>
         </form>
         {% if oidc_providers %}
