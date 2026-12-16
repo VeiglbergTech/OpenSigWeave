@@ -15,13 +15,24 @@ from pathlib import Path
 try:
     from scripts import deploy_common as host
     from scripts.lifecycle_metadata import MetadataError
-    from scripts.update_manager import read_update_journal
 except ImportError:
     import deploy_common as host
     from lifecycle_metadata import MetadataError
-    from update_manager import read_update_journal
 
 IMAGE_RE = re.compile(r"sha256:[a-f0-9]{64}")
+
+
+def read_update_journal() -> dict | None:
+    """Conservatively block any pre-existing legacy update/recovery state.
+
+    The legacy updater verifies the actual journal contents when resumed; an
+    adoption probe must not read or reinterpret its recovery assertions.
+    """
+    base = host.ROOT / (".opensigweave" if host.bundle_mode() else ".git")
+    journal = base / "opensigweave-update-state.json"
+    if journal.exists() or journal.is_symlink():
+        return {"pending": True}
+    return None
 
 
 def inspect_legacy(root: Path | None = None) -> dict:
