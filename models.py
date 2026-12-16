@@ -320,24 +320,58 @@ class IdentityProviderDB(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 class BrowserSessionDB(Base):
-    """Server-side revocable record; only a hash of the random cookie session ID."""
+    """Server-side revocable session; never store the raw browser token."""
     __tablename__ = "browser_sessions"
     session_hash = Column(String(64), primary_key=True)
     expires_at = Column(Integer, nullable=False, index=True)
+    issued_at = Column(Integer, nullable=True)  # NULL for pre-migration sessions
+    auth_source = Column(String(16), nullable=True)
+    auth_provider_id = Column(String(64), nullable=True)
+    session_type = Column(String(16), nullable=True)
 
 
 class BrowserSessionSettingsDB(Base):
-    """Single-row, administrator-configurable absolute browser-session policy."""
+    """Local sign-in and emergency administrator session policy; id=1."""
     __tablename__ = "browser_session_settings"
     id = Column(Integer, primary_key=True)
     duration_seconds = Column(Integer, nullable=False, default=3600)
     offer_remember_me = Column(Boolean, nullable=False, default=False)
+    remember_duration_seconds = Column(Integer, nullable=False, default=28800)
     __table_args__ = (
         CheckConstraint(
             "duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
             name="ck_browser_session_duration",
         ),
+        CheckConstraint("remember_duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_local_remember_duration"),
     )
+
+
+class IdPBrowserSessionPolicyDB(Base):
+    """Browser-only policy; never shared with an identity provisioning source."""
+    __tablename__ = "idp_browser_session_policies"
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"), primary_key=True)
+    duration_seconds = Column(Integer, nullable=False, default=3600)
+    offer_remember_me = Column(Boolean, nullable=False, default=False)
+    remember_duration_seconds = Column(Integer, nullable=False, default=28800)
+    __table_args__ = (
+        CheckConstraint("duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_idp_session_duration"),
+        CheckConstraint("remember_duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_idp_remember_duration"),
+        CheckConstraint("(NOT offer_remember_me) OR (remember_duration_seconds > duration_seconds)",
+                        name="ck_idp_remember_longer"),
+    )
+
+
+class PendingBrowserAuthenticationDB(Base):
+    """Short-lived encrypted, single-use verified login until duration selection."""
+    __tablename__ = "pending_browser_authentications"
+    token_hash = Column(String(64), primary_key=True)
+    sealed_identity = Column(String, nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)
+    auth_source = Column(String(16), nullable=False)
+    auth_provider_id = Column(String(64), nullable=True)
 
 
 class OIDCGroupRoleMappingDB(Base):
