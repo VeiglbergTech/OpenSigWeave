@@ -130,6 +130,13 @@ def _install_verified_beta() -> None:
     if host.bundle_mode() or host.current_channel() != "beta":
         raise LifecycleBlocked("Beta installation requires an official protected Beta source checkout")
     host.pristine()
+    try:
+        from scripts.lifecycle_compose import VALUES as BETA_SELECTORS
+    except ModuleNotFoundError:
+        from lifecycle_compose import VALUES as BETA_SELECTORS
+    for name, value in BETA_SELECTORS.items():
+        if name in os.environ and os.environ[name] != value:
+            raise LifecycleBlocked("Conflicting host environment override for managed Beta: " + name)
     revision = host.current_sha()
     if host.remote_sha("beta") != revision:
         raise LifecycleBlocked("Beta checkout must match the exact current approved Beta branch HEAD")

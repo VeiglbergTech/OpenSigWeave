@@ -191,7 +191,6 @@ class LifecycleCliTests(unittest.TestCase):
     @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
     @patch.object(cli, "_execute", return_value=0)
     def test_fresh_beta_requires_approved_source_and_records_verified_install(self, execute):
-        import contextlib
         record = fixture("beta")
         with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
@@ -218,6 +217,17 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.deploy_common.pristine"), patch(
                 "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
                 "scripts.deploy_common.remote_sha", return_value="b" * 40):
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._install_verified_beta()
+        execute.assert_not_called()
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "_execute")
+    def test_beta_refuses_host_environment_image_overrides_before_install(self, execute):
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch.dict(
+                "os.environ", {"OSW_IMAGE_REF": "ghcr.io/untrusted/image:latest"}):
             with self.assertRaises(cli.LifecycleBlocked):
                 cli._install_verified_beta()
         execute.assert_not_called()
