@@ -6,6 +6,8 @@ This module is not a standalone installer or a new supported CLI.
 """
 from __future__ import annotations
 
+import errno
+import struct
 import hashlib
 import json
 import os
@@ -30,6 +32,72 @@ RSPAMD_TARGET = "/etc/osw-adapter/rspamd"
 OVERRIDE_SOURCE: Path | None = None
 
 
+
+# Linux POSIX ACL xattr format (v2, little-endian). Never depend on
+# getfacl output, ambient PATH or administrator-supplied ACL claims.
+_ACL_ENTRY = struct.Struct("<HHI")
+_ACL_TAG_USER_OBJ = 0x01
+_ACL_TAG_USER = 0x02
+_ACL_TAG_GROUP_OBJ = 0x04
+_ACL_TAG_GROUP = 0x08
+_ACL_TAG_MASK = 0x10
+_ACL_TAG_OTHER = 0x20
+
+
+def _acl_entries(path: Path, attr: str) -> list[tuple[int, int, int]]:
+    try:
+        raw = os.getxattr(path, attr, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA),
+                         errno.ENOTSUP, errno.EOPNOTSUPP):
+            return []
+        raise ValueError(f"Unable to inspect POSIX ACL: {path} ({attr})") from None
+    if len(raw) < 4 or struct.unpack_from("<I", raw)[0] != 2 or (len(raw) - 4) % _ACL_ENTRY.size:
+        raise ValueError(f"Invalid POSIX ACL data: {path} ({attr})")
+    result = [_ACL_ENTRY.unpack_from(raw, offset)
+              for offset in range(4, len(raw), _ACL_ENTRY.size)]
+    if not result or len(result) > 1024:
+        raise ValueError(f"Invalid POSIX ACL entries: {path} ({attr})")
+    if any(tag not in {_ACL_TAG_USER_OBJ, _ACL_TAG_USER, _ACL_TAG_GROUP_OBJ,
+                       _ACL_TAG_GROUP, _ACL_TAG_MASK, _ACL_TAG_OTHER}
+           or perms & ~0o7 for tag, perms, _ in result):
+        raise ValueError(f"Unsupported POSIX ACL: {path} ({attr})")
+    if sum(tag == _ACL_TAG_MASK for tag, _, _ in result) > 1:
+        raise ValueError(f"Ambiguous POSIX ACL mask: {path} ({attr})")
+    return result
+
+
+def _acl_writable_principal(path: Path, attr: str) -> str | None:
+    entries = _acl_entries(path, attr)
+    if not entries:
+        return None
+    mask = next((perms for tag, perms, _ in entries if tag == _ACL_TAG_MASK), 0o7)
+    for tag, perms, identity in entries:
+        # Owner UID 0 is the only automatically trusted writer.
+        if tag == _ACL_TAG_USER_OBJ:
+            continue
+        effective = perms if tag == _ACL_TAG_OTHER else perms & mask
+        if effective & 0o2:
+            if tag == _ACL_TAG_USER:
+                return f"named UID {identity}"
+            if tag == _ACL_TAG_GROUP:
+                return f"named GID {identity}"
+            if tag == _ACL_TAG_GROUP_OBJ:
+                return "owning group"
+            if tag == _ACL_TAG_OTHER:
+                return "other users"
+    return None
+
+
+def _check_acl_boundary(path: Path, *, directory: bool = True) -> None:
+    for attr in (("system.posix_acl_access", "system.posix_acl_default")
+                 if directory else ("system.posix_acl_access",)):
+        writer = _acl_writable_principal(path, attr)
+        if writer is not None:
+            kind = "inherited default ACL" if attr.endswith("default") else "access ACL"
+            raise ValueError(f"Unsafe {kind} at {path}: {writer} has write permission; "
+                             "refusing root-managed path replacement")
+
 def _trusted_directory(path: Path, *, create: bool = False) -> None:
     """Reject symlinked, non-root-owned or writable ancestors before use."""
     if not path.is_absolute() or ".." in path.parts:
@@ -46,9 +114,14 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
                 raise
             current.mkdir(mode=0o755)
             meta = current.lstat()
-        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0
-                or meta.st_mode & 0o022):
-            raise ValueError("Unsafe external policy or Compose directory")
+        if not stat.S_ISDIR(meta.st_mode):
+            raise ValueError(f"Unsafe external policy or Compose directory: {current}: not a directory")
+        if meta.st_uid != 0:
+            raise ValueError(f"Unsafe external policy or Compose directory: {current}: not root-owned")
+        if meta.st_mode & 0o022:
+            raise ValueError(f"Unsafe external policy or Compose directory: {current}: "
+                             "group/other writable mode permits path replacement")
+        _check_acl_boundary(current)
 
 
 def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
@@ -61,6 +134,7 @@ def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
             or meta.st_uid != 0 or meta.st_mode & 0o022
             or meta.st_size > limit):
         raise ValueError("Unsafe or unexpected managed policy/override file")
+    _check_acl_boundary(path, directory=False)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
