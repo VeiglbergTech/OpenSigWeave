@@ -147,7 +147,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 def root_group_only():
-    """Root group is privileged; reject unknown NSS sources or non-root members."""
+    # Root group is privileged; reject unknown NSS sources or non-root members.
     try:
         # Remote/non-enumerable NSS providers cannot establish membership here.
         rules = {{}}
