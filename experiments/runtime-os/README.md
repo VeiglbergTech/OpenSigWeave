@@ -10,7 +10,7 @@ Source baseline: 8f5224078152838a2430be75d382860398693c86. No release or promoti
 | wolfi | Public Wolfi base, Python 3.15, glibc; package availability is tested |
 | dhi-debian-dev | DHI Debian 13 developer image compatibility prototype, **not** final shell-less hardening |
 
-DHI requires registry credentials configured as OSW_DHI_USERNAME and OSW_DHI_TOKEN; absent credentials produce explicit blocked evidence, not a pass. Do not commit credentials. No secrets are needed for other candidates. Use an appropriately scoped registry read token.
+All candidates authenticate to Docker Hub using OSW_DHI_USERNAME and OSW_DHI_TOKEN to avoid anonymous rate limits. The DHI candidate additionally authenticates to dhi.io. Absent or rejected credentials produce explicit registry-specific blocked evidence, not a pass. Do not commit credentials. Use an appropriately scoped Docker personal read token.
 
 Every candidate uses the same application, frontend stage, pinned Python requirements and existing browser/Compose/backup integration job. The current reference remains on Python 3.15.2; the other candidates use 3.15.3 or current Wolfi Python 3.15. Record actual versions: this is an operational comparison, not a controlled OS-only benchmark. Native extensions, pg_dump/restore, migrations, UI, RBAC, backup, restart, non-root and read-only Compose configuration are exercised; the existing browser job is reused without removing its assertions. Live SMTP, OIDC/LDAP server interoperability, ARM64 and native HTTPS are separate follow-up acceptance tests. No production traffic or data.
 

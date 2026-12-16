@@ -612,12 +612,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/runtime-evidence"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/runtime-evidence/source-sha.txt"
           printf '%s\n' "$CANDIDATE" > "$RUNNER_TEMP/runtime-evidence/candidate.txt"
+          if [[ -z "$DHI_USERNAME" || -z "$DHI_TOKEN" ]]; then
+            echo "BLOCKED: Docker registry credentials not configured" | tee "$RUNNER_TEMP/runtime-evidence/blocker.txt"
+            exit 1
+          fi
+          echo "Authenticating to Docker Hub"
+          if ! printf '%s' "$DHI_TOKEN" | docker login docker.io --username "$DHI_USERNAME" --password-stdin; then
+            echo "BLOCKED: Docker Hub authentication failed" | tee "$RUNNER_TEMP/runtime-evidence/blocker.txt"
+            exit 1
+          fi
           if [[ "$CANDIDATE" == dhi-debian-dev ]]; then
-            if [[ -z "$DHI_USERNAME" || -z "$DHI_TOKEN" ]]; then
-              echo "BLOCKED: DHI registry credentials not configured" | tee "$RUNNER_TEMP/runtime-evidence/blocker.txt"
+            echo "Authenticating to DHI registry"
+            if ! printf '%s' "$DHI_TOKEN" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin; then
+              echo "BLOCKED: DHI registry authentication failed" | tee "$RUNNER_TEMP/runtime-evidence/blocker.txt"
               exit 1
             fi
-            printf '%s' "$DHI_TOKEN" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin
           fi
           if [[ "$CANDIDATE" != debian-current ]]; then
             cp "experiments/runtime-os/$CANDIDATE.Dockerfile" Dockerfile
