@@ -169,6 +169,24 @@ class LifecycleCliTests(unittest.TestCase):
                 cli._adopt_verified_existing_installation("stable")
             write.assert_not_called()
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute", return_value=0)
+    def test_verified_prefetch_uses_existing_authorized_source_fetch(
+            self, execute, verify, read_metadata):
+        self.assertEqual(cli.main(["update", "--prefetch"]), 0)
+        execute.assert_called_once_with("update_manager.py", "--prefetch", "--beta")
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute")
+    def test_prefetch_does_not_accept_unsafe_shortcuts(
+            self, execute, verify, read_metadata):
+        self.assertEqual(cli.main(["update", "--prefetch", "--continue-without-backup"]), 4)
+        execute.assert_not_called()
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
