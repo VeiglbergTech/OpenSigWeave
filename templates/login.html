@@ -27,9 +27,9 @@
                 <input class="mt-1 w-full rounded border border-gray-600 bg-gray-900 p-3 text-white" id="password" name="password" type="password" autocomplete="current-password" maxlength="1024">
             </label>
             {% if offer_remember_me %}
-            <label class="flex items-center gap-2 text-sm" for="remember-me">
-                <input id="remember-me" name="remember_me" value="on" type="checkbox" class="osw-switch" autocomplete="off">
-                Stay signed in
+            <label class="osw-login-remember" for="remember-me">
+                <input id="remember-me" name="remember_me" value="on" type="checkbox" role="switch" class="osw-switch" autocomplete="off">
+                <span>Stay signed in</span>
             </label>
             {% endif %}
             <button class="w-full rounded bg-blue-600 hover:bg-blue-500 p-3 font-medium" type="submit">Sign in</button>

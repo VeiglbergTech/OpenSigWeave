@@ -2538,10 +2538,26 @@ function identityProviderManager() { return {
 function toastManager() {
     return {
         toasts: [],
+        nextId: 0,
         add(event) {
             const detail = event.detail || {};
-            this.toasts.push({ id: Date.now(), msg: detail.msg, type: detail.type || 'success' });
-            window.setTimeout(() => this.toasts.shift(), 2900);
+            const id = ++this.nextId;
+            this.toasts.push({ id, msg: detail.msg, type: detail.type || 'success', timer: null });
+            this.resume(id);
+        },
+        pause(id) {
+            const toast = this.toasts.find(item => item.id === id);
+            if (!toast) return;
+            window.clearTimeout(toast.timer);
+            toast.timer = null;
+        },
+        resume(id) {
+            const toast = this.toasts.find(item => item.id === id);
+            if (!toast) return;
+            this.pause(id);
+            toast.timer = window.setTimeout(() => {
+                this.toasts = this.toasts.filter(item => item.id !== id);
+            }, 3000);
         }
     };
 }

@@ -31,7 +31,11 @@ def run():
     case = ConcurrentBrowser()
     try:
         case.setUp()
-        case._login_and_configure_for_activity()
+        csrf, _ = case._login_and_configure_for_activity()
+        saved = case.client.put("/api/admin/browser-session-settings",
+                                json={"duration_seconds": 86400, "offer_remember_me": True},
+                                headers={"X-CSRF-Token": csrf})
+        assert saved.status_code == 200
         with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.12-beta", "OSW_RELEASE_SHA": "a"*40}):
             manifest = build_manifest()
         assert manifest["installable"] is True  # Regular beta identity; not production approval.
