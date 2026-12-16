@@ -209,7 +209,7 @@ def resume_verified_update() -> None:
             label = docker(
                 "image", "inspect", "--format",
                 '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-                BETA_LOCAL_IMAGE,
+                beta_local_image(),
             ).strip()
             if label != record["target"]:
                 raise DeploymentError("Unreleased image revision differs from recovery target", 8)
@@ -478,6 +478,21 @@ def show_plan(channel: str, installed: str, remote: str, critical: list[str] | N
 BETA_LOCAL_IMAGE = "opensigweave-source-test:local"
 
 
+def beta_local_image() -> str:
+    """Return exact persisted image for managed Beta or the legacy test image."""
+    if ENV.is_symlink():
+        raise DeploymentError("Untrusted Beta configuration symlink", 4)
+    if not ENV.exists():
+        return BETA_LOCAL_IMAGE
+    env = parse_env(ENV)
+    selector_keys = ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY")
+    if any(key in env for key in selector_keys):
+        from lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        assert_beta_pinned(env)
+        return BETA_IMAGE
+    return BETA_LOCAL_IMAGE
+
+
 def beta_image_current(revision: str) -> bool:
     """Verify both the locally built commit and the actually running image.
 
@@ -488,14 +503,14 @@ def beta_image_current(revision: str) -> bool:
         label = docker(
             "image", "inspect", "--format",
             '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-            BETA_LOCAL_IMAGE,
+            beta_local_image(),
         )
         identity = docker("image", "inspect", "--format",
                           '{{range .Config.Env}}{{println .}}{{end}}', BETA_LOCAL_IMAGE).splitlines()
         if (label.strip() != revision or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in identity
                 or "OSW_RELEASE_SHA=" + revision not in identity):
             return False
-        image_id = docker("image", "inspect", "--format", "{{.Id}}", BETA_LOCAL_IMAGE).strip()
+        image_id = docker("image", "inspect", "--format", "{{.Id}}", beta_local_image()).strip()
         container_id = compose("ps", "-q", "opensigweave").strip()
         if not image_id or not container_id:
             return False
@@ -657,7 +672,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                     built_revision = docker(
                         "image", "inspect", "--format",
                         '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-                        BETA_LOCAL_IMAGE,
+                        beta_local_image(),
                     ).strip()
                     if built_revision != fetched:
                         raise DeploymentError(
