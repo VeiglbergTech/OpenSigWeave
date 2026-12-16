@@ -29,6 +29,7 @@ DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
 FORMAT = "opensigweave-release-bundle-v1"
 MANIFEST = ".opensigweave-release.json"
 FILES = (
+    "osw.sh",
     "install.sh",
     "update.sh",
     "generate_config.sh",
@@ -43,6 +44,10 @@ FILES = (
     "scripts/update_manager.py",
     "scripts/release_target.py",
     "scripts/release_bundle.py",
+    "scripts/lifecycle_metadata.py",
+    "scripts/lifecycle_journal.py",
+    "scripts/lifecycle_legacy.py",
+    "scripts/osw_lifecycle.py",
 )
 MAX_ARCHIVE_BYTES = 3 * 1024 * 1024
 MAX_CONTENT_BYTES = 2 * 1024 * 1024
@@ -120,7 +125,7 @@ def build(root: Path, tag: str, revision: str, output: Path) -> None:
                     item.mtime = 0
                     item.uid = item.gid = 0
                     item.uname = item.gname = ""
-                    item.mode = 0o700 if path in ("install.sh", "update.sh", "generate_config.sh") else 0o600
+                    item.mode = 0o700 if path in ("osw.sh", "install.sh", "update.sh", "generate_config.sh") else 0o600
                     archive.addfile(item, io.BytesIO(raw))
     if output.stat().st_size > MAX_ARCHIVE_BYTES:
         output.unlink()
