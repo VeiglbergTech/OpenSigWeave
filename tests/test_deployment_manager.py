@@ -685,9 +685,9 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / ".env"
             path.write_text(
-                'OSW_IMAGE_REF="opensigweave-beta:local"\\n'
-                'OSW_LOCAL_IMAGE="opensigweave-beta:local"\\n'
-                'OSW_PULL_POLICY="never"\\n',
+                'OSW_IMAGE_REF="opensigweave-beta:local"\n'
+                'OSW_LOCAL_IMAGE="opensigweave-beta:local"\n'
+                'OSW_PULL_POLICY="never"\n',
                 encoding="utf-8",
             )
             path.chmod(0o600)
@@ -697,7 +697,7 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
     def test_legacy_beta_keeps_previous_local_image(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / ".env"
-            path.write_text('APP_PORT="8085"\\n', encoding="utf-8")
+            path.write_text('APP_PORT="8085"\n', encoding="utf-8")
             path.chmod(0o600)
             with patch.object(update, "ENV", path):
                 self.assertEqual(update.beta_local_image(), update.BETA_LOCAL_IMAGE)
@@ -705,7 +705,7 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
     def test_incomplete_managed_beta_configuration_is_rejected(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / ".env"
-            path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\\n', encoding="utf-8")
+            path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\n', encoding="utf-8")
             path.chmod(0o600)
             with patch.object(update, "ENV", path), self.assertRaises(common.DeploymentError):
                 update.beta_local_image()
