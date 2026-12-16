@@ -1,8 +1,8 @@
-# OpenSigWeave CI: seven workflows
+# OpenSigWeave CI: seven regular workflows and manual screenshots
 
-The repository deliberately contains **exactly seven** GitHub Actions
+The repository deliberately contains **seven regular and one manual screenshot** GitHub Actions
 workflow files. A regression test in `tests/test_branch_strategy_config.py`
-enforces this upper bound. Consolidation must never weaken fail-closed
+enforces this inventory. Consolidation must never weaken fail-closed
 promotion, security analysis, MIME integrity, or release publication.
 
 | File | Display name | Purpose |
@@ -14,6 +14,12 @@ promotion, security analysis, MIME integrity, or release publication.
 | `auto-promote-beta.yml` | Release - Verified dev to beta | GitHub App fast-forward promotion after successful exact-SHA checks (unless commit has `[no-beta-promotion]`) |
 | `diagnostics.yml` | Diagnostics - Rspamd Integrity and Performance | Automatic Rspamd attachment integrity on relevant dev changes; manual Rspamd capacity/load, engine, web, MIME and signature measurements |
 | `release.yml` | Release - Publish Container and Installer | Tag-triggered protected-main verification/GHCR image publishing; published stable release or main-only dispatch for separately verified installer attachment |
+
+| `documentation-screenshots.yml` | Documentation - UI Screenshots | Manual-only disposable source build and Chromium captures in light/dark, 1920 × 1080; PNG artifacts retained for 30 days |
+
+## Documentation screenshots
+
+Use Actions → Documentation - UI Screenshots → Run workflow and select the source branch. GitHub requires the workflow to exist on the default branch before manual dispatch is available. The job has no custom job timeout and does not participate in release gates. Only synthetic `.example.test` data is used. Download the SHA-labelled artifact, including the capture manifest. GitHub-hosted runner limits still apply.
 
 ## Diagnostic dispatch
 
