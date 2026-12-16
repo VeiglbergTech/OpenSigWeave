@@ -3703,6 +3703,7 @@ function systemStatusManager() {
             const revision = this.desiredConfigRevision;
             const target = this.target;
             this.copyingCommand = true;
+            let refreshAfterCopy = false;
             try {
                 const response = await fetch("/api/admin/mail-adapter-command", {
                     method: "POST", credentials: "same-origin", cache: "no-store",
@@ -3719,7 +3720,7 @@ function systemStatusManager() {
                     // unsaved configuration. The user must click copy again explicitly.
                     if (response.status === 409 && !this.adapterSettingsDirty &&
                             !this.resetHostBinding && this.savedAdapterForm === savedForm) {
-                        void this.loadAdapterSettings();
+                        refreshAfterCopy = true;
                     }
                     return false;
                 }
@@ -3742,6 +3743,12 @@ function systemStatusManager() {
                 return false;
             } finally {
                 this.copyingCommand = false;
+                // The refresh must happen after clearing the busy flag.
+                // Recheck drafts because they may have changed during clipboard/API I/O.
+                if (refreshAfterCopy && !this.adapterSettingsDirty &&
+                        !this.resetHostBinding && this.savedAdapterForm === savedForm) {
+                    void this.loadAdapterSettings();
+                }
             }
         },
         refresh() {

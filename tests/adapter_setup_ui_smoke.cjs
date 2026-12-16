@@ -32,8 +32,11 @@ const context = {
       assert.equal(opts.cache,"no-store");
       assert.equal(body.config_revision,data.desired_config_revision);
       assert.equal(body.source_commit,data.target.source_commit);
-      return changedTarget ? {ok:false,json:async()=>({detail:"changed"})} :
-        {ok:true,json:async()=>({command:body.action==="install"?copyFixture:"sudo -- /opt/mailcow/osw-adapter.sh "+body.action})};
+      if (changedTarget) {
+        data.target = {...data.target, source_commit:"d".repeat(40)};
+        return {ok:false,status:409,json:async()=>({error_code:"OSW-ADP-004",detail:"changed"})};
+      }
+      return {ok:true,status:200,json:async()=>({command:body.action==="install"?copyFixture:"sudo -- /opt/mailcow/osw-adapter.sh "+body.action})};
     }
     assert.equal(url, "/api/admin/mail-adapter-setup");
     if (opts.method === "PUT") {
@@ -89,8 +92,15 @@ vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS")
   assert.equal(ui.adapterSettingsDirty,false);
   assert.equal(await ui.copyAdapterCommand("sync"),true);
   changedTarget = true;
+  const settingsReadsBefore = calls.filter(item=>item.url === "/api/admin/mail-adapter-setup" && item.method !== "PUT").length;
   assert.equal(await ui.copyAdapterCommand("install"),false);
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(copied.length,2);
+  assert.equal(calls.filter(item=>item.url === "/api/admin/mail-adapter-setup" && item.method !== "PUT").length,
+    settingsReadsBefore+1, "409 must refresh verified non-secret metadata after the copy busy flag clears");
+  assert.equal(ui.target.source_commit,"d".repeat(40));
+  assert.equal(ui.adapterSettingsDirty,false);
+  assert.equal(ui.commandReady("install"),true);
   changedTarget = false;
   ui.hostReport = {status:"reported",fresh_until:Math.floor(Date.now()/1000)+90,
     installation_state:"installed",integrity:"verified",configuration_status:"synchronized",
