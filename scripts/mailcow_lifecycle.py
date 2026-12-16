@@ -255,7 +255,15 @@ class MailcowLifecycle:
     def resolve_root(self, value: str) -> Path:
         try:
             return setup.mailcow_root(value)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except ValueError as exc:
+            reason = str(exc)
+            # Mailcow's ACL preflight has already sanitized the diagnostic.
+            # Preserve the exact rejecting path, not arbitrary exception text.
+            if reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200 and all(
+                    32 <= ord(ch) < 127 for ch in reason):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
+        except (OSError, subprocess.SubprocessError):
             raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
 
     def default_root(self) -> str | None:
