@@ -1,6 +1,5 @@
 """Public setup errors. Never reflect Pydantic input, context or unknown keys."""
 import logging
-import uuid
 
 from fastapi.exception_handlers import request_validation_exception_handler
 from sqlalchemy.exc import SQLAlchemyError
@@ -34,30 +33,21 @@ MESSAGES = {
 }
 
 
-PUBLIC_CODES = {
-    "invalid_settings": "OSW-ADP-001",
-    "configuration_changed": "OSW-ADP-002",
-    "command_unavailable": "OSW-ADP-003",
-    "target_changed": "OSW-ADP-004",
-    "https_required": "OSW-ADP-005",
-    "command_integrity": "OSW-ADP-006",
-    "forbidden": "OSW-AUTH-001",
-    "csrf_failed": "OSW-AUTH-002",
-    "session_expired": "OSW-AUTH-003",
-    "session_unavailable": "OSW-AUTH-004",
-    "database_error": "OSW-SYS-001",
-    "internal_error": "OSW-SYS-002",
-}
+from core.error_registry import PUBLIC_CODES, new_reference, valid_reference
 
 
 def error(code, message, status, **extra):
-    reference = extra.get("correlation_id") or uuid.uuid4().hex
+    reference = extra.get("correlation_id")
+    if not valid_reference(reference):
+        reference = new_reference()
     public_code = PUBLIC_CODES.get(code, "OSW-SYS-002")
     logging.getLogger(__name__).warning("Adapter request rejected: code=%s reference=%s status=%d",
                                        public_code, reference, status)
     return JSONResponse({"code": code, "error_code": public_code, "detail": message,
                          **extra, "correlation_id": reference}, status_code=status,
-                        headers={"Cache-Control": "no-store, private"})
+                        headers={"Cache-Control": "no-store, private",
+                                 "X-OSW-Error-Code": public_code,
+                                 "X-OSW-Correlation-ID": reference})
 
 
 def invalid(errors):
@@ -86,7 +76,7 @@ async def validation(request, exc):
 
 
 def unexpected(exc):
-    reference = uuid.uuid4().hex
+    reference = new_reference()
     logging.getLogger(__name__).error("Adapter setup %s (%s)", reference, type(exc).__name__)
     database = isinstance(exc, SQLAlchemyError)
     message = "Database unavailable." if database else "Server error."

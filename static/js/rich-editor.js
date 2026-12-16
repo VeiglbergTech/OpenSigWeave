@@ -35,13 +35,18 @@
                 if (csrfToken) xhr.setRequestHeader("X-CSRF-Token", csrfToken);
                 xhr.setRequestHeader("Accept", "application/json");
 
-                xhr.addEventListener("error", () => reject("Image upload failed."));
+                xhr.addEventListener("error", () => reject("Error: OSW-NET-001"));
                 xhr.addEventListener("abort", () => reject());
                 xhr.addEventListener("load", () => {
                     const response = xhr.response;
                     if (xhr.status < 200 || xhr.status >= 300 || !response || !response.url) {
-                        const detail = response && response.detail ? response.detail : "Image upload failed.";
-                        reject(detail);
+                        const diagnostic = typeof window.oswResponseError === "function"
+                            ? window.oswResponseError({
+                                status: xhr.status, ok: xhr.status >= 200 && xhr.status < 300,
+                                headers: {get: name => xhr.getResponseHeader(name)}
+                            }, response)
+                            : "Error: OSW-NET-002";
+                        reject(diagnostic);
                         return;
                     }
                     resolve({ default: new URL(response.url, window.location.origin).href });

@@ -99,7 +99,7 @@ const context={
     URL,
 };
 const identityProviderManager = vm.runInNewContext(
-    source.slice(start,end)+'\nidentityProviderManager;', context);
+    source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS"), source.indexOf("// END SHARED ERROR DIAGNOSTICS")) + "\n" + source.slice(start,end)+'\nidentityProviderManager;', context);
 async function run() {
     const editor = identityProviderManager();
     editor.$nextTick=async()=>{};
@@ -175,7 +175,7 @@ async function run() {
     await editor.saveProvider();
     assert.equal(editor.editing,true,'Error must leave editor open');
     assert.equal(store.maps.directory.length,0,'Rejected write never grants a role');
-    assert.ok(notices.some(item=>item.type==='error'&&item.message.includes('Simulated write rejection')));
+    assert.ok(notices.some(item=>item.type==='error'&&item.message.includes('Error: OSW-REQ-004') && !item.message.includes('Simulated write rejection')));
     await editor.saveProvider();
     assert.equal(store.maps.directory.length,1,'Retry must succeed exactly once');
 
