@@ -34,6 +34,13 @@ WORKDIR /app
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends age postgresql-client openssl \
+    # Trixie has no fix yet for CVE-2026-119586 / CVE-2026-91094. Upgrade only
+    # the affected runtime packages to Debian's fixed Sid versions.
+    && printf '%s\n' 'deb http://deb.debian.org/debian sid main' > /etc/apt/sources.list.d/opensigweave-security.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        dpkg=1.23.12 libsqlite3-0=3.55.0-1 \
+    && rm -f /etc/apt/sources.list.d/opensigweave-security.list \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./

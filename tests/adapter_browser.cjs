@@ -45,11 +45,13 @@ async function test() {
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
       {detail:{msg:"Hover regression error",type:"error"}})));
     const toast = page.getByText("Hover regression error",{exact:true});
-    await toast.hover();
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
       {detail:{msg:"Independent notification",type:"success"}})));
-    await page.getByText("Independent notification",{exact:true}).waitFor({state:"visible"});
-    await page.getByText("Independent notification",{exact:true}).waitFor({state:"detached"});
+    const independentToast = page.getByText("Independent notification",{exact:true});
+    await toast.waitFor({state:"visible"});
+    await independentToast.waitFor({state:"visible"});
+    await toast.hover();
+    await independentToast.waitFor({state:"detached"});
     assert.equal(await toast.isVisible(),true);
     await page.mouse.move(0,0);
     await toast.waitFor({state:"detached"});
