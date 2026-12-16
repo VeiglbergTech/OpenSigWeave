@@ -58,6 +58,23 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _verify_recorded_deployment(record: dict) -> None:
+    try:
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        from lifecycle_legacy import inspect_legacy
+    installed = inspect_legacy()
+    for field in ("channel", "git_commit", "image_id",
+                  "database_schema_version", "effective_compose_sha256"):
+        if installed[field] != record[field]:
+            raise LifecycleBlocked(
+                "Persisted lifecycle identity differs from verified running "
+                "deployment; manual recovery is required"
+            )
+    if record.get("compose_project") and installed.get("compose_project") != record["compose_project"]:
+        raise LifecycleBlocked("Compose project identity changed; refusing lifecycle operations")
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
@@ -83,6 +100,10 @@ def dispatch(argv: list[str] | None = None) -> int:
         raise LifecycleBlocked("Stable host install not enabled until verified Stable bundle and immutable image pinning are integrated")
     if record is None:
         raise LifecycleBlocked("Missing verified deployment metadata; legacy install migration requires explicit provenance inspection")
+    # Persisted values are advisory until the live runtime and the source
+    # manifest independently corroborate them. This is intentionally a
+    # read-only check before any update argument is passed downstream.
+    _verify_recorded_deployment(record)
     target = "beta" if args.beta else "stable" if args.stable else record["channel"]
     if target != record["channel"]:
         raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
