@@ -143,6 +143,28 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         page, response = self.login(remember=False)
         self.assertNotIn("max-age=", response.headers.get("set-cookie", "").lower())
 
+    def test_remembered_day_survives_new_browser_client(self):
+        self.admin()
+        self.assertEqual(self.put_settings(86400, True).status_code, 200)
+        page, response = self.login(remember=True)
+        self.assertEqual(response.status_code, 303)
+        self.assertIn('Maximum session: 1 day(s)', page.text)
+        self.assertIn('aria-describedby="remember-me-duration"', page.text)
+        header = response.headers["set-cookie"]
+        maximum = int(re.search(r"Max-Age=(\d+)", header, re.I).group(1))
+        self.assertGreaterEqual(maximum, 86390)
+        self.assertLessEqual(maximum, 86400)
+        persisted = self.client.cookies.get(self.COOKIE)
+        with closing(TestClient(main.app, base_url="https://app.example.org")) as reopened:
+            reopened.cookies.set(self.COOKIE, persisted)
+            self.assertEqual(reopened.get("/api/session/status").status_code, 204)
+        raw = TimestampSigner(main.session_secret).unsign(persisted)
+        user = json.loads(base64.b64decode(raw))["user"]
+        self.assertTrue(browser_session_allowed(user, {"duration_seconds": 86400},
+                        now=user["issued_at"] + 86399))
+        self.assertFalse(browser_session_allowed(user, {"duration_seconds": 86400},
+                         now=user["issued_at"] + 86400))
+
     def test_session_cannot_extend_and_shorter_policy_is_immediate(self):
         now = int(time.time())
         for duration in SESSION_DURATIONS:
