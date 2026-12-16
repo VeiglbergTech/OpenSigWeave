@@ -9,7 +9,7 @@ class ErrorCatalogTests(unittest.TestCase):
     def test_registered_catalog_complete_and_unique(self):
         path = Path(__file__).resolve().parents[1] / "docs" / "ERROR_CODES.md"
         text = path.read_text(encoding="utf-8")
-        listed = re.findall(r"^\\| (OSW-[A-Z]+-\\d{3}) \\|", text, flags=re.MULTILINE)
+        listed = re.findall(r"^\| (OSW-[A-Z]+-\d{3}) \|", text, flags=re.MULTILINE)
         self.assertEqual(len(listed), len(set(listed)), "Duplicate error code row in catalog")
         self.assertEqual(set(listed), ALL_CODES, "Registry and catalog diverged")
 
@@ -21,6 +21,6 @@ class ErrorCatalogTests(unittest.TestCase):
 
     def test_all_rows_have_required_columns(self):
         path = Path(__file__).resolve().parents[1] / "docs" / "ERROR_CODES.md"
-        rows = [line for line in path.read_text().splitlines() if re.match(r"^\\| OSW-", line)]
+        rows = [line for line in path.read_text().splitlines() if re.match(r"^\| OSW-", line)]
         for row in rows:
             self.assertEqual(row.count("|"), 8, row[:35])
