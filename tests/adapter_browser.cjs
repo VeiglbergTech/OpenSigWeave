@@ -15,10 +15,46 @@ async function test() {
     await page.route("**/vendor/alpine/**", route => route.fulfill({
       path:require.resolve("@alpinejs/csp/dist/cdn.min.js"), contentType:"application/javascript"}));
     await page.goto(base+"/login");
+    const remember = page.locator("#remember-me");
+    await remember.waitFor({state:"visible"});
+    const switchMetrics = () => remember.evaluate(element => {
+      const css = getComputedStyle(element);
+      return { width: element.offsetWidth, height: element.offsetHeight,
+        radius: parseFloat(css.borderRadius), color: css.backgroundColor };
+    });
+    const off = await switchMetrics();
+    assert.equal(off.width,44);
+    assert.equal(off.height,24);
+    assert.ok(off.radius >= 12);
+    await page.locator('label[for="remember-me"]').click();
+    assert.equal(await remember.isChecked(),true);
+    await page.waitForTimeout(220);
+    assert.notEqual((await switchMetrics()).color,off.color);
+    await remember.focus();
+    await page.keyboard.press("Space");
+    assert.equal(await remember.isChecked(),false);
+    await page.keyboard.press("Space");
+    assert.equal(await remember.isChecked(),true);
     await page.fill("#email","newadmin@example.org");
     await page.fill("#password","another correct horse battery");
     await page.click("button[type=submit]");
     await page.waitForURL("**/admin/system");
+    const cookies = await page.context().cookies();
+    assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > Date.now()/1000 + 86000),
+      "Remembered login must have a persistent one-day cookie");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
+      {detail:{msg:"Hover regression error",type:"error"}})));
+    const toast = page.getByText("Hover regression error",{exact:true});
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
+      {detail:{msg:"Independent notification",type:"success"}})));
+    const independentToast = page.getByText("Independent notification",{exact:true});
+    await toast.waitFor({state:"visible"});
+    await independentToast.waitFor({state:"visible"});
+    await toast.hover();
+    await independentToast.waitFor({state:"detached"});
+    assert.equal(await toast.isVisible(),true);
+    await page.mouse.move(0,0);
+    await toast.waitFor({state:"detached"});
     const box = page.locator('[aria-labelledby="mail-adapter-config-title"]');
     assert.equal(await box.locator('nav[aria-label="Mailserver sections"] button').count(),2);
     await box.getByRole("button",{name:"Configuration",exact:true}).click();
