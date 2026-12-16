@@ -44,3 +44,59 @@ class ErrorRegistryTests(unittest.TestCase):
         self.assertEqual(len(set(HTTP_CODES.values())), len(HTTP_CODES))
         self.assertEqual(http_error_code(500), "OSW-SYS-002")
         self.assertEqual(http_error_code(418), "OSW-REQ-001")
+
+
+    def test_domain_and_engine_codes_are_registered_and_unique(self):
+        from core.error_registry import DOMAIN_ERRORS, ENGINE_CODES, ALL_CODES, PUBLIC_CODES, EXTERNAL_CODES
+        self.assertFalse(set(DOMAIN_ERRORS) & (set(PUBLIC_CODES.values()) | set(HTTP_CODES.values()) | EXTERNAL_CODES))
+        self.assertTrue(set(ENGINE_CODES.values()) <= ALL_CODES)
+        self.assertTrue(all(__import__("re").fullmatch(r"OSW-[A-Z]+-[0-9]{3}", code) for code in ALL_CODES))
+
+    def test_explicit_code_and_invalid_reference(self):
+        from core.error_registry import diagnostic_headers
+        app = FastAPI()
+        app.add_middleware(ApiErrorReferenceMiddleware)
+
+        @app.get("/domains/fail")
+        def fail():
+            raise HTTPException(404, "Domain not found", headers={
+                **diagnostic_headers("OSW-DOM-002"),
+                "X-OSW-Correlation-ID": "secret-reference",
+            })
+
+        with self.assertLogs("core.error_registry", level="WARNING") as logs:
+            response = TestClient(app).get("/domains/fail")
+        self.assertEqual(response.json(), {"detail": "Domain not found"})
+        self.assertEqual(response.headers["x-osw-error-code"], "OSW-DOM-002")
+        self.assertRegex(response.headers["x-osw-correlation-id"], r"^[a-f0-9]{32}$")
+        self.assertIn(response.headers["x-osw-correlation-id"], logs.output[0])
+        self.assertNotIn("secret-reference", logs.output[0])
+
+    def test_unexpected_api_failure_does_not_expose_exception(self):
+        from sqlalchemy.exc import SQLAlchemyError
+        app = FastAPI()
+        app.add_middleware(ApiErrorReferenceMiddleware)
+
+        @app.get("/api/fail/{kind}")
+        def fail(kind: str):
+            if kind == "db":
+                raise SQLAlchemyError("secret-database-url")
+            raise RuntimeError("secret-runtime-value")
+
+        client = TestClient(app)
+        for kind, code in (("db", "OSW-DB-001"), ("other", "OSW-SYS-002")):
+            with self.assertLogs("core.error_registry", level="WARNING") as logs:
+                response = client.get("/api/fail/" + kind)
+            self.assertEqual(response.status_code, 500)
+            self.assertEqual(response.text, "Internal Server Error")
+            self.assertEqual(response.headers["x-osw-error-code"], code)
+            self.assertIn(response.headers["x-osw-correlation-id"], logs.output[0])
+            self.assertNotIn("secret-", " ".join(logs.output))
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+
+    def test_adapter_replaces_untrusted_reference(self):
+        with self.assertLogs("core.adapter_setup_errors", level="WARNING") as logs:
+            response = error("target_changed", "Review target.", 409, correlation_id="secret-value")
+        self.assertRegex(response.headers["x-osw-correlation-id"], r"^[a-f0-9]{32}$")
+        self.assertNotIn("secret-value", str(response.body) + " ".join(logs.output))
