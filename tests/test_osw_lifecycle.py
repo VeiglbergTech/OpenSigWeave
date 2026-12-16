@@ -187,6 +187,41 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update", "--prefetch", "--continue-without-backup"]), 4)
         execute.assert_not_called()
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "_execute", return_value=0)
+    def test_fresh_beta_requires_approved_source_and_records_verified_install(self, execute):
+        import contextlib
+        record = fixture("beta")
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
+                "scripts.deploy_common.remote_sha", return_value="a" * 40), patch(
+                "scripts.lifecycle_journal.begin") as begin, patch(
+                "scripts.lifecycle_journal.advance") as advance, patch(
+                "scripts.lifecycle_journal.finalize") as finalize, patch(
+                "scripts.lifecycle_legacy.inspect_legacy", return_value=record):
+            cli._install_verified_beta()
+            execute.assert_called_once_with("install_manager.py", "--channel", "beta",
+                                            "--disposable-rehearsal")
+            begin.assert_called_once()
+            self.assertEqual(advance.call_count, 5)
+            self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "install")
+            self.assertNotIn("OSW_MANAGED_LIFECYCLE", __import__("os").environ)
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "_execute")
+    def test_fresh_beta_refuses_outdated_source_before_issuing_install(self, execute):
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
+                "scripts.deploy_common.remote_sha", return_value="b" * 40):
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._install_verified_beta()
+        execute.assert_not_called()
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
