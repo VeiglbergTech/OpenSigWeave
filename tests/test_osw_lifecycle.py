@@ -143,6 +143,30 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update", "--dry-run"]), 0)
         execute.assert_called_once_with("update_manager.py", "--dry-run", "--beta")
 
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_existing_install_requires_explicit_verified_adoption(self):
+        with patch.object(cli, "ROOT", Path("/tmp")):
+            with patch("pathlib.Path.exists", return_value=True), patch.object(
+                    cli, "_adopt_verified_existing_installation") as adopt:
+                self.assertEqual(cli.main(["install", "--beta"]), 0)
+                adopt.assert_called_once_with("beta")
+
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_adoption_refuses_channel_mismatch(self):
+        with patch("scripts.deploy_common.exclusive_lock") as lock, patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.lifecycle_legacy.inspect_legacy",
+                return_value={**fixture("beta"), "compose_project": "osw-existing"}), patch(
+                "pathlib.Path.exists", return_value=False), patch(
+                "scripts.lifecycle_metadata.atomic_write") as write:
+            lock.return_value.__enter__ = lambda *a: None
+            lock.return_value.__exit__ = lambda *a: None
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._adopt_verified_existing_installation("stable")
+            write.assert_not_called()
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()

@@ -76,6 +76,43 @@ def _verify_recorded_deployment(record: dict) -> None:
         raise LifecycleBlocked("Compose project identity changed; refusing lifecycle operations")
 
 
+def _adopt_verified_existing_installation(requested: str) -> None:
+    """Persist metadata for an existing healthy deployment, without changing it.
+
+    This path is intentionally not an installer. Unverified bare Git/main
+    checkouts must not be silently promoted to stable.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_metadata import atomic_write
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_legacy import inspect_legacy
+        from lifecycle_metadata import atomic_write
+    with host.exclusive_lock():
+        # Reject unreviewed host changes or unapproved origins.
+        host.pristine()
+        if METADATA.exists() or METADATA.is_symlink() or JOURNAL.exists() or JOURNAL.is_symlink():
+            raise LifecycleBlocked("Existing or interrupted lifecycle state requires review")
+        installed = inspect_legacy()
+        if installed["channel"] != requested:
+            raise LifecycleBlocked("Existing installation channel differs from the requested channel")
+        if requested == "stable":
+            if not host.bundle_mode():
+                raise LifecycleBlocked("Stable adoption requires an independently verified release bundle")
+            from scripts.release_bundle import read_manifest, release_commit_sha
+            from scripts.release_target import latest_release
+            manifest = read_manifest(ROOT)
+            # Do not mistake a prerelease or a mutable Git checkout for a
+            # published Stable installation. Publication evidence is external.
+            release = latest_release(stable_only=True)
+            if (manifest["tag"] != release or manifest["revision"] != installed["git_commit"]
+                    or release_commit_sha(release) != installed["git_commit"]):
+                raise LifecycleBlocked("Stable release bundle is not the latest approved published release")
+        atomic_write(METADATA, installed)
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
@@ -88,6 +125,11 @@ def dispatch(argv: list[str] | None = None) -> int:
             raise LifecycleBlocked("Use ./osw.sh install for Stable")
         if record:
             raise LifecycleBlocked("Existing installation detected; use update, not install")
+        if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
+            requested = "beta" if args.beta else "stable"
+            _adopt_verified_existing_installation(requested)
+            print(f"Verified existing {requested} installation; protected metadata recorded")
+            return 0
         if args.beta:
             if not args.disposable_rehearsal:
                 raise LifecycleBlocked("Beta installation requires an isolated disposable rehearsal under the current safety policy")
