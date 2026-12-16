@@ -221,12 +221,25 @@ def root_only() -> None:
 
 
 def mailcow_root(value: str) -> Path:
-    root = Path(value).resolve(strict=True)
-    if not (root / "docker-compose.yml").is_file() and not (root / "compose.yaml").is_file():
+    requested = Path(value)
+    if not requested.is_absolute() or ".." in requested.parts:
+        raise ValueError("Expected an absolute normalized Mailcow root")
+    # Reject replaced/symlinked ancestors before any root-run Docker Compose.
+    mount._trusted_directory(requested)
+    root = requested.resolve(strict=True)
+    if root != requested:
+        raise ValueError(f"OSW-BST-002 path={requested} reason=SYMLINKED_MAILCOW_ROOT")
+    compose = root / "docker-compose.yml"
+    if not compose.is_file() and (root / "compose.yaml").is_file():
+        compose = root / "compose.yaml"
+    if not compose.is_file():
         raise ValueError("Run this command from the Mailcow Docker Compose directory")
+    if mount._protected_regular(compose) is None:
+        raise ValueError("Missing protected Mailcow Compose file")
     rspamd = root / "data/conf/rspamd"
-    if not rspamd.is_dir():
-        raise ValueError("Mailcow Rspamd configuration directory was not found")
+    mount._trusted_directory(rspamd)
+    # This subprocess interprets root-run project configuration: never start
+    # it before verifying the containing directories and input file.
     services = subprocess.run(["docker", "compose", "config", "--services"],
                               cwd=root, capture_output=True, text=True, check=True)
     if "rspamd-mailcow" not in services.stdout.splitlines():
