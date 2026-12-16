@@ -227,6 +227,27 @@ assert(plain_marker.modified:find(top_tag, 1, true),
 assert(not plain_marker.modified:find(bottom_tag, 1, true),
   'final marker must be replaced in both converted alternatives')
 
+
+-- Synthetic client-shaped HTML samples, not captures or native-client certification.
+do
+  local clients = {
+    {'apple_mail', '<blockquote type="cite">', '</blockquote>'},
+    {'gmail', '<div class="gmail_quote">', '</div>'},
+    {'outlook', '<div id="divRplyFwdMsg">', '</div>'},
+  }
+  for _, client in ipairs(clients) do
+    for _, kind in ipairs({'new', 'reply', 'forward'}) do
+      local history = kind ~= 'new' and
+        (client[2] .. 'Historical message ' .. response.html .. client[3]) or ''
+      local body = '<html><body><p>Current authored message</p>' .. history .. '</body></html>'
+      local mode = kind == 'reply' and true or (kind == 'forward' and 'forward' or false)
+      local result = run_and_save(dir..'/client_'..client[1]..'_'..kind..'.eml',
+        'text/html; charset=utf-8', '7bit', body, body, true, '', mode)
+      assert(not result.pre_result, client[1]..' '..kind..': unexpected rejection')
+    end
+  end
+end
+
 local already_signed = '<html><body>Hi <b>OpenSigWeave Footer</b> '
   .. '<a href="https://example.test/contact">Contact</a></body></html>'
 local already=run_and_save(dir..'/flat_already_signed.eml',
