@@ -113,6 +113,57 @@ def _adopt_verified_existing_installation(requested: str) -> None:
         atomic_write(METADATA, installed)
 
 
+def _install_verified_beta() -> None:
+    """Install exact authorized Beta source through the audited isolated installer.
+
+    --beta is explicit operator consent to an isolated fresh rehearsal. The
+    original installer retains its strict project and Docker host constraints.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy
+    if host.bundle_mode() or host.current_channel() != "beta":
+        raise LifecycleBlocked("Beta installation requires an official protected Beta source checkout")
+    host.pristine()
+    revision = host.current_sha()
+    if host.remote_sha("beta") != revision:
+        raise LifecycleBlocked("Beta checkout must match the exact current approved Beta branch HEAD")
+    if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
+        raise LifecycleBlocked("Existing host configuration cannot be overwritten by fresh Beta install")
+    # Recovery state must be established before the installer creates any
+    # credentials, Compose project, named volume or migrated schema.
+    begin(JOURNAL, operation="install", target_channel="beta", target_commit=revision)
+    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
+    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
+    try:
+        result = _execute("install_manager.py", "--channel", "beta",
+                          "--disposable-rehearsal")
+    finally:
+        if previous is None:
+            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
+        else:
+            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    if result != 0:
+        raise LifecycleBlocked("Beta installer did not complete; recovery journal retained")
+    inspected = inspect_legacy()
+    if inspected["channel"] != "beta" or inspected["git_commit"] != revision:
+        raise LifecycleBlocked("Installed Beta image or revision does not match approved source")
+    inspected["last_successful_operation"] = "install"
+    # The fresh isolated installation has no previous deployment to back up.
+    # These final transitions occur only AFTER the underlying installer has
+    # completed its own migration, image, health and storage verifications.
+    order = ("preflight", "backup-verified", "artifact-verified", "migration",
+             "restart-verify", "commit-metadata")
+    for start, finish in zip(order, order[1:]):
+        advance(JOURNAL, expected_stage=start, next_stage=finish)
+    finalize(JOURNAL, METADATA, inspected)
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
@@ -131,10 +182,9 @@ def dispatch(argv: list[str] | None = None) -> int:
             print(f"Verified existing {requested} installation; protected metadata recorded")
             return 0
         if args.beta:
-            if not args.disposable_rehearsal:
-                raise LifecycleBlocked("Beta installation requires an isolated disposable rehearsal under the current safety policy")
-            # Refuse until local Beta Compose image pinning is implemented.
-            raise LifecycleBlocked("Beta installation cannot yet guarantee persistent opensigweave-beta:local Compose selection")
+            _install_verified_beta()
+            print("Verified managed Beta installation completed with persistent local image identity")
+            return 0
         if args.disposable_rehearsal:
             raise LifecycleBlocked("Disposable rehearsal is only valid for Beta")
         # Never pass a prerelease through legacy install_manager's broader release selector.
