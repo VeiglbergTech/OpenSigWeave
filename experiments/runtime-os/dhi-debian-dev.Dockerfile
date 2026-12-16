@@ -12,7 +12,7 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
+# DHI Debian development-image compatibility prototype.
 FROM dhi.io/python:3.15.3-debian13-dev
 USER 0
 ENTRYPOINT []
@@ -42,12 +42,14 @@ COPY requirements.txt ./
 # Upgrade the build-time package installer; it bundles third-party libraries.
 # After installing all pinned dependencies, remove pip from the production
 # filesystem. OpenSigWeave does not need a package installer at runtime.
+# Remove the inherited wheel build tool before validating runtime dependencies.
 RUN python -c 'import sys; assert sys.version_info[:2] == (3, 15), sys.version' \
     && python -m pip install --no-cache-dir --upgrade pip==26.3 \
     && python -m pip install --no-cache-dir -r requirements.txt \
+    && python -m pip uninstall -y wheel \
     && python -m pip check \
     && python -m pip uninstall -y pip \
-    && test ! -d /usr/local/lib/python3.15/site-packages/pip
+    && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None'
 
 COPY . .
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js

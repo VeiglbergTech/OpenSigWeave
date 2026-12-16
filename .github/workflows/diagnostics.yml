@@ -731,12 +731,20 @@ jobs:
             test -f scripts/osw-adapter.sh
             test -f rspamd/opensigweave_runtime.lua
           ' sh "${legacy_files[@]}"
-          # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
-          tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py tests/legacy_adapter_management.py tests/legacy_adapter_status.py |
-            docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
-              --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
-              -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
-              "$(docker compose images -q opensigweave)" sh -ec 'tar xf -; python tests/adapter_distribution_smoke.py'
+          # The historical fixture models a Debian 13 MAILCOW HOST, not
+          # the OSW application container. Keep its full assertions on Debian.
+          # On other candidates continue all actual runtime checks below.
+          if [[ "$CANDIDATE" == debian-current || "$CANDIDATE" == debian-clean ]]; then
+            # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
+            tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py tests/legacy_adapter_management.py tests/legacy_adapter_status.py |
+              docker run --rm -i --user 0 --network none --add-host github.com:127.0.0.1 \
+                --add-host api.github.com:127.0.0.1 --add-host app.example.org:127.0.0.1 \
+                -e BACKUP_WORK_ROOT=/root/work -e OSW_DISPOSABLE_FIXTURE=1 \
+                "$(docker compose images -q opensigweave)" sh -ec 'tar xf -; python tests/adapter_distribution_smoke.py'
+            echo "passed (Debian Mailcow host fixture)" > "$RUNNER_TEMP/runtime-evidence/legacy-host-fixture.txt"
+          else
+            echo "not applicable to runtime OS; exercised separately on Debian reference" > "$RUNNER_TEMP/runtime-evidence/legacy-host-fixture.txt"
+          fi
           # Real container-native age/pg_dump/snapshot/recovery smoke test.
           # The temporary key exists only for the CI environment.
           age_pair="$(docker compose exec -T opensigweave age-keygen)"

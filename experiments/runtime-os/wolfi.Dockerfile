@@ -12,7 +12,7 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
+# Wolfi rolling glibc runtime; resolved digest recorded before build.
 FROM cgr.dev/chainguard/wolfi-base:latest
 
 ARG OSW_RELEASE_TAG=""
@@ -41,8 +41,8 @@ COPY requirements.txt ./
 # After installing all pinned dependencies, remove pip from the production
 # filesystem. OpenSigWeave does not need a package installer at runtime.
 RUN python -c 'import sys; assert sys.version_info[:2] == (3, 15), sys.version' \
-    && python3.15 -m pip --python /opt/osw-venv install --no-cache-dir -r requirements.txt \
-    && python3.15 -m pip --python /opt/osw-venv check \
+    && /usr/bin/python3.15 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
+    && /usr/bin/python3.15 -m pip --python /opt/osw-venv/bin/python check \
     && apk del py3.15-pip \
     && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None'
 
