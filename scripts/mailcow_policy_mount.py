@@ -6,12 +6,16 @@ This module is not a standalone installer or a new supported CLI.
 """
 from __future__ import annotations
 
+import errno
+import grp
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path, PurePosixPath
 import stat
 import subprocess
+import struct
 import tempfile
 
 POLICY_DIRECTORY = Path("/var/lib/opensigweave-adapter/policy")
@@ -30,6 +34,59 @@ RSPAMD_TARGET = "/etc/osw-adapter/rspamd"
 OVERRIDE_SOURCE: Path | None = None
 
 
+
+# Linux POSIX ACL xattr v2 (header u32, entries: tag u16, perm u16, id u32).
+# Only the kernel's effective permissions matter; a named-user entry with an
+# ACL mask that removes write access is not a writable principal.
+_ACL_TAG_USER = 0x02
+_ACL_TAG_GROUP = 0x08
+_ACL_TAG_MASK = 0x10
+_ACL_WRITE = 0x02
+
+
+def _acl_entries(path: Path, name: str) -> list[tuple[int, int, int]]:
+    try:
+        raw = os.getxattr(path, name, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return []
+        raise ValueError(f"OSW-BST-002 path={path} reason=ACL_READ_FAILED") from None
+    if len(raw) < 4 or (len(raw) - 4) % 8 or struct.unpack_from("<I", raw)[0] != 2:
+        raise ValueError(f"OSW-BST-002 path={path} reason=MALFORMED_POSIX_ACL")
+    return [struct.unpack_from("<HHI", raw, pos) for pos in range(4, len(raw), 8)]
+
+
+def _root_group_private() -> bool:
+    # Even group 0 is not intrinsically root-only: primary GIDs and supplemental
+    # memberships must be inspected. Refuse on incomplete NSS information.
+    try:
+        group = grp.getgrgid(0)
+        return (not any(p.pw_uid != 0 and p.pw_gid == 0 for p in pwd.getpwall())
+                and not any(pwd.getpwnam(name).pw_uid != 0 for name in group.gr_mem))
+    except (KeyError, OSError):
+        return False
+
+
+def _acl_writer(path: Path) -> str | None:
+    for kind in ("system.posix_acl_access", "system.posix_acl_default"):
+        entries = _acl_entries(path, kind)
+        mask_values = [perm for tag, perm, _ in entries if tag == _ACL_TAG_MASK]
+        if len(mask_values) > 1:
+            return "INVALID_ACL_MASK"
+        mask = mask_values[0] if mask_values else 0x07
+        for tag, permissions, principal in entries:
+            if tag not in (_ACL_TAG_USER, _ACL_TAG_GROUP) or not permissions & mask & _ACL_WRITE:
+                continue
+            if tag == _ACL_TAG_USER and principal == 0:
+                continue
+            if tag == _ACL_TAG_GROUP and principal == 0 and _root_group_private():
+                continue
+            label = "DEFAULT_ACL" if kind.endswith("_default") else "ACCESS_ACL"
+            identity = "UID" if tag == _ACL_TAG_USER else "GID"
+            return f"{label}_{identity}_{principal}_WRITABLE"
+    return None
+
+
 def _trusted_directory(path: Path, *, create: bool = False) -> None:
     """Reject symlinked, non-root-owned or writable ancestors before use."""
     if not path.is_absolute() or ".." in path.parts:
@@ -46,9 +103,15 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
                 raise
             current.mkdir(mode=0o755)
             meta = current.lstat()
-        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0
-                or meta.st_mode & 0o022):
-            raise ValueError("Unsafe external policy or Compose directory")
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0:
+            raise ValueError(f"OSW-BST-002 path={current} reason=NOT_ROOT_OWNED_DIRECTORY")
+        if meta.st_mode & 0o002:
+            raise ValueError(f"OSW-BST-002 path={current} reason=WORLD_WRITABLE")
+        if meta.st_mode & 0o020 and not (meta.st_gid == 0 and _root_group_private()):
+            raise ValueError(f"OSW-BST-002 path={current} reason=UNTRUSTED_GROUP_WRITABLE_GID_{meta.st_gid}")
+        writer = _acl_writer(current)
+        if writer:
+            raise ValueError(f"OSW-BST-002 path={current} reason={writer}")
 
 
 def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
