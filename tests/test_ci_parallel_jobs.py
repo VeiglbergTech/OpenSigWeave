@@ -69,7 +69,16 @@ class ParallelCIContractTests(unittest.TestCase):
         self.assertIn("contents: read", gate)
         self.assertIn("actions: read", gate)
         self.assertNotIn("secrets.", gate)
-        self.assertEqual(len(list(CI.parent.glob("*.yml"))), 7)
+        workflows = {p.name for p in CI.parent.glob("*.yml")}
+        self.assertEqual(workflows - {"documentation-screenshots.yml"}, {
+            "tests.yml", "security.yml", "postfix-milter-compat.yml",
+            "backend-benchmark.yml", "auto-promote-beta.yml",
+            "diagnostics.yml", "release.yml",
+        })
+        self.assertIn("documentation-screenshots.yml", workflows)
+        manual = (CI.parent / "documentation-screenshots.yml").read_text(encoding="utf-8")
+        self.assertIn("on:\n  workflow_dispatch:\n", manual)
+        self.assertNotRegex(manual, r"(?m)^  (push|pull_request|schedule|workflow_run):")
 
 
 if __name__ == "__main__":
