@@ -36,6 +36,24 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends age postgresql-client openssl \
     && rm -rf /var/lib/apt/lists/*
 
+# Install the Debian fixes for CVE-2026-91094 and CVE-2026-119586 while
+# Trixie lacks them. The signed snapshot is used only to download these two
+# packages. APT resolves their dependencies against Trixie without removals.
+RUN set -eu; \
+    updates_dir=$(mktemp -d); \
+    chmod 0755 "$updates_dir"; \
+    install -d "$updates_dir/lists"; \
+    install -d -o _apt "$updates_dir/packages"; \
+    printf '%s\n' 'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261216T000000Z/ sid main' > "$updates_dir/sid.list"; \
+    snapshot_apt() { apt-get -o Dir::Etc::sourcelist="$updates_dir/sid.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$updates_dir/lists" "$@"; }; \
+    snapshot_apt update; \
+    (cd "$updates_dir/packages" && snapshot_apt download dpkg=1.23.12 libsqlite3-0=3.55.0-1); \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends "$updates_dir"/packages/*.deb; \
+    test "$(dpkg-query -W -f='${Version}' dpkg)" = '1.23.12'; \
+    python -c 'import sqlite3; assert sqlite3.sqlite_version_info == (3, 55, 0), sqlite3.sqlite_version'; \
+    rm -rf "$updates_dir" /var/lib/apt/lists/*
+
 COPY requirements.txt ./
 # Upgrade the build-time package installer; it bundles third-party libraries.
 # After installing all pinned dependencies, remove pip from the production
