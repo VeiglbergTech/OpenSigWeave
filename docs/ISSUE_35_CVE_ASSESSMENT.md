@@ -37,16 +37,17 @@ build now installs Debian's fixed `libsqlite3-0` **3.55.0-1** and `dpkg`
 Trixie updates. The Sid source is removed from the image after those exact
 package updates; no other Sid packages are selected. Debian's Security Tracker
 lists those versions as fixed in unstable while leaving the Trixie entries
-without a backport. The image's Trivy scan therefore continues to report these
-two Trixie findings as unfixed. They remain in the full JSON and SBOM and are
-listed in the reviewed-pair baseline so CI can distinguish this assessed,
-version-updated state from a newly introduced CVE. The normal Trivy fixable-CVE
-gate remains enabled.
+without a backport. The scan immediately after the package update still
+reported both CVEs; the subsequent scan with the refreshed Trivy database did
+not report either pair for the installed fixed versions. The 15-pair baseline
+retains them as reviewed entries to detect regressions. The current report
+contains 13 reviewed pairs and records these two as absent; no CVE is
+suppressed, and the normal Trivy fixable-CVE gate remains enabled.
 
 | CVE | Source | Attack prerequisite and impact | Image update and remaining evidence |
 | --- | --- | --- | --- |
-| [CVE-2026-119586](https://security-tracker.debian.org/tracker/CVE-2026-119586) | sqlite3 | A victim runs the `.recover` output of an attacker-crafted database through the SQLite shell; planted dot-commands can execute shell commands. | Runtime `libsqlite3-0` is updated to fixed 3.55.0-1. Debian marks Trixie unfixed, so Trivy still reports the source package; the report is retained. |
-| [CVE-2026-91094](https://security-tracker.debian.org/tracker/CVE-2026-91094) | dpkg | An attacker-controlled quilt source package with symlinks in `.pc`, combined with a failed patch, can redirect restoration writes or removals. | Runtime `dpkg` is updated to fixed 1.23.12. Debian marks Trixie unfixed, so Trivy still reports the source package; the report is retained. |
+| [CVE-2026-119586](https://security-tracker.debian.org/tracker/CVE-2026-119586) | sqlite3 | A victim runs the `.recover` output of an attacker-crafted database through the SQLite shell; planted dot-commands can execute shell commands. | Runtime `libsqlite3-0` is updated to fixed 3.55.0-1. Absent from the current Trivy report; the reviewed baseline detects recurrence. |
+| [CVE-2026-91094](https://security-tracker.debian.org/tracker/CVE-2026-91094) | dpkg | An attacker-controlled quilt source package with symlinks in `.pc`, combined with a failed patch, can redirect restoration writes or removals. | Runtime `dpkg` is updated to fixed 1.23.12. Absent from the current Trivy report; the reviewed baseline detects recurrence. |
 
 These package upgrades are version-based remediation evidence, not a blanket
 claim that every possible SQLite or dpkg caller is unreachable. The image uses
