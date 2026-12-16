@@ -1,0 +1,99 @@
+"""Security and contract tests for the unified host entrypoint groundwork."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import lifecycle_metadata as m
+from scripts import osw_lifecycle as cli
+
+
+def fixture(channel="beta"):
+    return {
+        "schema": 1, "channel": channel, "version": "2026.12-beta",
+        "git_commit": "a" * 40, "image_id": "sha256:" + "b" * 64,
+        "registry_digest": None, "database_schema_version": "abc123",
+        "filesystem_layout_version": "1",
+        "effective_compose_sha256": "c" * 64,
+        "last_successful_operation": "install",
+    }
+
+
+class LifecycleMetadataTests(unittest.TestCase):
+    def test_roundtrip_private_permissions_and_atomic_replace(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "private"
+            root.mkdir(mode=0o700)
+            path = root / "state.json"
+            m.atomic_write(path, fixture())
+            self.assertEqual(m.read(path), fixture())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            m.atomic_write(path, fixture("stable"))
+            self.assertEqual(m.read(path)["channel"], "stable")
+
+    def test_invalid_or_tampered_metadata_fails_closed(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "lifecycle.json"
+            self.assertIsNone(m.read(path))
+            invalid = fixture()
+            invalid["image_id"] = "not-a-digest"
+            with self.assertRaises(m.MetadataError):
+                m.atomic_write(path, invalid)
+            path.write_text(json.dumps(fixture()))
+            with self.assertRaises(m.MetadataError):
+                m.read(path)
+            path.chmod(0o600)
+            self.assertEqual(m.read(path), fixture())
+            path.write_text("{bad json")
+            with self.assertRaises(m.MetadataError):
+                m.read(path)
+
+    def test_symlink_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work) / "actual"
+            target.write_text("test")
+            link = Path(work) / "state"
+            link.symlink_to(target)
+            with self.assertRaises(m.MetadataError):
+                m.read(link)
+            with self.assertRaises(m.MetadataError):
+                m.atomic_write(link, fixture())
+
+
+class LifecycleCliTests(unittest.TestCase):
+    def test_invalid_flags_rejected(self):
+        for arguments in (["update", "--beta", "--stable"], ["repair", "--beta"], ["repair", "--stable"]):
+            with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
+                cli._args(arguments)
+
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_beta_refuses_unpinned_local_compose(self):
+        self.assertEqual(cli.main(["install", "--beta", "--disposable-rehearsal"]), 4)
+
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_stable_requires_eligibility(self):
+        with patch("scripts.release_target.latest_release", side_effect=ValueError("not eligible")):
+            self.assertEqual(cli.main(["install"]), 4)
+
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_cross_channel_blocked(self, reader):
+        self.assertEqual(cli.main(["update", "--stable"]), 4)
+        self.assertEqual(cli.main(["update"]), 4)
+
+    def test_metadata_rejects_bad_schema_and_channel(self):
+        for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
+            item = fixture()
+            item[name] = value
+            with self.subTest(name=name), self.assertRaises(m.MetadataError):
+                m.validate(item)
+
+
+if __name__ == "__main__":
+    unittest.main()
