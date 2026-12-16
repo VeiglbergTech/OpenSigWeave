@@ -49,3 +49,8 @@ the same logical modules.
 - Do not continue moving import-sensitive files without verifying Python,
   shell, Docker, database migration, backup/restore and SOGo/Rspamd tests
   on the exact same Git commit SHA.
+
+## Current root inventory
+
+See [root layout review](SOURCE_LAYOUT_AUDIT.md) for the dated issue #49 inventory,
+classification and remaining verification requirements.
