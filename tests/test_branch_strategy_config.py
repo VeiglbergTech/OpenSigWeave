@@ -122,14 +122,18 @@ class BranchStrategyConfigurationTests(unittest.TestCase):
         self.assertNotIn("pull_request_target:", promotion)
         self.assertIn("branches: [dev]", promotion)
 
-    def test_no_more_than_seven_workflows_and_diagnostics_are_scoped(self):
+    def test_eight_workflows_and_diagnostics_are_scoped(self):
         workflow_files = sorted(WORKFLOWS.glob("*.yml"))
-        self.assertEqual(len(workflow_files), 7)
+        self.assertEqual(len(workflow_files), 8)
         self.assertEqual({p.name for p in workflow_files}, {
             "tests.yml", "security.yml", "postfix-milter-compat.yml",
             "backend-benchmark.yml", "auto-promote-beta.yml",
-            "diagnostics.yml", "release.yml",
+            "diagnostics.yml", "release.yml", "documentation-screenshots.yml",
         })
+        screenshots = (WORKFLOWS / "documentation-screenshots.yml").read_text(encoding="utf-8")
+        self.assertIn("on:\n  workflow_dispatch:\n", screenshots)
+        self.assertNotRegex(screenshots, r"(?m)^  (push|pull_request|schedule|workflow_run):")
+        self.assertNotIn("timeout-minutes:", screenshots)
         source = (WORKFLOWS / "diagnostics.yml").read_text(encoding="utf-8")
         self.assertIn("  workflow_dispatch:", source)
         self.assertIn("  push:\n    branches: [dev]\n    paths:", source)
