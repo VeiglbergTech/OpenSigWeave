@@ -13,8 +13,9 @@ class AuthBrowserUITests(unittest.TestCase):
                       "Remote Group", "Local Role", "Only members of the configured groups",
                       'x-model="mapping.group_value"', 'x-model="mapping.role"',
                       'x-model="group.group_value"', "deleteEditorMapping(index)",
-                      "deleteEditorProvisioningGroup(index)", "Session management",
-                      "osw-session-duration", "osw-session-remember"):
+                      "deleteEditorProvisioningGroup(index)", "Browser Session Settings", "Standard session duration",
+                      "Remember me session duration", "osw-session-duration",
+                      "osw-session-remember"):
             self.assertIn(value, html)
         self.assertNotIn('id="osw-mapping-provider"', html)
         self.assertNotIn('id="osw-provisioning-groups-title"', html)
@@ -39,14 +40,17 @@ class AuthBrowserUITests(unittest.TestCase):
         self.assertIn("{% if can_write_groups %}\n            <div class=\"osw-modal-root\">", html)
         self.assertIn("{% if can_write_rules %}\n            <div class=\"osw-modal-root\">", html)
 
-    def test_login_checkbox_is_controlled_by_administration(self):
+    def test_post_login_choice_is_separate_from_login_form(self):
         html = (ROOT / "templates/login.html").read_text(encoding="utf-8")
-        script = (ROOT / "static/js/login-preferences.js").read_text(encoding="utf-8")
-        self.assertIn('{% if offer_remember_me %}', html)
-        self.assertIn('name="remember_me"', html)
+        chooser = (ROOT / "templates/stay_signed_in.html").read_text(encoding="utf-8")
+        self.assertNotIn('name="remember_me"', html)
+        self.assertNotIn('id="remember-me"', html)
         self.assertIn('data-oidc-login', html)
-        self.assertIn("remember_me", script)
-        self.assertIn("change", script)
+        self.assertNotIn('login-preferences.js', html)
+        for text in ("Stay signed in?", "Only select Yes on a trusted device.",
+                     "Yes, stay signed in", "No, continue normally",
+                     'name="csrf_token"', 'name="selection"'):
+            self.assertIn(text, chooser)
 
     def test_supported_server_routes_and_policy_are_present(self):
         main = (ROOT / "main.py").read_text(encoding="utf-8")

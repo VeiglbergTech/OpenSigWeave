@@ -33,7 +33,7 @@ remain stable until an independently tested migration is available.
 ## Identity, security and development
 - [Identity management](IDENTITY_MANAGEMENT.md)
 - [RBAC and provisioning](RBAC_AND_PROVISIONING.md)
-- [OIDC roles and browser sessions](OIDC_GROUPS_AND_BROWSER_SESSIONS.md)
+- [OIDC roles, per-IdP browser sessions and Stay signed in](OIDC_GROUPS_AND_BROWSER_SESSIONS.md)
 - [CodeQL findings triage](CODEQL_TRIAGE.md)
 - [Repository security audit](REPOSITORY_AUDIT.md)
 - [Branch strategy](BRANCH_STRATEGY.md)
