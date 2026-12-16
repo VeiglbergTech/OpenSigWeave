@@ -32,7 +32,11 @@ WORKDIR /app
 
 # Wolfi package availability is part of the compatibility experiment.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache python-3.15 py3.15-pip age postgresql-17-client openssl shadow ca-certificates \
+    && apk add --no-cache python-3.15 py3.15-pip age \
+        'postgresql-17-client>=17.11-r0' 'postgresql-17-client-base>=17.11-r0' \
+        openssl shadow ca-certificates \
+    && apk info -v postgresql-17-client postgresql-17-client-base \
+    && pg_dump --version && pg_restore --version \
     && python3.15 -m venv --without-pip /opt/osw-venv
 ENV PATH=/opt/osw-venv/bin:$PATH
 
@@ -58,8 +62,10 @@ COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 RUN groupadd --gid 10001 opensigweave \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin opensigweave \
     && mkdir -p /data/signatures /app/.idp /app/backups /app/tls \
-    && chown -R 10001:10001 /app /data \
-    && chmod 0700 /app/backups /app/tls
+    && chown -R 0:0 /app /data \
+    && chmod -R go-w /app /data \
+    && chown -R 10001:10001 /data/signatures /app/.idp /app/backups /app/tls \
+    && chmod 0700 /data/signatures /app/.idp /app/backups /app/tls
 
 # Freeze the adapter inventory outside the application user's writable tree.
 # Unversioned/dev and alpha builds do not acquire a release manifest.
@@ -78,4 +84,4 @@ EXPOSE 8085 8443
 # pass the managed updater's journal, backup and integrity checks first.
 # Keep the default to one process; operators may scale after verifying DB capacity
 # and provider configuration. PostgreSQL serializes rotation across workers.
-CMD ["sh", "-c", "python scripts/startup_migration.py && alembic upgrade head && exec python scripts/web_runtime.py"]
+CMD ["python", "experiments/runtime-os/entrypoint.py"]

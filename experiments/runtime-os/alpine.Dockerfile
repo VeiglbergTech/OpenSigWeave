@@ -12,7 +12,7 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
+# Alpine stable musl runtime; resolved digest recorded before build.
 FROM python:3.15.3-alpine3.24
 
 ARG OSW_RELEASE_TAG=""
@@ -55,8 +55,10 @@ COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 RUN addgroup -g 10001 opensigweave \
     && adduser -D -H -u 10001 -G opensigweave -s /sbin/nologin opensigweave \
     && mkdir -p /data/signatures /app/.idp /app/backups /app/tls \
-    && chown -R 10001:10001 /app /data \
-    && chmod 0700 /app/backups /app/tls
+    && chown -R 0:0 /app /data \
+    && chmod -R go-w /app /data \
+    && chown -R 10001:10001 /data/signatures /app/.idp /app/backups /app/tls \
+    && chmod 0700 /data/signatures /app/.idp /app/backups /app/tls
 
 # Freeze the adapter inventory outside the application user's writable tree.
 # Unversioned/dev and alpha builds do not acquire a release manifest.
@@ -75,4 +77,4 @@ EXPOSE 8085 8443
 # pass the managed updater's journal, backup and integrity checks first.
 # Keep the default to one process; operators may scale after verifying DB capacity
 # and provider configuration. PostgreSQL serializes rotation across workers.
-CMD ["sh", "-c", "python scripts/startup_migration.py && alembic upgrade head && exec python scripts/web_runtime.py"]
+CMD ["python", "experiments/runtime-os/entrypoint.py"]

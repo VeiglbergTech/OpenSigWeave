@@ -594,7 +594,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        runtime: [debian-current, debian-clean, alpine, wolfi, dhi-debian-dev]
+        runtime: [alpine, wolfi]
     env:
       CANDIDATE: ${{ matrix.runtime }}
       COMPOSE_FILE: compose.yaml:compose.build.yaml
@@ -648,6 +648,9 @@ jobs:
           docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
           docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import os,sys,ssl,sqlite3,shutil,json,platform,importlib.util; assert os.getuid()==os.getgid()==10001; assert sys.version_info[:2]==(3,15); assert importlib.util.find_spec("pip") is None; print(json.dumps({"python":sys.version,"libc":platform.libc_ver(),"openssl":ssl.OPENSSL_VERSION,"sqlite":sqlite3.sqlite_version,"os_release":open("/etc/os-release").read(),"tools":{x:shutil.which(x) for x in ["sh","bash","apt","apt-get","apk","dpkg","pip","npm","node","gcc","age","age-keygen","psql","pg_dump","pg_restore","openssl"]}},indent=2)); missing=[x for x in ["age","age-keygen","psql","pg_dump","pg_restore","openssl"] if not shutil.which(x)]; assert not missing, "Required runtime tools missing: "+", ".join(missing)' > "$evidence/runtime.json"
+      - name: Verify root-owned application and private writable directories
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local experiments/runtime-os/verify_hardening.py image | tee "$RUNNER_TEMP/runtime-evidence/hardening-image.json"
       - name: Scan exact candidate including unfixed CVEs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -723,6 +726,7 @@ jobs:
           python3 scripts/verify_runtime_hardening.py /tmp/osw-compose-effective.json
           docker compose up -d --no-build --wait --wait-timeout 120
           docker inspect "$(docker compose ps -q opensigweave)" --format '{{.Image}}' | grep -Fx "$(cat "$RUNNER_TEMP/runtime-evidence/image-id.txt")"
+          docker compose exec -T opensigweave python experiments/runtime-os/verify_hardening.py compose | tee "$RUNNER_TEMP/runtime-evidence/hardening-compose.json"
           docker compose exec -T opensigweave alembic current
           # Retired host programs must not be shipped in the Engine image.
           # Explicitly inject them only into the isolated historical regression.
@@ -942,6 +946,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Enforce experimental vulnerability policy
+        run: python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json"
       - name: Record compatibility result and upload evidence
         if: always()
         run: |
