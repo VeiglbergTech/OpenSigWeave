@@ -3384,6 +3384,22 @@ function systemStatusManager() {
             ].map(([label, value]) => ({label, value: value || "Unknown"}));
         },
         adapterInvalid(field) { return !!this.adapterFieldErrors[field]; },
+        adapterErrorCode(response, data) {
+            const codes = {
+                invalid_settings: "OSW-ADP-001", configuration_changed: "OSW-ADP-002",
+                command_unavailable: "OSW-ADP-003", target_changed: "OSW-ADP-004",
+                https_required: "OSW-ADP-005", command_integrity: "OSW-ADP-006",
+                forbidden: "OSW-AUTH-001", csrf_failed: "OSW-AUTH-002",
+                session_expired: "OSW-AUTH-003", session_unavailable: "OSW-AUTH-004",
+                database_error: "OSW-SYS-001", internal_error: "OSW-SYS-002"
+            };
+            const code = Object.hasOwn(codes, data.code) ? codes[data.code] :
+                ({401: "OSW-AUTH-003", 403: "OSW-AUTH-001", 422: "OSW-ADP-001",
+                  409: "OSW-ADP-003", 503: "OSW-SYS-001"})[response.status] || "OSW-SYS-002";
+            const reference = typeof data.correlation_id === "string" &&
+                /^[a-f0-9]{32}$/.test(data.correlation_id) ? " · Ref: " + data.correlation_id : "";
+            return "Error: " + code + reference;
+        },
         adapterFailure(response, data) {
             const errors = Array.isArray(data.errors) ? data.errors : [];
             this.adapterFieldErrors = Object.fromEntries(errors.map(item => [item.field, item.message]));
@@ -3394,12 +3410,7 @@ function systemStatusManager() {
                     if (first) first.focus();
                 });
             }
-            return typeof data.detail === "string" ? data.detail : ({
-                401: "Sign in again to manage the mail server.",
-                403: "Administrator access and a current security token are required.",
-                413: "Settings are too large. Shorten the addresses or sender list.",
-                422: "Review the mail server fields and try again."
-            })[response.status] || "Server unavailable. Retry shortly.";
+            return this.adapterErrorCode(response, data);
         },
         hostReportTime(value) {
             return Number.isInteger(value) && value > 0 ? new Date(value * 1000).toLocaleString() : "Unknown";
@@ -3562,7 +3573,7 @@ function systemStatusManager() {
             } catch (error) {
                 this.management = {available: {}, reason: ""};
                 this.adapterSettingsError = error instanceof TypeError
-                    ? "Network error. Retry loading the saved settings." : error.message;
+                    ? "Error: OSW-NET-001" : error.message;
                 return false;
             } finally {
                 this.loadingAdapterSettings = false;
@@ -3590,8 +3601,8 @@ function systemStatusManager() {
             } catch (error) {
                 this.management = {available: {}, reason: ""};
                 this.adapterSettingsError = error instanceof TypeError
-                    ? "Network error. Check your connection and retry." : error.message;
-                notify("Mail-server settings were not saved.", "error");
+                    ? "Error: OSW-NET-001" : error.message;
+                notify(this.adapterSettingsError, "error");
                 return false;
             } finally {
                 this.savingAdapterSettings = false;
@@ -3635,22 +3646,26 @@ function systemStatusManager() {
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || typeof data.command !== "string" || !data.command) {
-                    notify("Command unavailable or saved target changed. Refresh and review.", "error");
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    notify(this.adapterSettingsError, "error");
                     return false;
                 }
                 if (this.savedAdapterForm !== savedForm || this.desiredConfigRevision !== revision ||
                         this.adapterSettingsDirty || this.resetHostBinding ||
                         this.target.source_commit !== target.source_commit ||
                         this.target.content_sha256 !== target.content_sha256) {
-                    notify("Settings changed. Review before copying.", "error");
+                    this.adapterSettingsError = "Error: OSW-ADP-002";
+                    notify(this.adapterSettingsError, "error");
                     return false;
                 }
                 // Do not store or render the secret-bearing response.
                 await navigator.clipboard.writeText(data.command);
+                this.adapterSettingsError = "";
                 notify("Host command copied. Run it on the Mailcow host.");
                 return true;
             } catch (_error) {
-                notify("Command could not be copied. Check HTTPS and clipboard permission.", "error");
+                this.adapterSettingsError = "Error: OSW-ADP-007";
+                notify(this.adapterSettingsError, "error");
                 return false;
             } finally {
                 this.copyingCommand = false;
