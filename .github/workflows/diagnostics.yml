@@ -672,6 +672,29 @@ jobs:
           format: cyclonedx
           exit-code: '0'
           output: ${{ runner.temp }}/runtime-evidence/sbom.cdx.json
+      - name: Catalog Fedora RPMs and application packages using Syft
+        if: matrix.runtime == 'fedora-minimal'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: opensigweave-source-test:local
+          format: syft-json
+          output-file: ${{ runner.temp }}/runtime-evidence/syft.json
+          upload-artifact: 'false'
+          upload-release-assets: 'false'
+      - name: Scan Fedora packages using Grype
+        if: matrix.runtime == 'fedora-minimal'
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: ${{ runner.temp }}/runtime-evidence/syft.json
+          output-format: json
+          output-file: ${{ runner.temp }}/runtime-evidence/grype.json
+          fail-build: 'false'
+          only-fixed: 'false'
+          cache-db: 'false'
+      - name: Record actual Fedora RPM inventory
+        if: matrix.runtime == 'fedora-minimal'
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint rpm opensigweave-source-test:local -qa --qf '%{NAME}\\n' > "$RUNNER_TEMP/runtime-evidence/rpm-names.txt"
       - name: Summarize vulnerabilities (not a release gate)
         run: python3 experiments/runtime-os/summarize.py "$RUNNER_TEMP/runtime-evidence"
       - name: Set up Python
@@ -949,7 +972,7 @@ jobs:
           retention-days: 14
 
       - name: Enforce experimental vulnerability policy
-        run: python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json"
+        run: python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json" "$CANDIDATE"
       - name: Record compatibility result and upload evidence
         if: always()
         run: |
