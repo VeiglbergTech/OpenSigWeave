@@ -36,10 +36,14 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends age postgresql-client openssl \
     # Trixie has no fix yet for CVE-2026-119586 / CVE-2026-91094. Upgrade only
     # the affected runtime packages to Debian's fixed Sid versions.
+    # CVE-2026-137717: keep the Kerberos client dependency family at the
+    # same fixed Debian source version; PostgreSQL backup/restore needs libpq.
     && printf '%s\n' 'deb http://deb.debian.org/debian sid main' > /etc/apt/sources.list.d/opensigweave-security.list \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         dpkg=1.23.12 libsqlite3-0=3.55.0-1 \
+        libgssapi-krb5-2=1.22.3-1 libkrb5-3=1.22.3-1 \
+        libk5crypto3=1.22.3-1 libkrb5support0=1.22.3-1 \
     && rm -f /etc/apt/sources.list.d/opensigweave-security.list \
     && rm -rf /var/lib/apt/lists/*
 
