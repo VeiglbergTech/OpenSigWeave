@@ -32,9 +32,14 @@ WORKDIR /app
 
 # Wolfi package availability is part of the compatibility experiment.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache python-3.15 py3.15-pip age \
-        'postgresql-17-client>=17.11-r0' 'postgresql-17-client-base>=17.11-r0' \
-        openssl shadow ca-certificates \
+    && apk add --no-cache python-3.15 py3.15-pip age openssl shadow ca-certificates \
+    && (apk add --no-cache 'postgresql-17-client>=17.11-r0' 'postgresql-17-client-base>=17.11-r0' \
+        || { \
+            echo 'Default repository has no usable patched PostgreSQL 17 client; checking official public Wolfi repository with existing trusted keys'; \
+            apk add --no-cache --repository https://packages.wolfi.dev/os \
+                'postgresql-17-client>=17.11-r0' 'postgresql-17-client-base>=17.11-r0' \
+            || { echo 'BLOCKED: patched PostgreSQL 17 client unavailable from trusted Wolfi repositories'; exit 1; }; \
+        }) \
     && apk info -v postgresql-17-client postgresql-17-client-base \
     && pg_dump --version && pg_restore --version \
     && python3.15 -m venv --without-pip /opt/osw-venv
