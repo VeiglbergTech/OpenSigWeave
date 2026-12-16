@@ -904,10 +904,19 @@ async function main() {
       const manager = window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]'));
       return { error: manager.error, state: manager.state };
     });
-    assert.match(errorState.error, /^Error: OSW-WS-001$/,
-      "a failing WebSocket status snapshot must expose its diagnostic code without waiting for a later live frame");
+    assert.match(errorState.error, /^Error: OSW-SYS-001$/,
+      "unstructured WebSocket failure must receive a safe fallback code immediately");
     assert.doesNotMatch(errorState.error, /Synthetic dependency outage/,
       "untrusted realtime errors must never be shown in the portal");
+    const structuredState = await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("osw-realtime-status-error", {
+        detail: {error_code: "OSW-WS-001", correlation_id: "a".repeat(32),
+                 message: "Secret backend exception"}
+      }));
+      return window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]')).error;
+    });
+    assert.equal(structuredState, "Error: OSW-WS-001 · Ref: " + "a".repeat(32));
+    assert.doesNotMatch(structuredState, /Secret backend exception/);
     assert.equal(errorState.state, "Unavailable");
     await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
