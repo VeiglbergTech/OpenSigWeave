@@ -8,6 +8,32 @@ from scripts import mailcow_setup as setup
 
 
 class MailcowSetupTests(unittest.TestCase):
+
+    def test_mailcow_root_blocks_untrusted_acl_before_docker(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "docker-compose.yml").write_text("services: {}")
+            (root / "data/conf/rspamd").mkdir(parents=True)
+            with patch.object(setup.mount, "_trusted_directory",
+                              side_effect=ValueError("OSW-BST-002 path=/opt/mailcow-dockerized reason=ACCESS_ACL_UID_1000_WRITABLE")), patch.object(
+                    setup.subprocess, "run") as docker:
+                with self.assertRaisesRegex(ValueError, "OSW-BST-002"):
+                    setup.mailcow_root(str(root))
+                docker.assert_not_called()
+
+    def test_mailcow_root_checks_project_file_before_docker(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "docker-compose.yml").write_text("services: {}")
+            (root / "data/conf/rspamd").mkdir(parents=True)
+            with patch.object(setup.mount, "_trusted_directory"), patch.object(
+                    setup.mount, "_protected_regular", side_effect=ValueError("unsafe compose")), patch.object(
+                    setup.subprocess, "run") as docker:
+                with self.assertRaisesRegex(ValueError, "unsafe compose"):
+                    setup.mailcow_root(str(root))
+                docker.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
