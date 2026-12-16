@@ -63,16 +63,16 @@ class PolicyMountTests(unittest.TestCase):
             self.assertFalse(mount._root_group_private())
 
     def test_path_diagnostic_and_symlink_refusal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            outside = root / "outside"
-            outside.mkdir()
-            linked = root / "linked"
-            linked.symlink_to(outside, target_is_directory=True)
-            with patch.object(mount.os, "geteuid", return_value=0), patch.object(
-                    mount.os, "getxattr", side_effect=OSError(__import__("errno").ENODATA,"no acl")):
-                with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=.*linked reason=NOT_ROOT_OWNED_DIRECTORY"):
-                    mount._trusted_directory(linked)
+        import stat
+        from types import SimpleNamespace
+        def fake_lstat(path):
+            mode = (stat.S_IFLNK | 0o777) if str(path) == "/opt/linked" else (stat.S_IFDIR | 0o755)
+            return SimpleNamespace(st_mode=mode, st_uid=0, st_gid=0)
+        with patch.object(mount.os, "geteuid", return_value=0), patch.object(
+                mount.Path, "lstat", fake_lstat), patch.object(
+                mount.os, "getxattr", side_effect=OSError(__import__("errno").ENODATA, "no acl")):
+            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=/opt/linked reason=NOT_ROOT_OWNED_DIRECTORY"):
+                mount._trusted_directory(Path("/opt/linked"))
 
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
