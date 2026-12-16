@@ -2192,13 +2192,25 @@ class BrowserSessionSettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
     offer_remember_me: bool
-    remember_duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
+    # Optional only for existing two-field API clients. New Web Interface
+    # forms always submit the third duration explicitly.
+    remember_duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000] | None = None
 
     @model_validator(mode="after")
     def check_remember_duration(self):
-        if self.offer_remember_me and self.remember_duration_seconds <= self.duration_seconds:
+        if (self.offer_remember_me and self.remember_duration_seconds is not None
+                and self.remember_duration_seconds <= self.duration_seconds):
             raise ValueError("Remember me duration must exceed the standard session duration")
         return self
+
+
+def _compatible_remember_duration(standard: int, extended: int | None,
+                                  previous: int | None) -> int:
+    if extended is not None:
+        return extended
+    if previous in SESSION_DURATIONS and previous > standard:
+        return previous
+    return next((v for v in SESSION_DURATIONS if v > standard), standard)
 
 
 @app.get("/api/admin/local-browser-session-settings")
@@ -2218,9 +2230,14 @@ def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: 
     if row is None:
         row = BrowserSessionSettingsDB(id=1)
         db.add(row)
+    extended = _compatible_remember_duration(
+        payload.duration_seconds, payload.remember_duration_seconds,
+        row.remember_duration_seconds)
+    if payload.offer_remember_me and extended <= payload.duration_seconds:
+        raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
     row.duration_seconds = payload.duration_seconds
     row.offer_remember_me = payload.offer_remember_me
-    row.remember_duration_seconds = payload.remember_duration_seconds
+    row.remember_duration_seconds = extended
     db.commit()
     return read_browser_settings(db)
 
@@ -2657,7 +2674,12 @@ def _write_provider_browser_policy(db: Session, provider_id: str,
     if policy is not None:
         row.duration_seconds = policy.duration_seconds
         row.offer_remember_me = policy.offer_remember_me
-        row.remember_duration_seconds = policy.remember_duration_seconds
+        extended = _compatible_remember_duration(
+            policy.duration_seconds, policy.remember_duration_seconds,
+            row.remember_duration_seconds)
+        if policy.offer_remember_me and extended <= policy.duration_seconds:
+            raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
+        row.remember_duration_seconds = extended
 
 
 def _revoke_provider_sessions(db: Session, provider_id: str):
