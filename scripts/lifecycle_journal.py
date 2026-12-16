@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import tempfile
 
 try:
     from scripts.lifecycle_metadata import MetadataError, atomic_write, read, validate
@@ -83,6 +84,36 @@ def _sync_parent(path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def advance(path: Path, *, expected_stage: str, next_stage: str) -> None:
+    """Durably advance one verified stage at a time; refuse competing writers."""
+    order = ("preflight", "backup-verified", "artifact-verified",
+             "migration", "restart-verify", "commit-metadata")
+    if expected_stage not in order[:-1] or order[order.index(expected_stage) + 1] != next_stage:
+        raise MetadataError("Invalid lifecycle stage transition")
+    record = read_transaction(path)
+    if record is None or record["stage"] != expected_stage:
+        raise MetadataError("Lifecycle stage changed unexpectedly")
+    record["stage"] = next_stage
+    fd, filename = tempfile.mkstemp(prefix=".journal-", dir=path.parent)
+    temporary = Path(filename)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, sort_keys=True)
+            handle.write("\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
+        # Caller holds the host lifecycle lock. Re-check the on-disk stage
+        # immediately before replacement to avoid an accidental stale write.
+        if (path.is_symlink() or
+                (read_transaction(path) or {}).get("stage") != expected_stage):
+            raise MetadataError("Lifecycle journal changed before stage commit")
+        os.replace(temporary, path)
+        _sync_parent(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def finalize(path: Path, metadata_path: Path, verified_record: dict) -> None:
