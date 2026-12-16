@@ -243,7 +243,7 @@
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
         <p class="osw-idp-help">LDAP can also be assigned for directory provisioning. Existing Authentik providers retain their API settings.</p>
-         <section class="osw-idp-inline-section osw-card space-y-3" aria-label="Browser Session Settings">
+         <section x-show="editorSection === 'web'" class="osw-idp-inline-section osw-card space-y-3" aria-label="Browser Session Settings">
            <h3 class="font-semibold">Browser Session Settings</h3>
            <p class="osw-idp-help">Provider-specific Web Interface sessions. Independent from User Provisioning.</p>
            <label class="osw-idp-field">Standard session duration
