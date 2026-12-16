@@ -31,8 +31,8 @@ class CommandBlockerDiagnosticTests(unittest.TestCase):
                                              key_available=True), "command_unavailable")
 
     def test_code_registration(self):
-        from core.error_registry import PUBLIC_CODES, DOMAIN_ERRORS
+        from core.error_registry import PUBLIC_CODES, ALL_CODES
         for key in ("missing_configuration", "host_binding", "channel_mismatch",
                     "manifest_unavailable", "channel_unavailable", "credential_unavailable",
                     "integrity_review"):
-            self.assertIn(PUBLIC_CODES[key], DOMAIN_ERRORS)
+            self.assertIn(PUBLIC_CODES[key], ALL_CODES)
