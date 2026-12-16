@@ -1143,9 +1143,9 @@ class LegacyMigration:
         # image mode and size knobs. Preserve strict matching for all other
         # settings and for older Engine configurations.
         comparable = dict(options)
-        fixed = {"inline_images": "cid", "max_message_size_mib": 100, "max_output_size_mib": 125}
-        if all(wanted_options[name] == value for name, value in fixed.items()):
-            comparable.update(fixed)
+        managed_defaults = {"inline_images": "cid", "max_message_size_mib": 100, "max_output_size_mib": 125}
+        if all(wanted_options[name] == value for name, value in managed_defaults.items()):
+            comparable.update(managed_defaults)
         require(state.get("failure_policy", "enabled") == desired["settings"]["failure_policy"] and
                 comparable == wanted_options,
                 "Legacy administrative settings differ from Engine; save matching Adapter Settings before migration")

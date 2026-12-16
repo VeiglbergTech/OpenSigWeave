@@ -32,7 +32,7 @@ from core.engine_contract import SignatureEngineResult
 from database import Base
 from signature_storage import SignatureFileStore
 from identity.attributes import IdentityAttributes
-from models import IdentityCacheDB
+from models import DomainDB, IdentityCacheDB
 
 
 class SignatureCatalogApiTests(unittest.TestCase):
