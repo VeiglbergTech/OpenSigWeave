@@ -47,7 +47,7 @@ const fetch = async (target) => {
 };
 const context = { URLSearchParams, fetch, document };
 vm.createContext(context);
-vm.runInContext(portal.slice(start, end) + "\nthis.makeBackupManager = backupManager;", context);
+vm.runInContext(portal.slice(portal.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS"), portal.indexOf("// END SHARED ERROR DIAGNOSTICS")) + "\n" + portal.slice(start, end) + "\nthis.makeBackupManager = backupManager;", context);
 const manager = context.makeBackupManager();
 const make = n => Array.from({ length: n }, (_, i) => ({
     id: String(i + 1).padStart(32, "0"),

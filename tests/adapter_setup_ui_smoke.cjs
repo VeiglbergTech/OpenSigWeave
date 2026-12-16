@@ -49,8 +49,15 @@ const context = {
   }
 };
 vm.createContext(context);
-vm.runInContext(source.slice(start, end) + "\nthis.create = systemStatusManager;", context);
+vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS"), source.indexOf("// END SHARED ERROR DIAGNOSTICS")) + "\n" + source.slice(start, end) + "\nthis.create = systemStatusManager;", context);
 (async () => {
+  const diagnostic = (response, data) => vm.runInContext("oswResponseError(testResponse, testData)", Object.assign(context, {testResponse:response,testData:data}));
+  const reference = "1".repeat(32);
+  assert.equal(diagnostic({status:409,headers:{get:name=>name.endsWith("Code")?"OSW-DOM-002":reference}}, {detail:"secret"}), "Error: OSW-DOM-002 · Ref: "+reference);
+  assert.equal(diagnostic({status:502}, {detail:"<html>secret</html>"}), "Error: OSW-SYS-003");
+  assert.equal(diagnostic({status:200,ok:true}, {error_code:"OSW-UNKNOWN-999",correlation_id:"secret"}), "Error: OSW-NET-002");
+  assert.equal(diagnostic({status:403}, {error_code:"OSW-AUTH-002",correlation_id:reference}), "Error: OSW-AUTH-002 · Ref: "+reference);
+  assert.equal(diagnostic({status:403}, {error_code:"OSW-AUTH-002",correlation_id:"secret"}), "Error: OSW-AUTH-002");
   const ui = context.create();
   assert.equal(ui.managementTab, "status");
   assert.equal(await ui.loadAdapterSettings(), true);

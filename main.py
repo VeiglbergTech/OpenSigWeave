@@ -822,7 +822,7 @@ app.add_middleware(BackupSnapshotGateMiddleware)
 # Direct Uvicorn delivery also supports gzip; proxies must preserve Vary.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 # Outermost API error references preserve the existing response contracts.
-from core.error_registry import ApiErrorReferenceMiddleware, diagnostic_headers, ENGINE_CODES
+from core.error_registry import ApiErrorReferenceMiddleware, diagnostic_headers, ENGINE_CODES, new_reference
 app.add_middleware(ApiErrorReferenceMiddleware)
 
 templates = Jinja2Templates(directory="templates")
@@ -3066,9 +3066,11 @@ async def portal_realtime_socket(websocket: WebSocket):
                             await websocket.send_json({"type": "system-status", "data": status})
                             last_status = fingerprint
                     except Exception as exc:
-                        logger.warning("Realtime system status snapshot failed (%s)", type(exc).__name__)
                         if last_status != "error":
-                            await websocket.send_json({"type": "system-status-error", "message": "System status unavailable"})
+                            reference = new_reference()
+                            logger.warning("Realtime status failed: code=OSW-WS-001 reference=%s", reference)
+                            await websocket.send_json({"type": "system-status-error", "message": "System status unavailable",
+                                                       "error_code": "OSW-WS-001", "correlation_id": reference})
                         last_status = "error"
         except asyncio.CancelledError:
             raise

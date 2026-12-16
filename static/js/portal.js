@@ -1,6 +1,69 @@
 const userData = JSON.parse(document.body.dataset.userData || "{}");
 const opensigweaveCsrfToken = document.body.dataset.csrfToken || "";
 const originalFetch = window.fetch.bind(window);
+// BEGIN SHARED ERROR DIAGNOSTICS (keep registry parity tests green).
+const OSW_KNOWN_CODES = new Set(["OSW-ADP-001","OSW-ADP-002","OSW-ADP-003","OSW-ADP-004","OSW-ADP-005","OSW-ADP-006","OSW-ADP-007","OSW-ADP-008","OSW-ADP-009","OSW-ADP-010","OSW-ADP-011","OSW-ADP-012","OSW-ADP-013","OSW-ADP-014","OSW-ADP-015","OSW-ADP-016","OSW-ADP-017","OSW-AUTH-001","OSW-AUTH-002","OSW-AUTH-003","OSW-AUTH-004","OSW-AUTH-005","OSW-AUTH-006","OSW-AUTH-007","OSW-AUTH-008","OSW-AUTH-009","OSW-AUTH-010","OSW-BKP-001","OSW-BKP-002","OSW-BKP-003","OSW-BKP-004","OSW-BKP-005","OSW-BKP-006","OSW-BKP-007","OSW-BKP-008","OSW-BKP-009","OSW-BKP-010","OSW-BKP-011","OSW-BKP-012","OSW-BKP-013","OSW-BKP-014","OSW-BKP-015","OSW-BKP-016","OSW-BKP-017","OSW-BKP-018","OSW-BKP-019","OSW-BKP-020","OSW-BKP-021","OSW-BRD-001","OSW-BRD-002","OSW-BRD-003","OSW-BRD-004","OSW-BRD-005","OSW-BRD-006","OSW-BST-001","OSW-BST-002","OSW-BST-003","OSW-BST-004","OSW-BST-005","OSW-BST-006","OSW-BST-007","OSW-BST-008","OSW-BST-009","OSW-DB-001","OSW-DB-002","OSW-DB-003","OSW-DOM-001","OSW-DOM-002","OSW-DOM-003","OSW-DOM-004","OSW-ENG-001","OSW-ENG-002","OSW-ENG-003","OSW-ENG-004","OSW-ENG-005","OSW-ENG-006","OSW-ENG-007","OSW-ENG-008","OSW-ENG-009","OSW-ENG-010","OSW-ENG-011","OSW-ENG-012","OSW-ENG-013","OSW-EXP-001","OSW-IDP-001","OSW-IDP-002","OSW-IDP-003","OSW-IDP-004","OSW-IDP-005","OSW-IDP-006","OSW-IDP-007","OSW-IDP-008","OSW-IDP-009","OSW-IDP-010","OSW-IDP-011","OSW-IDP-012","OSW-IDP-013","OSW-IDP-014","OSW-IDP-015","OSW-IDP-016","OSW-IMP-001","OSW-IMP-002","OSW-MIME-001","OSW-MIME-002","OSW-MIME-003","OSW-MIME-004","OSW-MIME-005","OSW-MIME-006","OSW-MIME-007","OSW-NET-001","OSW-NET-002","OSW-REQ-001","OSW-REQ-002","OSW-REQ-003","OSW-REQ-004","OSW-REQ-005","OSW-REQ-006","OSW-REQ-007","OSW-REQ-008","OSW-REQ-009","OSW-RULE-001","OSW-RULE-002","OSW-RULE-003","OSW-RULE-004","OSW-RULE-005","OSW-RULE-006","OSW-RULE-007","OSW-RULE-008","OSW-RULE-009","OSW-RULE-010","OSW-RULE-011","OSW-RULE-012","OSW-RULE-013","OSW-RULE-014","OSW-RULE-015","OSW-RULE-016","OSW-RULE-017","OSW-RULE-018","OSW-RULE-019","OSW-RULE-020","OSW-RULE-021","OSW-SIG-001","OSW-SIG-002","OSW-SIG-003","OSW-SIG-004","OSW-SIG-005","OSW-SIG-006","OSW-SIG-007","OSW-SIG-008","OSW-SIG-009","OSW-SIG-010","OSW-SIG-011","OSW-SIG-012","OSW-SIG-013","OSW-SIG-014","OSW-SIG-015","OSW-SIG-016","OSW-SIG-017","OSW-SIG-018","OSW-SIG-019","OSW-SIG-020","OSW-SYS-001","OSW-SYS-002","OSW-SYS-003","OSW-SYS-004","OSW-UI-001","OSW-UI-002","OSW-USR-001","OSW-USR-002","OSW-USR-003","OSW-WS-001","OSW-WS-002"]);
+const OSW_HTTP_CODES = {400:"OSW-REQ-001",401:"OSW-AUTH-003",403:"OSW-AUTH-001",
+    404:"OSW-REQ-002",405:"OSW-REQ-003",409:"OSW-REQ-004",413:"OSW-REQ-005",
+    415:"OSW-REQ-006",422:"OSW-REQ-007",429:"OSW-REQ-008",502:"OSW-SYS-003",
+    503:"OSW-SYS-001",504:"OSW-SYS-004"};
+const OSW_LEGACY_ADAPTER_CODES = {
+    invalid_settings:"OSW-ADP-001",configuration_changed:"OSW-ADP-002",
+    command_unavailable:"OSW-ADP-003",target_changed:"OSW-ADP-004",
+    https_required:"OSW-ADP-005",command_integrity:"OSW-ADP-006",
+    forbidden:"OSW-AUTH-001",csrf_failed:"OSW-AUTH-002",session_expired:"OSW-AUTH-003",
+    session_unavailable:"OSW-AUTH-004",database_error:"OSW-SYS-001",internal_error:"OSW-SYS-002"
+};
+const OSW_ADAPTER_FIELDS = {"mail_server":"Choose a supported mail server.","failure_policy":"Choose Enabled or Disabled for Failure Policy.","engine_url":"Enter an HTTPS Engine address without credentials, query or fragment. Use the site root or /api/v1/engine/signatures/.","monitoring_interval":"Enter a check interval of 30 to 3600 whole seconds.","monitoring_enabled":"Choose whether to enable monitoring.","controller_url":"Use a private numeric HTTP(S) controller address without credentials or a path, or clear the optional field.","bootstrap.root":"Enter an absolute Mailcow directory without spaces, traversal or special characters; leave blank for /opt/mailcow.","bootstrap.policy_sync_interval_seconds":"Enter a policy refresh interval of 30 to 3600 whole seconds.","bootstrap.adapter_settings":"Review the adapter options. Both MIME size limits must be set, and output must be at least input. Use unique exact sender mailboxes.","bootstrap.adapter_settings.inline_images":"Choose external or CID inline images.","bootstrap.adapter_settings.max_response_size":"Enter a response limit of 1024 to 8388608 bytes.","bootstrap.adapter_settings.timeout":"Enter a timeout from 0.5 to 15 seconds.","bootstrap.adapter_settings.max_message_size_mib":"Enter an input limit of 1 to 100 MiB.","bootstrap.adapter_settings.max_output_size_mib":"Enter an output limit of 1 to 125 MiB, at least the input limit.","bootstrap.adapter_settings.system_mail_senders":"Enter unique exact lowercase sender addresses, at most 64.","bootstrap":"Review the Mailcow settings. Reload outdated forms; the Engine owns the source target.","action":"Choose a supported administrative command.","config_revision":"Reload the saved configuration.","source_commit":"Reload the current Engine target.","content_sha256":"Reload the current Engine target.","reset_adapter_status":"Review the host binding reset.","body":"Send a valid settings object. Reload the page if the form is outdated."};
+function oswReference(value) {
+    return typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : "";
+}
+function oswFormatError(code, reference = "") {
+    return "Error: " + (OSW_KNOWN_CODES.has(code) ? code : "OSW-UI-001") +
+        (oswReference(reference) ? " · Ref: " + reference : "");
+}
+function oswResponseError(response, data = null, adapter = false) {
+    const headerCode = response?.headers?.get?.("X-OSW-Error-Code");
+    const headerReference = response?.headers?.get?.("X-OSW-Correlation-ID");
+    if (OSW_KNOWN_CODES.has(headerCode)) {
+        const matchingReference = data?.error_code === headerCode ? data.correlation_id : "";
+        return oswFormatError(headerCode, oswReference(headerReference) || matchingReference);
+    }
+    if (OSW_KNOWN_CODES.has(data?.error_code))
+        return oswFormatError(data.error_code, data.correlation_id);
+    if (adapter && Object.hasOwn(OSW_LEGACY_ADAPTER_CODES, data?.code))
+        return oswFormatError(OSW_LEGACY_ADAPTER_CODES[data.code], data.correlation_id);
+    const status = response?.status;
+    const fallback = adapter ? ({409:"OSW-ADP-003",422:"OSW-ADP-001"})[status] : null;
+    return oswFormatError(fallback || OSW_HTTP_CODES[status] ||
+        (response?.ok === true ? "OSW-NET-002" : status === 0 ? "OSW-NET-001" :
+            status >= 500 ? "OSW-SYS-002" : status >= 400 ? "OSW-REQ-001" : "OSW-NET-002"));
+}
+class OswDiagnosticError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "OswDiagnosticError";
+    }
+}
+function oswHttpError(response, data = null, adapter = false) {
+    return new OswDiagnosticError(oswResponseError(response, data, adapter));
+}
+function oswCaughtError(error) {
+    if (error instanceof OswDiagnosticError) return error.message;
+    return oswFormatError(error?.name === "SyntaxError" ? "OSW-NET-002" : "OSW-UI-001");
+}
+function oswAdapterFieldErrors(data) {
+    const fields = Object.create(null);
+    for (const item of Array.isArray(data?.errors) ? data.errors : []) {
+        if (!item || !Object.hasOwn(OSW_ADAPTER_FIELDS, item.field)) continue;
+        fields[item.field] = item.field === "mail_server" &&
+            item.message === "Select Mailcow / Rspamd for bootstrap settings."
+            ? item.message : OSW_ADAPTER_FIELDS[item.field];
+    }
+    return fields;
+}
+// END SHARED ERROR DIAGNOSTICS
+
 let portalSessionRedirecting = false;
 let portalSessionCheckInFlight = null;
 let portalSessionLastCheckStartedAt = 0;
@@ -66,7 +129,13 @@ window.fetch = async (resource, options = {}) => {
         headers.set("X-CSRF-Token", opensigweaveCsrfToken);
         options = { ...options, headers };
     }
-    const response = await originalFetch(resource, options);
+    let response;
+    try {
+        response = await originalFetch(resource, options);
+    } catch (error) {
+        if (error?.name === "AbortError" || options.signal?.aborted) throw error;
+        throw new OswDiagnosticError(oswFormatError("OSW-NET-001"));
+    }
     // Some admin endpoints return 403 for missing sessions, while other
     // operations return legitimate 401/403 errors. Check the real session
     // before redirecting; never mistake a permission error for a logout.
@@ -110,7 +179,7 @@ const portalRealtime = (() => {
             try { message = JSON.parse(event.data); } catch (_error) { return; }
             if (!message || typeof message !== "object") return;
             if (message.type === "system-status") emit("osw-realtime-status", message.data);
-            if (message.type === "system-status-error") emit("osw-realtime-status-error", message.message);
+            if (message.type === "system-status-error") emit("osw-realtime-status-error", message);
             if (message.type === "resource-changed") {
                 const path = String(message.path || "");
                 emit("osw-realtime-change", path);
@@ -220,7 +289,7 @@ const portalTabData = (() => {
                 }
                 return ok;
             }).catch(error => {
-                console.error("OpenSigWeave: could not refresh " + section, error);
+                notify(oswCaughtError(error), "error");
                 return false;
             }).finally(() => {
                 view.inFlight = null;
@@ -278,7 +347,7 @@ const portalTabData = (() => {
             const response = await fetch("/api/my-signature/effective", {
                 credentials: "same-origin", cache: "no-store"
             });
-            if (!response.ok) throw new Error("Could not load the effective signature (" + response.status + ").");
+            if (!response.ok) throw oswHttpError(response);
             const data = await response.json();
             personalEffective = data;
             raw.value = data.html_content || "";
@@ -287,11 +356,22 @@ const portalTabData = (() => {
             return data;
         }
         const notify = (msg, type = 'success') => window.dispatchEvent(new CustomEvent('notify', { detail: { msg, type } }));
+        // Uncaught diagnostic failures from event handlers still receive normal accessible feedback.
+        window.addEventListener("unhandledrejection", event => {
+            if (!(event.reason instanceof OswDiagnosticError)) return;
+            event.preventDefault();
+            notify(oswCaughtError(event.reason), "error");
+        });
+        window.addEventListener("error", event => {
+            if (!(event.error instanceof OswDiagnosticError)) return;
+            event.preventDefault();
+            notify(oswCaughtError(event.error), "error");
+        });
 
         // Keep HTML editing available even if a visual asset fails or times out.
         // A retry upgrades the same host without losing typed raw HTML.
         function mountHtmlEditorFallback(host, raw, options, error) {
-            console.error("OpenSigWeave: CKEditor unavailable; using HTML source editor.", error);
+            console.error("OpenSigWeave: CKEditor unavailable; using HTML source editor.", oswCaughtError(error));
             const warning = document.createElement("p");
             warning.setAttribute("role", "alert");
             warning.className = "mb-2 text-sm text-amber-300";
@@ -511,7 +591,7 @@ const portalTabData = (() => {
             })().catch(error => {
                 personalEditorReady = false;
                 personalEditorFlight = null;
-                notify(error.message, "error");
+                notify(oswCaughtError(error), "error");
             });
             return personalEditorFlight;
         }
@@ -550,7 +630,7 @@ const portalTabData = (() => {
             if (res.ok) {
                 await reloadPersonalEffective();
                 notify("Signature saved.");
-            } else notify("Could not save signature.", "error");
+            } else notify(oswResponseError(res), "error");
         }
 
         // Shared import dialog for personal and administrator user overrides.
@@ -610,13 +690,13 @@ const portalTabData = (() => {
                         });
                         const result = await response.json();
                         if (controller.signal.aborted || !this.show || this.target !== target) return;
-                        if (!response.ok || !result.url) throw new Error(result.detail || "Image import failed.");
+                        if (!response.ok || !result.url) throw oswHttpError(response, result);
                         editor.insertImage(result.url);
                         this.close();
                         notify("Image added to the signature.");
                     } catch (error) {
                         if (!controller.signal.aborted)
-                            notify(error && error.message ? error.message : "Image import failed.", "error");
+                            notify(oswCaughtError(error), "error");
                     } finally {
                         if (this.controller === controller) {
                             this.controller = null;
@@ -735,7 +815,7 @@ const portalTabData = (() => {
                 try {
                     const current = await reloadPersonalEffective();
                     this.emit("open-preview", { html: current.preview_html, rendered: true });
-                } catch (error) { notify(error.message, "error"); }
+                } catch (error) { notify(oswCaughtError(error), "error"); }
             } else {
                 this.emit("open-preview", { html: raw });
             }
@@ -771,7 +851,7 @@ function domainManager() { return {
     async downloadPolicy() {
         try {
             const response = await fetch('/api/v1/mail/domain-policy', { cache: 'no-store', credentials: 'same-origin' });
-            if (!response.ok) throw new Error('HTTP ' + response.status);
+            if (!response.ok) throw oswHttpError(response);
             const policy = await response.json();
             if (!/^[a-f0-9]{64}$/.test(policy.policy_version || '')) throw new Error('Invalid policy version');
             this.desiredPolicyVersion = policy.policy_version;
@@ -786,7 +866,7 @@ function domainManager() { return {
             URL.revokeObjectURL(url);
             notify('Desired policy ' + this.desiredPolicyVersion + '. Confirm the matching version on every Mailcow host; downloading is not an acknowledgment.');
         } catch (error) {
-            notify('Could not export domain policy: ' + error.message, 'error');
+            notify('Could not export domain policy: ' + oswCaughtError(error), 'error');
         }
     },
     async fetchDomains() {
@@ -796,9 +876,9 @@ function domainManager() { return {
             fetch('/api/v1/mail/domain-policy', { cache: 'no-store', credentials: 'same-origin' })
         ]);
         if (domainsResponse.ok) this.domains = await domainsResponse.json();
-        else notify('Could not load domains.', 'error');
+        else notify(oswResponseError(domainsResponse), 'error');
         if (providersResponse.ok) this.providers = await providersResponse.json();
-        else notify('Could not load identity providers.', 'error');
+        else notify(oswResponseError(providersResponse), 'error');
         if (policyResponse.ok) {
             const policy = await policyResponse.json().catch(() => null);
             this.desiredPolicyVersion = /^[a-f0-9]{64}$/.test(policy?.policy_version || '')
@@ -888,7 +968,7 @@ function identityProviderManager() { return {
     async fetchAll() {
         const response = await fetch('/api/admin/identity-providers');
         if (!response.ok) {
-            notify('Could not load identity providers.', 'error');
+            notify(oswResponseError(response), 'error');
             return false;
         }
         this.providers = await response.json();
@@ -898,7 +978,7 @@ function identityProviderManager() { return {
     async loadSessionSettings() {
         const response=await fetch('/api/admin/browser-session-settings');
         if (response.ok) this.sessionSettings=await response.json();
-        else notify('Could not load browser session settings.', 'error');
+        else notify(oswResponseError(response), 'error');
     },
     async saveSessionSettings() {
         if (this.sessionSaving) return;
@@ -911,11 +991,11 @@ function identityProviderManager() { return {
                     offer_remember_me:!!this.sessionSettings.offer_remember_me
                 })
             });
-            if (!response.ok) throw new Error('HTTP '+response.status);
+            if (!response.ok) throw oswHttpError(response);
             this.sessionSettings=await response.json();
             notify('Browser session settings saved.');
         } catch (_error) {
-            notify('Could not save session settings.', 'error');
+            notify(oswCaughtError(_error), 'error');
             await this.loadSessionSettings();
         } finally { this.sessionSaving=false; }
     },
@@ -926,7 +1006,7 @@ function identityProviderManager() { return {
     async loadMappingRoles() {
         const response = await fetch('/api/admin/oidc-role-mappings/roles');
         if (response.ok) this.mappingRoles = await response.json();
-        else { this.mappingRoles = []; notify('Could not load supported roles.', 'error'); }
+        else { this.mappingRoles = []; notify(oswResponseError(response), 'error'); }
     },
     markEditorDirty() {
         // Input/change tracking alone does not detect Add/Delete buttons.
@@ -960,7 +1040,7 @@ function identityProviderManager() { return {
             if (wantsProvision) requests.push(fetch('/api/admin/idp-provisioning-groups?provider_id='+
                 encodeURIComponent(providerId)));
             const responses = await Promise.all(requests);
-            if (responses.some(item => !item.ok)) throw new Error('HTTP '+responses.find(item => !item.ok).status);
+            if (responses.some(item => !item.ok)) throw oswHttpError(responses.find(item => !item.ok));
             const bodies = await Promise.all(responses.map(item => item.json()));
             if (generation !== this.editorGeneration || this.form.original_id !== providerId) return;
             let index = 0;
@@ -970,7 +1050,7 @@ function identityProviderManager() { return {
             this.editorProvisioningGroups = this.storedProvisioningGroups.map(item => ({...item, draftKey:item.id}));
         } catch (_error) {
             if (generation === this.editorGeneration) {
-                this.editorError = 'Could not load this provider\'s group settings. No changes were made.';
+                this.editorError = oswCaughtError(_error) + ' · No changes were made.';
                 notify(this.editorError, 'error');
             }
         } finally {
@@ -1053,12 +1133,8 @@ function identityProviderManager() { return {
         const response = await fetch(url, {method, headers:{'Content-Type':'application/json'},
             ...(payload ? {body:JSON.stringify(payload)} : {})});
         if (!response.ok) {
-            let detail = 'HTTP '+response.status;
-            try {
-                const data = await response.json();
-                if (typeof data.detail === 'string') detail = data.detail;
-            } catch (_error) { /* Keep generic status. */ }
-            throw new Error(detail);
+            const data = await response.json().catch(() => null);
+            throw oswHttpError(response, data);
         }
         return method === 'DELETE' ? null : response.json();
     },
@@ -1156,7 +1232,7 @@ function identityProviderManager() { return {
         try {
             const response = await fetch(url,{method:this.form.original_id?'PUT':'POST',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-            if (!response.ok) throw new Error('Provider configuration HTTP '+response.status);
+            if (!response.ok) throw oswHttpError(response);
             // The new provider exists even if a subsequent group operation fails.
             this.form.original_id = this.form.id;
             if (this.editorCanMap()) await this.syncEditorGroups(
@@ -1172,14 +1248,14 @@ function identityProviderManager() { return {
         } catch (error) {
             // Previous successful row operations remain reflected in the local
             // snapshot, and the dialog stays open for a safe retry.
-            notify('Could not complete provider save: '+error.message+
+            notify('Could not complete provider save: '+oswCaughtError(error)+
                 '. Some earlier operations may have succeeded; review before retrying.', 'error');
         } finally { this.saving = false; }
     },
     async testProvider(provider) {
         const response=await fetch('/api/admin/identity-providers/'+encodeURIComponent(provider.id)+'/test',{method:'POST'});
         if(response.ok) notify('Identity provider connection successful.');
-        else notify('Connection test failed. Check the configuration and application logs.','error');
+        else notify(oswResponseError(response),'error');
     },
     async deleteProvider(provider) {
         if (!await oswAskConfirmation({
@@ -1187,7 +1263,7 @@ function identityProviderManager() { return {
             message:'Delete '+provider.display_name+'? This removes the shared provider from BOTH sections. Unassign it from all domains first.'
         })) return;
         const response=await fetch('/api/admin/identity-providers/'+encodeURIComponent(provider.id),{method:'DELETE'});
-        if(!response.ok) { notify('Could not delete identity provider. Unassign it from all domains first.', 'error'); return; }
+        if(!response.ok) { notify(oswResponseError(response), 'error'); return; }
         notify('Identity provider deleted.');
         await this.fetchAll();
         window.dispatchEvent(new Event('domain-updated'));
@@ -1236,12 +1312,12 @@ function identityProviderManager() { return {
                             method: 'PUT', headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({ name: signature.name, domain_ids: domainIds, is_active: nextActive })
                         });
-                        if (!response.ok) throw new Error(await response.text());
+                        if (!response.ok) throw oswHttpError(response);
                         await this.fetchAll();
                         window.dispatchEvent(new window.Event('signature-catalog-updated'));
                         notify('Signature status updated.');
                     } catch (error) {
-                        notify('Could not update signature status: ' + error.message, 'error');
+                        notify('Could not update signature status: ' + oswCaughtError(error), 'error');
                     }
                 },
                 async copySignatureMarker(signature) {
@@ -1253,7 +1329,7 @@ function identityProviderManager() { return {
                         await navigator.clipboard.writeText(marker);
                         notify('Signature marker copied.');
                     } catch (_error) {
-                        notify('Could not copy signature marker. Check clipboard permissions.', 'error');
+                        notify('Could not copy signature marker: ' + oswFormatError('OSW-UI-002'), 'error');
                     }
                 },
                 async deleteSignature(signature) {
@@ -1261,10 +1337,10 @@ function identityProviderManager() { return {
                     let impact;
                     try {
                         const response = await fetch(url + '/deletion-impact', { cache: 'no-store' });
-                        if (!response.ok) throw new Error('Could not check signature references.');
+                        if (!response.ok) throw oswHttpError(response);
                         impact = await response.json();
                     } catch (_error) {
-                        notify('Could not inspect signature references. Deletion cancelled.', 'error');
+                        notify(oswCaughtError(_error) + ' · Deletion cancelled.', 'error');
                         return;
                     }
                     const summarize = (items) => items.length
@@ -1293,7 +1369,7 @@ function identityProviderManager() { return {
                         const response = await fetch(url, { method: 'DELETE' });
                         if (!response.ok) {
                             const problem = await response.json().catch(() => ({}));
-                            throw new Error(problem.detail || 'HTTP ' + response.status);
+                            throw oswHttpError(response, problem);
                         }
                         const result = await response.json();
                         this.signatures = this.signatures.filter(item => item.id !== signature.id);
@@ -1306,20 +1382,20 @@ function identityProviderManager() { return {
                         window.dispatchEvent(new window.Event('osw-live-rules'));
                         window.dispatchEvent(new window.Event('osw-live-overrides'));
                     } catch (error) {
-                        notify('Could not delete signature: ' + error.message, 'error');
+                        notify('Could not delete signature: ' + oswCaughtError(error), 'error');
                     }
                 },
                 async previewSignature(signature) {
                     try {
                         const response = await fetch('/api/admin/signatures/' +
                             encodeURIComponent(signature.id) + '/preview', { cache: 'no-store' });
-                        if (!response.ok) throw new Error(await response.text());
+                        if (!response.ok) throw oswHttpError(response);
                         const rendered = await response.json();
                         window.dispatchEvent(new CustomEvent('open-preview', {
                             detail: { html: rendered.html || '', rendered: true }
                         }));
                     } catch (error) {
-                        notify('Could not preview signature: ' + error.message, 'error');
+                        notify('Could not preview signature: ' + oswCaughtError(error), 'error');
                     }
                 },
                 openImageImportDialog() {
@@ -1365,7 +1441,7 @@ function identityProviderManager() { return {
                         const data = await response.json();
                         if (controller.signal.aborted || !this.imageImportOpen || !this.editing || this.isViewingHistoricalVersion) return;
                         if (!response.ok || !data.url) {
-                            throw new Error(data.detail || 'The image could not be imported.');
+                            throw oswHttpError(response, data);
                         }
                         const localImageUrl = new URL(data.url, window.location.origin);
                         if (localImageUrl.origin !== window.location.origin ||
@@ -1379,7 +1455,7 @@ function identityProviderManager() { return {
                         notify('Image added to the signature.');
                     } catch (error) {
                         if (!controller.signal.aborted) {
-                            notify(error && error.message ? error.message : 'Could not import image.', 'error');
+                            notify(oswCaughtError(error), 'error');
                         }
                     } finally {
                         if (this.imageImportController === controller) {
@@ -1405,12 +1481,12 @@ function identityProviderManager() { return {
                         const [signaturesResponse, domainsResponse] = await Promise.all([
                             fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
-                        if (!signaturesResponse.ok || !domainsResponse.ok) throw new Error('Could not load signature catalog');
+                        if (!signaturesResponse.ok || !domainsResponse.ok) throw oswHttpError(!signaturesResponse.ok ? signaturesResponse : domainsResponse);
                         [this.signatures, this.domains] = await Promise.all([
                             signaturesResponse.json(), domainsResponse.json()
                         ]);
                         return true;
-                    } catch (error) { notify(error.message, 'error'); return false; }
+                    } catch (error) { notify(oswCaughtError(error), 'error'); return false; }
                 },
                 newSignature() {
                     this.closeImageImportDialog();
@@ -1445,7 +1521,7 @@ function identityProviderManager() { return {
                 },
                 async loadVersions(signatureId) {
                     const response = await fetch('/api/admin/signatures/' + encodeURIComponent(signatureId) + '/versions');
-                    if (!response.ok) { notify('Could not load signature versions.', 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     const versions = await response.json();
                     if (this.form.id !== signatureId || !this.editing) return;
                     this.versions = versions;
@@ -1460,7 +1536,7 @@ function identityProviderManager() { return {
                     const requestToken = ++this.versionRequestToken;
                     const response = await fetch('/api/admin/signatures/' + encodeURIComponent(signatureId) + '/versions/' + encodeURIComponent(versionId));
                     if (this.form.id !== signatureId || requestToken !== this.versionRequestToken || !this.editing) return;
-                    if (!response.ok) { notify('Could not load signature version.', 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     const version = await response.json();
                     if (this.form.id !== signatureId || requestToken !== this.versionRequestToken || !this.editing) return;
                     this.selectedVersionId = version.id;
@@ -1483,7 +1559,7 @@ function identityProviderManager() { return {
                         + '/versions/' + encodeURIComponent(this.selectedVersionId) + '/restore',
                         { method: 'POST' }
                     );
-                    if (!response.ok) { notify('Could not restore signature version: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Selected version restored as a new current version.');
                     await this.loadVersions(this.form.id);
                     await this.fetchAll();
@@ -1517,7 +1593,7 @@ function identityProviderManager() { return {
                                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: this.form.html_content }) });
                         }
                     }
-                    if (!response.ok) { notify('Could not save signature: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Signature saved.');
                     this.editing = false;
                     await this.fetchAll();
@@ -1537,10 +1613,10 @@ function identityProviderManager() { return {
                         const responses = await Promise.all([
                             fetch('/api/admin/signature-groups'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-domains')
                         ]);
-                        if (responses.some(response => !response.ok)) throw new Error('Could not load signature group data');
+                        if (responses.some(response => !response.ok)) throw oswHttpError(responses.find(response => !response.ok));
                         [this.groups, this.signatures, this.domains] = await Promise.all(responses.map(response => response.json()));
                         return true;
-                    } catch (error) { notify(error.message, 'error'); return false; }
+                    } catch (error) { notify(oswCaughtError(error), 'error'); return false; }
                 },
                 signatureName(id) {
                     const item = this.signatures.find(signature => signature.id === id);
@@ -1575,7 +1651,7 @@ function identityProviderManager() { return {
                         method: this.form.id ? 'PUT' : 'POST',
                         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
                     });
-                    if (!response.ok) { notify('Could not save group: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     this.editing = false; notify('Signature group saved.'); await this.fetchAll();
                     window.dispatchEvent(new window.Event('signature-groups-updated'));
                 },
@@ -1585,7 +1661,7 @@ function identityProviderManager() { return {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ signature_id: this.memberForm.signature_id, weight: Number(this.memberForm.weight), is_enabled: true })
                     });
-                    if (!response.ok) { notify('Could not add signature: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     this.memberEditor = false;
                     this.memberForm = { group_id: '', signature_id: '', weight: 1 };
                     notify('Signature added to group.'); await this.fetchAll();
@@ -1595,13 +1671,13 @@ function identityProviderManager() { return {
                         method: 'PUT', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ signature_id: member.signature_id, weight: Number(member.weight), is_enabled: member.is_enabled })
                     });
-                    if (!response.ok) notify('Could not update group member: ' + (await response.text()), 'error');
+                    if (!response.ok) notify(oswResponseError(response), 'error');
                     else notify('Group member updated.');
                 },
                 async removeMember(group, member) {
                     if (!await oswAskConfirmation({ title: 'Remove signature?', message: 'Remove this signature from the group?' })) return;
                     const response = await fetch('/api/admin/signature-groups/' + encodeURIComponent(group.id) + '/members/' + encodeURIComponent(member.signature_id), { method: 'DELETE' });
-                    if (!response.ok) { notify('Could not remove group member.', 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     await this.fetchAll();
                 },
                 previewDomainsForGroup(group) {
@@ -1653,7 +1729,7 @@ function identityProviderManager() { return {
                     const url = '/api/admin/signature-groups/' + encodeURIComponent(group.id)
                         + '/preview?domain_id=' + encodeURIComponent(domain.id);
                     const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
-                    if (!response.ok) { notify('Could not render group preview: ' + (await response.text()), 'error'); return false; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return false; }
                     const result = await response.json();
                     if (result.rotation_state_changed !== false) {
                         notify('Group preview did not confirm rotation safety.', 'error');
@@ -1667,7 +1743,7 @@ function identityProviderManager() { return {
                 async deleteGroup(group) {
                     if (!await oswAskConfirmation({ title: 'Delete signature group?', message: 'Delete signature group "' + group.name + '"?' })) return;
                     const response = await fetch('/api/admin/signature-groups/' + encodeURIComponent(group.id), { method: 'DELETE' });
-                    if (!response.ok) { notify('Could not delete group: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Group deleted.'); await this.fetchAll();
                     window.dispatchEvent(new window.Event('signature-groups-updated'));
                 }
@@ -1762,13 +1838,13 @@ function identityProviderManager() { return {
                             fetch('/api/admin/rules'), fetch('/api/admin/signatures'), fetch('/api/admin/signature-groups'),
                             fetch('/api/admin/schedules'), fetch('/api/admin/signature-domains')
                         ]);
-                        if (responses.some(response => !response.ok)) throw new Error('Could not load rule data');
+                        if (responses.some(response => !response.ok)) throw oswHttpError(responses.find(response => !response.ok));
                         const data = await Promise.all(responses.map(response => response.json()));
                         if (sequence !== this.loadSequence) return;
                         [this.rules, this.signatures, this.groups, this.legacySchedules, this.domains] = data;
                         return true;
                     } catch (error) {
-                        if (sequence === this.loadSequence) notify(error.message, 'error');
+                        if (sequence === this.loadSequence) notify(oswCaughtError(error), 'error');
                         return false;
                     }
                 },
@@ -1844,7 +1920,7 @@ function identityProviderManager() { return {
                         : this.form.id ? '/api/admin/rules/' + encodeURIComponent(this.form.id) : '/api/admin/rules';
                     const response = await fetch(url, { method: this.form.legacy_schedule_id ? 'POST' : this.form.id ? 'PUT' : 'POST',
                         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-                    if (!response.ok) { notify('Could not save rule: ' + (await response.text()), 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Signature rule saved.'); this.editing = false; await this.fetchAll();
                 },
                 async deleteRule(rule) {
@@ -1853,7 +1929,7 @@ function identityProviderManager() { return {
                         ? '/api/admin/schedules/' + encodeURIComponent(rule.id)
                         : '/api/admin/rules/' + encodeURIComponent(rule.id);
                     const response = await fetch(url, { method: 'DELETE' });
-                    if (!response.ok) { notify('Could not delete rule.', 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Signature rule deleted.'); await this.fetchAll();
                 }
             };
@@ -1886,9 +1962,9 @@ function identityProviderManager() { return {
                             fetch('/api/admin/schedules'), fetch('/api/admin/signatures'),
                             fetch('/api/admin/signature-groups'), fetch('/api/admin/signature-domains')
                         ]);
-                        if (responses.some(response => !response.ok)) throw new Error('Could not load scheduling data');
+                        if (responses.some(response => !response.ok)) throw oswHttpError(responses.find(response => !response.ok));
                         [this.schedules, this.signatures, this.groups, this.domains] = await Promise.all(responses.map(response => response.json()));
-                    } catch (error) { notify(error.message, 'error'); }
+                    } catch (error) { notify(oswCaughtError(error), 'error'); }
                 },
                 activeSignatures() { return this.signatures.filter(item => item.is_active); },
                 activeGroups() { return this.groups.filter(item => item.is_active); },
@@ -1984,12 +2060,12 @@ function identityProviderManager() { return {
                             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
                         if (!response.ok) {
                             const problem = await response.json().catch(() => ({}));
-                            notify('Could not save schedule: ' + (problem.detail || response.statusText), 'error');
+                            notify(oswResponseError(response, problem), 'error');
                             return false;
                         }
                         return true;
                     } catch (error) {
-                        notify('Could not save schedule: ' + error.message, 'error');
+                        notify('Could not save schedule: ' + oswCaughtError(error), 'error');
                         return false;
                     }
                 },
@@ -2016,7 +2092,7 @@ function identityProviderManager() { return {
                 async deleteSchedule(schedule) {
                     if (!await oswAskConfirmation({ title: 'Delete schedule?', message: 'Delete schedule "' + schedule.name + '"?' })) return;
                     const response = await fetch('/api/admin/schedules/' + encodeURIComponent(schedule.id), { method: 'DELETE' });
-                    if (!response.ok) { notify('Could not delete schedule.', 'error'); return; }
+                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
                     notify('Schedule deleted.');
                     await this.fetchAll();
                 }
@@ -2031,12 +2107,12 @@ function identityProviderManager() { return {
                 async fetchSettings() {
                     try {
                         const response = await fetch('/api/admin/branding', { cache: 'no-store' });
-                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        if (!response.ok) throw oswHttpError(response);
                         this.settings = await response.json();
                         this.cacheKey = Date.now();
                         return true;
                     } catch (error) {
-                        notify('Could not load branding settings: ' + error.message, 'error');
+                        notify('Could not load branding settings: ' + oswCaughtError(error), 'error');
                         return false;
                     }
                 },
@@ -2085,7 +2161,7 @@ function identityProviderManager() { return {
                         return;
                     }
                     try { this.logoDataUrl = await this.readFile(file, 'image/png'); this.logoFileName = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB'; this.resetLogo = false; }
-                    catch (error) { notify(error.message, 'error'); event.target.value = ''; }
+                    catch (error) { notify(oswCaughtError(error), 'error'); event.target.value = ''; }
                 },
                 async chooseDarkLogo(event) {
                     const file = event.target.files && event.target.files[0];
@@ -2098,7 +2174,7 @@ function identityProviderManager() { return {
                         return;
                     }
                     try { this.darkLogoDataUrl = await this.readFile(file, 'image/png'); this.darkLogoFileName = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB'; this.resetDarkLogo = false; }
-                    catch (error) { notify(error.message, 'error'); event.target.value = ''; }
+                    catch (error) { notify(oswCaughtError(error), 'error'); event.target.value = ''; }
                 },
                 async chooseFavicon(event) {
                     const file = event.target.files && event.target.files[0];
@@ -2112,7 +2188,7 @@ function identityProviderManager() { return {
                         return;
                     }
                     try { this.faviconDataUrl = await this.readFile(file, ico ? 'image/x-icon' : 'image/png'); this.faviconFileName = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB'; this.resetFavicon = false; }
-                    catch (error) { notify(error.message, 'error'); event.target.value = ''; }
+                    catch (error) { notify(oswCaughtError(error), 'error'); event.target.value = ''; }
                 },
                 restoreLogo() { portalTabData.markDraft("branding"); this.logoDataUrl = null; this.logoFileName = ''; this.resetLogo = true; },
                 restoreDarkLogo() { portalTabData.markDraft("branding"); this.darkLogoDataUrl = null; this.darkLogoFileName = ''; this.resetDarkLogo = true; },
@@ -2129,7 +2205,7 @@ function identityProviderManager() { return {
                         const response = await fetch('/api/admin/branding/reset', { method: 'POST' });
                         if (!response.ok) {
                             const problem = await response.json().catch(() => ({}));
-                            throw new Error(problem.detail || response.statusText);
+                            throw oswHttpError(response, problem);
                         }
                         const defaults = await response.json();
                         this.settings = defaults;
@@ -2155,7 +2231,7 @@ function identityProviderManager() { return {
                         }));
                         notify('Branding reset to default settings.');
                     } catch (error) {
-                        notify('Could not reset branding: ' + error.message, 'error');
+                        notify('Could not reset branding: ' + oswCaughtError(error), 'error');
                     } finally {
                         this.saving = false;
                     }
@@ -2179,11 +2255,11 @@ function identityProviderManager() { return {
                         });
                         if (!response.ok) {
                             const problem = await response.json().catch(() => ({}));
-                            throw new Error(problem.detail || response.statusText);
+                            throw oswHttpError(response, problem);
                         }
                         window.location.reload();
                     } catch (error) {
-                        notify('Could not save branding: ' + error.message, 'error');
+                        notify('Could not save branding: ' + oswCaughtError(error), 'error');
                         this.saving = false;
                     }
                 }
@@ -2213,12 +2289,12 @@ function identityProviderManager() { return {
                     this.providerError = '';
                     try {
                         const response = await fetch('/api/admin/identity-providers');
-                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        if (!response.ok) throw oswHttpError(response);
                         const providers = await response.json();
                         if (requestId === this.providerRequestId) this.providers = providers;
                     } catch (error) {
                         if (requestId === this.providerRequestId) {
-                            this.providerError = 'Could not load available providers. Close and reopen Domain Management to retry.';
+                            this.providerError = oswCaughtError(error) + ' · Reopen Domain Management to retry.';
                             notify(this.providerError, 'error');
                         }
                     } finally {
@@ -2268,7 +2344,7 @@ function identityProviderManager() { return {
                         });
                         const response = await fetch("/api/admin/domains/" + this.domain.id + "/users?" + params);
                         const data = await response.json().catch(() => ({}));
-                        if (!response.ok) throw new Error(data.detail || "User directory request failed");
+                        if (!response.ok) throw oswHttpError(response, data);
                         if (requestId !== this.userRequestId) return;
                         this.users = data.items || [];
                         this.userTotal = data.total || 0;
@@ -2277,7 +2353,7 @@ function identityProviderManager() { return {
                         if (requestId !== this.userRequestId) return;
                         this.users = [];
                         this.userTotal = 0;
-                        this.userError = "Could not load domain users: " + (error instanceof Error ? error.message : "Unknown error");
+                        this.userError = "Could not load domain users: " + (oswCaughtError(error));
                     } finally {
                         if (requestId === this.userRequestId) this.userLoading = false;
                     }
@@ -2322,7 +2398,7 @@ function identityProviderManager() { return {
                         });
                         if (!response.ok) {
                             const error = await response.json().catch(() => ({}));
-                            throw new Error(typeof error.detail === 'string' ? error.detail : 'HTTP ' + response.status);
+                            throw oswHttpError(response, error);
                         }
                         this.show = false;
                         if (becomingRequired) {
@@ -2334,7 +2410,7 @@ function identityProviderManager() { return {
                         }
                         window.dispatchEvent(new CustomEvent('domain-updated'));
                     } catch (error) {
-                        notify('Could not save domain settings: ' + error.message, 'error');
+                        notify('Could not save domain settings: ' + oswCaughtError(error), 'error');
                     } finally {
                         this.saving = false;
                     }
@@ -2375,7 +2451,7 @@ function identityProviderManager() { return {
                     this.overridesError='';
                     try {
                         const res=await fetch('/api/admin/overrides/'+encodeURIComponent(domainName),{cache:'no-store'});
-                        if(!res.ok) throw new Error('HTTP '+res.status);
+                        if (!res.ok) throw oswHttpError(res);
                         const data=await res.json();
                         if(!this.domain || this.domain.domain_name!==domainName) return;
                         this.userOverrides=data;
@@ -2383,7 +2459,7 @@ function identityProviderManager() { return {
                         this.selectedOverrideIds=this.selectedOverrideIds.filter(id=>validIds.has(id));
                         this.overridePage=Math.min(this.overridePage,this.overridePageCount());
                     } catch (_error) {
-                        this.overridesError='Could not load user overrides. Retry before deleting.';
+                        this.overridesError=oswCaughtError(_error) + ' · Retry before deleting.';
                         notify(this.overridesError,'error');
                     } finally { if(this.domain?.domain_name===domainName) this.overridesLoading=false; }
                 },
@@ -2415,7 +2491,7 @@ function identityProviderManager() { return {
                                     method:'POST',headers:{'Content-Type':'application/json'},
                                     body:JSON.stringify({domain_name:domainName,ids:batch})
                                 });
-                                if(!res.ok) throw new Error('HTTP '+res.status);
+                                if (!res.ok) throw oswHttpError(res);
                                 const outcome=await res.json();
                                 const done=Array.isArray(outcome.deleted_ids)?outcome.deleted_ids:[];
                                 const absent=Array.isArray(outcome.not_found_ids)?outcome.not_found_ids:[];
@@ -2471,10 +2547,10 @@ function identityProviderManager() { return {
                             try {
                                 const res = await fetch('/api/admin/users/' +
                                     encodeURIComponent(email) + '/effective-signature', { cache: 'no-store' });
-                                if (!res.ok) throw new Error('HTTP ' + res.status);
+                                if (!res.ok) throw oswHttpError(res);
                                 content = (await res.json()).html_content || '';
                             } catch (error) {
-                                notify('Could not load active rule for this user: ' + error.message, 'error');
+                                notify('Could not load active rule for this user: ' + oswCaughtError(error), 'error');
                             }
                         }
                         // A previous user's response must not overwrite a newer draft.
@@ -2504,33 +2580,37 @@ function identityProviderManager() { return {
                     const finalHtml = document.getElementById('admin-raw-html-editor').value;
                     const res = await fetch('/api/admin/overrides', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ user_email: this.editingUserEmail, html_content: finalHtml, is_disabled: this.editingUserDisabled }) });
                     if(res.ok) { notify(`User override saved for ${this.editingUserEmail}`); document.getElementById('admin-raw-html-editor').dispatchEvent(new CustomEvent('osw-dialog-saved', { bubbles: true })); this.editingUserEmail = ''; this.fetchOverrides(); this.fetchUsers(); }
+                    else notify(oswResponseError(res), 'error');
                 }
             }
         }
 
         window.addEventListener('submit-new-domain', async (e) => {
             const res = await fetch('/domains/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain_name: e.detail, is_active: true }) });
-            if (res.ok) { notify("Domain added."); window.dispatchEvent(new CustomEvent('domain-updated')); } else notify("Could not add domain.", "error");
+            if (res.ok) { notify("Domain added."); window.dispatchEvent(new CustomEvent('domain-updated')); } else notify(oswResponseError(res), "error");
         });
         window.addEventListener('confirm-action', async (e) => {
             const { domain, action, targetId } = e.detail;
             if (action === 'toggle') {
                 const res = await fetch(`/domains/${domain.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ is_active: !domain.is_active, allow_overrides: domain.allow_overrides, inject_on_replies: domain.inject_on_replies, trim_whitespace: domain.trim_whitespace, strip_device_signatures: domain.strip_device_signatures }) });
                 if (res.ok) { notify("Status updated."); window.dispatchEvent(new CustomEvent('domain-updated')); window.location.reload(); }
+                else notify(oswResponseError(res), "error");
             } else if (action === 'delete') {
                 const res = await fetch(`/domains/${domain.id}`, { method: 'DELETE' });
                 if (res.ok) { notify("Domain deleted."); window.dispatchEvent(new CustomEvent('domain-updated')); window.location.reload(); }
+                else notify(oswResponseError(res), "error");
             } else if (action === 'clear-user') {
                 const res = await fetch('/api/my-signature', { method: 'DELETE' });
                 if(res.ok) {
                     try {
                         await reloadPersonalEffective();
                         notify("Override cleared. The active rule is now shown.");
-                    } catch (error) { notify(error.message, "error"); }
-                } else { notify("Failed to clear signature.", "error"); }
+                    } catch (error) { notify(oswCaughtError(error), "error"); }
+                } else { notify(oswResponseError(res), "error"); }
             } else if (action === 'clear-admin') {
                 const res = await fetch(`/api/admin/overrides/${targetId}`, { method: 'DELETE' });
                 if(res.ok) { notify("User override deleted."); window.dispatchEvent(new CustomEvent('refresh-admin-overrides')); }
+                else notify(oswResponseError(res), "error");
             }
         });
 
@@ -2631,7 +2711,7 @@ function previewModal() {
             if (!frame) return;
             void setSignaturePreviewHtml(frame, this.lastHtml,
                 () => token === this.requestToken && this.show)
-                .catch(error => notify("Could not update signature preview size: " + error.message, "error"));
+                .catch(error => notify("Could not update signature preview size: " + oswCaughtError(error), "error"));
         },
         async open(event) {
             this.show = true;
@@ -2646,7 +2726,7 @@ function previewModal() {
                     await setSignaturePreviewHtml(frame, this.lastHtml,
                         () => token === this.requestToken && this.show);
                 } catch (error) {
-                    notify("Could not render signature preview: " + error.message, "error");
+                    notify("Could not render signature preview: " + oswCaughtError(error), "error");
                 }
                 return;
             }
@@ -2665,14 +2745,14 @@ function previewModal() {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(body)
                 });
-                if (!response.ok) throw new Error("HTTP " + response.status);
+                if (!response.ok) throw oswHttpError(response);
                 const data = await response.json();
                 if (token !== this.requestToken || !this.show) return;
                 this.lastHtml = String(data.html || "");
                 await setSignaturePreviewHtml(frame, this.lastHtml,
                     () => token === this.requestToken && this.show);
             } catch (error) {
-                notify("Could not render signature preview: " + error.message, "error");
+                notify("Could not render signature preview: " + oswCaughtError(error), "error");
             }
         }
     };
@@ -2770,7 +2850,7 @@ function adminExportManager() {
                 });
                 if (!response.ok) {
                     const problem = await response.json().catch(() => ({}));
-                    throw new Error(problem.detail || "Export could not be generated.");
+                    throw oswHttpError(response, problem);
                 }
                 const blob = await response.blob();
                 const objectUrl = URL.createObjectURL(blob);
@@ -2783,7 +2863,7 @@ function adminExportManager() {
                 link.remove();
                 URL.revokeObjectURL(objectUrl);
             } catch (error) {
-                this.error = error instanceof Error ? error.message : "Export failed.";
+                this.error = oswCaughtError(error);
             } finally {
                 this.busy = false;
             }
@@ -2834,7 +2914,7 @@ function adminImportManager() {
                 body: await this.file.arrayBuffer()
             });
             const result = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(result.detail || "Import request failed.");
+            if (!response.ok) throw oswHttpError(response, result);
             return result;
         },
         async previewImport() {
@@ -2847,7 +2927,7 @@ function adminImportManager() {
                 this.hasPreview = true;
             } catch (error) {
                 this.hasPreview = false;
-                this.error = error instanceof Error ? error.message : "Import preview failed.";
+                this.error = oswCaughtError(error);
             } finally {
                 this.busy = false;
             }
@@ -2869,7 +2949,7 @@ function adminImportManager() {
                 if (input) input.value = "";
                 notify("Configuration import completed.", "success");
             } catch (error) {
-                this.error = error instanceof Error ? error.message : "Import failed.";
+                this.error = oswCaughtError(error);
             } finally {
                 this.busy = false;
             }
@@ -2907,10 +2987,10 @@ function backupManager() {
             try {
                 const response = await fetch(endpoint + "/locations", { credentials: "same-origin", cache: "no-store" });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Could not load backup locations.");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.locations = data;
             } catch (error) {
-                this.error = error.message || "Could not load backup locations.";
+                this.error = oswCaughtError(error);
             }
         },
         openLocation(item = null) {
@@ -2943,13 +3023,13 @@ function backupManager() {
                     body: JSON.stringify(this.locationForm)
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not save backup location.");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.locationModal = false;
                 this.locationForm.password = "";
                 await this.fetchLocations();
                 notify("Backup location saved.");
             } catch (error) {
-                this.error = error.message || "Could not save backup location.";
+                this.error = oswCaughtError(error);
             } finally {
                 this.locationSaving = false;
             }
@@ -2963,7 +3043,7 @@ function backupManager() {
                     username: item.username, domain: item.domain, password: "" })
             });
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) { this.error = typeof data.detail === "string" ? data.detail : "Could not update status."; return; }
+            if (!response.ok) { this.error = oswResponseError(response, data); return; }
             await this.fetchLocations();
         },
         async deleteLocation(item) {
@@ -2975,7 +3055,7 @@ function backupManager() {
                 method: "DELETE", credentials: "same-origin"
             });
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) { this.error = typeof data.detail === "string" ? data.detail : "Could not delete backup location."; return; }
+            if (!response.ok) { this.error = oswResponseError(response, data); return; }
             await this.fetchLocations();
             notify("Backup location deleted.");
         },
@@ -2988,11 +3068,11 @@ function backupManager() {
                     method: "POST", credentials: "same-origin"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Connection test failed");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.locationTestResult = item.name + ": " + data.detail;
                 notify("Backup location connection test succeeded.");
             } catch (error) {
-                this.locationTestResult = item.name + ": " + (error.message || "Connection test failed");
+                this.locationTestResult = item.name + ": " + (oswCaughtError(error));
                 notify(this.locationTestResult, "error");
             } finally {
                 this.locationTesting = "";
@@ -3090,10 +3170,10 @@ function backupManager() {
             try {
                 const response = await fetch(endpoint + "/rules", { credentials: "same-origin", cache: "no-store" });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Could not load backup rules.");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.rules = Array.isArray(data) ? data : [];
             } catch (error) {
-                this.error = error.message || "Could not load backup rules.";
+                this.error = oswCaughtError(error);
             }
         },
         async fetchHistory() {
@@ -3110,7 +3190,7 @@ function backupManager() {
                     credentials: "same-origin", cache: "no-store"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Could not load backup history.");
+                if (!response.ok) throw oswHttpError(response, data);
                 if (requestId !== this.historyRequestId) return;
                 if (!Array.isArray(data.items) || !Number.isSafeInteger(data.total) || data.total < 0)
                     throw new Error("Invalid backup history response.");
@@ -3123,7 +3203,7 @@ function backupManager() {
                 this.history = data.items;
             } catch (error) {
                 if (requestId === this.historyRequestId)
-                    this.error = error.message || "Could not load backup history.";
+                    this.error = oswCaughtError(error);
             }
         },
         defaultRule() {
@@ -3165,12 +3245,12 @@ function backupManager() {
                     body: JSON.stringify(this.rulePayload(this.ruleForm))
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Could not save backup rule.");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.ruleModal = false;
                 await this.fetchRules();
                 notify("Backup rule saved.");
             } catch (error) {
-                this.error = error.message || "Could not save backup rule.";
+                this.error = oswCaughtError(error);
             } finally {
                 this.ruleSaving = false;
             }
@@ -3182,7 +3262,7 @@ function backupManager() {
                 body: JSON.stringify(this.rulePayload({ ...item, enabled: !item.enabled }))
             });
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) { this.error = data.detail || "Could not update backup rule."; return; }
+            if (!response.ok) { this.error = oswResponseError(response, data); return; }
             await this.fetchRules();
         },
         async deleteRule(item) {
@@ -3194,7 +3274,7 @@ function backupManager() {
                 method: "DELETE", credentials: "same-origin"
             });
             const data = await response.json().catch(() => ({}));
-            if (!response.ok) { this.error = data.detail || "Could not delete backup rule."; return; }
+            if (!response.ok) { this.error = oswResponseError(response, data); return; }
             await this.fetchRules();
             await this.fetchHistory();
             notify("Backup rule deleted.");
@@ -3241,11 +3321,11 @@ function backupManager() {
                     body: body === null ? undefined : JSON.stringify(body)
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.detail || "Backup operation failed.");
+                if (!response.ok) throw oswHttpError(response, data);
                 await this.fetchAll();
                 return data;
             } catch (error) {
-                this.error = error instanceof Error ? error.message : "Backup operation failed.";
+                this.error = oswCaughtError(error);
                 return null;
             } finally {
                 this.busy = false;
@@ -3385,25 +3465,11 @@ function systemStatusManager() {
         },
         adapterInvalid(field) { return !!this.adapterFieldErrors[field]; },
         adapterErrorCode(response, data) {
-            const codes = {
-                invalid_settings: "OSW-ADP-001", configuration_changed: "OSW-ADP-002",
-                command_unavailable: "OSW-ADP-003", target_changed: "OSW-ADP-004",
-                https_required: "OSW-ADP-005", command_integrity: "OSW-ADP-006",
-                forbidden: "OSW-AUTH-001", csrf_failed: "OSW-AUTH-002",
-                session_expired: "OSW-AUTH-003", session_unavailable: "OSW-AUTH-004",
-                database_error: "OSW-SYS-001", internal_error: "OSW-SYS-002"
-            };
-            const code = Object.hasOwn(codes, data.code) ? codes[data.code] :
-                ({401: "OSW-AUTH-003", 403: "OSW-AUTH-001", 422: "OSW-ADP-001",
-                  409: "OSW-ADP-003", 503: "OSW-SYS-001"})[response.status] || "OSW-SYS-002";
-            const reference = typeof data.correlation_id === "string" &&
-                /^[a-f0-9]{32}$/.test(data.correlation_id) ? " · Ref: " + data.correlation_id : "";
-            return "Error: " + code + reference;
+            return oswResponseError(response, data, true);
         },
         adapterFailure(response, data) {
-            const errors = Array.isArray(data.errors) ? data.errors : [];
-            this.adapterFieldErrors = Object.fromEntries(errors.map(item => [item.field, item.message]));
-            if (errors.length) {
+            this.adapterFieldErrors = oswAdapterFieldErrors(data);
+            if (Object.keys(this.adapterFieldErrors).length) {
                 this.managementTab = "configuration";
                 this.$nextTick(() => {
                     const first = this.$root.querySelector('[aria-invalid="true"]');
@@ -3528,7 +3594,7 @@ function systemStatusManager() {
             this.statusListener = event => this.applyStatus(event.detail);
             this.statusErrorListener = event => {
                 this.loading = false;
-                this.error = String(event.detail || "System status unavailable");
+                this.error = oswResponseError({status: 503, ok: false}, event.detail);
                 this.state = "Unavailable";
             };
             this.connectionListener = event => {
@@ -3537,7 +3603,10 @@ function systemStatusManager() {
                     connected: "Connected", connecting: "Connecting",
                     disconnected: "Reconnecting", unavailable: "Unavailable"
                 })[state] || "Unavailable";
-                if (state === "disconnected" || state === "unavailable") this.loading = false;
+                if (state === "disconnected" || state === "unavailable") {
+                    this.loading = false;
+                    this.error = oswFormatError("OSW-WS-002");
+                } else if (state === "connected" && this.error === oswFormatError("OSW-WS-002")) this.error = "";
             };
             window.addEventListener("osw-realtime-status", this.statusListener);
             window.addEventListener("osw-realtime-status-error", this.statusErrorListener);
@@ -3564,7 +3633,7 @@ function systemStatusManager() {
                     credentials: "same-origin", cache: "no-store"
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
+                if (!response.ok || !data.mail_server) throw new OswDiagnosticError(this.adapterFailure(response, data));
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = data.review_fields?.length
                     ? "Invalid saved address removed from the form. Review the highlighted fields before saving." : "";
@@ -3572,8 +3641,7 @@ function systemStatusManager() {
                 return true;
             } catch (error) {
                 this.management = {available: {}, reason: ""};
-                this.adapterSettingsError = error instanceof TypeError
-                    ? "Error: OSW-NET-001" : error.message;
+                this.adapterSettingsError = oswCaughtError(error);
                 return false;
             } finally {
                 this.loadingAdapterSettings = false;
@@ -3592,7 +3660,7 @@ function systemStatusManager() {
                     body: JSON.stringify(payload)
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.mail_server) throw new Error(this.adapterFailure(response, data));
+                if (!response.ok || !data.mail_server) throw new OswDiagnosticError(this.adapterFailure(response, data));
                 this.adapterSaved = true;
                 this.applyAdapterConfiguration(data);
                 this.adapterSettingsError = "";
@@ -3600,8 +3668,7 @@ function systemStatusManager() {
                 return true;
             } catch (error) {
                 this.management = {available: {}, reason: ""};
-                this.adapterSettingsError = error instanceof TypeError
-                    ? "Error: OSW-NET-001" : error.message;
+                this.adapterSettingsError = oswCaughtError(error);
                 notify(this.adapterSettingsError, "error");
                 return false;
             } finally {
@@ -3618,14 +3685,13 @@ function systemStatusManager() {
                     headers: { Accept: "application/json" }
                 });
                 const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(typeof data.detail === "string" ?
-                    data.detail : "Adapter health check failed");
+                if (!response.ok) throw oswHttpError(response, data);
                 this.setAdapterMonitorState(data);
                 notify("Adapter check completed.");
                 void this.refresh();
             } catch (error) {
-                this.adapterSettingsError = error instanceof Error ? error.message : "Adapter check failed";
-                notify("Adapter check failed.", "error");
+                this.adapterSettingsError = oswCaughtError(error);
+                notify(this.adapterSettingsError, "error");
             } finally {
                 this.adapterChecking = false;
             }

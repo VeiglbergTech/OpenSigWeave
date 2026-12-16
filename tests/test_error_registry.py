@@ -100,3 +100,14 @@ class ErrorRegistryTests(unittest.TestCase):
             response = error("target_changed", "Review target.", 409, correlation_id="secret-value")
         self.assertRegex(response.headers["x-osw-correlation-id"], r"^[a-f0-9]{32}$")
         self.assertNotIn("secret-value", str(response.body) + " ".join(logs.output))
+
+
+    def test_browser_registry_matches_server_registry(self):
+        import json
+        import re
+        from pathlib import Path
+        from core.error_registry import ALL_CODES
+        source = (Path(__file__).resolve().parents[1] / "static/js/portal.js").read_text()
+        match = re.search(r"const OSW_KNOWN_CODES = new Set\((\[[^\n]+\])\);", source)
+        self.assertIsNotNone(match)
+        self.assertEqual(set(json.loads(match.group(1))), ALL_CODES)

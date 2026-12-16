@@ -169,6 +169,7 @@ DOMAIN_ERRORS = {
     "OSW-ENG-011": ("inline image limit", (422,)),
     "OSW-ENG-012": ("unmanaged inline image", (422,)),
     "OSW-ENG-013": ("invalid inline image", (422,)),
+    "OSW-WS-001": ("Realtime system status snapshot unavailable", ()),
     "OSW-DB-001": ("Unhandled database operation failed", (500,)),
     "OSW-ADP-017": ("Engine adapter authentication rejected", (401,)),
     "OSW-DB-003": ("Browser session revocation failed", (503,)),
@@ -194,7 +195,8 @@ ENGINE_CODES = {
 
 # Existing client/host codes are registered here without changing their meaning.
 EXTERNAL_CODES = {
-    "OSW-ADP-007", "OSW-NET-001",
+    "OSW-ADP-007", "OSW-NET-001", "OSW-NET-002",
+    "OSW-UI-001", "OSW-UI-002", "OSW-WS-002",
     "OSW-BST-001", "OSW-BST-002", "OSW-BST-003",
     "OSW-BST-004", "OSW-BST-005", "OSW-BST-006",
 }
