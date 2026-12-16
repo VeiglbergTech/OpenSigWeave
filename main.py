@@ -1069,12 +1069,15 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "has_custom_logo": False,
         "has_custom_favicon": False,
     }
+    session_settings = read_browser_settings(db)
+    duration_minutes = session_settings["duration_seconds"] // 60
     return templates.TemplateResponse(request, "login.html", {
         "request": request,
         "csrf_token": csrf_token,
         "error": error,
         "oidc_providers": configured_login_providers(db),
-        "offer_remember_me": read_browser_settings(db)["offer_remember_me"],
+        "offer_remember_me": session_settings["offer_remember_me"],
+        "session_duration_minutes": duration_minutes,
         **brand,
     }, status_code=status_code)
 
