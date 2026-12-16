@@ -8,6 +8,9 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec /usr/bin/python3 -IB - "$0" "$@" 3<&0 <<'PY'
 import argparse
 import contextlib
+import errno
+import grp
+import pwd
 import fcntl
 import hashlib
 import hmac
@@ -35,6 +38,7 @@ SUFFIX = "/api/v1/engine/signatures/"
 MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024
 OWNER = 0
+MAILCOW_ROOT = None
 
 
 class Refused(Exception):
@@ -65,12 +69,65 @@ def strict_json(raw):
                       parse_constant=lambda _: require(False, "Invalid JSON constant"))
 
 
+def root_group_only():
+    # Root group is privileged; reject unknown NSS sources or non-root members.
+    try:
+        # Remote/non-enumerable NSS providers cannot establish membership here.
+        rules = {}
+        with open("/etc/nsswitch.conf", encoding="utf-8") as stream:
+            for line in stream:
+                name, sep, sources = line.split("#", 1)[0].partition(":")
+                if sep and name.strip() in ("passwd", "group", "initgroups"):
+                    rules[name.strip()] = sources.split()
+        if not all(rules.get(name) and all(source in ("files", "systemd")
+                   for source in rules[name]) for name in ("passwd", "group")):
+            return False
+        if "initgroups" in rules and not all(source in ("files", "systemd")
+                                            for source in rules["initgroups"]):
+            return False
+        group = grp.getgrgid(0)
+        if group.gr_name != "root" or any(member != "root" for member in group.gr_mem):
+            return False
+        if any(entry.gr_gid == 0 and any(member != "root" for member in entry.gr_mem)
+               for entry in grp.getgrall()):
+            return False
+        for user in pwd.getpwall():
+            if user.pw_uid != 0 and (user.pw_gid == 0 or 0 in os.getgrouplist(user.pw_name, user.pw_gid)):
+                return False
+        return pwd.getpwnam("root").pw_uid == 0
+    except (OSError, KeyError, ValueError, UnicodeError):
+        return False
+
+
+def safe_root_group_directory(directory, info):
+    if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o002:
+        return False
+    # Reject extended/default POSIX ACLs, including unreadable ACL metadata.
+    # Linux mode bits alone cannot identify named ACL principals.
+    for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(directory, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno != errno.ENODATA:
+                return False
+        else:
+            return False
+    return root_group_only()
+
 def trusted_directory(path):
     require(path.is_absolute() and ".." not in path.parts, "Expected absolute normalized path")
+    # Only existing Mailcow layout directories and their ancestors qualify.
+    # Managed stores, migration recovery and all other directories stay strict.
+    allowed = () if MAILCOW_ROOT is None else (
+        MAILCOW_ROOT, *MAILCOW_ROOT.parents, MAILCOW_ROOT / "data",
+        MAILCOW_ROOT / "data/conf", MAILCOW_ROOT / "data/conf/rspamd")
     for directory in reversed((path, *path.parents)):
         info = directory.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022,
-                "Unsafe directory ownership, permissions or symlink")
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o002,
+                "OSW-BST-002: Unsafe directory ownership, permissions or symlink")
+        require(not info.st_mode & 0o020 or
+                (directory in allowed and safe_root_group_directory(directory, info)),
+                "OSW-BST-002: Unsafe group write access or ACL")
 
 
 def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
@@ -1434,6 +1491,7 @@ def parse(argv):
 
 
 def main(script, argv):
+    global MAILCOW_ROOT
     parser, args = parse(argv)
     if args.action == "help":
         parser.print_help()
@@ -1441,6 +1499,7 @@ def main(script, argv):
     require(os.geteuid() == 0, "Run the adapter administration as root")
     root = Path(args.root) if args.root else Path(os.path.abspath(script)).parent
     require(re.fullmatch(r"/[A-Za-z0-9_./-]+", str(root)) and root != Path("/") and not str(root).startswith("//"), "Invalid Mailcow root")
+    MAILCOW_ROOT = root
     trusted_directory(root)
     trusted_directory(root / "data/conf")
     life = Lifecycle(root)

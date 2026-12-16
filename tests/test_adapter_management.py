@@ -97,3 +97,40 @@ class AdapterManagementTests(unittest.TestCase):
             local_command("/opt/../bad", "sync")
         with self.assertRaises(ValueError):
             CommandRequest(action="install; reboot", config_revision="a"*64)
+
+    def test_bootstrap_directory_policy_matches_host_manager(self):
+        command = install_command(self.desired, self.target, self.key)
+        source = command.split("\n", 1)[1].rsplit("\nOSW_INSTALL", 1)[0]
+        shell = (Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh").read_text()
+        shell = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+        names = {"root_group_only", "safe_root_group_directory"}
+        def functions(text):
+            return {node.name: node for node in ast.parse(text).body
+                    if isinstance(node, ast.FunctionDef) and node.name in names}
+        bootstrap, manager = functions(source), functions(shell)
+        self.assertEqual(set(bootstrap), names)
+        for name in names:
+            self.assertEqual(ast.dump(bootstrap[name]), ast.dump(manager[name]))
+        for code in ("001", "002", "003", "004", "005", "006"):
+            self.assertIn("OSW-BST-" + code, source)
+        # Execute only isolated policy functions, never the generated bootstrap.
+        import errno
+        import stat
+        from unittest.mock import Mock
+        namespace = {"os": Mock(), "errno": errno, "root_group_only": lambda: True}
+        node = ast.Module(body=[bootstrap["safe_root_group_directory"]], type_ignores=[])
+        exec(compile(node, "<directory-policy>", "exec"), namespace)
+        check = namespace["safe_root_group_directory"]
+        namespace["os"].getxattr.side_effect = OSError(errno.ENODATA, "no ACL")
+        directory = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR | 0o775)
+        self.assertTrue(check("/opt/mailcow", directory))
+        for change in ({"st_uid": 1000}, {"st_gid": 1000}, {"st_mode": stat.S_IFDIR | 0o777}):
+            self.assertFalse(check("/opt/mailcow", SimpleNamespace(**(vars(directory) | change))))
+        namespace["root_group_only"] = lambda: False
+        self.assertFalse(check("/opt/mailcow", directory))
+        namespace["root_group_only"] = lambda: True
+        namespace["os"].getxattr.side_effect = None
+        namespace["os"].getxattr.return_value = b"ACL"
+        self.assertFalse(check("/opt/mailcow", directory))
+        namespace["os"].getxattr.side_effect = OSError(errno.EACCES, "unreadable")
+        self.assertFalse(check("/opt/mailcow", directory))
