@@ -99,7 +99,7 @@ def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bo
             session_hash=hashlib.sha256(session_id.encode("ascii")).hexdigest(),
             issued_at=issued, expires_at=expires,
             auth_source=user.get("auth_source"), auth_provider_id=user.get("auth_provider_id"),
-            session_type=user["session_type"],
+            session_type=user["session_type"], effective_expires_at=expires,
         ))
         db.commit()
 
@@ -133,7 +133,8 @@ def browser_session_record_valid(db, user: object, *, now: float | None = None) 
     row = db.get(BrowserSessionDB, digest)
     instant = time.time() if now is None else now
     if not (row is not None and row.expires_at > instant
-            and row.expires_at == user.get("session_expires_at")):
+            and row.expires_at == user.get("session_expires_at")
+            and (row.effective_expires_at is None or row.effective_expires_at > instant)):
         return False
     # Pre-migration issued sessions have no source/type stored. Keep their
     # old absolute ceiling and their standard-policy limit; do not extend.
@@ -226,3 +227,20 @@ class BrowserSessionMiddleware(SessionMiddleware):
             await send(message)
 
         return await super().__call__(scope, receive, send_with_cookie_policy)
+
+
+def constrain_issued_sessions(db, source, provider_id, standard, offered, remembered):
+    """Persist a monotonically nonincreasing bound in the policy transaction."""
+    from sqlalchemy import case, func, or_
+    query = db.query(BrowserSessionDB).filter(
+        BrowserSessionDB.auth_source == source,
+        BrowserSessionDB.auth_provider_id == provider_id,
+        BrowserSessionDB.issued_at.is_not(None))
+    ttl = case((BrowserSessionDB.session_type == "remember",
+                remembered if offered else standard), else_=standard)
+    candidate = BrowserSessionDB.issued_at + ttl
+    previous = func.coalesce(BrowserSessionDB.effective_expires_at,
+                             BrowserSessionDB.expires_at)
+    query.filter(candidate < previous).update(
+        {BrowserSessionDB.effective_expires_at: candidate},
+        synchronize_session=False)

@@ -14,6 +14,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from models import PendingBrowserAuthenticationDB
 
@@ -77,8 +78,8 @@ def consume_pending_authentication(session: dict, db, secret: str, csrf_token: s
                                    selection: str) -> tuple[dict, str, bool]:
     """Atomically consume exactly once; caller validates current provider policy.
 
-    Caller must use the SAME DB transaction for policy checks and consumption.
-    No successful consumption may be rolled back after issuing a browser cookie.
+    Consumption is committed before final issuance; a subsequent failure
+    requires a fresh authentication and cannot resurrect the ticket.
     """
     ticket = session.get("pending_browser_auth")
     csrf = session.get("pending_browser_csrf")
@@ -100,7 +101,7 @@ def consume_pending_authentication(session: dict, db, secret: str, csrf_token: s
                 or identity.get("auth_provider_id") != row.auth_provider_id):
             raise ValueError("Pending authentication source mismatch")
         redirect_path = safe_return_path(payload.get("redirect_path", "/"))
-    except (ValueError, KeyError, TypeError, UnicodeError) as exc:
+    except (ValueError, KeyError, TypeError, UnicodeError, InvalidTag) as exc:
         raise ValueError("Invalid pending authentication") from exc
     # Conditional DELETE is portable to SQLite and PostgreSQL and enforces a
     # single winner even when concurrent requests both read the same row.

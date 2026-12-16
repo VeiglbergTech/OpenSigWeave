@@ -328,6 +328,7 @@ class BrowserSessionDB(Base):
     auth_source = Column(String(16), nullable=True)
     auth_provider_id = Column(String(64), nullable=True)
     session_type = Column(String(16), nullable=True)
+    effective_expires_at = Column(Integer, nullable=True)
 
 
 class BrowserSessionSettingsDB(Base):

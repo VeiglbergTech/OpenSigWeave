@@ -30,7 +30,7 @@ from core.browser_session import (
     BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
     read_browser_settings, read_provider_session_policy, session_policy_for_user,
     finish_browser_login, browser_session_allowed,
-    browser_session_record_valid, revoke_browser_session,
+    browser_session_record_valid, revoke_browser_session, constrain_issued_sessions,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -2244,6 +2244,8 @@ def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: 
     row.duration_seconds = payload.duration_seconds
     row.offer_remember_me = payload.offer_remember_me
     row.remember_duration_seconds = extended
+    constrain_issued_sessions(db, "local", None, payload.duration_seconds,
+                              payload.offer_remember_me, extended)
     db.commit()
     return read_browser_settings(db)
 
@@ -2686,6 +2688,9 @@ def _write_provider_browser_policy(db: Session, provider_id: str,
         if policy.offer_remember_me and extended <= policy.duration_seconds:
             raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
         row.remember_duration_seconds = extended
+        for source in ("ldap", "oidc"):
+            constrain_issued_sessions(db, source, provider_id, policy.duration_seconds,
+                                      policy.offer_remember_me, extended)
 
 
 def _revoke_provider_sessions(db: Session, provider_id: str):
