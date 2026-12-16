@@ -904,8 +904,10 @@ async function main() {
       const manager = window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]'));
       return { error: manager.error, state: manager.state };
     });
-    assert.match(errorState.error, /Synthetic dependency outage/,
-      "a failing WebSocket status snapshot must expose its error without waiting for a later live frame");
+    assert.match(errorState.error, /^Error: OSW-WS-001$/,
+      "a failing WebSocket status snapshot must expose its diagnostic code without waiting for a later live frame");
+    assert.doesNotMatch(errorState.error, /Synthetic dependency outage/,
+      "untrusted realtime errors must never be shown in the portal");
     assert.equal(errorState.state, "Unavailable");
     await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();

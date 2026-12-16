@@ -106,6 +106,26 @@ def command_options(desired, target, report, *, key_available: bool):
     return options, "Beta testing enabled — not approved for production."
 
 
+def command_blocker_code(desired, target, report, *, key_available):
+    """Classify a rejected command without weakening command_options gates."""
+    if not desired:
+        return "missing_configuration"
+    if report.get("status") in ("host_conflict", "invalid_evidence"):
+        return "host_binding"
+    if report.get("update_status") == "channel_mismatch" or (
+            target and report.get("channel") and report["channel"] != target.get("channel")):
+        return "channel_mismatch"
+    if not target or not target.get("manifest_verified"):
+        return "manifest_unavailable"
+    if not target.get("installable"):
+        return "channel_unavailable"
+    if not key_available:
+        return "credential_unavailable"
+    if report.get("update_status") == "local_review_required":
+        return "integrity_review"
+    return "command_unavailable"
+
+
 def local_command(root, action):
     if action not in ACTIONS[1:] or HostSettings(root=root).root != root or not root:
         raise ValueError("Invalid local command")

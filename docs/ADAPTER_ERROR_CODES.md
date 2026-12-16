@@ -20,3 +20,15 @@ The portal displays stable codes and, for server errors, a request correlation r
 | OSW-NET-001 | Network request failed. Check connectivity. |
 
 Codes are not authorization tokens. Do not retry secret-bearing commands automatically after a target change. This catalog covers adapter configuration and command-copy operations, not all portal APIs.
+
+## Additional command blockers (HTTP 409)
+
+- `OSW-ADP-018` — Mail server configuration missing. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-019` — Host binding conflict or invalid evidence. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-020` — Installed and target channels disagree. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-021` — Verified build manifest unavailable. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-022` — Source target is not released for installation. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-023` — Engine credential unavailable. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+- `OSW-ADP-024` — Host integrity requires administrative review. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
+
+After a stale-target response, the portal may refresh **non-secret** setup metadata only when the local form has no unsaved changes. It never automatically retries an installation command, changes the host, or copies credentials. A live occurrence still requires its exact code and correlation reference for root-cause confirmation.

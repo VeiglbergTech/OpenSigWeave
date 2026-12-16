@@ -55,7 +55,7 @@ from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
 from fastapi.exceptions import RequestValidationError
 from core import adapter_setup_errors as setup_errors
 from core.adapter_management import (HostSettings, CommandRequest, host_settings,
-                                     legacy_summary, command_options, install_command, local_command)
+                                     legacy_summary, command_options, command_blocker_code, install_command, local_command)
 from core.adapter_release_selection import engine_identity, resolve_release
 from core.adapter_runtime import RuntimeReport, desired_config, managed_adapter_settings, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status
@@ -2821,10 +2821,11 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
             for field in _public_system_settings(row).get("review_fields", [])):
         return setup_errors.error("configuration_changed", "Reload and review the saved configuration before copying.", 409)
     target = selection.public() if selection else None
-    options, reason = command_options(desired, target, report,
-                                      key_available=bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or "")))
+    key_available = bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or ""))
+    options, reason = command_options(desired, target, report, key_available=key_available)
     if not options[payload.action]:
-        return setup_errors.error("command_unavailable", reason or "The requested command is unavailable.", 409)
+        blocker = command_blocker_code(desired, target, report, key_available=key_available)
+        return setup_errors.error(blocker, reason or "The requested command is unavailable.", 409)
     if payload.action in ("install", "update", "repair") and (
             payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
         return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
