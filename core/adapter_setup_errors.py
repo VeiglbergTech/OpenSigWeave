@@ -34,20 +34,7 @@ MESSAGES = {
 }
 
 
-PUBLIC_CODES = {
-    "invalid_settings": "OSW-ADP-001",
-    "configuration_changed": "OSW-ADP-002",
-    "command_unavailable": "OSW-ADP-003",
-    "target_changed": "OSW-ADP-004",
-    "https_required": "OSW-ADP-005",
-    "command_integrity": "OSW-ADP-006",
-    "forbidden": "OSW-AUTH-001",
-    "csrf_failed": "OSW-AUTH-002",
-    "session_expired": "OSW-AUTH-003",
-    "session_unavailable": "OSW-AUTH-004",
-    "database_error": "OSW-SYS-001",
-    "internal_error": "OSW-SYS-002",
-}
+from core.error_registry import PUBLIC_CODES
 
 
 def error(code, message, status, **extra):
@@ -57,7 +44,9 @@ def error(code, message, status, **extra):
                                        public_code, reference, status)
     return JSONResponse({"code": code, "error_code": public_code, "detail": message,
                          **extra, "correlation_id": reference}, status_code=status,
-                        headers={"Cache-Control": "no-store, private"})
+                        headers={"Cache-Control": "no-store, private",
+                                 "X-OSW-Error-Code": public_code,
+                                 "X-OSW-Correlation-ID": reference})
 
 
 def invalid(errors):

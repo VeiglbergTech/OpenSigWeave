@@ -821,6 +821,9 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BackupSnapshotGateMiddleware)
 # Direct Uvicorn delivery also supports gzip; proxies must preserve Vary.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+# Outermost API error references preserve the existing response contracts.
+from core.error_registry import ApiErrorReferenceMiddleware
+app.add_middleware(ApiErrorReferenceMiddleware)
 
 templates = Jinja2Templates(directory="templates")
 templates.env.globals["static_version"] = static_asset_revision
