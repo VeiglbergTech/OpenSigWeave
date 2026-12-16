@@ -1,0 +1,107 @@
+"""Unified CLI transition layer for OpenSigWeave.
+
+Until channel migration and effective Compose pinning are verified, refuse
+operations whose outcome cannot satisfy the new contract. Never equate the
+checkout branch with verified installed channel metadata.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+try:
+    from scripts.lifecycle_metadata import MetadataError, read
+except ModuleNotFoundError:
+    from lifecycle_metadata import MetadataError, read
+
+ROOT = Path(__file__).resolve().parents[1]
+METADATA = ROOT / ".opensigweave" / "lifecycle.json"
+JOURNAL = ROOT / ".opensigweave" / "lifecycle-transaction.json"
+
+
+class LifecycleBlocked(Exception):
+    pass
+
+
+def _execute(script: str, *args: str) -> int:
+    """Delegate only to existing audited managers, preserving exit status."""
+    path = ROOT / "scripts" / script
+    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT, check=False).returncode
+
+
+def _args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="./osw.sh",
+        description="OpenSigWeave host lifecycle (verified release channels only)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    install = sub.add_parser("install", help="Install an approved Stable release or opt into Beta")
+    install.add_argument("--beta", action="store_true")
+    install.add_argument("--stable", action="store_true", help=argparse.SUPPRESS)
+    install.add_argument("--disposable-rehearsal", action="store_true")
+    update = sub.add_parser("update", help="Update the recorded channel")
+    channel = update.add_mutually_exclusive_group()
+    channel.add_argument("--beta", action="store_true")
+    channel.add_argument("--stable", action="store_true")
+    update.add_argument("--check", action="store_true")
+    update.add_argument("--dry-run", action="store_true")
+    update.add_argument("--prefetch", action="store_true")
+    update.add_argument("--resume", action="store_true")
+    update.add_argument("--yes", action="store_true")
+    update.add_argument("--approve-breaking", action="store_true")
+    update.add_argument("--continue-without-backup", action="store_true")
+    update.add_argument("--skip-start", action="store_true")
+    sub.add_parser("repair", help="Repair exact installed image (not yet enabled)")
+    return parser.parse_args(argv)
+
+
+def dispatch(argv: list[str] | None = None) -> int:
+    args = _args(argv)
+    if JOURNAL.exists() or JOURNAL.is_symlink():
+        raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
+    record = read(METADATA)
+    if args.command == "repair":
+        raise LifecycleBlocked("Exact-version repair requires verified image provenance; not available yet")
+    if args.command == "install":
+        if args.stable:
+            raise LifecycleBlocked("Use ./osw.sh install for Stable")
+        if record:
+            raise LifecycleBlocked("Existing installation detected; use update, not install")
+        if args.beta:
+            if not args.disposable_rehearsal:
+                raise LifecycleBlocked("Beta installation requires an isolated disposable rehearsal under the current safety policy")
+            # Refuse until local Beta Compose image pinning is implemented.
+            raise LifecycleBlocked("Beta installation cannot yet guarantee persistent opensigweave-beta:local Compose selection")
+        if args.disposable_rehearsal:
+            raise LifecycleBlocked("Disposable rehearsal is only valid for Beta")
+        # Never pass a prerelease through legacy install_manager's broader release selector.
+        from scripts.release_target import latest_release
+        latest_release(stable_only=True)
+        raise LifecycleBlocked("Stable host install not enabled until verified Stable bundle and immutable image pinning are integrated")
+    if record is None:
+        raise LifecycleBlocked("Missing verified deployment metadata; legacy install migration requires explicit provenance inspection")
+    target = "beta" if args.beta else "stable" if args.stable else record["channel"]
+    if target != record["channel"]:
+        raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
+    # Explicit same-channel update is also gated until metadata is integrated
+    # with the existing update manager's journal and health verification.
+    raise LifecycleBlocked("Unified channel update requires verified metadata commit and Compose pinning; use the existing audited update manager until migration is completed")
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return dispatch(argv)
+    except (LifecycleBlocked, MetadataError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 4
+    except Exception as exc:
+        # Never print secret-bearing exceptions from subordinate tools.
+        print("[FAIL] Cannot verify release eligibility; no lifecycle operation performed", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
