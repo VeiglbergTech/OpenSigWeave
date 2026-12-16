@@ -15,29 +15,18 @@ async function test() {
     await page.route("**/vendor/alpine/**", route => route.fulfill({
       path:require.resolve("@alpinejs/csp/dist/cdn.min.js"), contentType:"application/javascript"}));
     await page.goto(base+"/login");
-    const remember = page.locator("#remember-me");
-    await remember.waitFor({state:"visible"});
-    const switchMetrics = () => remember.evaluate(element => {
-      const css = getComputedStyle(element);
-      return { width: element.offsetWidth, height: element.offsetHeight,
-        radius: parseFloat(css.borderRadius), color: css.backgroundColor };
-    });
-    const off = await switchMetrics();
-    assert.equal(off.width,44);
-    assert.equal(off.height,24);
-    assert.ok(off.radius >= 12);
-    await page.locator('label[for="remember-me"]').click();
-    assert.equal(await remember.isChecked(),true);
-    await page.waitForTimeout(220);
-    assert.notEqual((await switchMetrics()).color,off.color);
-    await remember.focus();
-    await page.keyboard.press("Space");
-    assert.equal(await remember.isChecked(),false);
-    await page.keyboard.press("Space");
-    assert.equal(await remember.isChecked(),true);
+    assert.equal(await page.locator("#remember-me").count(),0);
+    assert.equal(await page.locator('[name="remember_me"]').count(),0);
     await page.fill("#email","newadmin@example.org");
     await page.fill("#password","another correct horse battery");
     await page.click("button[type=submit]");
+    await page.waitForURL("**/login/stay-signed-in");
+    await page.getByRole("heading",{name:"Stay signed in?"}).waitFor();
+    await page.getByText("Only select Yes on a trusted device.").waitFor();
+    await page.getByRole("button",{name:"No, continue normally — 1 day"}).waitFor();
+    const remembered = page.getByRole("button",{name:"Yes, stay signed in — 7 days"});
+    await remembered.focus();
+    await page.keyboard.press("Enter");
     await page.waitForURL("**/admin/system");
     const cookies = await page.context().cookies();
     assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > Date.now()/1000 + 86000),
