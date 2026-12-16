@@ -647,7 +647,7 @@ jobs:
           echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
           docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
           docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import os,sys,ssl,sqlite3,shutil,json,platform,importlib.util; assert os.getuid()==os.getgid()==10001; assert sys.version_info[:2]==(3,15); assert importlib.util.find_spec("pip") is None; print(json.dumps({"python":sys.version,"libc":platform.libc_ver(),"openssl":ssl.OPENSSL_VERSION,"sqlite":sqlite3.sqlite_version,"os_release":open("/etc/os-release").read(),"tools":{x:shutil.which(x) for x in ["sh","bash","apt","apt-get","apk","dpkg","pip","npm","node","gcc","age","age-keygen","pg_dump","pg_restore","openssl"]}},indent=2)); assert all(shutil.which(x) for x in ["age","age-keygen","pg_dump","pg_restore","openssl"])' > "$evidence/runtime.json"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import os,sys,ssl,sqlite3,shutil,json,platform,importlib.util; assert os.getuid()==os.getgid()==10001; assert sys.version_info[:2]==(3,15); assert importlib.util.find_spec("pip") is None; print(json.dumps({"python":sys.version,"libc":platform.libc_ver(),"openssl":ssl.OPENSSL_VERSION,"sqlite":sqlite3.sqlite_version,"os_release":open("/etc/os-release").read(),"tools":{x:shutil.which(x) for x in ["sh","bash","apt","apt-get","apk","dpkg","pip","npm","node","gcc","age","age-keygen","psql","pg_dump","pg_restore","openssl"]}},indent=2)); missing=[x for x in ["age","age-keygen","psql","pg_dump","pg_restore","openssl"] if not shutil.which(x)]; assert not missing, "Required runtime tools missing: "+", ".join(missing)' > "$evidence/runtime.json"
       - name: Scan exact candidate including unfixed CVEs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -678,6 +678,8 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
+      - name: Test classic and post-quantum recovery compatibility
+        run: python -m unittest discover -s tests -p test_experiment_age_recovery.py -v
       - name: Install only Chromium headless shell on the runner
         run: npx playwright install --with-deps --only-shell chromium
       - name: Exercise mail server setup over HTTPS in Chromium
@@ -750,9 +752,9 @@ jobs:
           # Derive the recipient from the key, not human-readable comments;
           # age releases/distributions can format keygen output differently.
           age_pair="$(docker compose exec -T opensigweave age-keygen)"
-          age_identity="$(printf '%s\n' "$age_pair" | sed -n '/^AGE-SECRET-KEY-[A-Z0-9][A-Z0-9]*$/p')"
-          if [[ ! "$age_identity" =~ ^AGE-SECRET-KEY-[A-Z0-9]+$ ]]; then
-            echo "::error::age-keygen did not emit exactly one supported X25519 identity"
+          age_identity="$(printf '%s\n' "$age_pair" | sed -En '/^AGE-SECRET-KEY-(PQ-)?[A-Z0-9]+$/p')"
+          if [[ ! "$age_identity" =~ ^AGE-SECRET-KEY-(PQ-)?[A-Z0-9]+$ ]]; then
+            echo "::error::age-keygen did not emit exactly one supported native age identity"
             exit 1
           fi
           echo "::add-mask::$age_identity"

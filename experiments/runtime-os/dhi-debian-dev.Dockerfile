@@ -25,6 +25,7 @@ ARG OSW_ADAPTER_ACCEPTANCE_BUILD=0
 ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     OSW_RELEASE_SHA=${OSW_RELEASE_SHA}
 
+ENV PATH=/usr/lib/postgresql/17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
