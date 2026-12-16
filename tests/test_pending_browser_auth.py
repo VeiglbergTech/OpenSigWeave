@@ -32,6 +32,17 @@ class PendingAuthenticationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             consume_pending_authentication({"pending_browser_auth":ticket,"pending_browser_csrf":csrf},
                                            self.db,self.secret,csrf,"standard")
+    def test_tampered_ciphertext_fails_closed(self):
+        browser = {}
+        start_pending_authentication(browser,self.db,self.identity,self.secret)
+        row = self.db.query(PendingBrowserAuthenticationDB).one()
+        row.sealed_identity = "A" * 100
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            consume_pending_authentication(browser,self.db,self.secret,
+                                           browser["pending_browser_csrf"],"standard")
+        self.assertNotIn("user",browser)
+
     def test_open_redirects_rejected(self):
         for url in ("//attacker.example", "/\\attacker", "https://evil.example", "/api/admin", "/admin/#fragment"):
             self.assertEqual(safe_return_path(url),"/")

@@ -143,3 +143,17 @@ provisioning, not a basis for browser authorization. First test local emergency
 access; then use an authorized, an unauthorized, and an admin OIDC account.
 Test provider disablement, sign-out and a five-minute token against longer OSW
 durations before approving any beta or main promotion.
+
+
+### OIDC back-channel logout
+
+Where the provider supports signed OpenID Connect back-channel logout, configure
+`https://<osw-host>/auth/<provider-id>/backchannel-logout` as its back-channel
+logout URI. OSW validates the provider signature, issuer, audience, event,
+issuance time and replay identifier before revoking matching sessions and
+pending sign-ins. Correlation uses hashed subject/session identifiers scoped to
+the configured provider. Normal token expiration does not revoke OSW sessions.
+Existing sessions created before correlation was introduced require a fresh
+login to participate. Remote account disablement or group changes are not
+universally delivered by OIDC; configure the provider to send logout events
+where supported. Provider-specific delivery must be verified in live acceptance.

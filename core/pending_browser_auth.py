@@ -66,7 +66,8 @@ def start_pending_authentication(session: dict, db, identity: dict, secret: str,
         token_hash=hashlib.sha256(ticket.encode("ascii")).hexdigest(),
         sealed_identity=base64.urlsafe_b64encode(sealed).decode("ascii"),
         expires_at=now + PENDING_AUTH_SECONDS, auth_source=source,
-        auth_provider_id=provider_id))
+        auth_provider_id=provider_id, oidc_subject_hash=identity.get("oidc_subject_hash"),
+        oidc_sid_hash=identity.get("oidc_sid_hash")))
     db.commit()
     # Discard OIDC state, login CSRF and all prior session credentials.
     session.clear()

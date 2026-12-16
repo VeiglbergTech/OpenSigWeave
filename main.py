@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 from typing import List, Optional, Literal
 
 from dotenv import load_dotenv
+from core.oidc_logout import correlation_hash, validate_logout_token, revoke_logout_event
 from core.pending_browser_auth import (
     start_pending_authentication, consume_pending_authentication, safe_return_path,
 )
@@ -1585,6 +1586,8 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
+            "oidc_subject_hash": correlation_hash(user["sub"]),
+            "oidc_sid_hash": correlation_hash(user["sid"]) if user.get("sid") else None,
             "issued_at": issued_at,
         }
     except Exception as exc:
@@ -1595,6 +1598,35 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         request.session.clear()
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
     return _finish_authenticated_signin(request, db)
+
+
+@app.post("/auth/{provider_id}/backchannel-logout")
+async def oidc_backchannel_logout(provider_id: str, request: Request, db: Session = Depends(get_db)):
+    """Unauthenticated transport; the signed logout token authenticates the IdP."""
+    try:
+        provider = db.get(IdentityProviderDB, provider_id)
+        if provider is None or not provider.is_enabled or provider.provider_type not in {"oidc", "authentik"}:
+            raise ValueError("Unknown logout provider")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise ValueError("Invalid logout content type")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 20000:
+                raise ValueError("Logout request too large")
+        form = parse_qs(raw.decode("utf-8"), strict_parsing=True, max_num_fields=1)
+        if set(form) != {"logout_token"} or len(form["logout_token"]) != 1:
+            raise ValueError("Invalid logout form")
+        client, config = managed_oidc_client(provider_id)
+        metadata = await client.load_server_metadata()
+        jwks = await client.fetch_jwk_set()
+        event = validate_logout_token(form["logout_token"][0], metadata, jwks, config["OIDC_CLIENT_ID"])
+        revoke_logout_event(db, provider_id, event)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("OIDC logout rejected (%s)", type(exc).__name__)
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 
 app.add_api_route("/auth/{provider_id}", managed_oidc_callback, methods=["GET"], name="managed_oidc_callback")

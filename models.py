@@ -329,6 +329,8 @@ class BrowserSessionDB(Base):
     auth_provider_id = Column(String(64), nullable=True)
     session_type = Column(String(16), nullable=True)
     effective_expires_at = Column(Integer, nullable=True)
+    oidc_subject_hash = Column(String(64), nullable=True)
+    oidc_sid_hash = Column(String(64), nullable=True)
 
 
 class BrowserSessionSettingsDB(Base):
@@ -370,9 +372,17 @@ class PendingBrowserAuthenticationDB(Base):
     __tablename__ = "pending_browser_authentications"
     token_hash = Column(String(64), primary_key=True)
     sealed_identity = Column(String, nullable=False)
+    oidc_subject_hash = Column(String(64), nullable=True)
+    oidc_sid_hash = Column(String(64), nullable=True)
     expires_at = Column(Integer, nullable=False, index=True)
     auth_source = Column(String(16), nullable=False)
     auth_provider_id = Column(String(64), nullable=True)
+
+
+class OIDCLogoutReplayDB(Base):
+    __tablename__ = "oidc_logout_replays"
+    token_hash = Column(String(64), primary_key=True)
+    expires_at = Column(Integer, nullable=False, index=True)
 
 
 class OIDCGroupRoleMappingDB(Base):

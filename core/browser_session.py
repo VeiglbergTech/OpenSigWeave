@@ -100,6 +100,8 @@ def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bo
             issued_at=issued, expires_at=expires,
             auth_source=user.get("auth_source"), auth_provider_id=user.get("auth_provider_id"),
             session_type=user["session_type"], effective_expires_at=expires,
+            oidc_subject_hash=user.get("oidc_subject_hash"),
+            oidc_sid_hash=user.get("oidc_sid_hash"),
         ))
         db.commit()
 
@@ -231,7 +233,7 @@ class BrowserSessionMiddleware(SessionMiddleware):
 
 def constrain_issued_sessions(db, source, provider_id, standard, offered, remembered):
     """Persist a monotonically nonincreasing bound in the policy transaction."""
-    from sqlalchemy import case, func, or_
+    from sqlalchemy import case, func
     query = db.query(BrowserSessionDB).filter(
         BrowserSessionDB.auth_source == source,
         BrowserSessionDB.auth_provider_id == provider_id,
