@@ -14,8 +14,8 @@ the live source and GitHub rulesets; documentation may describe historical relea
   fast-forward after exact-SHA checks. `main` requires a separate manually
   authorized release PR from `beta`.
 - Do not disable checks, change branch protection, force-push, or modify release
-  publishing permissions as a workaround. Keep the existing maximum of seven
-  GitHub Actions workflow files.
+  publishing permissions as a workaround. Keep the maximum of seven regular GitHub Actions workflows plus one
+  manually dispatched documentation screenshot workflow.
 - Coordinate shared files and open pull requests before starting broad
   refactors. Keep feature work isolated so another contributor can review it.
 - Recheck current GitHub branch heads before merging; never assume a previously

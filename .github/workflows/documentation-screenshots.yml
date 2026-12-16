@@ -1,0 +1,77 @@
+name: Documentation - UI Screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/src
+  COMPOSE_FILE: compose.yaml:compose.build.yaml
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          npm install --no-save --package-lock=false playwright@1.65.2
+          npx playwright install --with-deps --only-shell chromium
+      - name: Start disposable source build
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          postgres_password='ci-password'
+          session_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          engine_key="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          local_admin_hash="$(python -c 'from auth_config import hash_local_admin_password; print(hash_local_admin_password("ci-local-admin-password"))')"
+          cat > .env <<EOF
+          POSTGRES_DB=opensigweave
+          POSTGRES_USER=opensigweave
+          POSTGRES_PASSWORD=$postgres_password
+          SECRET_KEY=$session_key
+          SESSION_COOKIE_NAME=opensigweave-session
+          SESSION_COOKIE_SECURE=false
+          ENGINE_API_KEY=$engine_key
+          APP_ALLOWED_HOSTS=signature.example.test,localhost
+          LOCAL_ADMIN_EMAIL=admin@example.test
+          LOCAL_ADMIN_PASSWORD_HASH='$local_admin_hash'
+          EOF
+          docker compose up -d --build --wait --wait-timeout 180
+          docker compose exec -T opensigweave python - <<'PY'
+          from database import SessionLocal
+          from models import DomainDB, SignatureDB
+          with SessionLocal() as db:
+              db.add_all([DomainDB(domain_name=name, is_active=True, allow_overrides=True)
+                          for name in ("northstar.example.test", "studio.example.test")])
+              db.add_all([SignatureDB(id=identifier * 32, name=name, domain_id=None,
+                                      scope="GLOBAL", mode="UNUSED", is_active=True)
+                          for identifier, name in (("a", "Corporate Standard"), ("b", "Customer Success"), ("c", "Marketing Campaign"))])
+              db.commit()
+          PY
+      - name: Capture actual browser screens
+        env:
+          BROWSER_TEST_EMAIL: admin@example.test
+          BROWSER_TEST_PASSWORD: ci-local-admin-password
+        run: node tests/documentation_screenshots.cjs
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots-${{ github.sha }}
+          path: test-artifacts/documentation/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove disposable stack
+        if: always()
+        run: |
+          docker compose down --volumes --remove-orphans
+          rm -f .env

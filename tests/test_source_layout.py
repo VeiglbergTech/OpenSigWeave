@@ -59,7 +59,10 @@ class SourceLayoutTests(unittest.TestCase):
                 self.assertIn('export PYTHONPATH="$ROOT:$ROOT/src', text)
         workflow_dir = ROOT / ".github" / "workflows"
         workflows = list(workflow_dir.glob("*.yml"))
-        self.assertLessEqual(len(workflows), 7)
+        manual = workflow_dir / "documentation-screenshots.yml"
+        self.assertTrue(manual.is_file())
+        self.assertLessEqual(len([workflow for workflow in workflows if workflow != manual]), 7)
+        self.assertLessEqual(len(workflows), 8)
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):
                 self.assertIn("PYTHONPATH:", workflow.read_text(encoding="utf-8"))

@@ -36,7 +36,7 @@ remain stable until an independently tested migration is available.
 - [CodeQL findings triage](CODEQL_TRIAGE.md)
 - [Repository security audit](REPOSITORY_AUDIT.md)
 - [Branch strategy](BRANCH_STRATEGY.md)
-- [Seven CI workflows](CI_WORKFLOWS.md)
+- [CI workflows](CI_WORKFLOWS.md)
 - [CI architecture and promotion guarantees](CI_ARCHITECTURE.md)
 - [Release process](RELEASE_PROCESS.md)
 - [Mailcow setup repair and WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
