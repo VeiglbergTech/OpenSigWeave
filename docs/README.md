@@ -28,6 +28,7 @@ remain stable until an independently tested migration is available.
 - [Client compatibility](CLIENT_COMPATIBILITY.md)
 - [Mail usage acceptance matrix](MAIL_USAGE_ACCEPTANCE_MATRIX.md)
 - [API reference](API.md)
+- [Error-code catalog](ERROR_CODES.md)
 
 ## Identity, security and development
 - [Identity management](IDENTITY_MANAGEMENT.md)
