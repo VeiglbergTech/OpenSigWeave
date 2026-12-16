@@ -38,6 +38,9 @@ class MinimalReleaseBundleTests(unittest.TestCase):
             with tarfile.open(output) as archive:
                 names = {m.name for m in archive.getmembers()}
                 self.assertEqual(names, set(bundle.FILES) | {bundle.MANIFEST})
+                self.assertIn("osw.sh", names)
+                self.assertIn("scripts/lifecycle_metadata.py", names)
+                self.assertEqual(archive.getmember("osw.sh").mode, 0o700)
                 self.assertFalse(any("test" in n or ".git" in n or ".env.example" == n + ".bad" for n in names))
                 target = Path(work) / "installed"
                 target.mkdir()
