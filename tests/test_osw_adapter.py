@@ -21,6 +21,8 @@ class FakeAdapter:
     def plan_protected_key_migration(self, ctx):
         self.calls.append(("migration-check",))
         return {"eligible": True, "changes_applied": False}
+    def migrate_protected_key(self, ctx):
+        self.calls.append(("migrate-key",))
 
     def verify_source(self, candidate):
         self.calls.append(("verify_source", candidate.revision))
@@ -120,6 +122,17 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(report["changes_applied"])
         self.assertIn(("migration-check",), self.fake.calls)
         self.assertNotIn("apply", [call[0] for call in self.fake.calls[-1:]])
+
+    def test_migrate_key_requires_existing_install_and_explicit_approval(self):
+        code, result = self.run_cli("migrate-key", "--mailserver-root",
+                                    str(self.root), "--yes")
+        self.assertEqual(code, manager.Exit.INTEGRITY)
+        self.assertNotIn(("migrate-key",), self.fake.calls)
+        self.assertEqual(self.install()[0], 0)
+        code, result = self.run_cli("migrate-key", "--mailserver-root",
+                                    str(self.root), "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn(("migrate-key",), self.fake.calls)
 
     def test_version_is_unprivileged_and_does_not_claim_other_adapters(self):
         code, output = self.run_cli("version", "--json")
