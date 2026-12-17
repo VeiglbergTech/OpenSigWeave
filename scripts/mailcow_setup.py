@@ -1751,6 +1751,96 @@ def plan_protected_key_migration(root: Path) -> dict:
     }
 
 
+def migrate_protected_engine_key(root: Path) -> None:
+    """Explicit, journaled cutover of an active managed inline-key installation.
+
+    Both Compose and the existing credential must already be in the trusted
+    boundary: migration does NOT relax the Mailcow ACL preflight.
+    """
+    plan = plan_protected_key_migration(root)
+    if not _systemd_available():
+        raise ValueError("PROTECTED_KEY_MIGRATION_SYSTEMD_REQUIRED")
+    state = load_state()
+    original_sha = plan["current_override_sha256"]
+    key = _key(create=False)
+    new_digest = digest((key + "\n").encode("ascii"))
+    previous_override = mount.read_override(root)
+    previous_config_path = root / "data/conf/rspamd/rspamd.conf.local"
+    previous_config = checked_regular(previous_config_path).decode("utf-8")
+    _, old_block = split_config(previous_config, state, key=key)
+    if not old_block:
+        raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+    proposed_block = managed_block(
+        state["engine_url"], key, state.get("failure_policy", "enabled"),
+        state.get("adapter_settings"), external=True, key_from_mount=True)
+    if digest(proposed_block.encode("utf-8")) != plan["candidate_managed_block_sha256"]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_PREVIEW_CHANGED")
+    new_config = previous_config.replace(old_block, proposed_block, 1)
+    old_project = mount.verify_effective_config(mount.effective_config(root))
+    mount.KEY_MOUNT_ENABLED = True
+    try:
+        proposed_override = mount.override_bytes()
+        if digest(proposed_override) != plan["candidate_override_sha256"]:
+            raise ValueError("PROTECTED_KEY_MIGRATION_PREVIEW_CHANGED")
+        metadata = {"old_override_sha256": original_sha,
+                    "new_override_sha256": digest(proposed_override)}
+        before = _snapshot(root, key_rollback_sha256=new_digest,
+                           key_migration=metadata)
+        runtime = _timer_runtime()
+        journal = _runtime_journal(before, runtime)
+        atomic(JOURNAL, journal, 0o600)
+        recreate_attempted = False
+        try:
+            staged, staged_sha = mount.stage_protected_engine_key(key)
+            if staged_sha != new_digest:
+                raise ValueError("PROTECTED_KEY_MIGRATION_STAGED_KEY_CHANGED")
+            _stop_policy_units()
+            mount.KEY_MOUNT_ENABLED = False
+            if (mount.read_override(root) != previous_override
+                    or digest(previous_override) != original_sha):
+                raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED")
+            destination = mount.OVERRIDE_SOURCE or root / mount.OVERRIDE_NAME
+            mount._trusted_directory(destination.parent)
+            atomic(destination, proposed_override, 0o644)
+            mount.KEY_MOUNT_ENABLED = True
+            if mount.verify_effective_config(mount.effective_config(root)) != old_project:
+                raise ValueError("PROTECTED_KEY_MIGRATION_PROJECT_CHANGED")
+            if checked_regular(previous_config_path).decode("utf-8") != previous_config:
+                raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+            atomic(previous_config_path, new_config.encode("utf-8"), 0o600)
+            # Journal the intent before the first potentially irreversible
+            # Docker recreation. An uncertain result requires explicit recover.
+            runtime["recreate"] = True
+            journal = _runtime_journal(before, runtime)
+            atomic(JOURNAL, journal, 0o600)
+            recreate_attempted = True
+            run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+                 "rspamd-mailcow"], root)
+            _verify_active_mount(root, metadata["new_override_sha256"])
+            run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+                 "rspamadm", "configtest"], root)
+            run(["systemctl", "daemon-reload"])
+            run(["systemctl", "enable", "--now", TIMER.name])
+            state["protected_key_sha256"] = new_digest
+            state["override_hash"] = metadata["new_override_sha256"]
+            state["activation_status"] = "configured-unverified"
+            atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+        except Exception:
+            if recreate_attempted:
+                state["activation_status"] = "uncertain"
+                atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+            else:
+                _runtime_restore(root, journal)
+                JOURNAL.unlink()
+            raise
+        else:
+            JOURNAL.unlink()
+    finally:
+        current = load_state()
+        mount.KEY_MOUNT_ENABLED = bool(current and current.get("protected_key_sha256"))
+    print("Protected Engine key migration activated; SMTP delivery remains unverified.")
+
+
 def activate(root: Path) -> None:
     _require_no_pending_transaction()
     status(root, allow_legacy_migration=True)
