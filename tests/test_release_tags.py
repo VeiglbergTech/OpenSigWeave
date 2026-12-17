@@ -194,6 +194,28 @@ class VersionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'does not descend from'):
             release_tags.verify_security_tag_ancestry('2026.11.1', patch_sha)
 
+    def test_dual_arch_manifest_verification_atomic_alias_and_watch(self):
+        root = Path(__file__).resolve().parents[1]
+        release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        publish_arch, publish = release_yml.split("  publish_arch:\n", 1)[1].split("  publish:\n", 1)
+        self.assertIn("runner: ubuntu-24.04", publish_arch)
+        self.assertIn("runner: ubuntu-24.04-arm", publish_arch)
+        self.assertIn("scripts/verify_release_manifest.py verify-local-evidence", publish_arch)
+        self.assertIn("scripts/verify_release_manifest.py verify-pushed-arch", publish_arch)
+        self.assertIn("verify-multiarch-index", publish)
+        self.assertIn("verify-alias-parity", publish)
+        self.assertLess(
+            publish.index("verify-multiarch-index"),
+            publish.index('docker buildx imagetools create -t "$IMAGE_NAME:$ALIAS"'),
+        )
+        self.assertIn("scripts/security_release_train.py lead-time", publish)
+        self.assertIn('wc -l)" -eq 15', release_yml)
+
+        security_yml = (root / ".github/workflows/security.yml").read_text(encoding="utf-8")
+        self.assertIn("cron: '17 4 * * *'", security_yml)
+        self.assertIn("tumbleweed-security-watch:", security_yml)
+        self.assertIn("scripts/security_release_train.py monitor", security_yml)
+
 
 if __name__ == "__main__":
     unittest.main()
