@@ -40,6 +40,10 @@ jobs:
       version: ${{ steps.gate.outputs.version }}
       alias: ${{ steps.gate.outputs.alias }}
       revision: ${{ steps.gate.outputs.revision }}
+      base_stable_tag: ${{ steps.gate.outputs.base_stable_tag }}
+      is_security_patch: ${{ steps.gate.outputs.is_security_patch }}
+      is_rehearsal: ${{ steps.gate.outputs.is_rehearsal }}
+      started_at: ${{ steps.gate.outputs.started_at }}
     steps:
       - name: Check out trusted main verifier and all tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,15 +55,210 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release_tags.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 scripts/release_tags.py
+          printf 'started_at=%s\n' "$started_at" >> "$GITHUB_OUTPUT"
+      - name: Verify cross-version rollback compatibility for security patch
+        if: steps.gate.outputs.is_security_patch == 'true'
+        env:
+          BASE_STABLE_TAG: ${{ steps.gate.outputs.base_stable_tag }}
+          REVISION: ${{ steps.gate.outputs.revision }}
+          IS_REHEARSAL: ${{ steps.gate.outputs.is_rehearsal }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify --quiet "refs/tags/$BASE_STABLE_TAG^{}" >/dev/null; then
+            python3 scripts/security_release_train.py rollback-check \
+              --base-ref "refs/tags/$BASE_STABLE_TAG^{}" \
+              --target-ref "$REVISION"
+          elif [[ "$IS_REHEARSAL" != "true" ]]; then
+            echo "::error::Missing base stable tag $BASE_STABLE_TAG"
+            exit 1
+          fi
+
+  publish_arch:
+    name: Build, scan and push native release image (${{ matrix.arch }})
+    needs: verify
+    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    runs-on: ${{ matrix.runner }}
+    environment: ghcr-release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the exact verified main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reconfirm tagged commit and protected main after release approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(git rev-parse "refs/tags/$VERSION^{}")" = "$REVISION"
+          python3 - <<'PY'
+          import os
+          from scripts.release_tags import main_matches_sha
+          if not main_matches_sha(os.environ['GH_TOKEN'], os.environ['REVISION']):
+              raise SystemExit('Release blocked: main advanced during approval')
+          PY
+      - name: Build exact native architecture release image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ghcr.io/veiglbergtech/opensigweave
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test -n "$VERSION" && test -n "$REVISION" && test -n "$ARCH"
+          command -v docker >/dev/null
+          docker info >/dev/null
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Never intentionally overwrite a published version-specific tag.
+          if docker manifest inspect "$IMAGE_NAME:$VERSION" >/dev/null 2>&1; then
+            echo "::error::Version tag already exists in GHCR; refusing to overwrite"
+            exit 1
+          fi
+          if docker manifest inspect "$IMAGE_NAME:$VERSION-$ARCH" >/dev/null 2>&1; then
+            echo "::error::Architecture tag $VERSION-$ARCH already exists in GHCR; refusing to overwrite"
+            exit 1
+          fi
+          docker build --pull --platform "linux/$ARCH" \
+            --build-arg "OSW_RELEASE_TAG=$VERSION" \
+            --build-arg "OSW_RELEASE_SHA=$REVISION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$IMAGE_NAME:$VERSION-$ARCH" .
+          test "$(docker image inspect "$IMAGE_NAME:$VERSION-$ARCH" --format '{{.Architecture}}')" = "$ARCH"
+          image_user="$(docker image inspect "$IMAGE_NAME:$VERSION-$ARCH" --format '{{.Config.User}}')"
+          test "$image_user" = '10001:10001' || { echo "::error::Application image must run as non-root 10001:10001 (got: $image_user)"; exit 1; }
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python "$IMAGE_NAME:$VERSION-$ARCH" -c 'import os; assert os.geteuid() == 10001 and os.getegid() == 10001'
+          mkdir -p security-evidence
+          docker image inspect "$IMAGE_NAME:$VERSION-$ARCH" --format '{{.Id}}' > security-evidence/image-id.txt
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint cat "$IMAGE_NAME:$VERSION-$ARCH" \
+            /usr/local/share/opensigweave/rpm-packages.tsv > security-evidence/rpm-packages.tsv
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint cat "$IMAGE_NAME:$VERSION-$ARCH" /etc/os-release > security-evidence/os-release.txt
+          grep -Eq '^ID="?opensuse-tumbleweed"?$' security-evidence/os-release.txt
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python "$IMAGE_NAME:$VERSION-$ARCH" -c '
+          import json, pathlib, shutil
+          paths = ("/usr/sbin/krb5kdc", "/usr/lib/mit/krb5kdc", "/usr/local/sbin/krb5kdc")
+          print(json.dumps({"checked_paths": paths,
+                            "server_binaries_found": [p for p in paths if pathlib.Path(p).exists()],
+                            "path_krb5kdc": shutil.which("krb5kdc")}, sort_keys=True))
+          ' > security-evidence/kerberos-kdc-surface.json
+      - name: Export full HIGH/CRITICAL Trivy JSON (including unfixed)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ghcr.io/veiglbergtech/opensigweave:${{ needs.verify.outputs.version }}-${{ matrix.arch }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '0'
+          format: json
+          output: security-evidence/trivy.json
+      - name: Generate CycloneDX SBOM for exact build
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ghcr.io/veiglbergtech/opensigweave:${{ needs.verify.outputs.version }}-${{ matrix.arch }}
+          scanners: vuln
+          format: cyclonedx
+          output: security-evidence/sbom.cdx.json
+          exit-code: '0'
+      - name: Summarize vulnerabilities and verify exact security evidence
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 scripts/summarize_trivy_image.py \
+            --report security-evidence/trivy.json \
+            --image-id-file security-evidence/image-id.txt \
+            --source-sha "$REVISION" \
+            --output security-evidence/triage.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+          python3 scripts/verify_release_manifest.py verify-local-evidence \
+            --arch "$ARCH" \
+            --version "$VERSION" \
+            --revision "$REVISION" \
+            --image-id-file security-evidence/image-id.txt \
+            --trivy-report security-evidence/trivy.json \
+            --triage-report security-evidence/triage.json \
+            --rpm-inventory security-evidence/rpm-packages.tsv \
+            --sbom security-evidence/sbom.cdx.json \
+            --kdc-surface security-evidence/kerberos-kdc-surface.json \
+            --dockerfile Dockerfile
+      - name: Block fixable HIGH/CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: ghcr.io/veiglbergtech/opensigweave:${{ needs.verify.outputs.version }}-${{ matrix.arch }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+      - name: Push native image and verify exact GHCR manifest config digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ghcr.io/veiglbergtech/opensigweave
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE_NAME:$VERSION-$ARCH"
+          docker buildx imagetools inspect --raw "$IMAGE_NAME:$VERSION-$ARCH" > "$RUNNER_TEMP/pushed-manifest.json"
+          python3 scripts/verify_release_manifest.py verify-pushed-arch \
+            --arch "$ARCH" \
+            --manifest-file "$RUNNER_TEMP/pushed-manifest.json" \
+            --expected-config-digest "$(cat security-evidence/image-id.txt)"
 
   publish:
-    name: Publish explicitly approved release image
-    needs: verify
+    name: Assemble and publish verified multi-architecture release
+    needs: [verify, publish_arch]
     if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: ghcr-release
-    timeout-minutes: 90
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -86,7 +285,7 @@ jobs:
           if not main_matches_sha(os.environ['GH_TOKEN'], os.environ['REVISION']):
               raise SystemExit('Release blocked: main advanced during approval')
           PY
-      - name: Build and publish exact version plus matching channel alias
+      - name: Verify pushed per-arch digests, assemble multi-arch index and update alias atomically
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,38 +293,96 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           ALIAS: ${{ needs.verify.outputs.alias }}
           REVISION: ${{ needs.verify.outputs.revision }}
+          CI_START: ${{ needs.verify.outputs.started_at }}
+          IS_REHEARSAL: ${{ needs.verify.outputs.is_rehearsal }}
         run: |
           set -euo pipefail
           test -n "$VERSION" && test -n "$ALIAS" && test -n "$REVISION"
-          command -v docker >/dev/null
-          docker info >/dev/null
           export DOCKER_CONFIG
           DOCKER_CONFIG="$(mktemp -d)"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # Never intentionally overwrite a published version-specific tag.
-          # After a partial push, repair the moving alias from the existing
-          # version digest instead of rebuilding that version.
           if docker manifest inspect "$IMAGE_NAME:$VERSION" >/dev/null 2>&1; then
             echo "::error::Version tag already exists in GHCR; refusing to overwrite"
             exit 1
           fi
-          docker build --pull \
-            --build-arg "OSW_RELEASE_TAG=$VERSION" \
-            --build-arg "OSW_RELEASE_SHA=$REVISION" \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$REVISION" \
-            --label "org.opencontainers.image.version=$VERSION" \
-            --tag "$IMAGE_NAME:$VERSION" .
-          docker push "$IMAGE_NAME:$VERSION"
-          docker tag "$IMAGE_NAME:$VERSION" "$IMAGE_NAME:$ALIAS"
-          docker push "$IMAGE_NAME:$ALIAS"
+
+          for arch in amd64 arm64; do
+            docker buildx imagetools inspect --raw "$IMAGE_NAME:$VERSION-$arch" > "$RUNNER_TEMP/$arch-manifest.json"
+            digest="sha256:$(sha256sum "$RUNNER_TEMP/$arch-manifest.json" | cut -d' ' -f1)"
+            docker pull --platform "linux/$arch" "$IMAGE_NAME@$digest"
+            local_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME@$digest")"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_NAME@$digest")" = "$REVISION"
+            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_NAME@$digest")" = "$VERSION"
+            docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$digest" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
+            docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$digest" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
+            python3 scripts/verify_release_manifest.py verify-pushed-arch \
+              --arch "$arch" \
+              --manifest-file "$RUNNER_TEMP/$arch-manifest.json" \
+              --expected-config-digest "$local_id" >/dev/null
+            cid="$(docker create --platform "linux/$arch" "$IMAGE_NAME@$digest")"
+            docker cp "$cid:/usr/local/share/opensigweave/rpm-packages.tsv" "$RUNNER_TEMP/$arch-rpm.tsv"
+            docker rm -f "$cid" >/dev/null
+            printf '%s\n' "$digest" > "$RUNNER_TEMP/$arch-digest.txt"
+          done
+
+          AMD64_DIGEST="$(cat "$RUNNER_TEMP/amd64-digest.txt")"
+          ARM64_DIGEST="$(cat "$RUNNER_TEMP/arm64-digest.txt")"
+          CI_END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          docker buildx imagetools create -t "$IMAGE_NAME:$VERSION" \
+            "$IMAGE_NAME@$AMD64_DIGEST" "$IMAGE_NAME@$ARM64_DIGEST"
+          docker buildx imagetools inspect --raw "$IMAGE_NAME:$VERSION" > "$RUNNER_TEMP/index-manifest.json"
+          python3 scripts/verify_release_manifest.py verify-multiarch-index \
+            --index-file "$RUNNER_TEMP/index-manifest.json" \
+            --expected-amd64-digest "$AMD64_DIGEST" \
+            --expected-arm64-digest "$ARM64_DIGEST" >/dev/null
+          INDEX_DIGEST="sha256:$(sha256sum "$RUNNER_TEMP/index-manifest.json" | cut -d' ' -f1)"
+
+          # Update the moving channel alias ONLY after dual-arch index verification.
+          docker buildx imagetools create -t "$IMAGE_NAME:$ALIAS" "$IMAGE_NAME@$INDEX_DIGEST"
+          docker buildx imagetools inspect --raw "$IMAGE_NAME:$ALIAS" > "$RUNNER_TEMP/alias-manifest.json"
+          python3 scripts/verify_release_manifest.py verify-alias-parity \
+            --alias-index-file "$RUNNER_TEMP/alias-manifest.json" \
+            --expected-index-digest "$INDEX_DIGEST" \
+            --expected-amd64-digest "$AMD64_DIGEST" \
+            --expected-arm64-digest "$ARM64_DIGEST" >/dev/null
+
+          PUBLISH_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          DETECTION_TS="$(git log -1 --format=%B "$REVISION" | sed -nE 's/^Security-Detection-Timestamp:[[:space:]]*(.+)$/\1/p' | head -n1)"
+          UPSTREAM_TS="$(git log -1 --format=%B "$REVISION" | sed -nE 's/^Upstream-Fix-Timestamp:[[:space:]]*(.+)$/\1/p' | head -n1)"
+          sla_args=(
+            --version "$VERSION"
+            --revision "$REVISION"
+            --ci-start-timestamp "$CI_START"
+            --ci-end-timestamp "$CI_END"
+            --publish-timestamp "$PUBLISH_TS"
+            --index-digest "$INDEX_DIGEST"
+            --amd64-digest "$AMD64_DIGEST"
+            --arm64-digest "$ARM64_DIGEST"
+            --amd64-rpm-inventory "$RUNNER_TEMP/amd64-rpm.tsv"
+            --arm64-rpm-inventory "$RUNNER_TEMP/arm64-rpm.tsv"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ "$IS_REHEARSAL" == "true" ]]; then
+            sla_args+=(--rehearsal)
+          fi
+          if [[ -n "$DETECTION_TS" && -n "$UPSTREAM_TS" ]]; then
+            sla_args+=(--detection-timestamp "$DETECTION_TS" --upstream-fix-timestamp "$UPSTREAM_TS")
+          else
+            sla_args+=(
+              --detection-timestamp "${DETECTION_TS:-$CI_START}"
+              --upstream-fix-timestamp "unresolved"
+              --blocker "external-timestamps|Release Maintainer|Detection and upstream vendor fix availability timestamps were not recorded in commit trailers"
+            )
+          fi
+          python3 scripts/security_release_train.py lead-time "${sla_args[@]}"
           {
             echo "## GHCR release image"
-            echo "Published: \`$IMAGE_NAME:$VERSION\`"
+            echo "Published: \`$IMAGE_NAME:$VERSION\` (\`$INDEX_DIGEST\`)"
             echo "Alias: \`$IMAGE_NAME:$ALIAS\`"
             echo "Revision: \`$REVISION\`"
-            echo "Only the channel matching the release tag was updated."
+            echo "Only the channel matching the release tag was updated after full dual-architecture digest verification."
             echo "A newly created GHCR package defaults to private; visibility must be explicitly reviewed."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -236,10 +493,11 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          import re
           import subprocess
+          from scripts.release_bundle import TAG
+
           version = os.environ["VERSION"]
-          if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", version):
+          if not TAG.fullmatch(version):
               raise SystemExit("Invalid stable version")
           row = json.loads(subprocess.check_output(
               ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{version}"],
@@ -284,7 +542,7 @@ jobs:
           ASSET="opensigweave-$VERSION-install.tar.gz"
           python3 scripts/release_bundle.py --tag "$VERSION" --revision "$(git rev-parse HEAD)" --output "dist/$ASSET"
           sha256sum "dist/$ASSET"
-          test "$(tar -tzf "dist/$ASSET" | wc -l)" -eq 13
+          test "$(tar -tzf "dist/$ASSET" | wc -l)" -eq 15
       - name: Attach verified asset without replacing existing files
         env:
           GH_TOKEN: ${{ github.token }}

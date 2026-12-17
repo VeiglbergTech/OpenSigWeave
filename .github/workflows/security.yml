@@ -7,7 +7,7 @@ on:
     branches: [dev, beta, main]
   workflow_dispatch:
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 * * *'
 
 permissions:
   contents: read
@@ -379,3 +379,48 @@ jobs:
             echo 'Unfixed HIGH/CRITICAL findings still require documented maintainer triage and risk acceptance before Release 2.'
             echo 'A green scan does not mean zero image vulnerabilities.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  tumbleweed-security-watch:
+    name: Tumbleweed upstream digest and security watch
+    needs: [docker-image-audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download AMD64 security evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: image-security-evidence-amd64-${{ github.sha }}
+          path: watch-evidence/amd64
+      - name: Download ARM64 security evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: image-security-evidence-arm64-${{ github.sha }}
+          path: watch-evidence/arm64
+      - name: Evaluate base-image digest drift and verified RPM status
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--check-upstream)
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            flags+=(--require-upstream)
+          fi
+          mkdir -p security-watch
+          python3 scripts/security_release_train.py monitor \
+            --dockerfile Dockerfile \
+            --amd64-evidence watch-evidence/amd64 \
+            --arm64-evidence watch-evidence/arm64 \
+            "${flags[@]}" \
+            --output security-watch/report.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload upstream security watch report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-watch-${{ github.sha }}
+          path: security-watch/
+          if-no-files-found: warn
+          retention-days: 90
