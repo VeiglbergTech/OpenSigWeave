@@ -1676,12 +1676,9 @@ def plan_protected_key_migration(root: Path) -> dict:
         mount._trusted_directory(parent.parent)
     # Check that existing service/volume mount sources would not disclose the
     # new key's parent. This does not open or trust unverified Compose inputs.
-    mount.KEY_MOUNT_ENABLED = True
-    try:
-        effective = mount.effective_config(root)
-        mount.verify_effective_config(effective)
-    finally:
-        mount.KEY_MOUNT_ENABLED = False
+    effective = mount.effective_config(root)
+    mount.verify_effective_config(effective)
+    mount.verify_future_key_parent_isolation(effective)
     return {
         "eligible": True,
         "mode": "read_only_preflight",

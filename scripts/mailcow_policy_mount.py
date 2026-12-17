@@ -539,6 +539,38 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     return project
 
 
+def verify_future_key_parent_isolation(config: dict) -> None:
+    """Reject project references to the future private key parent.
+
+    This runs before the key mount exists. It intentionally does not expect
+    a key bind mount in the *currently* running container.
+    """
+    protected = str(KEY_DIRECTORY.parent)
+    for volume in (config.get("volumes") or {}).values():
+        if isinstance(volume, dict):
+            device = (volume.get("driver_opts") or {}).get("device")
+            if (isinstance(device, str) and device.startswith("/")
+                    and _overlap(os.path.realpath(device), protected)):
+                raise ValueError("Named volume aliases future private Engine key storage")
+    services = config.get("services") or {}
+    for service in services.values():
+        if not isinstance(service, dict):
+            raise ValueError("Invalid Compose service inventory")
+        volumes = service.get("volumes", [])
+        if not isinstance(volumes, list):
+            raise ValueError("Invalid Compose mount inventory")
+        for volume in volumes:
+            if not isinstance(volume, dict):
+                raise ValueError("Invalid Compose volume")
+            if volume.get("type") == "bind":
+                source = volume.get("source")
+                if (not isinstance(source, str) or not source.startswith("/")
+                        or ".." in PurePosixPath(source).parts):
+                    raise ValueError("Invalid Compose bind source")
+                if _overlap(os.path.realpath(source), protected):
+                    raise ValueError("Compose bind exposes future private Engine key storage")
+
+
 def verify_live_container(container: dict, *, project: str, required: bool = True) -> None:
     """Check docker inspect JSON for the actual running container."""
     config = container.get("Config") or {}
