@@ -131,6 +131,48 @@ class ComposeSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "PROTECTED_SOURCE"):
                     snap.validate(json.dumps(data).encode())
 
+    def test_explicit_replacement_and_recovery_of_interrupted_snapshot(self):
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:new"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        self.candidate.write_bytes(newer)
+        with self.assertRaisesRegex(ValueError, "PREVIOUS_CHANGED"):
+            snap.replace(self.root, self.candidate, new_sha, "0" * 64)
+        self.assertEqual(snap.replace(self.root, self.candidate, new_sha, old_sha), new_sha)
+        self.assertEqual(snap.read(self.root)["services"]["other"]["image"], "test:new")
+        with self.assertRaisesRegex(ValueError, "NO_PENDING_REPLACEMENT"):
+            snap.recover_replacement(self.root)
+
+    def test_pending_snapshot_blocks_compose_and_recovers_old_bytes(self):
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:new"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        next_receipt = (json.dumps({"root": str(self.root), "sha256": new_sha,
+                                    "project": "mailcow"}, sort_keys=True) + "\n").encode()
+        journal = {"root": str(self.root), "old_sha256": old_sha,
+                   "new_sha256": new_sha,
+                   "old_doc": snap.base64.b64encode(original).decode(),
+                   "old_receipt": snap.base64.b64encode(snap.RECEIPT.read_bytes()).decode(),
+                   "new_receipt": snap.base64.b64encode(next_receipt).decode()}
+        snap.PENDING.write_text(json.dumps(journal))
+        snap.SOURCE.write_bytes(newer)
+        with self.assertRaisesRegex(ValueError, "REPLACEMENT_PENDING"):
+            snap.command(self.root, ["up", "rspamd-mailcow"])
+        self.assertEqual(snap.recover_replacement(self.root), old_sha)
+        self.assertEqual(snap.SOURCE.read_bytes(), original)
+        self.assertEqual(snap.read(self.root)["name"], "mailcow")
+        self.assertFalse(snap.PENDING.exists())
+
     def test_store_must_be_private(self):
         snap.STORE.mkdir(mode=0o755)
         self.candidate.write_bytes(self.data())

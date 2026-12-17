@@ -157,6 +157,16 @@ interpolation, privileged Rspamd configuration, unresolved bind paths,
 Docker socket mounts and aliases of private OSW storage outside the
 one expected Rspamd read-only Engine key mount.
 
+An expressly reviewed replacement can use
+`--replace-previous-sha256 <existing-approved-sha256>` with a new
+candidate and digest. The helper journals the previous complete snapshot
+under the same private root-controlled directory, writes both the new
+source and receipt durably and blocks all Compose operations while the
+journal is pending. `--recover-replacement` restores only the verified
+previous source and receipt after an interrupted switch. Both old and new
+SHA-256 values must be provided by the administrator; secrets are never
+logged.
+
 **The snapshot is deliberately not automatic ACL permission approval.**
 Existing Mailcow directory/adapter-runtime integrity guards remain active.
 Additionally, every change to the Compose project requires an explicitly
