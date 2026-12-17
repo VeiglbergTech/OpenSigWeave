@@ -117,6 +117,44 @@ class BetaBuildBundleTests(unittest.TestCase):
                     pkg.verify_and_stage(altered, digest, self.SHA, private / "output")
                 self.assertFalse((private / "output").exists())
 
+    def test_oversized_tar_member_is_blocked_before_decompression(self):
+        with tempfile.TemporaryDirectory() as work:
+            private = Path(work) / "private"
+            private.mkdir(mode=0o700)
+            oversized = Path(work) / "huge.tar.gz"
+            with tarfile.open(oversized, "w:gz") as archive:
+                item = tarfile.TarInfo("main.py")
+                item.size = pkg.MAX_FILE_BYTES + 1
+                archive.addfile(item, io.BytesIO(b"X" * item.size))
+            digest = hashlib.sha256(oversized.read_bytes()).hexdigest()
+            with self.assertRaises(pkg.BundleError):
+                pkg.verify_and_stage(oversized, digest, self.SHA, private / "source")
+            self.assertFalse((private / "source").exists())
+
+    def test_modified_source_payload_with_valid_archive_digest_is_blocked(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "source"
+            root.mkdir()
+            files = self._fixture(root)
+            good = Path(work) / "good.tar.gz"
+            pkg.build(root, self.SHA, good, list(files))
+            private = Path(work) / "private"
+            private.mkdir(mode=0o700)
+            tampered = Path(work) / "tampered.tar.gz"
+            with tarfile.open(good) as original, tarfile.open(tampered, "w:gz") as malicious:
+                for item in original.getmembers():
+                    payload = original.extractfile(item).read()
+                    if item.name == "main.py":
+                        payload = b"malicious but not manifested"
+                        item.size = len(payload)
+                    malicious.addfile(item, io.BytesIO(payload))
+            with self.assertRaises(pkg.BundleError):
+                pkg.verify_and_stage(
+                    tampered, hashlib.sha256(tampered.read_bytes()).hexdigest(),
+                    self.SHA, private / "source"
+                )
+            self.assertFalse((private / "source").exists())
+
     def test_real_repository_sources_cover_every_direct_docker_copy(self):
         # Tests run on the exact Git checkout in CI and fail when Dockerfile
         # adds an unsupported path or required source disappears.
