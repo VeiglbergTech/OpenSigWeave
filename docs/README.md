@@ -5,6 +5,8 @@ documents rather than deleting them just because they are historical.
 This is the navigation index; source paths referenced by tests and installers
 remain stable until an independently tested migration is available.
 
+- [openSUSE Tumbleweed standard runtime migration (Issue #79, draft)](TUMBLEWEED_RUNTIME_MIGRATION.md) — architecture boundary, risk analysis, native CPU architectures, CI and release blockers.
+
 ## Install, update and operate
 - [Installation and managed updates](INSTALL_UPDATE.md)
 - [Minimal published release installation](MINIMAL_RELEASE_INSTALL.md)
