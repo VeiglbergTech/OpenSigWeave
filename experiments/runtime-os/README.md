@@ -84,3 +84,18 @@ Tumbleweed retries failed mirror metadata through the official downloadcontent.o
 ## Phase 5 retest — rate-limit isolation
 
 Run 50006477626 (a6f1fd0): Tumbleweed amd64 and Ubuntu amd64 passed all mandatory checks and both benchmark repetitions. Alpine amd64, Fedora amd64/arm64 and Tumbleweed arm64 completed all 1,200 timed requests in the first repetition without errors; the second repetition exceeded the existing shared engine limit of 1,800 requests per fixed 60-second window (HTTP 429 / OSW-REQ-008). No previous DB pool exhaustion was observed in these failures. This is a benchmark scheduling error, not proof of a runtime defect, and does not establish that the session fix resolves every production workload. Retain all rate limiting, database pool settings and strict zero-error assertions. Insert a 61-second cooldown between repetitions, outside timing measurements, so the previous fixed window expires. Keep both repetitions and every workload. Alpine arm64 and Ubuntu arm64 remain blocked by the same signed native package requirements. All four candidates remain active.
+
+## Maintainer-approved decision weights (2026-12-17)
+
+Use the following weights for all subsequent runtime comparisons and final selection in Issue #79. They sum to 100%.
+
+| Criterion | Weight | Evidence |
+|---|---:|---|
+| Security and patch speed | 20% | Verified advisories and backports, scanner coverage, signed package availability and measured patch latency |
+| Development flexibility | 20% | Native libraries, Python wheels and source builds, actual integrations, crypto agility and vendor support |
+| Stability and maintainability | 23% | Repeated update/regression tests, long-running stability, lifecycle, reproducibility, operational effort and reliable recovery |
+| Architecture compatibility | 16% | Native AMD64/ARM64 builds, complete test coverage and equivalent secure package availability |
+| Performance | 16% | Repeatable same-architecture throughput, latency, CPU, memory and startup measurements |
+| Image size | 5% | Comparable uncompressed minimized runtime image size |
+
+Suggested evaluation method: score each criterion on a documented 0–5 scale (0 = demonstrated unacceptable, 3 = adequate, 5 = demonstrated excellent); weighted points = weight × score / 5. Missing evidence is unknown, not zero or a pass. Publish provisional results and evidence gaps, not a definitive ranking until comparable measurements are available. The weights prioritize stable, maintainable operation over image size. Security gates, verified backup/recovery, functional correctness and applicable release requirements remain independent prerequisites: a high weighted score cannot override them. Keep all four active candidates until a documented selection decision. No production authorization or merge is implied.
