@@ -349,7 +349,7 @@ def verify_staged_engine_key(expected_sha: str) -> Path:
     content = _protected_regular(path, limit=4097)
     if content is None or not hmac.compare_digest(_sha(content), expected_sha):
         raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_INTEGRITY_FAILED")
-    if (len(content) < 33 or len(content) > 4097 or not content.endswith(b"\\n")
+    if (len(content) < 33 or len(content) > 4097 or not content.endswith(b"\n")
             or any(byte < 33 or byte > 126 for byte in content[:-1])):
         raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_FORMAT_INVALID")
     metadata = path.stat(follow_symlinks=False)
