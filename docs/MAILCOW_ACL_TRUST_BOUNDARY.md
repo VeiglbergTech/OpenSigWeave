@@ -170,9 +170,11 @@ logged.
 **The snapshot is deliberately not automatic ACL permission approval.**
 Existing Mailcow directory/adapter-runtime integrity guards remain active.
 Additionally, every change to the Compose project requires an explicitly
-reviewed, re-approved snapshot; the current single-generation approval
-does not yet implement a transactional snapshot replacement. These two
-items, together with full Rspamd/SMTP beta acceptance, must be complete
+reviewed, re-approved snapshot, using the journaled snapshot replacement
+and recovery path. This mechanism still needs to be integrated with a
+single OSW installer/runtime transaction, along with isolation of
+all executable adapter and Rspamd inputs. Those remaining tasks and
+full Rspamd/SMTP beta acceptance must be complete
 before non-root-equivalent writers on Mailcow project paths can be
 supported. No existing Mailcow permissions or ACLs are changed.
 
