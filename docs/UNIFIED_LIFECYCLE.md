@@ -9,7 +9,7 @@
 
 | Command | Behavior in this candidate |
 | --- | --- |
-| `./osw.sh install --beta` | Fresh, verified `beta` source checkout only; generates an isolated disposable Compose project; pins `opensigweave-beta:local` and `pull_policy=never` in protected `.env`; verifies live image, schema and health before committing metadata. |
+| `./osw.sh install --beta` | Fresh, verified `beta` source checkout only; **native HTTPS with interactive port confirmation by default** (`--proxy-mode` explicitly opts out); generates an isolated disposable Compose project; pins `opensigweave-beta:local` and `pull_policy=never` in protected `.env`; verifies live image, schema and health before committing metadata. |
 | `./osw.sh install` | If an existing eligible installation is already healthy and has independently verifiable release provenance, records its metadata without modifying the deployment. **Fresh Stable installation is unavailable** until a published approved Stable artifact and immutable image are verified. |
 | `./osw.sh update --check` | Read-only check after exact installed release verification. |
 | `./osw.sh update --dry-run` | Verified read-only preflight and source comparison. |
@@ -91,3 +91,5 @@ recovery compatibility has not been independently established. Stable
 image cleanup stays disabled until digest-verified published release
 recovery has been implemented and exercised. The mere presence of a Git
 object is not proof of safe schema downgrades.
+
+**Native HTTPS default for the unified Beta installer:** A fresh `./osw.sh install --beta` passes `--native-https` to the existing installer, generates the persistent TLS volume, and requires interactive confirmation of the proposed HTTP/HTTPS ports before creating credentials or a recovery journal. Use `./osw.sh install --beta --proxy-mode` only for an intentionally provisioned external TLS reverse proxy. An unattended invocation without a TTY refuses to choose exposed HTTPS ports silently; this is not a fallback to insecure HTTP. Existing installations are adopted without changing their TLS mode, and explicit mode changes during adoption are refused. Fresh Stable installation still requires an eligible published Stable release and compatible verified installer assets.
