@@ -107,6 +107,50 @@ class ConfigurationTests(unittest.TestCase):
         legacy_port.assert_not_called()
         common.validate_config(values)
 
+    def test_wizard_asks_for_trusted_proxy_cidrs_before_https_port_selection(self):
+        questions = []
+        def answer(question, default=""):
+            questions.append(question)
+            if question.startswith("Trusted proxy IPs/CIDRs"):
+                return "10.44.0.5, 2001:db8:44::/64"
+            if question.startswith("Application bind IP"):
+                return "127.0.0.1"
+            raise AssertionError("Unexpected configuration question: " + question)
+        with patch.object(cfg, "prompt", side_effect=answer), patch.object(
+                ports, "select_ports", return_value=(8080, 8443)) as select, patch.object(
+                cfg.sys, "stdin") as stdin:
+            stdin.isatty.return_value = True
+            values = cfg.create_values(
+                hostname="portal.example.test",
+                admin_email="admin@example.test",
+                allowed_hosts="portal.example.test",
+                generate_admin_password=True,
+                native_https=True,
+            )
+        self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "10.44.0.5/32,2001:db8:44::/64")
+        self.assertEqual(values["APP_WEB_MODE"], "native")
+        self.assertEqual(values["APP_HTTPS_PORT"], "8443")
+        self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.native-https.yaml")
+        self.assertEqual(questions, [
+            "Trusted proxy IPs/CIDRs (comma-separated; blank if none)",
+            "Application bind IP (0.0.0.0 = all IPv4 interfaces)",
+        ])
+        select.assert_called_once_with("127.0.0.1", interactive=True)
+
+    def test_native_install_refuses_trust_everywhere_range_before_port_prompt(self):
+        with patch.object(cfg, "prompt", side_effect=["::/0"]) as question, patch.object(
+                ports, "select_ports") as select:
+            with self.assertRaises(common.DeploymentError):
+                cfg.create_values(
+                    hostname="portal.example.test",
+                    admin_email="admin@example.test",
+                    allowed_hosts="portal.example.test",
+                    generate_admin_password=True,
+                    native_https=True,
+                )
+        question.assert_called_once()
+        select.assert_not_called()
+
     def test_native_validation_rejects_mismatch_and_insecure_cookie(self):
         common.validate_config(native())
         for patch_values in (
