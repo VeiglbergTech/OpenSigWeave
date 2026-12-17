@@ -446,7 +446,13 @@ def plan_override(root: Path, *, recorded_sha: str | None = None,
 
 
 def effective_config(root: Path) -> dict:
-    """Read actual default Compose selection; never print interpolated secrets."""
+    """Use only the separately approved protected snapshot when configured."""
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    if snapshot.approved(root):
+        return snapshot.read(root)
     try:
         result = subprocess.run(
             ["docker", "compose", "config", "--format", "json"],
@@ -669,8 +675,15 @@ def restore_pending_override(root: Path, content: bytes | None) -> None:
 def verify_running(root: Path, *, project: str, required: bool = True) -> None:
     """Verify the actual Compose service, without logging inspect secrets."""
     try:
+        if __package__:
+            from . import mailcow_compose_snapshot as snapshot
+        else:
+            import mailcow_compose_snapshot as snapshot
+        arguments = (snapshot.command(root, ["ps", "-q", SERVICE])
+                     if snapshot.approved(root) else
+                     ["docker", "compose", "ps", "-q", SERVICE])
         ids = subprocess.run(
-            ["docker", "compose", "ps", "-q", SERVICE], cwd=root,
+            arguments, cwd=root,
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout.splitlines()
         if len(ids) != 1 or not ids[0] or not all(c in "0123456789abcdef" for c in ids[0]):

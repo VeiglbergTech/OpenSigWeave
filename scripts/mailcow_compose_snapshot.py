@@ -12,7 +12,10 @@ from pathlib import Path
 import re
 import stat
 
-from . import mailcow_policy_mount as mount
+if __package__:
+    from . import mailcow_policy_mount as mount
+else:
+    import mailcow_policy_mount as mount
 
 STORE = Path("/var/lib/opensigweave-adapter/private/compose-snapshot")
 SOURCE = STORE / "compose.json"
