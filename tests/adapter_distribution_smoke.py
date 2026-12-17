@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import pty
+import re
 import select
 import termios
 import shlex
