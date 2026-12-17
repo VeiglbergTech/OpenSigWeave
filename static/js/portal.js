@@ -1003,6 +1003,26 @@ function identityProviderManager() { return {
             await this.loadSessionSettings();
         } finally { this.sessionSaving=false; }
     },
+    rememberDurationOptions(policy) {
+        return this.sessionDurations.filter(v => v.value > Number(policy.duration_seconds));
+    },
+    localRememberDurationOptions() { return this.rememberDurationOptions(this.sessionSettings); },
+    providerRememberDurationOptions() { return this.rememberDurationOptions(this.form.browser_session_settings); },
+    providerRememberUnavailable() { return this.providerRememberDurationOptions().length === 0; },
+    normalizeRememberDuration(policy) {
+        const options = this.rememberDurationOptions(policy);
+        if (!options.length) {
+            policy.offer_remember_me = false;
+            policy.remember_duration_seconds = Number(policy.duration_seconds);
+        } else if (!options.some(v => v.value === Number(policy.remember_duration_seconds))) {
+            policy.remember_duration_seconds = options[0].value;
+        }
+    },
+    updateProviderStandardDuration(event) {
+        const policy = this.form.browser_session_settings;
+        policy.duration_seconds = Number(event.target.value);
+        this.normalizeRememberDuration(policy);
+    },
     validSessionPolicy(policy) {
         const values={
             duration_seconds:Number(policy.duration_seconds),
@@ -1191,6 +1211,7 @@ function identityProviderManager() { return {
     newWebProvider() { this.newProvider('web'); },
     newProvisioningProvider() { this.newProvider('provisioning'); },
     newProvider(section) {
+        if (section === 'web') this.normalizeRememberDuration(this.form.browser_session_settings);
         this.editorSection=section;
         const type=section==='provisioning'?'ldap':'oidc';
         this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,

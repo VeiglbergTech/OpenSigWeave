@@ -38,12 +38,12 @@ def read_browser_settings(db) -> dict:
     """Local administrator policy; legacy global settings remain upgrade-compatible."""
     row = db.get(BrowserSessionSettingsDB, 1) if hasattr(db, "get") else None
     if row is None:
-        return _valid_settings(SESSION_TTL_SECONDS, False, 28800)
-    duration = row.duration_seconds if row.duration_seconds in SESSION_DURATIONS else SESSION_TTL_SECONDS
+        return _valid_settings(3600, False, 28800)
+    duration = 3600  # Fixed local emergency-administrator standard lifetime.
     remembered = getattr(row, "remember_duration_seconds", None)
-    if remembered not in SESSION_DURATIONS:
-        remembered = next((v for v in SESSION_DURATIONS if v > duration), duration)
-    offered = row.offer_remember_me is True and remembered > duration
+    offered = row.offer_remember_me is True and remembered in SESSION_DURATIONS and remembered > duration
+    if remembered not in SESSION_DURATIONS or remembered <= duration:
+        remembered = 28800
     return _valid_settings(duration, offered, remembered)
 
 

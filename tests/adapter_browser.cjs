@@ -23,7 +23,7 @@ async function test() {
     await page.waitForURL("**/login/stay-signed-in");
     await page.getByRole("heading",{name:"Stay signed in?"}).waitFor();
     await page.getByText("Only select Yes on a trusted device.").waitFor();
-    await page.getByRole("button",{name:"No, continue normally — 1 day"}).waitFor();
+    await page.getByRole("button",{name:"No, continue normally — 1 hour"}).waitFor();
     const remembered = page.getByRole("button",{name:"Yes, stay signed in — 7 days"});
     // Real Chromium checks both themes, keyboard semantics and computed branding.
     const themeToggle = page.locator("#theme-toggle");

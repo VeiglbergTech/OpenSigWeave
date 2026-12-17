@@ -137,9 +137,14 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
                           "remember_duration_seconds":28800})
         for duration in SESSION_DURATIONS:
             with self.subTest(duration=duration):
-                response = self.put_settings(duration, duration < MAX_SESSION_SECONDS)
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()["duration_seconds"], duration)
+                response = self.put_settings(duration, False)
+                self.assertEqual(response.status_code, 200 if duration == 3600 else 422, response.text)
+        for extended in (28800, 86400, 604800, 2592000):
+            response = self.put_settings(3600, True, extended)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["remember_duration_seconds"], extended)
+        self.assertEqual(self.put_settings(3600, True, 3600).status_code, 422)
+        self.assertEqual(self.put_settings(3600, False, 1800).status_code, 422)
         self.assertEqual(self.put_settings(12345).status_code, 422)
         self.assertEqual(self.put_settings(3600,True,900).status_code, 422)
         self.assertEqual(self.client.put("/api/admin/local-browser-session-settings",

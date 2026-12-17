@@ -2277,6 +2277,8 @@ def get_browser_session_settings(request: Request, db: Session = Depends(get_db)
 def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
                                  db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
+    if payload.duration_seconds != 3600:
+        raise HTTPException(status_code=422, detail="Local administrator standard session duration is fixed at one hour")
     row = db.query(BrowserSessionSettingsDB).filter(
         BrowserSessionSettingsDB.id == 1).with_for_update().one_or_none()
     if row is None:
@@ -2285,7 +2287,7 @@ def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: 
     extended = _compatible_remember_duration(
         payload.duration_seconds, payload.remember_duration_seconds,
         row.remember_duration_seconds)
-    if payload.offer_remember_me and extended <= payload.duration_seconds:
+    if extended <= payload.duration_seconds:
         raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
     row.duration_seconds = payload.duration_seconds
     row.offer_remember_me = payload.offer_remember_me
