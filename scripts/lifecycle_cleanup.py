@@ -147,7 +147,10 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
         # deployment's recovery references, even when no container uses them.
         for template in ("{{json .RepoTags}}", "{{json .RepoDigests}}"):
             refs = _json_image_field(old_id, template)
-            if refs:
+            # Docker sometimes renders a dangling image as <none>:<none>
+            # instead of an empty RepoTags array. This is not a retained tag.
+            placeholder = "<none>:<none>" if "RepoTags" in template else "<none>@<none>"
+            if any(not isinstance(ref, str) or ref != placeholder for ref in refs):
                 raise CleanupRefused("Previous image still has a named tag or registry digest")
         _assert_unreferenced(old_id)
         # Recheck just before a targeted deletion. Docker image rm without
