@@ -357,7 +357,7 @@ def load_state() -> dict | None:
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
                              "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
-                             "package_hash", "distribution_hash", "trust_hash"}
+                             "package_hash", "distribution_hash", "trust_hash", "protected_key_sha256"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -367,7 +367,10 @@ def load_state() -> dict | None:
                 r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
             or ("update_backup_sha256" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["update_backup_sha256"])))
-            or ("installer_hash" in value and not re.fullmatch(
+            or ("protected_key_sha256" in value and not re.fullmatch(
+                 r"[a-f0-9]{64}", str(value["protected_key_sha256"])))
+             or ("protected_key_sha256" in value and "mount_hash" not in value)
+             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
                    for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
@@ -578,7 +581,9 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"), external=bool(state.get("override_hash")))):
+                                             state.get("adapter_settings"), external=bool(state.get("override_hash")),
+                                              key_from_mount=bool(state.get("protected_key_sha256")
+                                                                  and state.get("override_hash")))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -608,6 +613,18 @@ def _key(*, create: bool = True) -> str:
     SECRET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic(SECRET, (value + "\n").encode(), 0o600)
     return value
+
+
+def _verify_protected_key(state: dict, key: str | None = None) -> None:
+    """Verify staged external Engine key against the protected local key."""
+    expected_sha = state.get("protected_key_sha256")
+    if not expected_sha:
+        return
+    mount.verify_staged_engine_key(expected_sha)
+    material = ((key if key is not None else _key(create=False)) + "\n").encode("ascii")
+    if not hmac.compare_digest(digest(material), expected_sha):
+        raise ValueError("OSW-BST-002 path=" + str(mount.POLICY_DIRECTORY / mount.PROTECTED_KEY_NAME)
+                         + " reason=PROTECTED_KEY_MISMATCH")
 
 
 def _policy_path(root: Path, state: dict | None = None) -> Path:
@@ -1091,6 +1108,7 @@ def status(root: Path, *, allow_legacy_migration: bool = False) -> None:
     _require_legacy_backup(state)
     _verify_managed_units(state)
     _verify_mount_helper(state)
+    _verify_protected_key(state)
     if state.get("override_hash"):
         _check_mount_plan(root, state)
         if state.get("activation_status") == "configured-unverified":
@@ -1143,6 +1161,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     url = engine_url(url)
     policy_was_requested = failure_policy is not None
     previous = load_state()
+    if previous:
+        _verify_protected_key(previous)
     if STORAGE_ROOT is not None:
         if adopt_unmanaged:
             raise ValueError("Manual adoption requires legacy layout until migration is supported")
@@ -1358,7 +1378,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     # Same-revision, intact and unchanged preparation is a true no-op:
     # no rewritten files, checkpoint, timer change or restart.
     block = managed_block(url, key, failure_policy, adapter_settings,
-                          external=bool(previous and previous.get("override_hash")))
+                          external=bool(previous and previous.get("override_hash")),
+                          key_from_mount=bool(previous and previous.get("protected_key_sha256")
+                                              and previous.get("override_hash")))
     new_config = (rest + "\n\n" if rest else "") + block + "\n"
     if previous and previous["revision"] == revision and original_conf == new_config:
         print("Already prepared at the same revision; configuration left unchanged")
@@ -1458,7 +1480,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 next_state["adapter_settings"] = adapter_settings
             if previous:
                 next_state["update_backup_sha256"] = digest(checkpoint)
-                for label in ("service_hash", "timer_hash", "override_hash"):
+                for label in ("service_hash", "timer_hash", "override_hash",
+                              "protected_key_sha256"):
                     if label in previous:
                         next_state[label] = previous[label]
             if legacy:
@@ -1556,6 +1579,7 @@ def activate(root: Path) -> None:
     if not state.get("mount_hash"):
         raise ValueError("Prepare a verified mount-aware adapter release before activation")
     _check_mount_plan(root, state)
+    _verify_protected_key(state)
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
         raise ValueError("Mailcow directory contains unsupported systemd path characters")
     destination = mount.ensure_policy_directory()
@@ -1606,7 +1630,8 @@ def activate(root: Path) -> None:
         if not old:
             raise ValueError("Managed Rspamd block missing before activation")
         new = managed_block(state["engine_url"], _key(), state.get("failure_policy", "enabled"),
-                            state.get("adapter_settings"), external=True)
+                            state.get("adapter_settings"), external=True,
+                            key_from_mount=bool(state.get("protected_key_sha256")))
         if old != new:
             # Replace only the precise managed block, preserving all other bytes.
             atomic(path, original.replace(old, new, 1).encode(), 0o600)
