@@ -1679,7 +1679,25 @@ def plan_protected_key_migration(root: Path) -> dict:
     effective = mount.effective_config(root)
     mount.verify_effective_config(effective)
     mount.verify_future_key_parent_isolation(effective)
+    # Calculate deterministic, non-secret cutover artifacts now. A later
+    # transaction must revalidate the active state and these digests before
+    # publishing either artifact; a preflight result is not a stale approval.
+    mount.KEY_MOUNT_ENABLED = True
+    try:
+        candidate_override = mount.override_bytes()
+    finally:
+        mount.KEY_MOUNT_ENABLED = False
+    if candidate_override == old_override:
+        raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_NOT_CHANGED")
+    candidate_block = managed_block(
+        state["engine_url"], key, state.get("failure_policy", "enabled"),
+        state.get("adapter_settings"), external=True, key_from_mount=True)
+    if "  engine_api_key = " in candidate_block or key in candidate_block:
+        raise ValueError("PROTECTED_KEY_MIGRATION_INLINE_KEY_REJECTED")
     return {
+        "candidate_override_sha256": digest(candidate_override),
+        "candidate_managed_block_sha256": digest(candidate_block.encode("utf-8")),
+        "current_override_sha256": state["override_hash"],
         "eligible": True,
         "mode": "read_only_preflight",
         "installation_revision": state["revision"],
