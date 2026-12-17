@@ -441,7 +441,8 @@ class MailcowLifecycle:
             raise LifecycleError(Exit.INTEGRITY, "MAILCOW_PREFLIGHT_FAILED") from None
 
     def apply(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
-              adopt: bool, failure_policy: str | None) -> None:
+              adopt: bool, failure_policy: str | None,
+              protected_engine_key: bool = False) -> None:
         self.verify_source(candidate)
         url = self._url(ctx, engine_url)
         if setup.load_state():
@@ -449,7 +450,8 @@ class MailcowLifecycle:
         try:
             setup.prepare(ctx.root, candidate.source, candidate.revision, url,
                           failure_policy, adopt_unmanaged=adopt,
-                          engine_key=self._provisioning_key)
+                          engine_key=self._provisioning_key,
+                          protected_engine_key=protected_engine_key)
             setup.activate(ctx.root)
         except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
             code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED

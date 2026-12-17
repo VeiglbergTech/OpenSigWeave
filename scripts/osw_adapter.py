@@ -375,6 +375,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--failure-policy", choices=("enabled", "disabled"))
     p.add_argument("--adopt-unmanaged", action="store_true")
     p.add_argument("--switch-channel", action="store_true")
+    p.add_argument("--protected-engine-key", action="store_true",
+                   help="Fresh managed Mailcow install only: stage Engine key in a private read-only mount")
     p.add_argument("--confirm-unordered-revision", action="store_true",
                    help="Legacy only: explicitly accept an unordered local revision before publisher trust is configured")
     p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
@@ -390,6 +392,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     action = args.action
     if args.all and action != "uninstall":
         raise LifecycleError(Exit.INPUT, "ALL_REQUIRES_UNINSTALL")
+    if args.protected_engine_key and action != "install":
+        raise LifecycleError(Exit.INPUT, "PROTECTED_KEY_FRESH_INSTALL_ONLY")
     if args.report_status and action != "check":
         raise LifecycleError(Exit.INPUT, "STATUS_REPORT_REQUIRES_SIGNED_CHECK")
     if action in ("trust-init", "trust-rotate"):
@@ -533,7 +537,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         if not changing_channel:
             save_config(ctx)
         backend.apply(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
-                      failure_policy=args.failure_policy)
+                      failure_policy=args.failure_policy,
+                      **({"protected_engine_key": True} if args.protected_engine_key else {}))
         final = backend.discover(ctx)
         if final.integrity != "verified":
             raise LifecycleError(Exit.RECOVERY if final.state == "interrupted" else Exit.FAILED,
