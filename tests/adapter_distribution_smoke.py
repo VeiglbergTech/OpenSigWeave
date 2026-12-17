@@ -168,12 +168,17 @@ def exercise(t, server):
                                 # This historical bootstrap test runs against a disposable
                                 # adapter stub. Redact high-entropy output before including
                                 # any failure diagnostics in public CI logs.
+                                # Log only the machine-readable reason/error
+                                # type, never arbitrary terminal output.
                                 safe = output.decode("utf-8", "replace")
                                 safe = safe.replace(main.ENGINE_API_KEY, "[redacted]")
-                                safe = re.sub(r"[A-Za-z0-9_./+-]{32,}", "[redacted]", safe)
+                                reason = re.search(r"(?m)^reason: ([A-Z][A-Z0-9_]{2,100})\\s*$", safe)
+                                error_type = re.search(r"(?m)^error_type: ([A-Za-z]{3,48})\\s*$", safe)
+                                summary = ("reason=" + (reason.group(1) if reason else "unavailable")
+                                           + " error_type="
+                                           + (error_type.group(1) if error_type else "unavailable"))
                                 t.fail("Expected bootstrap prompt missing: " + prompt.decode()
-                                       + " (exit=" + str(process.poll()) + ")"
-                                       + "; sanitized output: " + safe[-1800:])
+                                       + " (exit=" + str(process.poll()) + ") " + summary)
                             if select.select([master], [], [], 0.2)[0]:
                                 output += os.read(master, 4096)
                         t.assertFalse(main.ENGINE_API_KEY.encode() in output)
