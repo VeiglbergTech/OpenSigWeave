@@ -295,6 +295,35 @@ class PolicyMountTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+
+    def test_protected_key_staging_requires_private_parent_without_rewriting_acl(self):
+        with tempfile.TemporaryDirectory() as name:
+            parent = Path(name)
+            policy = parent / "policy"
+            key = "a" * 40
+            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+                    mount, "_trusted_directory") as trust:
+                parent.chmod(0o755)
+                with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_PARENT_NOT_PRIVATE"):
+                    mount.stage_protected_engine_key(key)
+                self.assertFalse(policy.exists())
+                parent.chmod(0o700)
+                path, sha = mount.stage_protected_engine_key(key)
+                self.assertEqual(path, policy / "engine.key")
+                self.assertEqual(mount._sha((key + "\n").encode()), sha)
+                self.assertEqual(path.read_bytes(), (key + "\n").encode())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_ALREADY_EXISTS"):
+                    mount.stage_protected_engine_key(key)
+                self.assertTrue(trust.called)
+
+    def test_protected_key_staging_rejects_malformed_secret_before_filesystem(self):
+        with patch.object(mount, "_trusted_directory") as trusted:
+            for secret in ("short", "x" * 4097, "x" * 32 + "\n"):
+                with self.subTest(secret_len=len(secret)), self.assertRaises(ValueError):
+                    mount.stage_protected_engine_key(secret)
+            trusted.assert_not_called()
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},

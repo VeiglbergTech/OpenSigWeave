@@ -301,6 +301,35 @@ def ensure_policy_directory() -> Path:
     return target
 
 
+PROTECTED_KEY_NAME = "engine.key"
+
+
+def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
+    """Stage a first-use key below a private root-controlled host parent.
+
+    This primitive is intentionally *not* an independent activation command.
+    Callers must journal and verify the external bind mount before selecting
+    the key-from-file Rspamd configuration; existing files are never replaced.
+    """
+    if (not isinstance(secret, str) or not 32 <= len(secret) <= 4096
+            or any(ord(char) < 33 or ord(char) > 126 for char in secret)):
+        raise ValueError("Invalid Engine key material")
+    parent = POLICY_DIRECTORY.parent
+    _trusted_directory(parent)
+    meta = parent.lstat()
+    if stat.S_IMODE(meta.st_mode) & 0o077:
+        raise ValueError(f"OSW-BST-002 path={parent} reason=PROTECTED_KEY_PARENT_NOT_PRIVATE")
+    _trusted_directory(POLICY_DIRECTORY, create=True)
+    target = POLICY_DIRECTORY / PROTECTED_KEY_NAME
+    if os.path.lexists(target):
+        raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_ALREADY_EXISTS")
+    data = (secret + "\n").encode("ascii")
+    # Container workers can read 0644 from the bind mount, but unprivileged
+    # host users cannot traverse its independently private parent (0700).
+    _create_exclusive(target, data, mode=0o644)
+    return target, _sha(data)
+
+
 def override_bytes() -> bytes:
     # JSON is a valid YAML subset; avoid interpolation, user input and new
     # dependencies. The source and target are fixed OSW integration points.

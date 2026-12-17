@@ -40,6 +40,13 @@ A complete non-root-equivalent ACL mode must therefore **both**:
    are required. Merely checking a hash and later re-opening the original
    file by name is not sufficient.
 
+A protected first-use key-staging primitive additionally requires a private
+root-controlled host parent and creates a single 0644 read-only-container
+credential under that parent, with an exclusive no-clobber publication.
+It is deliberately not yet wired to activation: the caller must journal,
+validate and rollback the key mount as a transaction, and must never leak
+any equivalent inline key into Mailcow's ACL-writable configuration.
+
 A new optional Rspamd key-file reader and configuration generator are available as
 an inactive compatibility-safe building block. The reader permits only the
 fixed external policy-mount path and fails closed if the file is absent,
