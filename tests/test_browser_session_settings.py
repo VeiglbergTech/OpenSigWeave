@@ -191,12 +191,12 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         _, pending = self._begin_login()
         self.assertEqual(pending.headers["location"], "/login/stay-signed-in")
         with self.assertRaises(WebSocketDisconnect) as denied:
-            with self.client.websocket_connect("/ws/portal", headers=origin):
+            with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=origin):
                 self.fail("Pending login acquired a WebSocket")
         self.assertEqual(denied.exception.code, 1008)
         _, result = self._finish_pending(True)
         self.assertEqual(result.status_code, 303)
-        with self.client.websocket_connect("/ws/portal", headers=origin) as socket:
+        with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=origin) as socket:
             self.assertEqual(socket.receive_json()["type"], "ready")
             with self.Session.begin() as db:
                 db.query(BrowserSessionDB).delete()
