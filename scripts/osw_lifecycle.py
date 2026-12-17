@@ -55,9 +55,13 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     update.add_argument("--approve-breaking", action="store_true")
     update.add_argument("--continue-without-backup", action="store_true")
     update.add_argument("--skip-start", action="store_true")
+    update.add_argument("--cleanup-old-image", action="store_true",
+                        help="After successful verified cutover, explicitly request safe previous-image deletion")
     repair = sub.add_parser("repair", help="Repair exact installed Beta image or verify interrupted repair")
     repair.add_argument("--resume", action="store_true",
                         help="Finish only an already healthy, previously interrupted exact-image repair")
+    repair.add_argument("--cleanup-old-image", action="store_true",
+                        help="After successful verified repair, explicitly request safe previous-image deletion")
     return parser.parse_args(argv)
 
 
@@ -497,12 +501,34 @@ def _resume_verified_beta_update(record: dict) -> int:
         return 0
 
 
+def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
+    """Optional image cleanup cannot change the success of a committed operation."""
+    try:
+        try:
+            from scripts.lifecycle_cleanup import offer_cleanup
+        except ModuleNotFoundError:
+            from lifecycle_cleanup import offer_cleanup
+        installed = read(METADATA)
+        if installed is None:
+            print("[WARN] Old image retained: committed metadata missing", file=sys.stderr)
+            return
+        offer_cleanup(
+            previous, installed, metadata_path=METADATA, journal_path=JOURNAL,
+            explicit=explicit,
+        )
+    except Exception:
+        print("[WARN] Old image retained: post-deployment cleanup could not be verified",
+              file=sys.stderr)
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         # Resume never deploys or migrates: it only validates an already
         # healthy exact target before clearing a journal.
         if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
+            if args.cleanup_old_image:
+                raise LifecycleBlocked("Cleanup cannot be combined with recovery resume")
             record = read(METADATA)
             if record is None:
                 raise LifecycleBlocked("Cannot resume without previous installed deployment identity")
@@ -521,7 +547,10 @@ def dispatch(argv: list[str] | None = None) -> int:
             raise LifecycleBlocked("Repair requires a previously verified installed release")
         if record["channel"] != "beta":
             raise LifecycleBlocked("Stable repair requires verified immutable registry image provenance")
-        return _repair_verified_beta(record)
+        result = _repair_verified_beta(record)
+        if result == 0:
+            _offer_cleanup_after_cutover(record, explicit=args.cleanup_old_image)
+        return result
     if args.command == "install":
         if args.stable:
             raise LifecycleBlocked("Use ./osw.sh install for Stable")
@@ -568,7 +597,8 @@ def dispatch(argv: list[str] | None = None) -> int:
             raise LifecycleBlocked("Stable update checks require a verified Stable release bundle")
         # Do not silently downgrade safety when unrelated options are given.
         if (args.resume or args.yes or args.approve_breaking
-                or args.continue_without_backup or args.skip_start):
+                or args.continue_without_backup or args.skip_start
+                or args.cleanup_old_image):
             raise LifecycleBlocked("Update planning cannot include deployment mutation flags")
         plan_mode = "--check" if args.check else "--dry-run" if args.dry_run else "--prefetch"
         return _execute(
@@ -576,7 +606,10 @@ def dispatch(argv: list[str] | None = None) -> int:
             *(["--beta"] if target == "beta" else []),
         )
     if target == "beta":
-        return _update_verified_beta(record, args)
+        result = _update_verified_beta(record, args)
+        if result == 0:
+            _offer_cleanup_after_cutover(record, explicit=args.cleanup_old_image)
+        return result
     # Stable execution is still gated on immutable GHCR registry manifests
     # and compatible Stable bundle release upgrades.
     raise LifecycleBlocked("Stable deployment update requires verified registry digest and release compatibility")
