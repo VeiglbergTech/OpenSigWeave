@@ -172,8 +172,8 @@ def exercise(t, server):
                                 # type, never arbitrary terminal output.
                                 safe = output.decode("utf-8", "replace")
                                 safe = safe.replace(main.ENGINE_API_KEY, "[redacted]")
-                                reason = re.search(r"(?m)^reason: ([A-Z][A-Z0-9_]{2,100})\\s*$", safe)
-                                error_type = re.search(r"(?m)^error_type: ([A-Za-z]{3,48})\\s*$", safe)
+                                reason = re.search(r"(?m)^reason: ([A-Z][A-Z0-9_]{2,100})\s*$", safe)
+                                error_type = re.search(r"(?m)^error_type: ([A-Za-z]{3,48})\s*$", safe)
                                 summary = ("reason=" + (reason.group(1) if reason else "unavailable")
                                            + " error_type="
                                            + (error_type.group(1) if error_type else "unavailable"))
