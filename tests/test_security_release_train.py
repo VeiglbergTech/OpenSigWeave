@@ -1,0 +1,373 @@
+"""Regression & disposable Git rehearsal tests for the security-only release train (#82)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from scripts.check_tumbleweed_security import RuntimeSecurityError
+from scripts.security_release_train import (
+    assess_two_hour_target,
+    evaluate_upstream_watch,
+    validate_security_patch_paths,
+    verify_dockerfile_pin_and_mirror_policy,
+    verify_local_git_propagation,
+    verify_rollback_compatibility,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PINNED_DIGEST = "sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7"
+
+
+def _write_arch_evidence(
+    folder: Path,
+    *,
+    krb5_version: str = "1.22.3-2.1",
+    include_gpg: bool = True,
+) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    trivy = {
+        "Metadata": {"OS": {"Family": "opensuse-tumbleweed", "Name": "20261215"}},
+        "Results": [
+            {"Class": "os-pkgs", "Vulnerabilities": []},
+            {"Class": "lang-pkgs", "Vulnerabilities": []},
+        ],
+    }
+    packages = {
+        "krb5": krb5_version,
+        "age": "1.4.0-1.1",
+        "python315": "3.15.3-1.1",
+        "postgresql17": "17.12-1.3",
+        "openssl": "3.5.0-1.1",
+    }
+    packages.update({f"lib-{i}": "1.0.0-1" for i in range(32)})
+    rows = [f"{name}\t{ver}\tx86_64\t{name}.src.rpm" for name, ver in packages.items()]
+    if include_gpg:
+        rows.append("gpg-pubkey\t1.1-1\tnoarch\t(none)")
+    sbom = {
+        "bomFormat": "CycloneDX",
+        "components": [{"name": name} for name in packages],
+    }
+    kdc_surface = {
+        "checked_paths": [
+            "/usr/sbin/krb5kdc",
+            "/usr/lib/mit/krb5kdc",
+            "/usr/local/sbin/krb5kdc",
+        ],
+        "server_binaries_found": [],
+        "path_krb5kdc": None,
+    }
+    (folder / "trivy.json").write_text(json.dumps(trivy), encoding="utf-8")
+    (folder / "rpm-packages.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (folder / "sbom.cdx.json").write_text(json.dumps(sbom), encoding="utf-8")
+    (folder / "kerberos-kdc-surface.json").write_text(json.dumps(kdc_surface), encoding="utf-8")
+
+
+def _git(repo: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {completed.stderr}\n{completed.stdout}")
+    return completed.stdout.strip()
+
+
+class SecurityReleaseTrainTests(unittest.TestCase):
+    def test_validate_security_patch_paths_blocks_migrations_and_traversal(self):
+        validate_security_patch_paths(["Dockerfile", "requirements.txt", "src/main_helper.py"])
+        for bad in (
+            [],
+            ["migrations/versions/0020_bad.py"],
+            ["alembic.ini"],
+            ["experiments/runtime-os/Dockerfile"],
+            ["../outside.py"],
+            ["/etc/passwd"],
+            ["random_root_file.txt"],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_security_patch_paths(bad)
+
+    def test_real_dockerfile_passes_pin_and_mirror_policy(self):
+        result = verify_dockerfile_pin_and_mirror_policy(
+            (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        )
+        self.assertEqual(result["base_image"], "registry.opensuse.org/opensuse/tumbleweed")
+        self.assertTrue(result["pinned_base_digest"].startswith("sha256:"))
+
+        good = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        with self.assertRaises(RuntimeSecurityError):
+            verify_dockerfile_pin_and_mirror_policy(good + "\nRUN zypper --no-gpg-checks dup\n")
+        with self.assertRaises(RuntimeSecurityError):
+            verify_dockerfile_pin_and_mirror_policy(good + "\n# http://mirror.untrusted.example.test/repo\n")
+        with self.assertRaises(RuntimeSecurityError):
+            verify_dockerfile_pin_and_mirror_policy(
+                good.replace(
+                    'org.opencontainers.image.base.digest="' + result["pinned_base_digest"] + '"',
+                    'org.opencontainers.image.base.digest="sha256:' + "0" * 64 + '"',
+                )
+            )
+
+    def test_evaluate_upstream_watch_checks_drift_gpg_and_arch_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            amd64 = work / "amd64"
+            arm64 = work / "arm64"
+            _write_arch_evidence(amd64)
+            _write_arch_evidence(arm64)
+            dockerfile = ROOT / "Dockerfile"
+
+            clean = evaluate_upstream_watch(
+                dockerfile_path=dockerfile,
+                amd64_evidence=amd64,
+                arm64_evidence=arm64,
+                detection_timestamp="2026-12-17T10:00:00Z",
+                upstream_digest=PINNED_DIGEST,
+            )
+            self.assertFalse(clean["digest_drift_detected"])
+            self.assertEqual(clean["detection_timestamp"], "2026-12-17T10:00:00Z")
+            self.assertEqual(clean["verified_packages"]["amd64"]["krb5"], "1.22.3-2.1")
+
+            drifted = evaluate_upstream_watch(
+                dockerfile_path=dockerfile,
+                amd64_evidence=amd64,
+                arm64_evidence=arm64,
+                detection_timestamp="2026-12-17T10:00:00Z",
+                upstream_digest="sha256:" + "1" * 64,
+            )
+            self.assertTrue(drifted["digest_drift_detected"])
+            self.assertTrue(drifted["action_required"])
+
+            _write_arch_evidence(arm64, include_gpg=False)
+            with self.assertRaisesRegex(RuntimeSecurityError, "gpg-pubkey"):
+                evaluate_upstream_watch(
+                    dockerfile_path=dockerfile,
+                    amd64_evidence=amd64,
+                    arm64_evidence=arm64,
+                    upstream_digest=PINNED_DIGEST,
+                )
+
+            _write_arch_evidence(arm64, krb5_version="1.22.4-1.1", include_gpg=True)
+            with self.assertRaisesRegex(RuntimeSecurityError, "Asymmetric krb5"):
+                evaluate_upstream_watch(
+                    dockerfile_path=dockerfile,
+                    amd64_evidence=amd64,
+                    arm64_evidence=arm64,
+                    upstream_digest=PINNED_DIGEST,
+                )
+
+    def test_assess_two_hour_target_and_external_dependency_disclosure(self):
+        pkgs = {
+            "amd64": {"krb5": "1.22.4-1.1"},
+            "arm64": {"krb5": "1.22.4-1.1"},
+        }
+        digests = {
+            "index": "sha256:" + "a" * 64,
+            "amd64": "sha256:" + "b" * 64,
+            "arm64": "sha256:" + "c" * 64,
+        }
+        met = assess_two_hour_target(
+            version="2026.11-sec1-rehearsal1",
+            revision="d" * 40,
+            detection_timestamp="2026-12-17T10:00:00Z",
+            upstream_fix_timestamp="2026-12-17T10:05:00Z",
+            ci_start_timestamp="2026-12-17T10:15:00Z",
+            ci_end_timestamp="2026-12-17T10:45:00Z",
+            publish_timestamp="2026-12-17T11:05:00Z",
+            verified_packages=pkgs,
+            digests=digests,
+            is_rehearsal=True,
+        )
+        self.assertTrue(met["meets_two_hour_target"])
+        self.assertEqual(met["status"], "met_in_rehearsal")
+        self.assertEqual(met["lead_time_seconds"], 3600)
+        self.assertFalse(met["guarantee_claimed"])
+
+        unresolved = assess_two_hour_target(
+            version="2026.11-sec1",
+            revision="d" * 40,
+            detection_timestamp="2026-12-17T10:00:00Z",
+            upstream_fix_timestamp="unresolved",
+            ci_start_timestamp="2026-12-17T10:15:00Z",
+            ci_end_timestamp="2026-12-17T10:45:00Z",
+            publish_timestamp="2026-12-17T11:05:00Z",
+            verified_packages=pkgs,
+            digests=digests,
+            blockers=[{
+                "id": "upstream-krb5",
+                "owner": "Upstream openSUSE",
+                "description": "Waiting for signed upstream RPM",
+            }],
+        )
+        self.assertEqual(unresolved["status"], "blocked_external_dependency")
+        self.assertFalse(unresolved["meets_two_hour_target"])
+        self.assertFalse(unresolved["guarantee_claimed"])
+
+        with self.assertRaisesRegex(ValueError, "blocker"):
+            assess_two_hour_target(
+                version="2026.11-sec1",
+                revision="d" * 40,
+                detection_timestamp="2026-12-17T10:00:00Z",
+                upstream_fix_timestamp="2026-12-17T10:05:00Z",
+                ci_start_timestamp="2026-12-17T10:15:00Z",
+                ci_end_timestamp="2026-12-17T12:20:00Z",
+                publish_timestamp="2026-12-17T12:30:00Z",
+                verified_packages=pkgs,
+                digests=digests,
+            )
+
+        exceeded = assess_two_hour_target(
+            version="2026.11-sec1",
+            revision="d" * 40,
+            detection_timestamp="2026-12-17T10:00:00Z",
+            upstream_fix_timestamp="2026-12-17T10:05:00Z",
+            ci_start_timestamp="2026-12-17T10:15:00Z",
+            ci_end_timestamp="2026-12-17T12:20:00Z",
+            publish_timestamp="2026-12-17T12:30:00Z",
+            verified_packages=pkgs,
+            digests=digests,
+            blockers=[{
+                "id": "manual-approval",
+                "owner": "Release Maintainer",
+                "description": "Delayed ghcr-release environment approval",
+            }],
+        )
+        self.assertFalse(exceeded["meets_two_hour_target"])
+        self.assertEqual(exceeded["status"], "exceeded_two_hour_target")
+
+    def test_disposable_git_rehearsal_propagation_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.email", "ci@example.test")
+            _git(repo, "config", "user.name", "CI Bot")
+
+            (repo / "Dockerfile").write_text("FROM tumbleweed\n", encoding="utf-8")
+            (repo / "requirements.txt").write_text("urllib3==2.8.0\n", encoding="utf-8")
+            (repo / ".env.example").write_text("SECRET_KEY=replace\nENGINE_API_KEY=replace\n", encoding="utf-8")
+            (repo / "migrations").mkdir()
+            (repo / "migrations" / "0001.py").write_text("# v1\n", encoding="utf-8")
+            (repo / "alembic.ini").write_text("[alembic]\n", encoding="utf-8")
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("VERSION = '1.0'\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "chore: base 2026.11 release")
+            _git(repo, "tag", "2026.11")
+
+            # Unreleased beta feature on dev and beta.
+            _git(repo, "checkout", "-b", "dev")
+            (repo / "src" / "feature.py").write_text("BETA_FEATURE = True\n", encoding="utf-8")
+            _git(repo, "add", "src/feature.py")
+            _git(repo, "commit", "-m", "feat: unreleased beta feature")
+            _git(repo, "branch", "beta", "dev")
+
+            # CVE fix 1 on dev (beta still lacks it initially).
+            (repo / "requirements.txt").write_text("urllib3==2.8.1\n", encoding="utf-8")
+            _git(repo, "add", "requirements.txt")
+            _git(repo, "commit", "-m", "fix(deps): patch CVE in urllib3")
+            sec1_dev = _git(repo, "rev-parse", "HEAD")
+
+            # Security branch off main cherry-picking ONLY sec1_dev.
+            _git(repo, "checkout", "-b", "security/2026.11-sec1", "main")
+            _git(repo, "cherry-pick", "-x", sec1_dev)
+            self.assertFalse((repo / "src" / "feature.py").exists())
+
+            before_beta_prop = verify_local_git_propagation(
+                repo,
+                main_ref="main",
+                security_ref="security/2026.11-sec1",
+                dev_ref="dev",
+                beta_ref="beta",
+            )
+            self.assertTrue(before_beta_prop["dev_contains_all"])
+            self.assertFalse(before_beta_prop["beta_contains_all"])
+
+            # Independently propagate CVE fix 1 into beta.
+            _git(repo, "checkout", "beta")
+            _git(repo, "cherry-pick", "-x", sec1_dev)
+            after_beta_prop = verify_local_git_propagation(
+                repo,
+                main_ref="main",
+                security_ref="security/2026.11-sec1",
+                dev_ref="dev",
+                beta_ref="beta",
+            )
+            self.assertTrue(after_beta_prop["beta_contains_all"])
+
+            # Verify rollback compatibility (schema/config unchanged, classic age OK).
+            classic_age = repo / "classic.age"
+            classic_age.write_bytes(b"age-encryption.org/v1\n-> X25519 abc\n--- mac\npayload")
+            rb = verify_rollback_compatibility(
+                repo,
+                base_ref="main",
+                target_ref="security/2026.11-sec1",
+                archive_path=classic_age,
+                target_supports_pq=False,
+            )
+            self.assertTrue(rb["compatible"])
+
+            # Simulate sec1 merged to main, then sec2 cherry-picked onto main cleanly.
+            _git(repo, "checkout", "main")
+            _git(repo, "merge", "--ff-only", "security/2026.11-sec1")
+            _git(repo, "checkout", "dev")
+            (repo / "Dockerfile").write_text("FROM tumbleweed-updated\n", encoding="utf-8")
+            _git(repo, "add", "Dockerfile")
+            _git(repo, "commit", "-m", "build(runtime): update pinned base digest for CVE")
+            sec2_dev = _git(repo, "rev-parse", "HEAD")
+
+            _git(repo, "checkout", "-b", "security/2026.11-sec2", "main")
+            _git(repo, "cherry-pick", "-x", sec2_dev)
+            consecutive = verify_local_git_propagation(
+                repo,
+                main_ref="main",
+                security_ref="security/2026.11-sec2",
+                dev_ref="dev",
+                beta_ref="beta",
+            )
+            self.assertTrue(consecutive["dev_contains_all"])
+            self.assertFalse(consecutive["beta_contains_all"])
+
+            # Negative check 1: branching security directly from beta fails ancestry check.
+            _git(repo, "checkout", "-b", "security/2026.11-sec3", "beta")
+            with self.assertRaisesRegex(ValueError, "branch cleanly from main"):
+                verify_local_git_propagation(
+                    repo,
+                    main_ref="main",
+                    security_ref="security/2026.11-sec3",
+                    dev_ref="dev",
+                    beta_ref="beta",
+                )
+
+            # Negative check 2: merging beta into a branch from main fails beta isolation.
+            _git(repo, "checkout", "-b", "security/2026.11-sec3b", "main")
+            _git(repo, "merge", "--no-edit", "beta")
+            with self.assertRaisesRegex(ValueError, "unapproved commits with beta"):
+                verify_local_git_propagation(
+                    repo,
+                    main_ref="main",
+                    security_ref="security/2026.11-sec3b",
+                    dev_ref="dev",
+                    beta_ref="beta",
+                )
+
+            # Negative check: schema migration in security patch fails rollback check.
+            _git(repo, "checkout", "-b", "security/2026.11-sec4", "main")
+            (repo / "migrations" / "0002.py").write_text("# schema\n", encoding="utf-8")
+            _git(repo, "add", "migrations/0002.py")
+            _git(repo, "commit", "-m", "bad migration")
+            with self.assertRaisesRegex(RuntimeError, "schema migrations"):
+                verify_rollback_compatibility(
+                    repo,
+                    base_ref="main",
+                    target_ref="security/2026.11-sec4",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
