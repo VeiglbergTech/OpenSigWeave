@@ -223,7 +223,7 @@ local ENGINE_API_KEY = module_options.engine_api_key
 -- An arbitrary path or simultaneous inline key is never accepted.
 if module_options.engine_api_key_file ~= nil then
     if ENGINE_API_KEY ~= nil
-        or module_options.engine_api_key_file ~= "/etc/opensigweave-policy/engine.key"
+        or module_options.engine_api_key_file ~= "/etc/opensigweave-key/engine.key"
         or type(io) ~= "table" or type(io.open) ~= "function" then
         rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid protected Engine key configuration")
         return

@@ -301,7 +301,7 @@ class PolicyMountTests(unittest.TestCase):
             parent = Path(name)
             policy = parent / "policy"
             key = "a" * 40
-            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+            with patch.object(mount, "KEY_DIRECTORY", policy), patch.object(
                     mount, "_trusted_directory", side_effect=lambda path, create=False:
                                  path.mkdir(parents=True, exist_ok=True) if create else None) as trust:
                 parent.chmod(0o755)
@@ -335,7 +335,7 @@ class PolicyMountTests(unittest.TestCase):
             def trust(path, create=False):
                 if create:
                     path.mkdir(parents=True, exist_ok=True)
-            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+            with patch.object(mount, "KEY_DIRECTORY", policy), patch.object(
                     mount, "_trusted_directory", side_effect=trust), patch.object(
                     mount, "_protected_regular", side_effect=lambda path, limit=4097: path.read_bytes() if path.exists() else None):
                 path, sha = mount.stage_protected_engine_key(key)
@@ -354,7 +354,7 @@ class PolicyMountTests(unittest.TestCase):
             def trust(path, create=False):
                 if create:
                     path.mkdir(parents=True, exist_ok=True)
-            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+            with patch.object(mount, "KEY_DIRECTORY", policy), patch.object(
                     mount, "_trusted_directory", side_effect=trust), patch.object(
                     mount, "_protected_regular", side_effect=lambda path, limit=4097: path.read_bytes() if path.exists() else None):
                 path, sha = mount.stage_protected_engine_key("k" * 40)
@@ -396,6 +396,16 @@ class PolicyMountTests(unittest.TestCase):
                 config["volumes"] = {"leak": {"driver_opts": {"device": str(parent)}}}
                 with self.assertRaisesRegex(ValueError, "Named volume aliases"):
                     mount.verify_effective_config(config)
+
+    def test_key_mount_is_opt_in_and_never_uses_policy_source(self):
+        with patch.object(mount, "KEY_MOUNT_ENABLED", False):
+            base = mount.override_bytes()
+            self.assertNotIn(mount.KEY_TARGET.encode(), base)
+        with patch.object(mount, "KEY_MOUNT_ENABLED", True):
+            data = mount.override_bytes()
+            self.assertIn(mount.KEY_TARGET.encode(), data)
+            self.assertIn(str(mount.KEY_DIRECTORY).encode(), data)
+            self.assertNotEqual(base, data)
 
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")

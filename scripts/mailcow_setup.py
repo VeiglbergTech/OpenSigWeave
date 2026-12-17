@@ -547,7 +547,7 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
     return (BEGIN + "\n"
             + "opensigweave {\n"
             + "  api_url = " + json.dumps(url) + ";\n"
-            + ("  engine_api_key_file = " + json.dumps(mount.POLICY_TARGET + "/engine.key") + ";\n"
+            + ("  engine_api_key_file = " + json.dumps(mount.KEY_TARGET + "/engine.key") + ";\n"
                if key_from_mount else "  engine_api_key = " + json.dumps(secret) + ";\n")
             + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
             + "  domain_policy_file = " + json.dumps(
@@ -623,7 +623,7 @@ def _verify_protected_key(state: dict, key: str | None = None) -> None:
     mount.verify_staged_engine_key(expected_sha)
     material = ((key if key is not None else _key(create=False)) + "\n").encode("ascii")
     if not hmac.compare_digest(digest(material), expected_sha):
-        raise ValueError("OSW-BST-002 path=" + str(mount.POLICY_DIRECTORY / mount.PROTECTED_KEY_NAME)
+        raise ValueError("OSW-BST-002 path=" + str(mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME)
                          + " reason=PROTECTED_KEY_MISMATCH")
 
 
