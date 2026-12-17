@@ -67,6 +67,7 @@ def parse(argv=None):
     p.add_argument("--failure-policy", choices=("enabled", "disabled"))
     p.add_argument("--adopt-unmanaged", action="store_true")
     p.add_argument("--switch-channel", action="store_true")
+    p.add_argument("--protected-engine-key", action="store_true")
     p.add_argument("--yes", action="store_true")
     return p.parse_args(argv)
 
@@ -162,6 +163,8 @@ def main():
                         return fail("INSTALL_STATE_NOT_SUPPORTED", 4)
                     if action == "update" and state.state not in ("managed", "migration_required"):
                         return fail("MANAGED_INSTALLATION_REQUIRED", 4)
+                    if args.protected_engine_key and (action != "install" or state.state != "absent"):
+                        return fail("PROTECTED_KEY_FRESH_INSTALL_ONLY", 4)
                     if action not in ("install", "update") and (args.engine_url or args.failure_policy
                             or args.key_file or args.adopt_unmanaged or args.switch_channel):
                         return fail("INSTALL_UPDATE_OPTIONS_ONLY", 2)
@@ -184,7 +187,8 @@ def main():
                         if value is not None:
                             command += [option, str(value)]
                     for flag, enabled in (("--yes", args.yes), ("--adopt-unmanaged", args.adopt_unmanaged),
-                                          ("--switch-channel", args.switch_channel)):
+                                          ("--switch-channel", args.switch_channel),
+                                          ("--protected-engine-key", args.protected_engine_key)):
                         if enabled:
                             command.append(flag)
                     # In-process invocation retains the verified common lock.
