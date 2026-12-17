@@ -55,7 +55,7 @@ RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache
     && test -n "$package" \
     && zypper --non-interactive remove "$package" \
     && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None' \
-    && python -c 'import re,subprocess; tools=("psql","pg_dump","pg_restore"); assert all(re.search(r"\\b17\\.",subprocess.check_output([t,"--version"],text=True)) for t in tools)' \
+    && python -c 'import subprocess; tools=("psql","pg_dump","pg_restore"); assert all(" 17." in subprocess.check_output([t,"--version"],text=True) for t in tools), "PostgreSQL 17 tools required"' \
     && zypper clean --all
 
 COPY . .
