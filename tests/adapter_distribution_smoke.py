@@ -47,7 +47,7 @@ def publish(version, revision, private, public, pin):
         text=True,
     ).strip()
     profile = dict(zip(pkg.PROFILE_FIELDS, (host_os["ID"], host_os["VERSION_ID"],
-                   platform.machine(), host_python, "257", "2.40.0", "b"*40",
+                   platform.machine(), host_python, "257", "2.40.0", "b"*40,
                    "4.2.3", "2026.12-beta")))
     now = int(time.time())
     raw, archive = pkg.build(Path.cwd(), adapter_version=version, manager_version=VERSION,
