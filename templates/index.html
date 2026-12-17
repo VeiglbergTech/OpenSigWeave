@@ -209,16 +209,15 @@
         <p class="mt-1 text-sm text-gray-400">Local administrator and emergency access only. Both sessions persist across browser restarts until their absolute expiry. External IdPs are configured separately in Web Interface.</p>
       </div>
       <label class="osw-idp-field" for="osw-session-duration">Standard session duration
-        <select id="osw-session-duration" class="osw-idp-input" x-model.number="sessionSettings.duration_seconds">
-          <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
-        </select>
+        <input id="osw-session-duration" class="osw-idp-input" value="1 hour" readonly aria-describedby="osw-local-duration-help">
+        <span id="osw-local-duration-help" class="osw-idp-help">Fixed for local administrator access.</span>
       </label>
       <label class="osw-idp-enabled" for="osw-session-remember">
         <input id="osw-session-remember" type="checkbox" role="switch" x-model="sessionSettings.offer_remember_me" class="osw-switch"> Enable Remember me
       </label>
       <label class="osw-idp-field" for="osw-local-remember-duration">Remember me session duration
         <select id="osw-local-remember-duration" class="osw-idp-input" x-model.number="sessionSettings.remember_duration_seconds" :disabled="!sessionSettings.offer_remember_me">
-          <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+          <template x-for="duration in localRememberDurationOptions()" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
         </select>
       </label>
       <p x-show="sessionSettings.offer_remember_me && Number(sessionSettings.remember_duration_seconds) <= Number(sessionSettings.duration_seconds)" role="alert" class="text-sm text-red-400">Extended duration must exceed standard duration.</p>
@@ -247,16 +246,17 @@
            <h3 class="font-semibold">Browser Session Settings</h3>
            <p class="osw-idp-help">Provider-specific Web Interface sessions. Independent from User Provisioning.</p>
            <label class="osw-idp-field">Standard session duration
-             <select class="osw-idp-input" x-model.number="form.browser_session_settings.duration_seconds">
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.duration_seconds" @change="updateProviderStandardDuration($event)">
                <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
              </select>
            </label>
-           <label class="osw-idp-enabled"><input type="checkbox" role="switch" class="osw-switch" x-model="form.browser_session_settings.offer_remember_me"> Enable Remember me</label>
+           <label class="osw-idp-enabled"><input type="checkbox" role="switch" class="osw-switch" x-model="form.browser_session_settings.offer_remember_me" :disabled="providerRememberUnavailable()"> Enable Remember me</label>
            <label class="osw-idp-field">Remember me session duration
-             <select class="osw-idp-input" x-model.number="form.browser_session_settings.remember_duration_seconds" :disabled="!form.browser_session_settings.offer_remember_me">
-               <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.remember_duration_seconds" :disabled="!form.browser_session_settings.offer_remember_me || providerRememberUnavailable()">
+               <template x-for="duration in providerRememberDurationOptions()" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
              </select>
            </label>
+           <p x-show="providerRememberUnavailable()" class="osw-idp-help">Remember me is unavailable at the maximum standard duration.</p>
            <p x-show="form.browser_session_settings.offer_remember_me && Number(form.browser_session_settings.remember_duration_seconds) <= Number(form.browser_session_settings.duration_seconds)" role="alert" class="text-sm text-red-400">Extended duration must exceed standard duration.</p>
          </section>
   <div x-show="form.provider_type === 'oidc' || form.provider_type === 'authentik'" class="osw-idp-form-grid">

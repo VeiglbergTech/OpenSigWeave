@@ -24,7 +24,7 @@ An administrator must be authorized to view or change these settings.
 Each policy contains **Standard session duration**, **Enable Remember me**,
 and **Remember me session duration**. The latter must be strictly greater than
 the standard duration whenever enabled. Supported values are 15 minutes,
-30 minutes, 1 hour, 8 hours, 1 day, 7 days and 30 days.
+30 minutes, 1 hour, 8 hours, 1 day, 7 days and 30 days. The local administrator standard duration is fixed at one hour; its optional Remember me setting remains independently configurable and is off by default. The Web Interface filters out all extended choices that are not strictly longer than standard. At 30 days standard, Remember me is unavailable. Changing an invalidated selection chooses the next valid duration without automatically enabling Remember me.
 
 - Both session types use persistent signed, HttpOnly, SameSite=Lax cookies;
   HTTPS deployment uses Secure cookies. Browser restarts and subsequent
