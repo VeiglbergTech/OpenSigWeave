@@ -51,15 +51,34 @@ volumes that alias the OSW policy source; if a staged key is present it guards
 the private parent as well. This is not a substitute for journaling or a
 protected Compose snapshot.
 
-It is deliberately not yet wired to activation: the caller must journal,
-validate and rollback the key mount as a transaction, and must never leak
-any equivalent inline key into Mailcow's ACL-writable configuration.
+## Fresh installation: optional protected Engine key
 
-A new optional Rspamd key-file reader and configuration generator are available as
-an inactive compatibility-safe building block. The reader permits only the
-fixed external policy-mount path and fails closed if the file is absent,
-invalid, or an inline credential is also configured. **Do not enable it
-before the root-controlled volume/key-file lifecycle is implemented.**
+An explicitly selected `--protected-engine-key` option in the signed
+bootstrap or direct adapter manager installs a new managed Mailcow adapter
+with a **separate** key mount, never reusing the ordinary policy directory.
+It is accepted only for fresh installs; existing installations are not
+silently migrated.
+
+The installer creates a root-owned 0700 private host parent at
+`/var/lib/opensigweave-adapter/private` if absent, exclusively stages the
+key under `engine-key/engine.key`, and records a SHA-256 integrity digest.
+A v7 recovery snapshot journals the intended key digest **before** the
+file is created and retains its previous value, so failed installation
+can remove only the exact staged key.
+
+The Rspamd managed block uses
+`engine_api_key_file = "/etc/opensigweave-key/engine.key"` from the first
+prepare step; no transient inline key is written. Activation includes and
+verifies the dedicated read-only bind mount and then checks Rspamd.
+Subsequent updates and repairs verify the staged key and keep its identity.
+The original protected host key under `/etc/opensigweave-mailcow` remains
+available to the root-owned policy synchronization timer.
+
+**Not yet covered:** secure migration of existing installations and
+independently verified root-controlled Compose snapshots for environments
+where non-root-equivalent principals can replace Mailcow project inputs.
+The CLI flag does not bypass the existing `OSW-BST-002` ACL safety gate.
+Beta host verification is still required.
 
 Until both conditions and migration/recovery are implemented and tested,
 **non-root-equivalent ACL writers must continue to be rejected**. This is an

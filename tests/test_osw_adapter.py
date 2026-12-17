@@ -88,6 +88,20 @@ class ManagerTests(unittest.TestCase):
     def install(self):
         return self.run_cli("install", "--mailserver-root", str(self.root),
                             "--channel", "beta", "--yes", *self.source())
+    def test_protected_key_opt_in_only_accepted_on_install_and_forwarded(self):
+        for action in ("update", "repair", "rollback", "check"):
+            with self.subTest(action=action):
+                code, output = self.run_cli(action, "--protected-engine-key",
+                                            "--mailserver-root", str(self.root))
+                self.assertEqual(code, manager.Exit.INPUT)
+                self.assertIn("PROTECTED_KEY_FRESH_INSTALL_ONLY", output)
+        with patch.object(self.fake, "apply", wraps=self.fake.apply) as apply:
+            code, _ = self.run_cli(
+                "install", "--protected-engine-key", "--mailserver-root",
+                str(self.root), "--channel", "beta", "--yes", *self.source())
+            self.assertEqual(code, 0)
+            self.assertTrue(apply.call_args.kwargs["protected_engine_key"])
+
     def test_version_is_unprivileged_and_does_not_claim_other_adapters(self):
         code, output = self.run_cli("version", "--json")
         self.assertEqual(code, 0)
