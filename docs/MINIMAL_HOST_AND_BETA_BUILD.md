@@ -96,3 +96,15 @@ reuses existing builder layers where valid; no registry authentication is used.
 This test is an intermediate build equivalence check. The separate Gitless
 installer and authenticated artifact publication path remain blocked until the
 approved manifest and recovery workflow are independently implemented.
+
+## CI source package candidate
+
+After the existing two-architecture integration jobs succeed, the quality
+evidence job creates a minimal build-source archive for the exact checked-out
+commit, writes a SHA-256 checksum, verifies the archive by staging it, then
+uploads both files together as a short-lived GitHub Actions artifact named
+`beta-source-candidate-<COMMIT_SHA>`. It is **not** a signed or published
+Beta installer, does not authorize an install or channel switch and must not
+be treated as independent release attestation. The currently supported host
+Beta installation and repair still require an approved Git checkout until
+source verification, recovery and update semantics are migrated safely.
