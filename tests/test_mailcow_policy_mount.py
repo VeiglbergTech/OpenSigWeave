@@ -28,10 +28,12 @@ class PolicyMountTests(unittest.TestCase):
             if name.endswith("_access"):
                 return acl
             raise OSError(__import__("errno").ENODATA, "no default")
-        with patch.object(mount.os, "getxattr", side_effect=xattr):
+        with patch.object(mount.os, "getxattr", side_effect=xattr), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid == 0):
             self.assertIsNone(mount._acl_writer(Path("/opt/mailcow-dockerized")))
         acl = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0), (16, 7, 0), (32, 5, 0))
-        with patch.object(mount.os, "getxattr", side_effect=xattr):
+        with patch.object(mount.os, "getxattr", side_effect=xattr), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid == 0):
             self.assertEqual(mount._acl_writer(Path("/opt/mailcow-dockerized")),
                              "ACCESS_ACL_UID_1000_WRITABLE")
 
@@ -41,7 +43,8 @@ class PolicyMountTests(unittest.TestCase):
             if name.endswith("_default"):
                 return default
             raise OSError(__import__("errno").ENODATA, "no access")
-        with patch.object(mount.os, "getxattr", side_effect=xattr):
+        with patch.object(mount.os, "getxattr", side_effect=xattr), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid == 0):
             self.assertEqual(mount._acl_writer(Path("/opt")), "DEFAULT_ACL_UID_1000_WRITABLE")
 
     def test_acl_parser_rejects_bad_binary_and_unreadable_metadata(self):
@@ -94,6 +97,7 @@ class PolicyMountTests(unittest.TestCase):
                 mount.Path, "lstat", fake_lstat), patch.object(
                     mount.os, "getxattr", side_effect=fake_xattr), patch.object(
                     mount, "_root_group_private", return_value=True), patch.object(
+                    mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid == 0), patch.object(
                     mount.Path, "mkdir") as mkdir:
             with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=/opt/mailcow-dockerized reason=ACCESS_ACL_UID_1000_WRITABLE"):
                 mount._trusted_directory(Path("/opt/mailcow-dockerized/data/conf/osw-adapter/private"), create=True)
