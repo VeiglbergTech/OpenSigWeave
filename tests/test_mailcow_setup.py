@@ -234,8 +234,9 @@ class MailcowSetupTests(unittest.TestCase):
         private = Path(self.temp.name) / "migration-private"
         private.mkdir(mode=0o700)
         keydir = private / "keys"
-        keydir.mkdir(mode=0o755)
         with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False:
+                                 path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
                 setup, "_systemd_available", return_value=True):
             setup.migrate_protected_engine_key(self.root)
             state = setup.load_state()
@@ -263,11 +264,12 @@ class MailcowSetupTests(unittest.TestCase):
         private = Path(self.temp.name) / "migration-private"
         private.mkdir(mode=0o700)
         keydir = private / "keys"
-        keydir.mkdir(mode=0o755)
         def fail_recreate(args, cwd=None):
             if args[:3] == ["docker", "compose", "up"]:
                 raise RuntimeError("controlled recreate failure")
         with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False:
+                                 path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
                 setup, "_systemd_available", return_value=True):
             with patch.object(setup, "run", side_effect=fail_recreate):
                 with self.assertRaisesRegex(RuntimeError, "controlled recreate failure"):
