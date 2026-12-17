@@ -405,6 +405,63 @@ class LifecycleCliTests(unittest.TestCase):
             finalize.assert_called_once()
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "repair")
 
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    def test_repair_resume_without_journal_is_rejected(self):
+        self.assertEqual(cli.main(["repair", "--resume"]), 4)
+
+    def test_resume_repair_requires_healthy_same_image_and_never_restarts(self):
+        import json
+        from scripts.lifecycle_journal import begin, read_transaction
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal = folder / "lifecycle-transaction.json"
+            metadata = folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="repair", target_channel="beta",
+                  target_commit=record["git_commit"])
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                    "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
+                    "scripts.deploy_common.compose") as compose:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["repair", "--resume"]), 0)
+                compose.assert_not_called()
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata)["last_successful_operation"], "repair")
+
+    def test_resume_repair_refuses_mismatched_runtime_without_clearing_journal(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal = folder / "lifecycle-transaction.json"
+            metadata = folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="repair", target_channel="beta",
+                  target_commit=record["git_commit"])
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                    "scripts.lifecycle_legacy.inspect_legacy",
+                    return_value={**record, "image_id": "sha256:" + "d" * 64}):
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["repair", "--resume"]), 4)
+            self.assertTrue(journal.exists())
+            self.assertEqual(m.read(metadata)["last_successful_operation"], "install")
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
