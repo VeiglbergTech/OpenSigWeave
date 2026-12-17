@@ -1650,6 +1650,12 @@ def _verify_active_mount(root: Path, recorded_sha: str) -> None:
     run(["docker", "compose", "exec", "-T", "--user", "_rspamd", "rspamd-mailcow",
          "sh", "-c", 'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
          "osw-policy-check", target, mount.POLICY_TARGET], root)
+    if mount.KEY_MOUNT_ENABLED:
+        key_target = mount.KEY_TARGET + "/" + mount.PROTECTED_KEY_NAME
+        run(["docker", "compose", "exec", "-T", "--user", "_rspamd",
+             "rspamd-mailcow", "sh", "-c",
+             'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
+             "osw-key-check", key_target, mount.KEY_TARGET], root)
     if STORAGE_ROOT is not None:
         if rspamd_references(root) != sorted(FILES.values()):
             raise ValueError("Missing Rspamd module reference")
@@ -1962,6 +1968,8 @@ def rollback_update(root: Path) -> None:
         raise ValueError("Checkpoint refers to a different Mailcow installation")
     external = bool(state.get("override_hash"))
     prior_external = bool(prior_state.get("override_hash"))
+    if state.get("protected_key_sha256") and not prior_state.get("protected_key_sha256"):
+        raise ValueError("PROTECTED_KEY_MIGRATION_OLD_RELEASE_NOT_COMPATIBLE")
     cross_layout = external and not prior_external
     if prior_external and not external:
         raise ValueError("Prior external mount is not currently managed; explicit migration required")
