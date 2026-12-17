@@ -71,7 +71,15 @@ assert first != second, "Consecutive rotation repeated a signature"
 PY
 id="$(docker compose ps -q opensigweave)"
 docker stats --no-stream --format '{{json .}}' "$id" > "$evidence/idle-stats.json"
+# The default engine policy allows 1800 requests per fixed 60-second
+# window. Each repetition is below that budget, including warmups, but
+# two adjacent repetitions can exceed it. Keep the real middleware and
+# default limits; let the first window expire outside timed measurements.
 for repetition in 1 2; do
+    if [[ "$repetition" == 2 ]]; then
+        echo "Waiting for the previous benchmark rate-limit window to expire (61 s)"
+        sleep 61
+    fi
 for mode in static rotation large; do
     python scripts/benchmark_engine.py --base-url http://localhost:8085 --domain "bench-$mode.example.test" --sender-count 64 --levels 1,5,10,25 --requests-per-level 100 --warmup 10 --fail-on-errors --output "$evidence/benchmark-$mode-repeat-$repetition.json" &
     pid=$!
