@@ -81,3 +81,18 @@ user files or foreign directories.
 - Only after a verified Stable release exists, test reversible Beta → latest
   Stable → Beta migrations with data written on each channel. Cleanup only
   locally owned, manifest-listed files after final durable cutover.
+
+## Real Docker image proof in CI
+
+The existing two-architecture release/backup CI job now builds an exact-revision
+Beta source archive from the checked-out Git commit, stages it only after the
+SHA-256 and per-file manifest are checked, and performs a **real Docker build**
+from the staged source directory—not from the full repository. The smoke check
+verifies in-container imports, Alembic/runtime sources, frontend branding,
+Rspamd adapter inventory and the absence of Git history, CI files, tests,
+manual secrets and documentation. No release is published or promoted. Docker
+reuses existing builder layers where valid; no registry authentication is used.
+
+This test is an intermediate build equivalence check. The separate Gitless
+installer and authenticated artifact publication path remain blocked until the
+approved manifest and recovery workflow are independently implemented.
