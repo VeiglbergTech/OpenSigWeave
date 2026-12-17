@@ -113,6 +113,59 @@ class PolicyMountTests(unittest.TestCase):
             os.link(actual, other)
             with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=.*regular reason=UNTRUSTED_MANAGED_FILE"):
                 mount._protected_regular(actual)
+
+    def test_explicit_root_equivalent_acl_principal_needs_root_served_socket(self):
+        from types import SimpleNamespace
+        uid = 1000
+        account = SimpleNamespace(pw_name="trusted-test-user", pw_gid=1000)
+        with patch.object(mount, "_root_docker_socket_group", return_value=None), patch.object(
+                mount.pwd, "getpwuid", return_value=account), patch.object(
+                mount.os, "getgrouplist", return_value=[1000, 998]):
+            self.assertFalse(mount._root_equivalent_acl_uid(uid))
+        with patch.object(mount, "_root_docker_socket_group", return_value=998), patch.object(
+                mount.pwd, "getpwuid", return_value=account), patch.object(
+                mount.os, "getgrouplist", return_value=[1000, 998]):
+            self.assertTrue(mount._root_equivalent_acl_uid(uid))
+        with patch.object(mount, "_root_docker_socket_group", return_value=998), patch.object(
+                mount.pwd, "getpwuid", return_value=account), patch.object(
+                mount.os, "getgrouplist", return_value=[1000]):
+            self.assertFalse(mount._root_equivalent_acl_uid(uid))
+
+    def test_root_equivalent_acl_is_not_a_blanket_user_allowlist(self):
+        from errno import ENODATA
+        acl = self.acl((1, 7, 0), (2, 7, 1000), (2, 7, 1001),
+                       (4, 5, 0), (16, 7, 0), (32, 5, 0))
+        def fake_xattr(path, name, **kwargs):
+            if name.endswith("_access"):
+                return acl
+            raise OSError(ENODATA, "no inherited ACL")
+        with patch.object(mount.os, "getxattr", side_effect=fake_xattr), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid in (0, 1000)):
+            self.assertEqual(mount._acl_writer(Path("/opt/mailcow-dockerized")),
+                             "ACCESS_ACL_UID_1001_WRITABLE")
+        with patch.object(mount.os, "getxattr", side_effect=fake_xattr), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid in (0, 1000, 1001)):
+            self.assertIsNone(mount._acl_writer(Path("/opt/mailcow-dockerized")))
+
+    def test_docker_socket_authorization_fails_closed_for_non_root_daemon(self):
+        import stat
+        from types import SimpleNamespace
+        base = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        sock = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0, st_gid=998,
+                               st_dev=1, st_ino=2)
+        class Client:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def settimeout(self, value): pass
+            def connect(self, path): pass
+            def getsockopt(self, level, option, size): return struct.pack("3i", 1, 1000, 998)
+        def stat_path(path):
+            return base if path == "/run" else sock
+        with patch.object(mount.os, "lstat", side_effect=stat_path), patch.object(
+                mount.grp, "getgrgid", return_value=SimpleNamespace(gr_name="docker")), patch.object(
+                mount.socket, "socket", return_value=Client()):
+            self.assertIsNone(mount._root_docker_socket_group())
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},
