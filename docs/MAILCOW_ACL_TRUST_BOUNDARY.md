@@ -1,0 +1,28 @@
+# Mailcow ACL trust boundary and protected activation
+
+Issue: [#66](https://github.com/VeiglbergTech/OpenSigWeave/issues/66). Implementation draft: [#77](https://github.com/VeiglbergTech/OpenSigWeave/pull/77).
+
+## Reproduced host layout
+
+The Mailcow root `/opt/mailcow-dockerized` and its ancestors can be owned by `root:root` and have mode `0775`, with a named-user access ACL and inheritable default ACL for an administrator. An empty explicit group-0 member list does **not** make the named-user ACL safe. The ACL mask is material: the same `rwx` entry can be effectively read-only if its mask removes write permission.
+
+## Non-negotiable boundary
+
+A principal with effective write access to any ancestor of a path can rename or replace that path, regardless of the owner and mode bits shown by `stat` for the final file. Root executing a file from such a directory, reading root-sensitive secrets from there, or running `docker compose` against replaceable project inputs grants the writer a privilege-escalation opportunity. Simply placing a `0600` file below that ancestor does not protect it.
+
+- Do **not** change existing Mailcow ownership, permissions or ACLs automatically.
+- Do **not** treat a web-form acknowledgement, an admin display name, group `root` as a label, or a remembered user ID as independent proof that its owner is root-equivalent.
+- Keep OSW secrets, publisher trust, backup/recovery state and executable release artifacts under a separately established **root-controlled** path with root-controlled ancestors. A pathname under Mailcow is not root-controlled merely because its last component is root-owned.
+- Treat `docker compose config` as parsing untrusted project data when its directory is ACL-writable. The resulting configuration must not be used by a privileged Docker client until it has been resolved and verified against a protected input/snapshot with no replaceable dependencies.
+- For activation, avoid later re-opening verified paths by name in a writable directory. Use directory-file-descriptor-relative, no-follow and inode-checked operations and a root-controlled staging location. Explicitly handle symlinks, parent renames, inherited default ACLs, mount aliases and alternate Compose inputs (including environment files and includes).
+- Reject with a path-specific `OSW-BST-002` reason when the trust or atomic activation conditions cannot be proved. Do not retry commands or weaken integrity, publisher, release and rollback checks.
+
+## Implementation stages and acceptance
+
+1. **Completed in draft #77:** classify effective named-user/group ACL writers, ACL masks and default ACLs, and report the rejecting path; validate project inputs before executing root-run Compose discovery. This is diagnostic containment, **not acceptance of the affected named-user ACL**.
+2. **Required:** isolate all sensitive managed storage and releases from writable Mailcow ancestors, with explicit migration/recovery for previously installed local storage; reject stale or untrusted symlink references. Existing sites may remain on their current layout only when the boundary is safe.
+3. **Required:** replace root-privileged Compose operations that implicitly consume ACL-writable Mailcow sources with verified, root-controlled Compose input snapshots and audited activation. Restore Mailcow project identity and relative paths safely without reading unapproved includes, mounts, env files or secrets.
+4. **Required:** exercise install/update/repair/recover and rollback with real Linux POSIX ACLs, root-only storage, controlled file-replacement races, a malicious unprivileged ACL writer, trusted/non-trusted principal scenarios, multi-arch CI and beta host acceptance.
+5. **Last gate:** verify exact-state CI (including Security Audits), test on the affected beta host, then merge by **rebase and merge** into `dev`. Never manually advance `beta`.
+
+**Current operator action:** no Mailcow ACL changes are needed for diagnostics. Do not run installer workarounds that bypass `OSW-BST-002`; the original named-user writable layout is not yet a supported protected activation environment.
