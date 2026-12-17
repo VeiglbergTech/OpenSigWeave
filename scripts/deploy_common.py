@@ -238,8 +238,10 @@ def remote_sha(channel: str) -> str:
 def system_checks() -> None:
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
         raise DeploymentError("A supported Linux x86_64/aarch64 host is required", 4)
-    if bundle_mode() and platform.machine() != "x86_64":
-        raise DeploymentError("Published OpenSigWeave image is currently built for x86_64 only", 4)
+    # The approved Tumbleweed release image is intended to publish an
+    # AMD64/ARM64 manifest. Keep independent kernel/architecture checks and
+    # let Docker validate actual registry platform availability.
+    # This applies to the host installer, not to the app container OS.
     required_programs = ("python3", "docker") if bundle_mode() else ("git", "python3", "docker")
     for program in required_programs:
         if not shutil.which(program):
