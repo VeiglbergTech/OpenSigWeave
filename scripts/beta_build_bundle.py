@@ -186,67 +186,66 @@ def verify_and_stage(archive_path: Path, digest: str, revision: str, destination
     parent = destination.parent
     if parent.is_symlink() or not parent.is_dir() or stat.S_IMODE(parent.stat().st_mode) & 0o077:
         raise BundleError("Beta build staging parent must exist and be private (0700)")
-    with tarfile.open(fileobj=io.BytesIO(raw_archive), mode="r:gz") as archive:
-        members = archive.getmembers()
-        seen: set[str] = set()
-        total = 0
-        for member in members:
+    # Stream tar headers and payloads so even a validly checksummed,
+    # attacker-controlled gzip bomb cannot force unbounded decompression
+    # through tarfile.getmembers()/random-access seeking.
+    entries: dict[str, bytes] = {}
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(raw_archive), mode="r|gz") as archive:
+        for member in archive:
             name = member.name
-            if (name in seen or not (name == MANIFEST or _allowed(name))
+            if (name in entries or not (name == MANIFEST or _allowed(name))
                     or not member.isfile() or not 0 <= member.size <= MAX_FILE_BYTES):
                 raise BundleError("Unexpected, duplicate or unsafe Beta build archive entry")
             total += member.size
-            if total > MAX_EXPANDED_BYTES or len(seen) >= MAX_FILES + 1:
+            if total > MAX_EXPANDED_BYTES or len(entries) >= MAX_FILES + 1:
                 raise BundleError("Beta build archive exceeds extraction limits")
-            seen.add(name)
-        if MANIFEST not in seen:
-            raise BundleError("Missing Beta build manifest")
-        manifest_member = archive.getmember(MANIFEST)
-        if manifest_member.size > 200 * 1024:
-            raise BundleError("Oversized Beta build manifest")
-        manifest_file = archive.extractfile(manifest_member)
-        if manifest_file is None:
-            raise BundleError("Missing Beta build manifest payload")
-        try:
-            manifest = json.loads(manifest_file.read(200 * 1024 + 1))
-        except (ValueError, UnicodeError) as exc:
-            raise BundleError("Corrupt Beta build manifest") from exc
-        hashes = manifest.get("files") if isinstance(manifest, dict) else None
-        if (not isinstance(manifest, dict) or manifest.get("format") != FORMAT
-                or manifest.get("revision") != revision or not isinstance(hashes, dict)
-                or set(hashes) != seen - {MANIFEST}
-                or not ROOT_FILES.issubset(hashes)
-                or "branding/logo.svg" not in hashes
-                or not any(p.startswith("migrations/versions/") for p in hashes)
-                or any(not isinstance(value, str) or not DIGEST.fullmatch(value)
-                       for value in hashes.values())):
-            raise BundleError("Unexpected Beta build manifest content or revision")
-        staging = Path(tempfile.mkdtemp(prefix=".osw-beta-stage-", dir=parent))
-        try:
-            for name in sorted(hashes):
-                source = archive.extractfile(archive.getmember(name))
-                if source is None:
-                    raise BundleError("Missing Beta source content")
-                payload = source.read(MAX_FILE_BYTES + 1)
-                if len(payload) != archive.getmember(name).size:
-                    raise BundleError("Unexpected Beta source file length")
-                if hashlib.sha256(payload).hexdigest() != hashes[name]:
-                    raise BundleError("Beta source file digest mismatch")
-                dest = staging / name
-                dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-                with dest.open("xb") as stream:
-                    stream.write(payload)
-                dest.chmod(0o600)
-            manifest_dst = staging / MANIFEST
-            with manifest_dst.open("xb") as stream:
-                stream.write(json.dumps(manifest, sort_keys=True, indent=2).encode())
-            manifest_dst.chmod(0o600)
-            if destination.exists() or destination.is_symlink():
-                raise BundleError("Beta staging destination became occupied")
-            os.rename(staging, destination)
-        except BaseException:
-            shutil.rmtree(staging)
-            raise
+            if name == MANIFEST and member.size > 200 * 1024:
+                raise BundleError("Oversized Beta build manifest")
+            source = archive.extractfile(member)
+            if source is None:
+                raise BundleError("Missing Beta source content")
+            payload = source.read(member.size + 1)
+            if len(payload) != member.size:
+                raise BundleError("Unexpected Beta source file length")
+            entries[name] = payload
+    if MANIFEST not in entries:
+        raise BundleError("Missing Beta build manifest")
+    try:
+        manifest = json.loads(entries[MANIFEST])
+    except (ValueError, UnicodeError) as exc:
+        raise BundleError("Corrupt Beta build manifest") from exc
+    hashes = manifest.get("files") if isinstance(manifest, dict) else None
+    if (not isinstance(manifest, dict) or manifest.get("format") != FORMAT
+            or manifest.get("revision") != revision or not isinstance(hashes, dict)
+            or set(hashes) != set(entries) - {MANIFEST}
+            or not ROOT_FILES.issubset(hashes)
+            or "branding/logo.svg" not in hashes
+            or not any(p.startswith("migrations/versions/") for p in hashes)
+            or any(not isinstance(value, str) or not DIGEST.fullmatch(value)
+                   for value in hashes.values())):
+        raise BundleError("Unexpected Beta build manifest content or revision")
+    for name in hashes:
+        if hashlib.sha256(entries[name]).hexdigest() != hashes[name]:
+            raise BundleError("Beta source file digest mismatch")
+    staging = Path(tempfile.mkdtemp(prefix=".osw-beta-stage-", dir=parent))
+    try:
+        for name in sorted(hashes):
+            dest = staging / name
+            dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with dest.open("xb") as stream:
+                stream.write(entries[name])
+            dest.chmod(0o600)
+        manifest_dst = staging / MANIFEST
+        with manifest_dst.open("xb") as stream:
+            stream.write(json.dumps(manifest, sort_keys=True, indent=2).encode())
+        manifest_dst.chmod(0o600)
+        if destination.exists() or destination.is_symlink():
+            raise BundleError("Beta staging destination became occupied")
+        os.rename(staging, destination)
+    except BaseException:
+        shutil.rmtree(staging)
+        raise
     return manifest
 
 
