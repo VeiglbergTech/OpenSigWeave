@@ -718,6 +718,7 @@ def _verify_mount_helper(state: dict) -> None:
 
 
 def _check_mount_plan(root: Path, state: dict | None) -> None:
+    mount.KEY_MOUNT_ENABLED = bool(state and state.get("protected_key_sha256"))
     recorded = state.get("override_hash") if state else None
     mount.plan_override(root, recorded_sha=recorded)
     mount.verify_effective_config(mount.effective_config(root), required=bool(recorded))
@@ -760,6 +761,8 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "timer": TIMER,
         "update-backup": UPDATE_BACKUP,
         "external-policy": mount.POLICY_DIRECTORY / mount.POLICY_FILENAME,
+        **({"external-engine-key": mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME}
+           if mount.KEY_MOUNT_ENABLED else {}),
         "override": root / mount.OVERRIDE_NAME,
         "runtime:mount": RUNTIME / "mailcow_policy_mount.py",
         "runtime:lock": RUNTIME / "adapter_lock.py",
@@ -772,17 +775,29 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
     }
 
 
-def _snapshot(root: Path) -> bytes:
+def _snapshot(root: Path, *, key_rollback_sha256: str | None = None) -> bytes:
     entries = {}
     preserve_legacy = _legacy_policy_untrusted(root)
     for label, path in _transaction_paths(root).items():
         # The old Mailcow-owned file may be attacker-writable by its owner.
         # Never copy its bytes into trusted storage or replace its ownership.
-        contents = None if label == "policy" and preserve_legacy else checked_regular(path)
+        contents = (None if label == "policy" and preserve_legacy else
+                    mount._protected_regular(path, limit=4097) if label == "external-engine-key"
+                    else checked_regular(path))
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    snapshot = {"version": 5 if STORAGE_ROOT is None else 6,
+    if mount.KEY_MOUNT_ENABLED and STORAGE_ROOT is None:
+        raise ValueError("Protected Engine key requires managed local storage")
+    snapshot = {"version": 7 if mount.KEY_MOUNT_ENABLED else (5 if STORAGE_ROOT is None else 6),
                 "root": str(root), "files": entries,
                 "preserve_legacy_policy": preserve_legacy}
+    if mount.KEY_MOUNT_ENABLED:
+        digest_value = key_rollback_sha256
+        if digest_value is None:
+            current = load_state()
+            digest_value = current.get("protected_key_sha256") if current else None
+        if not isinstance(digest_value, str) or not re.fullmatch(r"[a-f0-9]{64}", digest_value):
+            raise ValueError("Missing tracked protected key recovery identity")
+        snapshot["key_rollback_sha256"] = digest_value
     if STORAGE_ROOT is not None:
         snapshot["rspamd_references"] = rspamd_references(root)
     return (json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -804,18 +819,28 @@ def _previous_revision(snapshot: bytes) -> bytes:
 def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (),
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid or foreign Mailcow recovery snapshot")
+    version = data.get("version")
+    mount.KEY_MOUNT_ENABLED = version == 7
     paths = _transaction_paths(root)
-    if (not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4, 5, 6)
-            or (data["version"] == 6) != (STORAGE_ROOT is not None)):
+    if (version not in (1, 2, 3, 4, 5, 6, 7)
+            or (version in (6, 7) and STORAGE_ROOT is None)
+            or (version in (1, 2, 3, 4, 5) and STORAGE_ROOT is not None)):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
-    if data["version"] == 6:
+    if data["version"] in (6, 7):
         required.add("rspamd_references")
         refs = data.get("rspamd_references")
         if (not isinstance(refs, list) or not all(isinstance(item, str) for item in refs)
                 or len(set(refs)) != len(refs) or not set(refs) <= set(FILES.values())):
             raise ValueError("Invalid central Rspamd recovery references")
         rspamd_references(root)
+    if data["version"] == 7:
+        required.add("key_rollback_sha256")
+        if not isinstance(data.get("key_rollback_sha256"), str) or not re.fullmatch(
+                r"[a-f0-9]{64}", data["key_rollback_sha256"]):
+            raise ValueError("Invalid protected key recovery identity")
     if data["version"] < 5:
         for name in ("runtime:package", "runtime:distribution", "runtime:trust"):
             paths.pop(name)
@@ -848,7 +873,12 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         # Validate all target types before modifying any file.
         if label not in retain:
             _safe_parents(path)
-            current = checked_regular(path)
+            current = (mount._protected_regular(path, limit=4097)
+                       if label == "external-engine-key" else checked_regular(path))
+            if label == "external-engine-key" and current is not None:
+                expected_key = (data["key_rollback_sha256"] if encoded is None
+                                else digest(raw))
+                mount.verify_staged_engine_key(expected_key)
             if label == "launcher":
                 if any(value is not None and value != launcher_bytes() for value in (raw, current)):
                     raise ValueError("Foreign or changed adapter launcher; refusing recovery")
@@ -866,6 +896,17 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         if label in retain:
             continue
         raw = records[label]
+        if label == "external-engine-key":
+            if raw is None:
+                if os.path.lexists(path):
+                    mount.discard_staged_engine_key(data["key_rollback_sha256"])
+            elif not os.path.lexists(path):
+                if not raw.endswith(b"\n"):
+                    raise ValueError("Invalid external Engine key recovery material")
+                created, created_sha = mount.stage_protected_engine_key(raw[:-1].decode("ascii"))
+                if not hmac.compare_digest(created_sha, digest(raw)):
+                    raise ValueError("Protected Engine key recovery integrity mismatch")
+            continue
         if label == "override":
             if STORAGE_ROOT is not None:
                 mount.restore_pending_override(root, raw)
@@ -882,7 +923,7 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                                       "update-backup"} else
                     0o755 if label in ("runtime:installer", "launcher") else 0o644)
             atomic(path, raw, mode)
-    if data["version"] == 6:
+    if data["version"] in (6, 7):
         set_rspamd_references(root, data["rspamd_references"])
 
 
