@@ -194,11 +194,9 @@ class PolicyMountTests(unittest.TestCase):
                 mount.grp, "getgrgid", return_value=SimpleNamespace(gr_name="docker")), patch.object(
                 mount.socket, "socket", return_value=Client()), patch.object(
                 mount.subprocess, "run") as docker:
-            mount._root_docker_socket_group.cache_clear()
-            self.assertIsNone(mount._root_docker_socket_group())
+                        self.assertIsNone(mount._root_docker_socket_group())
             docker.assert_not_called()
-            mount._root_docker_socket_group.cache_clear()
-
+            
     def test_root_served_socket_must_have_unrestricted_rootful_docker_api(self):
         import json
         import stat
@@ -226,10 +224,49 @@ class PolicyMountTests(unittest.TestCase):
                 ({**base, "Rootless": True}, None),
                 ({**base, "SecurityOptions": ["name=userns"]}, None),
                 ({**base, "Plugins": {"Authorization": ["approval-plugin"]}}, None)):
-                mount._root_docker_socket_group.cache_clear()
-                docker.return_value = response(info)
+                                docker.return_value = response(info)
                 self.assertEqual(mount._root_docker_socket_group(), expected)
-            mount._root_docker_socket_group.cache_clear()
+            
+    def test_protected_regular_rejects_named_acl_writer_on_open_inode(self):
+        import errno
+        import stat
+        from types import SimpleNamespace
+        data = b"managed fixture"
+        access = self.acl((1, 7, 0), (2, 6, 1000), (4, 4, 0),
+                          (16, 6, 0), (32, 4, 0))
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "managed.json"
+            path.write_bytes(data)
+            # CI is non-root: test mode/owner independently from actual host.
+            original_lstat = path.lstat()
+            meta = SimpleNamespace(st_mode=stat.S_IFREG | 0o640,
+                                   st_nlink=1, st_uid=0, st_gid=0,
+                                   st_size=len(data), st_dev=original_lstat.st_dev,
+                                   st_ino=original_lstat.st_ino)
+            actual_fstat = os.fstat
+            def xattr(value, kind, **kwargs):
+                if isinstance(value, int):
+                    if kind.endswith("_access"):
+                        return access
+                    raise OSError(errno.ENODATA, "no default")
+                raise AssertionError("ACL must be checked on the opened file descriptor")
+            with patch.object(mount.Path, "lstat", return_value=meta), patch.object(
+                    mount.os, "fstat", return_value=meta), patch.object(
+                    mount.os, "getxattr", side_effect=xattr), patch.object(
+                    mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid == 0):
+                with self.assertRaisesRegex(ValueError, "MANAGED_FILE_ACCESS_ACL_UID_1000_WRITABLE"):
+                    mount._protected_regular(path)
+
+    def test_docker_group_verification_is_never_cached_across_acl_checks(self):
+        import inspect
+        self.assertFalse(hasattr(mount._root_docker_socket_group, "cache_info"))
+        with patch.object(mount, "_root_docker_socket_group", side_effect=[998, None]), patch.object(
+                mount.pwd, "getpwuid") as account, patch.object(
+                mount.os, "getgrouplist", return_value=[998]):
+            account.return_value.pw_name = "fixture"
+            account.return_value.pw_gid = 1000
+            self.assertTrue(mount._root_equivalent_acl_uid(1000))
+            self.assertFalse(mount._root_equivalent_acl_uid(1000))
 
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
