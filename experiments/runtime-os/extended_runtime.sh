@@ -71,13 +71,15 @@ assert first != second, "Consecutive rotation repeated a signature"
 PY
 id="$(docker compose ps -q opensigweave)"
 docker stats --no-stream --format '{{json .}}' "$id" > "$evidence/idle-stats.json"
+for repetition in 1 2; do
 for mode in static rotation large; do
-    python scripts/benchmark_engine.py --base-url http://localhost:8085 --domain "bench-$mode.example.test" --sender-count 64 --levels 1,5,10,25 --requests-per-level 100 --warmup 10 --fail-on-errors --output "$evidence/benchmark-$mode.json" &
+    python scripts/benchmark_engine.py --base-url http://localhost:8085 --domain "bench-$mode.example.test" --sender-count 64 --levels 1,5,10,25 --requests-per-level 100 --warmup 10 --fail-on-errors --output "$evidence/benchmark-$mode-repeat-$repetition.json" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        docker stats --no-stream --format '{{json .}}' "$id" >> "$evidence/load-stats-$mode.jsonl"
+        docker stats --no-stream --format '{{json .}}' "$id" >> "$evidence/load-stats-$mode-repeat-$repetition.jsonl"
     done
     wait "$pid"
+done
 done
 docker compose down --volumes
 # Restore the normal entrypoint for backup/recovery tests.

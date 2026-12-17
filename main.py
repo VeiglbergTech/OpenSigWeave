@@ -4587,6 +4587,7 @@ async def resolve_signature_engine(
     commit_selection: bool = True,
     preview_only: bool = False,
     preview_template_html: str | None = None,
+    _already_offloaded: bool = False,
 ) -> SignatureEngineResult:
     """Run synchronous SQLAlchemy and rendering work outside the ASGI event loop.
 
@@ -4613,6 +4614,10 @@ async def resolve_signature_engine(
         ))
 
     try:
+        if _already_offloaded:
+            return await _signature_engine_service().resolve(
+                db, engine_request, commit_selection=commit_selection, **preview_options
+            )
         return await to_thread.run_sync(process)
     except DatabasePoolTimeout as exc:
         logger.warning("Engine database connection pool exhausted")
@@ -4667,6 +4672,25 @@ async def get_engine_signature(
     x_inline_images: Optional[str] = Header(None, alias="X-OpenSigWeave-Inline-Images"),
     x_domain_images: Optional[str] = Header(None, alias="X-OpenSigWeave-Domain-Images"),
 ):
+    """Keep the entire PostgreSQL request transaction and cleanup off the ASGI loop."""
+    args = (email, response, x_engine_key, x_signature_name, x_signature_code,
+            db, x_inline_images, x_domain_images)
+    if isinstance(db, Session) and db.get_bind().dialect.name == "postgresql":
+        def process():
+            try:
+                return asyncio.run(_engine_signature_http_impl(*args, worker_owned=True))
+            finally:
+                # FastAPI's dependency finalizer can now close an idle session.
+                # Never leave checked-out connections waiting for the event loop.
+                db.close()
+        return await to_thread.run_sync(process)
+    return await _engine_signature_http_impl(*args)
+
+
+async def _engine_signature_http_impl(
+    email, response, x_engine_key, x_signature_name, x_signature_code,
+    db, x_inline_images, x_domain_images, *, worker_owned=False,
+):
     """HTTP transport wrapper; all selection and rendering lives in the service."""
     response.headers["Cache-Control"] = "no-store, private"
     if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
@@ -4703,7 +4727,8 @@ async def get_engine_signature(
             if domain is not None:
                 want_cid = domain.inline_image_mode == "cid"
         result = await resolve_signature_engine(
-            db, engine_request, commit_selection=not want_cid
+            db, engine_request, commit_selection=not want_cid,
+            **({"_already_offloaded": True} if worker_owned else {})
         )
         payload = result.to_payload()
         if want_cid and payload["html"]:
@@ -4715,6 +4740,10 @@ async def get_engine_signature(
     except SignatureEngineError as exc:
         db.rollback()
         raise _engine_http_exception(exc)
+    if worker_owned:
+        # Selection/CID writes have already committed. Release any remaining
+        # read transaction before opening the independent activity session.
+        db.close()
     record_verified_adapter_activity(
         SessionLocal, "engine",
         on_change=lambda: portal_realtime_hub.publish("/api/admin/mail-adapter-setup"))

@@ -30,7 +30,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN zypper --non-interactive refresh \
+# Use the official content endpoint if the mirror redirector is unavailable. \
+RUN if ! zypper --non-interactive refresh; then \
+        for repo in /etc/zypp/repos.d/*.repo; do \
+            [ -f "$repo" ] || continue; \
+            sed -i -e 's|http://download.opensuse.org/|https://downloadcontent.opensuse.org/|g' -e 's|https://download.opensuse.org/|https://downloadcontent.opensuse.org/|g' "$repo"; \
+        done; \
+        zypper --non-interactive refresh; \
+    fi \
     && zypper --non-interactive dup --no-recommends \
     && zypper --non-interactive install --no-recommends python315 python3-pip age postgresql17 openssl ca-certificates shadow \
     && zypper clean --all

@@ -589,7 +589,7 @@ jobs:
     if: github.ref == 'refs/heads/experiment/runtime-os-comparison' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.task == 'runtime-comparison' || inputs.task == 'runtime-security-snapshot')))
     name: Runtime comparison (${{ matrix.runtime }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 85
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -721,6 +721,11 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
+      - name: Test engine session lifecycle and signature API regressions
+        if: inputs.task != 'runtime-security-snapshot'
+        run: |
+          python -m unittest discover -s tests -p test_engine_thread_offload.py -v
+          python -m unittest discover -s tests -p test_signature_api.py -v
       - name: Test classic and post-quantum recovery compatibility
         if: inputs.task != 'runtime-security-snapshot'
         run: python -m unittest discover -s tests -p test_experiment_age_recovery.py -v
@@ -986,7 +991,7 @@ jobs:
         run: bash experiments/runtime-os/extended_runtime.sh
       - name: Probe future Python wheel and native development compatibility
         if: inputs.task != 'runtime-security-snapshot'
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/dev-probe"
@@ -994,6 +999,7 @@ jobs:
           chmod -R a+rX "$RUNNER_TEMP/dev-probe"
           docker run --rm --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,src=$RUNNER_TEMP/dev-probe,dst=/probe,readonly" --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/development_probe.py "$CANDIDATE" wheel > "$RUNNER_TEMP/runtime-evidence/development-wheel.json"
           docker run --rm --user 0:0 --security-opt no-new-privileges --mount "type=bind,src=$RUNNER_TEMP/dev-probe,dst=/probe,readonly" --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/development_probe.py "$CANDIDATE" source > "$RUNNER_TEMP/runtime-evidence/development-source.json"
+          docker run --rm --user 0:0 --security-opt no-new-privileges --mount "type=bind,src=$RUNNER_TEMP/dev-probe,dst=/probe,readonly" --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/development_probe.py "$CANDIDATE" odbc > "$RUNNER_TEMP/runtime-evidence/development-odbc.json"
       - name: Upload UI theme and modal screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1007,7 +1013,12 @@ jobs:
 
       - name: Enforce experimental vulnerability policy
         if: always() && !cancelled()
-        run: python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json" "$CANDIDATE"
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/runtime-evidence/trivy.json" ]]; then
+            echo "::error::Security assessment blocked: image build or scan did not produce evidence"
+            exit 1
+          fi
+          python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json" "$CANDIDATE"
       - name: Record compatibility result and upload evidence
         if: always()
         run: |

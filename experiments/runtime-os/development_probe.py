@@ -26,7 +26,19 @@ def run(argv, env=None, timeout=180):
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok":False,"error":type(e).__name__}
 report = {"candidate":candidate,"mode":mode,"python":sys.version,"features":{}}
-if mode == "source":
+if mode == "odbc":
+    native = {
+        "alpine":["apk","add","--no-cache","unixodbc"],
+        "fedora-minimal":["dnf","-y","install","--setopt=install_weak_deps=False","unixODBC"],
+        "tumbleweed":["zypper","--non-interactive","install","--no-recommends","unixODBC"],
+        "ubuntu-preflight":["sh","-ec","apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update && apt-get install -y --no-install-recommends libodbc2 unixodbc"],
+    }
+    report["native_odbc"] = run(native[candidate], timeout=480)
+    if not report["native_odbc"]["ok"]:
+        print(json.dumps(report)); sys.exit(0)
+    os.setgroups([]); os.setgid(10001); os.setuid(10001)
+    features = {"pyodbc":"pyodbc"}
+elif mode == "source":
     report["toolchain"] = run(packages[candidate], timeout=480)
     if not report["toolchain"]["ok"]:
         print(json.dumps(report)); sys.exit(0)
@@ -42,10 +54,12 @@ with tempfile.TemporaryDirectory(prefix="osw-probes-") as directory:
         env = dict(os.environ, PYTHONPATH=str(wheel), HOME=directory,
                    PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1",
                    PIP_NO_CACHE_DIR="1")
-        mode_args = ["--only-binary=:all:"] if mode == "wheel" else ["--no-binary="+package]
+        mode_args = ["--only-binary=:all:"] if mode in {"wheel","odbc"} else ["--no-binary="+package]
         result = run([sys.executable,"-m","pip","install","--index-url","https://pypi.org/simple","--target",dest,*mode_args,package],env,240)
         if result["ok"]:
             check = "import importlib, importlib.metadata, sys; importlib.import_module(sys.argv[1]); print(importlib.metadata.version(sys.argv[2]))"
             result["import"] = run([sys.executable,"-c",check,module,package],dict(env,PYTHONPATH=dest),60)
+            if mode == "odbc" and result["import"]["ok"]:
+                result["odbc_manager"] = run([sys.executable,"-c","import pyodbc; print(pyodbc.drivers())"],dict(env,PYTHONPATH=dest),60)
         report["features"][package] = result
 print(json.dumps(report,indent=2))
