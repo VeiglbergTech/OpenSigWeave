@@ -453,7 +453,13 @@ class MailcowLifecycle:
                           engine_key=self._provisioning_key,
                           protected_engine_key=protected_engine_key)
             setup.activate(ctx.root)
-        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError) as exc:
+            # Preserve the ACL verifier's bounded path-specific diagnosis
+            # without exposing arbitrary subprocess output or secrets.
+            reason = str(exc)
+            if (reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200
+                    and all(32 <= ord(ch) < 127 for ch in reason)):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
             code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
             raise LifecycleError(code, "MAILCOW_APPLY_FAILED_CHECK_LOCAL_STATE") from None
         finally:
