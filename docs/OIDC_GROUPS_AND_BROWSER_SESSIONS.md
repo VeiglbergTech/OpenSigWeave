@@ -159,3 +159,7 @@ universally delivered by OIDC; configure the provider to send logout events
 where supported. Provider-specific delivery must be verified in live acceptance.
 
 Pending authentication ciphertext is bound to its individual random ticket by authenticated encryption. Replacing a pending login invalidates the previous ticket; deployments upgrading during a pending login require a fresh sign-in. Parallel consumption is covered by a two-connection regression test. The effective expiry migration removes reduced sessions on downgrade instead of restoring their earlier ceiling.
+
+### Additional acceptance coverage
+
+The existing Chromium integration exercises both themes, the computed branding accent and keyboard activation of the post-authentication chooser. HTTP integration tests exercise standard-cookie restart, pending WebSocket rejection and revocation of an established WebSocket on its next inbound operation. The outbound stream also checks expiry and revocation on every event or its existing 20-second heartbeat. Pending confirmation and back-channel logout failures use the shared diagnostic registry; no raw credential, token or account identifier is included in diagnostic logs. Provider-side disablement/group changes without trusted logout delivery remain a live integration limitation, not an automatic extension or a claim of immediate revocation.

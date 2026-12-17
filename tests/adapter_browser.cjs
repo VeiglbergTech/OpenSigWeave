@@ -25,6 +25,17 @@ async function test() {
     await page.getByText("Only select Yes on a trusted device.").waitFor();
     await page.getByRole("button",{name:"No, continue normally — 1 day"}).waitFor();
     const remembered = page.getByRole("button",{name:"Yes, stay signed in — 7 days"});
+    // Real Chromium checks both themes, keyboard semantics and computed branding.
+    const themeToggle = page.locator("#theme-toggle");
+    const initialTheme = await page.locator("html").getAttribute("data-theme");
+    const initialBackground = await page.locator("main").evaluate(el => getComputedStyle(el).backgroundColor);
+    await themeToggle.click();
+    assert.notEqual(await page.locator("html").getAttribute("data-theme"),initialTheme);
+    assert.notEqual(await page.locator("main").evaluate(el => getComputedStyle(el).backgroundColor),initialBackground);
+    assert.equal(await remembered.isVisible(),true);
+    await themeToggle.click();
+    assert.equal(await page.locator("html").getAttribute("data-theme"),initialTheme);
+    assert.ok(await page.locator("html").evaluate(el => getComputedStyle(el).getPropertyValue("--osw-action-accent").trim()));
     await remembered.focus();
     await page.keyboard.press("Enter");
     await page.waitForURL("**/admin/system");

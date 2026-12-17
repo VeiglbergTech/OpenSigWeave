@@ -1337,7 +1337,12 @@ async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db))
     except (ValueError, UnicodeError, KeyError, TypeError):
         db.rollback()
         request.session.clear()
-        return RedirectResponse("/login?error=authentication_failed", status_code=303)
+        reference = new_reference()
+        logger.warning("Pending authentication rejected: code=OSW-AUTH-003 reference=%s", reference)
+        return RedirectResponse("/login?error=authentication_failed", status_code=303,
+                                headers={**diagnostic_headers("OSW-AUTH-003"),
+                                         "X-OSW-Correlation-ID": reference,
+                                         "Cache-Control": "no-store, private"})
 
 
 @app.get("/login")
@@ -3229,6 +3234,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                     event = await asyncio.wait_for(queue.get(), timeout=20)
                 except asyncio.TimeoutError:
                     event = None
+                if not session_identity_is_active(user):
+                    await websocket.close(code=1008)
+                    return
                 if "session_expires_at" in user:
                     try:
                         if not await to_thread.run_sync(_browser_policy_is_current, user):
@@ -3290,6 +3298,16 @@ async def portal_realtime_socket(websocket: WebSocket):
             message = await websocket.receive_json()
             if not isinstance(message, dict):
                 continue
+            # Recheck inbound operations as well as periodic outbound events.
+            try:
+                if (not session_identity_is_active(user) or
+                        ("session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user)) or
+                        (user.get("auth_source") in {"ldap", "oidc"} and not await to_thread.run_sync(_managed_session_is_current, user))):
+                    await websocket.close(code=1008)
+                    return
+            except SQLAlchemyError:
+                await websocket.close(code=1011)
+                return
             action = message.get("type")
             if action == "subscribe-status" and can_system:
                 subscribed = True

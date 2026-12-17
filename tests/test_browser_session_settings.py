@@ -182,6 +182,42 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(standard.status_code, 303)
         self.assertIn("max-age=", standard.headers["set-cookie"].lower())
 
+    def test_pending_websocket_denied_and_issued_socket_revoked(self):
+        from starlette.websockets import WebSocketDisconnect
+        from models import BrowserSessionDB
+        origin = {"origin":"https://app.example.org"}
+        self.admin()
+        self.assertEqual(self.put_settings(3600, True, 86400).status_code, 200)
+        _, pending = self._begin_login()
+        self.assertEqual(pending.headers["location"], "/login/stay-signed-in")
+        with self.assertRaises(WebSocketDisconnect) as denied:
+            with self.client.websocket_connect("/ws/portal", headers=origin):
+                self.fail("Pending login acquired a WebSocket")
+        self.assertEqual(denied.exception.code, 1008)
+        _, result = self._finish_pending(True)
+        self.assertEqual(result.status_code, 303)
+        with self.client.websocket_connect("/ws/portal", headers=origin) as socket:
+            self.assertEqual(socket.receive_json()["type"], "ready")
+            with self.Session.begin() as db:
+                db.query(BrowserSessionDB).delete()
+            socket.send_json({"type":"refresh-status"})
+            with self.assertRaises(WebSocketDisconnect) as revoked:
+                socket.receive_json()
+            self.assertEqual(revoked.exception.code,1008)
+        self.assertEqual(self.client.get("/api/session/status").status_code,401)
+
+    def test_standard_cookie_survives_browser_restart(self):
+        self.admin()
+        self.assertEqual(self.put_settings(3600, True, 86400).status_code,200)
+        _, result = self.login(remember=False)
+        self.assertEqual(result.status_code,303)
+        maximum = int(re.search(r"Max-Age=(\d+)",result.headers["set-cookie"],re.I).group(1))
+        self.assertGreaterEqual(maximum,3590)
+        self.assertLessEqual(maximum,3600)
+        with closing(TestClient(main.app,base_url="https://app.example.org")) as reopened:
+            reopened.cookies.set(self.COOKIE,self.client.cookies.get(self.COOKIE))
+            self.assertEqual(reopened.get("/api/session/status").status_code,204)
+
     def test_remembered_day_survives_new_browser_client(self):
         self.admin()
         self.assertEqual(self.put_settings(3600, True, 86400).status_code, 200)
