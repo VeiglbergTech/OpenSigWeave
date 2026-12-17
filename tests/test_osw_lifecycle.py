@@ -87,6 +87,62 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update", "--stable"]), 4)
         self.assertEqual(cli.main(["update"]), 4)
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_repair_verified_beta", return_value=0)
+    @patch.object(cli, "_offer_cleanup_after_cutover")
+    def test_repair_cleanup_only_after_verified_success(self, cleanup_action, repair, reader):
+        self.assertEqual(cli.main(["repair", "--cleanup-old-image"]), 0)
+        cleanup_action.assert_called_once_with(fixture("beta"), explicit=True)
+        repair.assert_called_once()
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_repair_verified_beta", side_effect=cli.LifecycleBlocked("failure"))
+    @patch.object(cli, "_offer_cleanup_after_cutover")
+    def test_failed_repair_never_offers_cleanup(self, cleanup_action, repair, reader):
+        self.assertEqual(cli.main(["repair", "--cleanup-old-image"]), 4)
+        cleanup_action.assert_not_called()
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_update_verified_beta", return_value=0)
+    @patch.object(cli, "_offer_cleanup_after_cutover")
+    def test_beta_update_cleanup_requires_separate_opt_in(self, cleanup_action, update, verify, reader):
+        self.assertEqual(cli.main(["update", "--yes"]), 0)
+        cleanup_action.assert_called_once_with(fixture("beta"), explicit=False)
+        cleanup_action.reset_mock()
+        self.assertEqual(cli.main(["update", "--cleanup-old-image"]), 0)
+        cleanup_action.assert_called_once_with(fixture("beta"), explicit=True)
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_execute")
+    def test_read_only_planning_rejects_cleanup_option(self, execute, verify, reader):
+        for args in (["update", "--check", "--cleanup-old-image"],
+                     ["update", "--dry-run", "--cleanup-old-image"],
+                     ["update", "--prefetch", "--cleanup-old-image"]):
+            with self.subTest(args=args):
+                self.assertEqual(cli.main(args), 4)
+        execute.assert_not_called()
+
+    def test_cleanup_rejected_during_recovery_resume(self):
+        with tempfile.TemporaryDirectory() as work:
+            journal = Path(work) / "pending.json"
+            journal.write_text("pending", encoding="utf-8")
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "read") as read_state:
+                self.assertEqual(cli.main(["update", "--resume", "--cleanup-old-image"]), 4)
+                self.assertEqual(cli.main(["repair", "--resume", "--cleanup-old-image"]), 4)
+                read_state.assert_not_called()
+
+    @patch.object(cli, "read", return_value=fixture("beta"))
+    @patch("scripts.lifecycle_cleanup.offer_cleanup", side_effect=RuntimeError("test failure"))
+    def test_optional_cleanup_failure_is_nonfatal_after_commit(self, offer, read_state):
+        cli._offer_cleanup_after_cutover(fixture("beta"), explicit=True)
+        offer.assert_called_once()
+
     def test_persisted_channel_requires_matching_live_deployment(self):
         record = fixture("beta")
         installed = {**record, "image_id": "sha256:" + "d" * 64}

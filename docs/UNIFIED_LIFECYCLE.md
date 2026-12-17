@@ -66,11 +66,11 @@ deploying this candidate.
 ## Optional cleanup of the previous image
 
 For a successful **same-channel** Beta update or Beta repair, the CLI may
-offer the English question \`Want to delete old images? [y/N]\` after
+offer the English question `Want to delete old images? [y/N]` after
 committing the new running image identity. A non-interactive invocation and
 an empty/negative answer retain old images. Explicitly authorize unattended
-cleanup with \`./osw.sh update --cleanup-old-image\` or
-\`./osw.sh repair --cleanup-old-image\`. This cleanup option is rejected for
+cleanup with `./osw.sh update --cleanup-old-image` or
+`./osw.sh repair --cleanup-old-image`. This cleanup option is rejected for
 read-only update checks, prefetch and interrupted-operation resume.
 
 Only the immediately previous **immutable image ID** is considered.
@@ -80,8 +80,8 @@ unavailable old Git commit. The previous image must still carry the recorded
 OSW Beta revision/release identity, have **no retained repository tags or
 registry digests**, and be unused by **all** Docker containers, including
 stopped containers from unrelated Compose projects. A second reference
-check precedes a single, non-forced \`docker image rm <exact-old-id>\`.
-No \`prune\`, force removal, volumes, base images, or foreign images are
+check precedes a single, non-forced `docker image rm <exact-old-id>`.
+No `prune`, force removal, volumes, base images, or foreign images are
 touched. Any uncertainty or Docker error retains the image without
 invalidating the successful operation.
 
