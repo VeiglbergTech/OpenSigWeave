@@ -587,14 +587,20 @@ jobs:
 
   runtime_comparison:
     if: github.event_name == 'push' && github.ref == 'refs/heads/experiment/runtime-os-comparison'
-    name: Runtime comparison (${{ matrix.runtime }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
+    name: Runtime comparison (${{ matrix.runtime }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     env:
       CANDIDATE: ${{ matrix.runtime }}
       COMPOSE_FILE: compose.yaml:compose.build.yaml
@@ -638,16 +644,22 @@ jobs:
           evidence="$RUNNER_TEMP/runtime-evidence"
           start=$(date +%s)
           for attempt in 1 2 3; do
-            if docker build --tag opensigweave-source-test:local .; then
+            if docker build --tag opensigweave-runtime-reference:local .; then
               break
             fi
             if [[ "$attempt" == 3 ]]; then exit 1; fi
             sleep "$((attempt * 15))"
           done
+          docker image inspect opensigweave-runtime-reference:local --format '{{json .}}' > "$evidence/reference-image.json"
+          python3 experiments/runtime-os/build_minimized.py "$RUNNER_TEMP/Dockerfile.minimized"
+          docker build --file "$RUNNER_TEMP/Dockerfile.minimized" --tag opensigweave-source-test:local .
           echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
           docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
           docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import os,sys,ssl,sqlite3,shutil,json,platform,importlib.util; assert os.getuid()==os.getgid()==10001; assert sys.version_info[:2]==(3,15); assert importlib.util.find_spec("pip") is None; print(json.dumps({"python":sys.version,"libc":platform.libc_ver(),"openssl":ssl.OPENSSL_VERSION,"sqlite":sqlite3.sqlite_version,"os_release":open("/etc/os-release").read(),"tools":{x:shutil.which(x) for x in ["sh","bash","apt","apt-get","apk","dpkg","pip","npm","node","gcc","age","age-keygen","psql","pg_dump","pg_restore","openssl"]}},indent=2)); missing=[x for x in ["age","age-keygen","psql","pg_dump","pg_restore","openssl"] if not shutil.which(x)]; assert not missing, "Required runtime tools missing: "+", ".join(missing)' > "$evidence/runtime.json"
+      - name: Verify package installation frontends are absent
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-source-test:local -c 'import runpy,shutil; x=runpy.run_path("/app/experiments/runtime-os/minimize_runtime.py"); assert not any(shutil.which(p) for p in x["COMMANDS"])'
       - name: Verify root-owned application and private writable directories
         run: |
           set -Eeuo pipefail
@@ -698,7 +710,7 @@ jobs:
       - name: Record actual Fedora RPM inventory
         if: matrix.runtime == 'fedora-minimal'
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint rpm opensigweave-source-test:local -qa --qf '%{NAME}\n' > "$RUNNER_TEMP/runtime-evidence/rpm-names.txt"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint rpm opensigweave-runtime-reference:local -qa --qf '%{NAME}\n' > "$RUNNER_TEMP/runtime-evidence/rpm-names.txt"
       - name: Summarize vulnerabilities (not a release gate)
         run: python3 experiments/runtime-os/summarize.py "$RUNNER_TEMP/runtime-evidence"
       - name: Set up Python
@@ -964,11 +976,23 @@ jobs:
           db.commit()
           db.close()
           PY
+      - name: Benchmark real signature rendering and verify native HTTPS
+        timeout-minutes: 18
+        run: bash experiments/runtime-os/extended_runtime.sh
+      - name: Probe future Python wheel and native development compatibility
+        timeout-minutes: 25
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/dev-probe"
+          python -m pip download --no-deps --only-binary=:all: pip==26.3 --dest "$RUNNER_TEMP/dev-probe"
+          chmod -R a+rX "$RUNNER_TEMP/dev-probe"
+          docker run --rm --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,src=$RUNNER_TEMP/dev-probe,dst=/probe,readonly" --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/development_probe.py "$CANDIDATE" wheel > "$RUNNER_TEMP/runtime-evidence/development-wheel.json"
+          docker run --rm --user 0:0 --security-opt no-new-privileges --mount "type=bind,src=$RUNNER_TEMP/dev-probe,dst=/probe,readonly" --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/development_probe.py "$CANDIDATE" source > "$RUNNER_TEMP/runtime-evidence/development-source.json"
       - name: Upload UI theme and modal screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: runtime-dialogs-${{ matrix.runtime }}
+          name: runtime-dialogs-${{ matrix.runtime }}-${{ matrix.arch }}
           path: |
             test-artifacts/dialogs/
             test-artifacts/themes/
@@ -987,7 +1011,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: runtime-evidence-${{ matrix.runtime }}-${{ github.sha }}
+          name: runtime-evidence-${{ matrix.runtime }}-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/runtime-evidence/
           if-no-files-found: error
           retention-days: 30
