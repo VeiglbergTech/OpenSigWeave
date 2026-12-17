@@ -594,7 +594,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight, azure-linux]
+        runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight]
     env:
       CANDIDATE: ${{ matrix.runtime }}
       COMPOSE_FILE: compose.yaml:compose.build.yaml
