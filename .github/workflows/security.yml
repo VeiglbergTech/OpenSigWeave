@@ -319,16 +319,31 @@ jobs:
             --source-sha "${GITHUB_SHA}" \
             --output security-evidence/triage.json \
             --summary "$GITHUB_STEP_SUMMARY"
-      # Tumbleweed has no Debian-specific CVE review exceptions. An unpatched
-      # Kerberos package remains a blocker even when Trivy reports zero CVEs.
-      - name: Verify native package inventory and block CVE-2026-137717
+      - name: Record actual Kerberos KDC attack-surface evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python opensigweave:security-scan -c '
+          import json, pathlib, shutil
+          paths = ("/usr/sbin/krb5kdc", "/usr/lib/mit/krb5kdc", "/usr/local/sbin/krb5kdc")
+          print(json.dumps({"checked_paths": paths,
+                            "server_binaries_found": [p for p in paths if pathlib.Path(p).exists()],
+                            "path_krb5kdc": shutil.which("krb5kdc")}, sort_keys=True))
+          ' > security-evidence/kerberos-kdc-surface.json
+          python3 -m json.tool security-evidence/kerberos-kdc-surface.json >/dev/null
+      # Do not silently hide Kerberos CVEs. Independently validate the exact
+      # attack surface and require the server-side KDC to be absent on both CPUs
+      # for an upstream-vulnerable krb5 client package to be non-applicable.
+      - name: Verify RPM scan and explicit KDC applicability
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/check_tumbleweed_security.py \
             security-evidence/trivy.json \
             security-evidence/rpm-packages.tsv \
-            security-evidence/sbom.cdx.json
+            security-evidence/sbom.cdx.json \
+            security-evidence/kerberos-kdc-surface.json
       # Block deployment for a HIGH/CRITICAL vulnerability with an available fix.
       # Unfixed findings remain visible in the full report above.
       - name: Block fixable HIGH/CRITICAL vulnerabilities

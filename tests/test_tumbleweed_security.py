@@ -14,45 +14,67 @@ def evidence():
                           {"Class": "lang-pkgs", "Vulnerabilities": []}]}
     sbom = {"bomFormat": "CycloneDX",
             "components": [{"name": name} for name in packages]}
-    return report, inventory, sbom
+    kdc_surface = {"checked_paths": [
+        "/usr/sbin/krb5kdc", "/usr/lib/mit/krb5kdc",
+        "/usr/local/sbin/krb5kdc"],
+        "server_binaries_found": [], "path_krb5kdc": None}
+    return report, inventory, sbom, kdc_surface
 
 
 class TumbleweedSecurityTests(unittest.TestCase):
     def test_patched_version_with_scans_and_inventory(self):
         self.assertEqual(verify(*evidence())["krb5"], "1.22.4-1.1")
 
-    def test_experimental_vulnerable_kerberos_fails_even_with_empty_scan(self):
-        report, inventory, sbom = evidence()
+    def test_unpatched_client_without_kdc_is_not_applicable(self):
+        report, inventory, sbom, surface = evidence()
         inventory["krb5"] = ("1.22.3-2.1", "x86_64", "krb5.src.rpm")
+        result = verify(report, inventory, sbom, surface)
+        self.assertEqual(result["cve_2026_137717"],
+                         "not_affected_vulnerable_kdc_server_code_not_present")
+
+    def test_unpatched_kerberos_missing_proof_is_blocked(self):
+        report, inventory, sbom, surface = evidence()
+        inventory["krb5"] = ("1.22.3-2.1", "x86_64", "krb5.src.rpm")
+        for bad in ({}, {"checked_paths": []},
+                    {**surface, "server_binaries_found": ["/usr/sbin/krb5kdc"]},
+                    {**surface, "path_krb5kdc": "/usr/sbin/krb5kdc"}):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(RuntimeSecurityError, "CVE-2026-137717"):
+                    verify(report, inventory, sbom, bad)
+
+    def test_installed_server_package_rejects_non_applicability(self):
+        report, inventory, sbom, surface = evidence()
+        inventory["krb5"] = ("1.22.3-2.1", "x86_64", "krb5.src.rpm")
+        inventory["krb5-server"] = ("1.22.3-2.1", "x86_64", "krb5.src.rpm")
         with self.assertRaisesRegex(RuntimeSecurityError, "CVE-2026-137717"):
-            verify(report, inventory, sbom)
+            verify(report, inventory, sbom, surface)
 
     def test_no_hidden_scanner_coverage_gap(self):
-        report, inventory, sbom = evidence()
+        report, inventory, sbom, surface = evidence()
         report["Results"].pop()
         with self.assertRaises(RuntimeSecurityError):
-            verify(report, inventory, sbom)
+            verify(report, inventory, sbom, surface)
 
     def test_no_unknown_distro(self):
-        report, inventory, sbom = evidence()
+        report, inventory, sbom, surface = evidence()
         report["Metadata"]["OS"]["Family"] = "debian"
         with self.assertRaises(RuntimeSecurityError):
-            verify(report, inventory, sbom)
+            verify(report, inventory, sbom, surface)
 
     def test_high_unfixed_finding_fails(self):
-        report, inventory, sbom = evidence()
+        report, inventory, sbom, surface = evidence()
         report["Results"][0]["Vulnerabilities"] = [{
             "VulnerabilityID": "CVE-2026-TEST", "Severity": "HIGH",
             "PkgName": "krb5", "FixedVersion": ""}]
         with self.assertRaises(RuntimeSecurityError):
-            verify(report, inventory, sbom)
+            verify(report, inventory, sbom, surface)
 
     def test_invalid_sbom_and_inventory_fail(self):
-        report, inventory, sbom = evidence()
+        report, inventory, sbom, surface = evidence()
         with self.assertRaises(RuntimeSecurityError):
-            verify(report, {}, sbom)
+            verify(report, {}, sbom, surface)
         with self.assertRaises(RuntimeSecurityError):
-            verify(report, inventory, {})
+            verify(report, inventory, {}, surface)
 
     def test_rpm_inventory_parsing(self):
         with self.assertRaises(RuntimeSecurityError):

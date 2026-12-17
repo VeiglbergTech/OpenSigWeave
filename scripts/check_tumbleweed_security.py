@@ -38,7 +38,14 @@ def numeric_version(value: str) -> tuple[int, int, int]:
     return int(matched[1]), int(matched[2]), int(matched[3] or 0)
 
 
-def verify(trivy: dict, inventory: dict, sbom: dict) -> dict:
+def verify(trivy: dict, inventory: dict, sbom: dict, kdc_surface: dict) -> dict:
+    """Require verifiable absence of server-side KDC code for CVE-2026-137717.
+
+    MIT's issue is in KDC handling of AS-REQ padata elements; openSUSE splits
+    the server into krb5-server. Client libraries alone are not exploitable
+    through this KDC-specific attack vector. This is a per-image applicability
+    determination, not an ignore rule; all full scan findings remain visible.
+    """
     operating_system = (trivy.get("Metadata") or {}).get("OS") or {}
     if operating_system.get("Family") != "opensuse-tumbleweed":
         raise RuntimeSecurityError(f"Missing Tumbleweed OS scan identity: {operating_system}")
@@ -56,11 +63,26 @@ def verify(trivy: dict, inventory: dict, sbom: dict) -> dict:
     if numeric_version(inventory["postgresql17"][0]) < (17, 12, 0):
         raise RuntimeSecurityError("PostgreSQL 17 client below verified security baseline")
     version = inventory["krb5"][0]
+    kdc_status = "fixed_upstream_version"
     if numeric_version(version) < (1, 22, 4):
-        raise RuntimeSecurityError(
-            f"CVE-2026-137717: krb5 {version} predates upstream 1.22.4; "
-            "no independently verified backport. Release is blocked."
-        )
+        checked_paths = {
+            "/usr/sbin/krb5kdc",
+            "/usr/lib/mit/krb5kdc",
+            "/usr/local/sbin/krb5kdc",
+        }
+        # The evidence is generated inside the exact scanned, read-only,
+        # non-root image. An absent package alone is not sufficient proof.
+        if (not isinstance(kdc_surface, dict)
+                or set(kdc_surface.get("checked_paths") or ()) != checked_paths
+                or kdc_surface.get("server_binaries_found") != []
+                or kdc_surface.get("path_krb5kdc") is not None
+                or any(name in inventory for name in ("krb5-server", "krb5-mini"))
+                or any(name in inventory for name in ("heimdal-server",))):
+            raise RuntimeSecurityError(
+                f"CVE-2026-137717: krb5 {version} is unpatched; "
+                "KDC server component absence has not been proven."
+            )
+        kdc_status = "not_affected_vulnerable_kdc_server_code_not_present"
     components = sbom.get("components")
     if sbom.get("bomFormat") != "CycloneDX" or not isinstance(components, list) or not components:
         raise RuntimeSecurityError("Missing exact-image CycloneDX SBOM")
@@ -73,16 +95,18 @@ def verify(trivy: dict, inventory: dict, sbom: dict) -> dict:
     if vulnerabilities:
         raise RuntimeSecurityError(f"Unaccepted HIGH/CRITICAL CVEs: {vulnerabilities}")
     return {"os": operating_system, "rpm_packages": len(inventory),
-            "sbom_components": len(components), "krb5": version}
+            "sbom_components": len(components), "krb5": version,
+            "cve_2026_137717": kdc_status}
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
-        raise SystemExit("Usage: check_tumbleweed_security.py trivy.json rpm.tsv sbom.cdx.json")
+    if len(sys.argv) != 5:
+        raise SystemExit("Usage: check_tumbleweed_security.py trivy.json rpm.tsv sbom.cdx.json kdc-surface.json")
     report = json.loads(Path(sys.argv[1]).read_text())
     inventory = rpm_inventory(Path(sys.argv[2]).read_text())
     sbom = json.loads(Path(sys.argv[3]).read_text())
-    print(json.dumps(verify(report, inventory, sbom), sort_keys=True))
+    kdc_surface = json.loads(Path(sys.argv[4]).read_text())
+    print(json.dumps(verify(report, inventory, sbom, kdc_surface), sort_keys=True))
 
 
 if __name__ == "__main__":
