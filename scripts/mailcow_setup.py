@@ -785,11 +785,11 @@ def _snapshot(root: Path, *, key_rollback_sha256: str | None = None) -> bytes:
                     mount._protected_regular(path, limit=4097) if label == "external-engine-key"
                     else checked_regular(path))
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    if mount.KEY_MOUNT_ENABLED and STORAGE_ROOT is None:
-        raise ValueError("Protected Engine key requires managed local storage")
     snapshot = {"version": 7 if mount.KEY_MOUNT_ENABLED else (5 if STORAGE_ROOT is None else 6),
                 "root": str(root), "files": entries,
                 "preserve_legacy_policy": preserve_legacy}
+    if mount.KEY_MOUNT_ENABLED:
+        snapshot["local_storage"] = STORAGE_ROOT is not None
     if mount.KEY_MOUNT_ENABLED:
         digest_value = key_rollback_sha256
         if digest_value is None:
@@ -825,11 +825,15 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
     mount.KEY_MOUNT_ENABLED = version == 7
     paths = _transaction_paths(root)
     if (version not in (1, 2, 3, 4, 5, 6, 7)
-            or (version in (6, 7) and STORAGE_ROOT is None)
+            or (version == 6 and STORAGE_ROOT is None)
+            or (version == 7 and (type(data.get("local_storage")) is not bool
+                                   or data["local_storage"] != (STORAGE_ROOT is not None)))
             or (version in (1, 2, 3, 4, 5) and STORAGE_ROOT is not None)):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
-    if data["version"] in (6, 7):
+    if data["version"] == 7:
+        required.add("local_storage")
+    if data["version"] == 6 or (data["version"] == 7 and STORAGE_ROOT is not None):
         required.add("rspamd_references")
         refs = data.get("rspamd_references")
         if (not isinstance(refs, list) or not all(isinstance(item, str) for item in refs)
@@ -923,7 +927,7 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                                       "update-backup"} else
                     0o755 if label in ("runtime:installer", "launcher") else 0o644)
             atomic(path, raw, mode)
-    if data["version"] in (6, 7):
+    if data["version"] == 6 or (data["version"] == 7 and STORAGE_ROOT is not None):
         set_rspamd_references(root, data["rspamd_references"])
 
 
@@ -1205,7 +1209,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     previous = load_state()
     if previous:
         _verify_protected_key(previous)
-    if protected_engine_key and (previous is not None or adopt_unmanaged or STORAGE_ROOT is None):
+    if protected_engine_key and (previous is not None or adopt_unmanaged):
         raise ValueError("Protected Engine key opt-in requires a fresh managed installation")
     if STORAGE_ROOT is not None:
         if adopt_unmanaged:
