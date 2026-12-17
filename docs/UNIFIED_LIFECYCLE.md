@@ -1,0 +1,61 @@
+# Unified host lifecycle candidate (Issue #49, PR #72)
+
+> **Unreleased candidate; not an installation or production acceptance certificate.**
+> The published `2026.11-alpha` is a prerelease, **not Stable**. The official
+> `beta` source checkout is a deliberately isolated test deployment. No
+> automatic `beta` → `main` promotion is performed by these host commands.
+
+## Commands and supported behavior
+
+| Command | Behavior in this candidate |
+| --- | --- |
+| `./osw.sh install --beta` | Fresh, verified `beta` source checkout only; generates an isolated disposable Compose project; pins `opensigweave-beta:local` and `pull_policy=never` in protected `.env`; verifies live image, schema and health before committing metadata. |
+| `./osw.sh install` | If an existing eligible installation is already healthy and has independently verifiable release provenance, records its metadata without modifying the deployment. **Fresh Stable installation is unavailable** until a published approved Stable artifact and immutable image are verified. |
+| `./osw.sh update --check` | Read-only check after exact installed release verification. |
+| `./osw.sh update --dry-run` | Verified read-only preflight and source comparison. |
+| `./osw.sh update --prefetch` | Fetches approved source/release assets without service recreation or schema changes. |
+| `./osw.sh update` | Same-channel **managed Beta only**: uses the audited source updater, migration/backup rules and running health gate. After independent verification, atomically updates lifecycle metadata. |
+| `./osw.sh repair` | **Managed Beta only**, re-creates the application container from the **exact locally verified image ID**, without pulling, building, or migrating schema or touching PostgreSQL service. |
+| `./osw.sh repair --resume` | Completes only an interrupted repair whose original image and deployment are **already healthy**. No container recreation. |
+| `./osw.sh update --resume` | Completes only the outer journal of a Beta update whose legacy updater **already finished** and whose new target is healthy. An incomplete legacy migration journal blocks this operation. |
+
+The old `install.sh`, `update.sh` and `generate_config.sh` remain available
+during the transition. A Beta source checkout must remain on the authorized
+`beta` branch, and new managed Beta deployments must not share a production
+Compose project or persistent volumes. Host administrator privileges are still
+necessary to operate Docker; an image runtime OS choice does not modify the
+Docker host OS.
+
+## Durable state and recovery
+
+The candidate writes `.opensigweave/lifecycle.json` (0600) with installed
+channel, source commit, release version, running image ID, Alembic revision,
+Compose project/fingerprint and last successful operation. The surrounding
+directory must be private (0700). It intentionally stores no credentials.
+An operation that can modify the deployment first creates
+`.opensigweave/lifecycle-transaction.json` (0600). If anything fails after
+journal creation, **do not remove this journal manually to retry**.
+
+The newer lifecycle journal and the older updater's
+`.git/opensigweave-update-state.json` are separate. If the older journal is
+present, `update --resume` refuses to override it. Follow the verified
+existing updater recovery process instead. Neither unified resume command
+reruns Alembic, performs a source checkout, changes containers, or repairs
+damaged data. Both only close a lifecycle transaction after independently
+verifying that the running target is already healthy and matches the approved
+source/Compose/image identity.
+
+### Manual escalation cases
+
+Do **not** retry by deleting a journal when the installed image changed, the
+schema doesn't match the verified target, the legacy updater journal remains,
+the selected Compose project has changed or the deployment is unhealthy.
+Preserve logs without secrets, the protected metadata, a verified backup and
+the previously approved source/image identities for isolated recovery.
+
+**Not implemented/approved yet:** fresh Stable install/update, reversible
+Stable ↔ Beta schema/filesystem transitions, live installation acceptance,
+automatic recovery from failed migrations, and unattended recovery on a
+different Docker host. An unchanged Git commit alone is not image or
+database integrity proof. The CI and issue status must be reviewed before
+deploying this candidate.
