@@ -510,6 +510,9 @@ jobs:
           docker compose config --quiet
           docker compose up -d --build --wait --wait-timeout 180
           docker image inspect opensigweave-source-test:local --format '{{.Id}}'
+      - name: Build and verify exact-commit minimal Beta source archive
+        timeout-minutes: 5
+        run: python3 tests/beta_context_docker_smoke.py
       - name: Smoke-test minimal Git-free release package against disposable Docker
         timeout-minutes: 12
         run: python3 tests/release_package_docker_smoke.py
