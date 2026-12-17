@@ -467,7 +467,8 @@ class MailcowLifecycle:
 
     def plan_protected_key_migration(self, ctx: Context) -> dict:
         try:
-            return setup.plan_protected_key_migration(ctx.root)
+            with _quiet():
+                return setup.plan_protected_key_migration(ctx.root)
         except (OSError, ValueError, subprocess.SubprocessError, UnicodeError) as exc:
             reason = str(exc)
             # Do not expose arbitrary host paths or secret-bearing failures.
