@@ -105,3 +105,113 @@ def automatic_identity_if_configured(work_root: Path) -> Path | None:
     )):
         return None
     return automatic_identity(work_root)
+
+
+def inspect_age_archive_stanzas(archive_path: str | Path) -> tuple[str, ...]:
+    """Read recipient stanza types from an age ciphertext header without decrypting."""
+    path = Path(archive_path)
+    if path.is_symlink():
+        raise RecoveryKeyError("Unsafe age archive path")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise RecoveryKeyError("Age archive is missing or unsafe") from exc
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_size == 0:
+            raise RecoveryKeyError("Age archive must be a non-empty regular file")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            header = stream.read(16384)
+    finally:
+        if fd != -1:
+            os.close(fd)
+    lines = header.splitlines()
+    if not lines or lines[0] != b"age-encryption.org/v1":
+        raise RecoveryKeyError("Invalid or unsupported age archive header")
+    stanzas: list[str] = []
+    terminated = False
+    for line in lines[1:]:
+        if line == b"---" or line.startswith(b"--- "):
+            terminated = True
+            break
+        if line.startswith(b"-> "):
+            try:
+                parts = line[3:].decode("ascii").split()
+            except UnicodeDecodeError as exc:
+                raise RecoveryKeyError("Malformed age archive stanza header") from exc
+            if not parts:
+                raise RecoveryKeyError("Empty age archive stanza header")
+            stanzas.append(parts[0])
+    if not terminated or not stanzas:
+        raise RecoveryKeyError("Incomplete age archive header")
+    return tuple(stanzas)
+
+
+def detect_identity_format(identity_path: str | Path) -> str:
+    """Identify whether a private age identity file is classic or hybrid-pq."""
+    path = Path(identity_path)
+    if path.is_symlink():
+        raise RecoveryKeyError("Unsafe recovery identity path")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise RecoveryKeyError("Recovery identity file is missing or unsafe") from exc
+    try:
+        meta = os.fstat(fd)
+        if (
+            not stat.S_ISREG(meta.st_mode)
+            or meta.st_size == 0
+            or meta.st_size > 65536
+            or (os.name == "posix" and stat.S_IMODE(meta.st_mode) & 0o077)
+        ):
+            raise RecoveryKeyError("Recovery identity must be a private regular file (0600)")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(65537)
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if len(raw) > 65536:
+        raise RecoveryKeyError("Recovery identity file is unexpectedly large")
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise RecoveryKeyError("Recovery identity contains non-ASCII data") from exc
+    if re.search(r"(?m)^AGE-SECRET-KEY-PQ-[A-Z0-9]+$", text):
+        return "hybrid-pq"
+    if re.search(r"(?m)^AGE-SECRET-KEY-[A-Z0-9]+$", text):
+        return "classic"
+    raise RecoveryKeyError("Unrecognized age recovery identity format")
+
+
+def verify_rollback_age_compatibility(
+    *,
+    archive_path: str | Path | None = None,
+    identity_path: str | Path | None = None,
+    target_supports_pq: bool,
+) -> dict[str, object]:
+    """Fail closed when rollback targets an older tool lacking PQ age support."""
+    if archive_path is None and identity_path is None:
+        raise RecoveryKeyError("Supply at least archive_path or identity_path")
+    stanzas: tuple[str, ...] = ()
+    identity_format: str | None = None
+    if archive_path is not None:
+        stanzas = inspect_age_archive_stanzas(archive_path)
+    if identity_path is not None:
+        identity_format = detect_identity_format(identity_path)
+    if not target_supports_pq:
+        if stanzas and any(stanza != "X25519" for stanza in stanzas):
+            raise RecoveryKeyError(
+                f"Rollback target lacks post-quantum age support for stanzas: {list(stanzas)}"
+            )
+        if identity_format == "hybrid-pq":
+            raise RecoveryKeyError(
+                "Rollback target lacks post-quantum age support for hybrid-pq recovery identity"
+            )
+    return {
+        "compatible": True,
+        "target_supports_pq": bool(target_supports_pq),
+        "archive_stanzas": list(stanzas),
+        "identity_format": identity_format,
+    }
