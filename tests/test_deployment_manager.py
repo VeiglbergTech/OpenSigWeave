@@ -433,6 +433,39 @@ class InstallTests(unittest.TestCase):
             probe.connect_ex.assert_called_once_with(("192.0.2.22", 8085))
             probe.bind.assert_not_called()
 
+    def test_fresh_installer_rejects_proxy_mode_option(self):
+        with self.assertRaises(SystemExit) as caught:
+            install.main(["--proxy-mode"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_fresh_installer_requires_https_and_prompts_from_existing_wizard(self):
+        class ConfigReached(Exception):
+            pass
+
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(True)), patch.object(
+                install, "create_config", side_effect=ConfigReached) as create:
+            with self.assertRaises(ConfigReached):
+                install.perform_install("dev")
+            self.assertTrue(create.call_args.kwargs["native_https"])
+            self.assertIsNone(create.call_args.kwargs["trusted_proxy_cidrs"])
+
+    def test_fresh_noninteractive_installer_never_falls_back_to_plaintext(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(False)), patch.object(
+                install, "create_config") as create, self.assertRaisesRegex(
+                    common.DeploymentError, "interactive console"):
+            install.perform_install("dev")
+        create.assert_not_called()
+
     def test_installer_uses_interactive_config_without_bind_flag(self):
         with patch.object(install, "perform_install") as perform:
             self.assertEqual(install.main([]), 0)
