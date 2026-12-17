@@ -326,6 +326,81 @@ class LifecycleCliTests(unittest.TestCase):
             from scripts.lifecycle_journal import read_transaction
             self.assertEqual(read_transaction(journal)["stage"], "preflight")
 
+    def test_beta_repair_refuses_replaced_local_image_before_compose_up(self):
+        import hashlib
+        import json
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        effective = json.dumps({
+            "name": "osw-existing",
+            "services": {"opensigweave": {
+                "image": "opensigweave-beta:local", "pull_policy": "never"
+            }}
+        })
+        record["effective_compose_sha256"] = hashlib.sha256(effective.encode()).hexdigest()
+        with patch("scripts.deploy_common.exclusive_lock") as lock, patch(
+                "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                "scripts.deploy_common.parse_env", return_value={}), patch(
+                "scripts.deploy_common.validate_config"), patch(
+                "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                "scripts.deploy_common.compose", return_value=effective) as compose, patch(
+                "scripts.deploy_common.docker", return_value="sha256:" + "d" * 64):
+            lock.return_value.__enter__ = lambda *a: None
+            lock.return_value.__exit__ = lambda *a: None
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._repair_verified_beta(record)
+            self.assertEqual(compose.call_count, 1)
+            self.assertEqual(compose.call_args.args, ("config", "--format", "json"))
+
+    def test_beta_repair_recreates_only_exact_local_image_after_preflight(self):
+        import hashlib
+        import json
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        effective = json.dumps({
+            "name": "osw-existing",
+            "services": {"opensigweave": {
+                "image": "opensigweave-beta:local", "pull_policy": "never"
+            }}
+        })
+        record["effective_compose_sha256"] = hashlib.sha256(effective.encode()).hexdigest()
+        def docker(*args):
+            if "Config.Env" in str(args):
+                return ("OSW_RELEASE_SHA=" + record["git_commit"] + "\n"
+                        "OSW_RELEASE_TAG=2026.12-beta")
+            if "Config.Labels" in str(args):
+                return record["git_commit"]
+            return record["image_id"]
+        with patch("scripts.deploy_common.exclusive_lock") as lock, patch(
+                "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                "scripts.deploy_common.parse_env", return_value={}), patch(
+                "scripts.deploy_common.validate_config"), patch(
+                "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                "scripts.deploy_common.compose") as compose, patch(
+                "scripts.deploy_common.docker", side_effect=docker), patch(
+                "scripts.deploy_common.healthcheck"), patch(
+                "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
+                "scripts.lifecycle_journal.begin") as begin, patch(
+                "scripts.lifecycle_journal.advance") as advance, patch(
+                "scripts.lifecycle_journal.finalize") as finalize:
+            lock.return_value.__enter__ = lambda *a: None
+            lock.return_value.__exit__ = lambda *a: None
+            compose.side_effect = lambda *args, **kwargs: effective if args[0] == "config" else ""
+            self.assertEqual(cli._repair_verified_beta(record), 0)
+            self.assertEqual(compose.call_count, 3)
+            service = compose.call_args_list[2]
+            self.assertEqual(service.args[0], "up" if service.args[0] == "up" else "ps")
+            self.assertEqual(advance.call_count, 5)
+            begin.assert_called_once()
+            finalize.assert_called_once()
+            self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "repair")
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
