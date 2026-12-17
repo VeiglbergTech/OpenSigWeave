@@ -9,9 +9,11 @@ from __future__ import annotations
 import errno
 import grp
 import hashlib
+import hmac
 import json
 import os
 import pwd
+import re
 from pathlib import Path, PurePosixPath
 import stat
 import socket
@@ -328,6 +330,53 @@ def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
     # host users cannot traverse its independently private parent (0700).
     _create_exclusive(target, data, mode=0o644)
     return target, _sha(data)
+
+
+def verify_staged_engine_key(expected_sha: str) -> Path:
+    """Fail closed unless the tracked key still has exactly the staged bytes.
+
+    This is an integrity/recovery primitive, not an activation flag. Never
+    return key contents or silently adopt unrelated files.
+    """
+    if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
+        raise ValueError("Invalid staged Engine key digest")
+    parent = POLICY_DIRECTORY.parent
+    _trusted_directory(parent)
+    if stat.S_IMODE(parent.lstat().st_mode) & 0o077:
+        raise ValueError(f"OSW-BST-002 path={parent} reason=PROTECTED_KEY_PARENT_NOT_PRIVATE")
+    _trusted_directory(POLICY_DIRECTORY)
+    path = POLICY_DIRECTORY / PROTECTED_KEY_NAME
+    content = _protected_regular(path, limit=4097)
+    if content is None or not hmac.compare_digest(_sha(content), expected_sha):
+        raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_INTEGRITY_FAILED")
+    if (len(content) < 33 or len(content) > 4097 or not content.endswith(b"\\n")
+            or any(byte < 33 or byte > 126 for byte in content[:-1])):
+        raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_FORMAT_INVALID")
+    metadata = path.stat(follow_symlinks=False)
+    if stat.S_IMODE(metadata.st_mode) != 0o644:
+        raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_MODE_INVALID")
+    return path
+
+
+def discard_staged_engine_key(expected_sha: str) -> None:
+    """Rollback only the exact, still-tracked key, never a foreign key."""
+    target = verify_staged_engine_key(expected_sha)
+    # A parent directory writable by an independent untrusted principal is
+    # already rejected above. An unexpected replacement must not be deleted.
+    checked = target.lstat()
+    verified = _open_regular_no_symlink_ancestors(target)
+    try:
+        actual = os.fstat(verified)
+        if (checked.st_dev, checked.st_ino) != (actual.st_dev, actual.st_ino):
+            raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_CHANGED")
+        if _sha(os.read(verified, 4098)) != expected_sha:
+            raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_CHANGED")
+    finally:
+        os.close(verified)
+    # The private, independently trusted parent prevents unprivileged writers
+    # from swapping the final pathname between the check and unlink.
+    target.unlink()
+    _fsync_directory(target.parent)
 
 
 def override_bytes() -> bytes:
