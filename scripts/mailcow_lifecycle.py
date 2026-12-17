@@ -360,6 +360,13 @@ class MailcowLifecycle:
     def _probe(args: list[str], cwd: Path) -> str:
         # Fixed commands, no shell and no secret in arguments. Do not expose
         # command output or environment to status consumers.
+        if args[:2] == ["docker", "compose"] and len(args) > 2 and args[2] != "version":
+            if __package__:
+                from . import mailcow_compose_snapshot as snapshot
+            else:
+                import mailcow_compose_snapshot as snapshot
+            if snapshot.approved(cwd):
+                args = snapshot.command(cwd, args[2:])
         result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
                                 check=True, timeout=20)
         if len(result.stdout) > 16384:
