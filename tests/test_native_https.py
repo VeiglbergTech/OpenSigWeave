@@ -132,7 +132,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(values["APP_HTTPS_PORT"], "8443")
         self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.native-https.yaml")
         self.assertEqual(questions, [
-            "Trusted proxy IPs/CIDRs (comma-separated; blank if none)",
+            "Trusted proxy IPs/CIDRs",
             "Application bind IP (0.0.0.0 = all IPv4 interfaces)",
         ])
         select.assert_called_once_with("127.0.0.1", interactive=True)
