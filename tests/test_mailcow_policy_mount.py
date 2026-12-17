@@ -302,7 +302,8 @@ class PolicyMountTests(unittest.TestCase):
             policy = parent / "policy"
             key = "a" * 40
             with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
-                    mount, "_trusted_directory") as trust:
+                    mount, "_trusted_directory", side_effect=lambda path, create=False:
+                                 path.mkdir(parents=True, exist_ok=True) if create else None) as trust:
                 parent.chmod(0o755)
                 with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_PARENT_NOT_PRIVATE"):
                     mount.stage_protected_engine_key(key)
