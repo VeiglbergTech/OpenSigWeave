@@ -65,6 +65,19 @@ def validate(data: bytes) -> dict:
                 if (not isinstance(source, str) or not source.startswith("/")
                         or ".." in Path(source).parts):
                     raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_RELATIVE_BIND")
+                resolved = Path(os.path.realpath(source))
+                private = STORE.parent
+                if (resolved in (Path("/run/docker.sock"), Path("/var/run/docker.sock"))
+                        or resolved == private or private in resolved.parents
+                        or resolved in private.parents):
+                    permitted_key = (
+                        service_name == "rspamd-mailcow"
+                        and resolved == mount.KEY_DIRECTORY
+                        and volume.get("target") == mount.KEY_TARGET
+                        and volume.get("read_only") is True
+                    )
+                    if not permitted_key:
+                        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_PROTECTED_SOURCE")
     def walk(value):
         if isinstance(value, dict):
             for key, child in value.items():
