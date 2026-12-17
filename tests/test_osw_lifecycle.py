@@ -337,7 +337,7 @@ class LifecycleCliTests(unittest.TestCase):
             }}
         })
         record["effective_compose_sha256"] = hashlib.sha256(effective.encode()).hexdigest()
-        with patch("scripts.deploy_common.exclusive_lock") as lock, patch(
+        with patch.dict("os.environ", {}, clear=True), patch("scripts.deploy_common.exclusive_lock") as lock, patch(
                 "scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(
@@ -373,7 +373,7 @@ class LifecycleCliTests(unittest.TestCase):
             if "Config.Labels" in str(args):
                 return record["git_commit"]
             return record["image_id"]
-        with patch("scripts.deploy_common.exclusive_lock") as lock, patch(
+        with patch.dict("os.environ", {}, clear=True), patch("scripts.deploy_common.exclusive_lock") as lock, patch(
                 "scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(
@@ -421,7 +421,7 @@ class LifecycleCliTests(unittest.TestCase):
             m.atomic_write(metadata, record)
             begin(journal, operation="repair", target_channel="beta",
                   target_commit=record["git_commit"])
-            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
                     "scripts.deploy_common.exclusive_lock") as lock, patch(
                     "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
                     "scripts.deploy_common.bundle_mode", return_value=False), patch(
@@ -472,7 +472,7 @@ class LifecycleCliTests(unittest.TestCase):
             metadata = folder / "lifecycle.json"
             m.atomic_write(metadata, record)
             begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
-            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
                     "scripts.deploy_common.exclusive_lock") as lock, patch(
                     "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
                     "scripts.deploy_common.bundle_mode", return_value=False), patch(
