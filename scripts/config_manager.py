@@ -148,7 +148,7 @@ def create_values(*, hostname: str | None = None, admin_email: str | None = None
     )
     proxies = _trusted_proxies(
         trusted_proxy_cidrs if trusted_proxy_cidrs is not None else
-        prompt("Trusted proxy IPs/CIDRs (comma-separated; blank if none)", "")
+        prompt("Trusted proxy IPs/CIDRs", "")
     )
     bind = prompt(
         "Application bind IP (0.0.0.0 = all IPv4 interfaces)",
