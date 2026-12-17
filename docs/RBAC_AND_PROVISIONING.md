@@ -140,7 +140,7 @@ mandatory-signature failover verification and acceptance testing.
 Browser session duration is resolved only from the verified Web Interface login
 source and the immutable identity-provider ID. It is not a Provisioning
 setting, group assignment, profile lookup or email-domain-derived fallback.
-Local administrator and emergency access have an independent policy. Policies
+Local administrator and emergency access have a fixed one-hour policy without Remember me or editable settings. Policies
 for two different IdPs cannot extend or shorten each other's sessions.
 Disabling or deleting a provider invalidates its browser sessions without
 changing unrelated IdPs. Refer to

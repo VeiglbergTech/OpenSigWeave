@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -111,6 +112,22 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         }, follow_redirects=False)
         return page, response
 
+    def _begin_external_login(self):
+        # Exercise the actual OIDC callback with a verified mock IdP response,
+        # then transfer its signed pending browser state to the HTTPS client.
+        request = SimpleNamespace(session={"pending_managed_login":{"provider_id":"oidc-one"}})
+        now = int(time.time())
+        user = {"sub":"sub", "email":"alice@example.org", "email_verified":True,
+                "groups":["Engineering"], "exp":now+300}
+        client = SimpleNamespace(authorize_access_token=AsyncMock(
+            return_value={"userinfo":user, "expires_at":now+300}))
+        with self.Session() as db, patch.object(main,"managed_oidc_client",return_value=(client, {})):
+            response = asyncio.run(main.managed_oidc_callback("oidc-one",request,db=db))
+        raw = base64.b64encode(json.dumps(request.session,separators=(",",":")).encode())
+        self.client.cookies.clear()
+        self.client.cookies.set(self.COOKIE,TimestampSigner(main.session_secret).sign(raw).decode())
+        return response
+
     def _finish_pending(self, remember):
         chooser = self.client.get("/login/stay-signed-in", follow_redirects=False)
         self.assertEqual(chooser.status_code, 200, chooser.text)
@@ -130,31 +147,26 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         raw = TimestampSigner(main.session_secret).unsign(cookie)
         return json.loads(base64.b64decode(raw))["csrf_token"]
 
-    def test_defaults_durations_admin_only_and_csrf(self):
+    def test_local_policy_is_fixed_even_with_legacy_configuration(self):
+        with self.Session.begin() as db:
+            db.add(BrowserSessionSettingsDB(id=1,duration_seconds=86400,
+                    offer_remember_me=True,remember_duration_seconds=604800))
         self.admin()
         self.assertEqual(self.client.get("/api/admin/local-browser-session-settings").json(),
                          {"duration_seconds":3600,"offer_remember_me":False,
                           "remember_duration_seconds":28800})
         for duration in SESSION_DURATIONS:
-            with self.subTest(duration=duration):
-                response = self.put_settings(duration, False)
-                self.assertEqual(response.status_code, 200 if duration == 3600 else 422, response.text)
-        for extended in (28800, 86400, 604800, 2592000):
-            response = self.put_settings(3600, True, extended)
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["remember_duration_seconds"], extended)
-        self.assertEqual(self.put_settings(3600, True, 3600).status_code, 422)
-        self.assertEqual(self.put_settings(3600, False, 1800).status_code, 422)
-        self.assertEqual(self.put_settings(12345).status_code, 422)
-        self.assertEqual(self.put_settings(3600,True,900).status_code, 422)
-        self.assertEqual(self.client.put("/api/admin/local-browser-session-settings",
-                         json={"duration_seconds":3600,"offer_remember_me":False,
-                               "remember_duration_seconds":28800}).status_code, 403)
-        self.assertEqual(self.put_settings(3600, False).status_code, 200)
+            for offer in (False,True):
+                self.assertIn(self.put_settings(duration,offer).status_code,(403,422))
         self.sign_session({"email":"user@example.org", "groups":["signature-users"],
                            "issued_at":int(time.time())})
-        self.assertEqual(self.client.get("/api/admin/local-browser-session-settings").status_code, 403)
-        self.assertEqual(self.put_settings().status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/local-browser-session-settings").status_code,403)
+        self.assertEqual(self.put_settings().status_code,403)
+        _, response = self._begin_login()
+        self.assertEqual(response.headers.get("location"),"/")
+        self.assertEqual(self.client.get("/api/session/status").status_code,204)
+        cookie = response.headers["set-cookie"]
+        self.assertLessEqual(int(re.search(r"Max-Age=(\d+)",cookie,re.I).group(1)),3600)
 
     def test_login_stay_signed_in_choice_is_after_authentication(self):
         page, response = self.login()
@@ -166,10 +178,11 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(attribute.lower(), cookie.lower())
         self.assertEqual(self.client.get("/api/session/status").status_code, 204)
 
-        self.admin()
-        self.assertEqual(self.put_settings(3600, True, 604800).status_code, 200)
-        page, pending = self._begin_login()
-        self.assertNotIn('name="remember_me"', page.text)
+        with self.Session.begin() as db:
+            policy=db.get(IdPBrowserSessionPolicyDB,"oidc-one")
+            policy.duration_seconds=3600
+            policy.remember_duration_seconds=604800
+        pending = self._begin_external_login()
         self.assertEqual(pending.headers.get("location"), "/login/stay-signed-in")
         self.assertEqual(self.client.get("/api/session/status").status_code, 401)
         chooser, result = self._finish_pending(True)
@@ -181,7 +194,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.get("/api/session/status").status_code, 204)
         self.assertEqual(self.client.get("/login/stay-signed-in", follow_redirects=False).status_code, 303)
 
-        page, pending = self._begin_login()
+        pending = self._begin_external_login()
         self.assertEqual(pending.headers.get("location"), "/login/stay-signed-in")
         _, standard = self._finish_pending(False)
         self.assertEqual(standard.status_code, 303)
@@ -191,9 +204,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         from starlette.websockets import WebSocketDisconnect
         from models import BrowserSessionDB
         origin = {"origin":"https://app.example.org"}
-        self.admin()
-        self.assertEqual(self.put_settings(3600, True, 86400).status_code, 200)
-        _, pending = self._begin_login()
+        pending = self._begin_external_login()
         self.assertEqual(pending.headers["location"], "/login/stay-signed-in")
         with self.assertRaises(WebSocketDisconnect) as denied:
             with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=origin):
@@ -212,8 +223,6 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.get("/api/session/status").status_code,401)
 
     def test_standard_cookie_survives_browser_restart(self):
-        self.admin()
-        self.assertEqual(self.put_settings(3600, True, 86400).status_code,200)
         _, result = self.login(remember=False)
         self.assertEqual(result.status_code,303)
         maximum = int(re.search(r"Max-Age=(\d+)",result.headers["set-cookie"],re.I).group(1))
@@ -224,9 +233,8 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reopened.get("/api/session/status").status_code,204)
 
     def test_remembered_day_survives_new_browser_client(self):
-        self.admin()
-        self.assertEqual(self.put_settings(3600, True, 86400).status_code, 200)
-        _, response = self.login(remember=True)
+        self.assertEqual(self._begin_external_login().headers.get("location"),"/login/stay-signed-in")
+        _, response = self._finish_pending(True)
         self.assertEqual(response.status_code, 303)
         header = response.headers["set-cookie"]
         maximum = int(re.search(r"Max-Age=(\d+)", header, re.I).group(1))
@@ -347,6 +355,21 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read_provider_session_policy(db, "oidc", payload["id"])
                              ["duration_seconds"], 28800)
 
+    def test_disabled_provider_duration_cannot_be_written(self):
+        with self.Session() as db:
+            policy = main.BrowserSessionSettingsInput(duration_seconds=28800,offer_remember_me=False,
+                                                      remember_duration_seconds=604800)
+            with self.assertRaises(main.HTTPException) as error:
+                main._write_provider_browser_policy(db,"oidc-one",policy)
+            self.assertEqual(error.exception.status_code,422)
+            db.rollback()
+            main._write_provider_browser_policy(db,"oidc-one",
+                main.BrowserSessionSettingsInput(duration_seconds=2592000,offer_remember_me=False))
+            db.commit()
+            row=db.get(IdPBrowserSessionPolicyDB,"oidc-one")
+            self.assertFalse(row.offer_remember_me)
+            self.assertEqual(row.remember_duration_seconds,86400)
+
     def test_provider_isolation_and_disablement(self):
         with self.Session.begin() as db:
             db.add(IdentityProviderDB(id="second", display_name="Second", provider_type="ldap",
@@ -369,9 +392,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 read_provider_session_policy(db,"ldap","second")
 
     def test_pending_replay_and_csrf(self):
-        self.admin()
-        self.assertEqual(self.put_settings(3600,True,86400).status_code,200)
-        _,begin=self._begin_login()
+        begin=self._begin_external_login()
         self.assertEqual(begin.headers.get("location"),"/login/stay-signed-in")
         chooser=self.client.get("/login/stay-signed-in")
         csrf=self.csrf_in(chooser.text)
@@ -381,7 +402,7 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/login",forged.headers["location"])
         self.assertNotEqual(self.client.get("/api/session/status").status_code,204)
         # Re-authentication is mandatory after pending state is invalidated.
-        _,begin=self._begin_login()
+        begin=self._begin_external_login()
         self.assertEqual(begin.headers.get("location"),"/login/stay-signed-in")
         _,good=self._finish_pending(True)
         self.assertEqual(good.headers.get("location"),"/")
