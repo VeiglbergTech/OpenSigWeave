@@ -70,6 +70,30 @@ class ComposeSnapshotTests(unittest.TestCase):
             self.assertNotIn(str(self.root), cmd)
         self.assertEqual(mount.effective_config(self.root), snap.read(self.root))
 
+    def test_isolated_compose_environment_and_command_restrictions(self):
+        data = self.data()
+        self.candidate.write_bytes(data)
+        snap.approve(self.root, self.candidate, hashlib.sha256(data).hexdigest())
+        with patch.dict(snap.os.environ, {
+            "COMPOSE_FILE": "/tmp/evil.yaml",
+            "COMPOSE_PROJECT_NAME": "wrong",
+            "DOCKER_HOST": "tcp://attacker:2375",
+            "DOCKER_CONTEXT": "attacker",
+            "LD_PRELOAD": "/tmp/evil.so",
+            "PATH": "/tmp"
+        }):
+            env = snap.environment()
+        self.assertNotIn("COMPOSE_FILE", env)
+        self.assertNotIn("COMPOSE_PROJECT_NAME", env)
+        self.assertNotIn("DOCKER_CONTEXT", env)
+        self.assertNotIn("LD_PRELOAD", env)
+        self.assertEqual(env["DOCKER_HOST"], "unix:///var/run/docker.sock")
+        self.assertEqual(env["PATH"], "/usr/sbin:/usr/bin:/sbin:/bin")
+        with self.assertRaisesRegex(ValueError, "COMMAND_DENIED"):
+            snap.command(self.root, ["up", "-f", "/tmp/untrusted.yml"])
+        with self.assertRaisesRegex(ValueError, "COMMAND_DENIED"):
+            snap.command(self.root, ["run", "--rm", "rspamd-mailcow"])
+
     def test_tampering_or_missing_receipt_fails_closed(self):
         data = self.data()
         self.candidate.write_bytes(data)

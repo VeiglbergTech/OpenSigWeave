@@ -128,8 +128,26 @@ def read(root: Path) -> dict:
     return config
 
 
+def environment() -> dict[str, str]:
+    """Never inherit caller-selected Docker daemon, Compose or plugin inputs."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("COMPOSE_", "DOCKER_", "BUILDKIT_", "LD_"))
+           and key not in ("PYTHONPATH", "PYTHONHOME", "BASH_ENV", "ENV")}
+    env["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    env["HOME"] = "/root"
+    env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    return env
+
+
 def command(root: Path, subcommand: list[str]) -> list[str]:
     read(root)
+    if not subcommand or subcommand[0] not in ("config", "ps", "exec", "up", "restart"):
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_COMMAND_DENIED")
+    forbidden = ("-f", "--file", "-p", "--project-name", "--project-directory",
+                 "--env-file", "--profile")
+    if any(arg in forbidden or any(arg.startswith(prefix + "=") for prefix in forbidden)
+           for arg in subcommand[1:]):
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_COMMAND_DENIED")
     return ["docker", "compose", "--project-directory", str(STORE),
             "--env-file", str(EMPTY_ENV), "-f", str(SOURCE), *subcommand]
 

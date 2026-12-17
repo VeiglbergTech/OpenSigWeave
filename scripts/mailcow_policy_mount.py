@@ -682,15 +682,16 @@ def verify_running(root: Path, *, project: str, required: bool = True) -> None:
         arguments = (snapshot.command(root, ["ps", "-q", SERVICE])
                      if snapshot.approved(root) else
                      ["docker", "compose", "ps", "-q", SERVICE])
+        options = {"env": snapshot.environment()} if snapshot.approved(root) else {}
         ids = subprocess.run(
             arguments, cwd=root,
-            capture_output=True, text=True, timeout=30, check=True,
+            capture_output=True, text=True, timeout=30, check=True, **options,
         ).stdout.splitlines()
         if len(ids) != 1 or not ids[0] or not all(c in "0123456789abcdef" for c in ids[0]):
             raise ValueError("Expected one running Rspamd container")
         result = subprocess.run(
             ["docker", "inspect", ids[0]], cwd=root, capture_output=True,
-            text=True, timeout=30, check=True,
+            text=True, timeout=30, check=True, **options,
         )
         records = json.loads(result.stdout)
         if not isinstance(records, list) or len(records) != 1:

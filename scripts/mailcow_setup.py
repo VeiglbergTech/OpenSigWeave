@@ -84,6 +84,7 @@ def run(args: list[str], cwd: Path | None = None) -> None:
             import mailcow_compose_snapshot as snapshot
         if snapshot.approved(cwd):
             args = snapshot.command(cwd, args[2:])
+            options["env"] = snapshot.environment()
     subprocess.run(args, cwd=cwd, check=True, **options)
 
 
