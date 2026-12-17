@@ -69,6 +69,10 @@ than assumed from this architecture. The promotion script still requires the
 entire successful exact-SHA `tests.yml` workflow and other conditional gates;
 it never promotes based on the `unit` job alone.
 
+The existing `tests.yml` jobs for Python/host regression, Chromium/container integration, encrypted recovery and native HTTPS now run as native AMD64/ARM64 matrix legs without adding another workflow. The `quality_evidence` job remains dependent on **all** legs completing successfully. Host-side Ubuntu package installation remains a test-runner concern, not a Linux distribution dependency of the application image. The existing Trivy action is pinned to scanner v0.77.0 while vulnerability databases remain checked online at scan time. Browser packaging availability on ARM64 and the final two-architecture release manifest are still gated by actual CI outcomes; no success is claimed before final exact-SHA runs.
+
+**Draft Tumbleweed migration extension:** `security.yml` now builds the application on native AMD64 and ARM64 GitHub runners and records source commit, local image configuration digest, RPM package/source inventory, full Trivy report and CycloneDX SBOM per architecture. The original host-side Debian/Ubuntu `apt` steps in `tests.yml` must stay: they configure the test runner and are not OSW image dependencies. The RPM security gate must fail if platform detection, scanner package coverage, or the Kerberos advisory is unresolved. A multi-arch security build is not equivalent to a published multi-arch manifest or a real upgrade test; neither is yet accepted. Keep both the original fixable-CVE gate and other security jobs active.
+
 ## Security and promotion invariants
 
 - `tests.yml` and `security.yml` must run on `dev`, `beta` and `main`

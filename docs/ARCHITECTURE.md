@@ -5,6 +5,8 @@
 **Document status:** Current beta/release-candidate architecture and explicit support boundaries  
 **Base architecture originally reviewed:** 2026-11-19; Release-2 deployment boundary reconciled 2026-12-05
 
+**Runtime-image migration boundary (Issue #79, pending):** The application container alone is moving to a digest-pinned official openSUSE Tumbleweed base in draft PR #81. The separate PostgreSQL 17 container, Mailcow/Rspamd adapter, Docker hosts, network interfaces, storage paths, environment settings and deployment topology are not distribution-migrated. Neither Debian nor Ubuntu Docker hosts require reinstallation or OS conversion. Keep the existing published image tags and release gates; see [runtime migration evidence](TUMBLEWEED_RUNTIME_MIGRATION.md). The new runtime is **not yet released**.
+
 ## 1. Product boundary
 
 OpenSigWeave is developed first as an independent, self-hosted application. Its standalone deployment must not require Mailcow or modify a mail server.
