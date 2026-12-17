@@ -31,7 +31,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN dnf -y upgrade --refresh \
-    && dnf -y install --setopt=install_weak_deps=False python3 python3-pip age postgresql17 openssl ca-certificates shadow-utils \
+    && dnf repolist --enabled \
+    && dnf repoquery --available --whatprovides /usr/bin/age \
+    && dnf repoquery --available --whatprovides /usr/bin/age-keygen \
+    && dnf repoquery --available 'postgresql*' \
+    && dnf -y install --setopt=install_weak_deps=False python3 python3-pip openssl ca-certificates shadow-utils \
+    && (dnf -y install --setopt=install_weak_deps=False age postgresql17 \
+        || dnf -y install --setopt=install_weak_deps=False /usr/bin/age /usr/bin/age-keygen postgresql17) \
+    && dnf -y upgrade --refresh \
     && dnf clean all
 # Preserve Python 3.15 and PostgreSQL 17 as comparison requirements.
 RUN /usr/bin/python3 -c 'import sys; assert sys.version_info[:2] == (3,15), sys.version' \

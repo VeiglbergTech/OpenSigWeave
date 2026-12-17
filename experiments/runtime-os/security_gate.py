@@ -14,6 +14,11 @@ results = report.get("Results", [])
 classes = {r.get("Class") for r in results}
 required = {"lang-pkgs"} if candidate == "fedora-minimal" else {"os-pkgs", "lang-pkgs"}
 assert required <= classes, f"Missing Trivy scanner coverage: {classes}"
+if candidate == "ubuntu-preflight":
+    os_info = (report.get("Metadata") or {}).get("OS") or {}
+    assert os_info.get("Family") == "ubuntu" and os_info.get("Name") == "26.10", f"Wrong Ubuntu advisory distribution: {os_info}"
+    facts = json.loads((path.parent / "runtime.json").read_text())
+    assert 'ID=ubuntu' in facts["os_release"].splitlines() and 'VERSION_ID="26.10"' in facts["os_release"].splitlines(), "Unexpected actual Ubuntu release"
 findings = [v for result in results for v in result.get("Vulnerabilities") or []]
 blocked = []
 for v in findings:

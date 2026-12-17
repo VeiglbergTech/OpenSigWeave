@@ -40,6 +40,15 @@ WORKDIR /app
 RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3.15 python3.15-venv age openssl ca-certificates
+# Pebble is an unused supervisor included in the Canonical base image.
+# OSW starts directly through its own Python entrypoint.
+RUN if dpkg-query -S /usr/bin/pebble >/dev/null 2>&1; then \
+        owner="$(dpkg-query -S /usr/bin/pebble | cut -d: -f1)"; \
+        test "$owner" = pebble && DEBIAN_FRONTEND=noninteractive apt-get purge -y pebble || exit 1; \
+    else \
+        rm -f /usr/bin/pebble; \
+    fi \
+    && test ! -e /usr/bin/pebble
 COPY --from=pgdg-key /tmp/pgdg.asc /usr/share/keyrings/pgdg.asc
 RUN printf '%s\n' 'deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt stonking-pgdg main' > /etc/apt/sources.list.d/osw-pgdg.list \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: -1' '' 'Package: postgresql-client-17 postgresql-client-common libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 500' > /etc/apt/preferences.d/osw-pgdg \
