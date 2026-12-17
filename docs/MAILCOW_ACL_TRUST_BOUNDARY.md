@@ -46,7 +46,10 @@ credential under that parent, with an exclusive no-clobber publication.
 Integrity-bound staged-key verification and rollback primitives now also
 reject untracked changes, invalid key formats and unexpected permission modes.
 The rollback step never unlinks a key that no longer matches the recorded
-digest. It is not a substitute for journaling or a protected Compose snapshot.
+digest. Effective Compose verification also rejects other services and named
+volumes that alias the OSW policy source; if a staged key is present it guards
+the private parent as well. This is not a substitute for journaling or a
+protected Compose snapshot.
 
 It is deliberately not yet wired to activation: the caller must journal,
 validate and rollback the key mount as a transaction, and must never leak

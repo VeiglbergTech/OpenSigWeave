@@ -497,26 +497,32 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     if service.get("privileged"):
         raise ValueError("Privileged Rspamd container is outside supported policy boundary")
     verify_mounts(service.get("volumes", []), required=required)
-    if STORAGE_ROOT is not None:
-        for volume in (config.get("volumes") or {}).values():
-            if isinstance(volume, dict):
-                device = (volume.get("driver_opts") or {}).get("device")
-                if isinstance(device, str) and device.startswith("/") and _overlap(os.path.realpath(device), str(STORAGE_ROOT)):
-                    raise ValueError("Named volume aliases private adapter storage")
-        for name, other in services.items():
-            if name == SERVICE:
-                continue
-            if not isinstance(other, dict) or not isinstance(other.get("volumes", []), list):
-                raise ValueError("Invalid Compose service mount inventory")
-            for volume in other.get("volumes", []):
-                if not isinstance(volume, dict):
-                    raise ValueError("Unresolved Compose service mount")
-                if volume.get("type") == "bind":
-                    source = volume.get("source")
-                    if not isinstance(source, str) or not source.startswith("/") or ".." in PurePosixPath(source).parts:
-                        raise ValueError("Unresolved Compose bind source")
-                    if _overlap(os.path.realpath(source), str(STORAGE_ROOT)):
-                        raise ValueError("Another service exposes private adapter storage")
+    # Never allow another service or named volume to import the OSW policy
+    # source. When a staged key exists, its private parent is also sensitive:
+    # aliasing that parent to an unrelated service defeats 0700 host isolation.
+    protected = [STORAGE_ROOT] if STORAGE_ROOT is not None else [POLICY_DIRECTORY]
+    if os.path.lexists(POLICY_DIRECTORY / PROTECTED_KEY_NAME):
+        protected.append(POLICY_DIRECTORY.parent)
+    for volume in (config.get("volumes") or {}).values():
+        if isinstance(volume, dict):
+            device = (volume.get("driver_opts") or {}).get("device")
+            if (isinstance(device, str) and device.startswith("/")
+                    and any(_overlap(os.path.realpath(device), str(p)) for p in protected)):
+                raise ValueError("Named volume aliases private adapter storage")
+    for name, other in services.items():
+        if name == SERVICE:
+            continue
+        if not isinstance(other, dict) or not isinstance(other.get("volumes", []), list):
+            raise ValueError("Invalid Compose service mount inventory")
+        for volume in other.get("volumes", []):
+            if not isinstance(volume, dict):
+                raise ValueError("Unresolved Compose service mount")
+            if volume.get("type") == "bind":
+                source = volume.get("source")
+                if not isinstance(source, str) or not source.startswith("/") or ".." in PurePosixPath(source).parts:
+                    raise ValueError("Unresolved Compose bind source")
+                if any(_overlap(os.path.realpath(source), str(p)) for p in protected):
+                    raise ValueError("Another service exposes private adapter storage")
     return project
 
 

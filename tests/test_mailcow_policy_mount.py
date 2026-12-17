@@ -367,6 +367,36 @@ class PolicyMountTests(unittest.TestCase):
                     mount.discard_staged_engine_key(sha)
                 self.assertEqual(path.read_bytes(), b"modified")
 
+    def test_external_policy_source_cannot_be_exposed_to_another_service(self):
+        for source in (str(mount.POLICY_DIRECTORY),
+                       str(mount.POLICY_DIRECTORY.parent)):
+            with self.subTest(source=source):
+                config = self.config()
+                config["services"]["other"] = {"volumes": [
+                    {"type": "bind", "source": source, "target": "/leak",
+                     "read_only": True}]}
+                with self.assertRaisesRegex(ValueError, "exposes private adapter storage"):
+                    mount.verify_effective_config(config)
+
+    def test_staged_key_parent_cannot_be_alias_mounted_to_other_services(self):
+        with tempfile.TemporaryDirectory() as name:
+            parent = Path(name)
+            policy = parent / "policy"
+            policy.mkdir()
+            (policy / mount.PROTECTED_KEY_NAME).write_bytes(b"fixture")
+            with patch.object(mount, "POLICY_DIRECTORY", policy):
+                config = self.config()
+                # self.config captures the patched expected policy path.
+                config["services"]["other"] = {"volumes": [
+                    {"type": "bind", "source": str(parent),
+                     "target": "/shared", "read_only": True}]}
+                with self.assertRaisesRegex(ValueError, "exposes private adapter storage"):
+                    mount.verify_effective_config(config)
+                config["services"].pop("other")
+                config["volumes"] = {"leak": {"driver_opts": {"device": str(parent)}}}
+                with self.assertRaisesRegex(ValueError, "Named volume aliases"):
+                    mount.verify_effective_config(config)
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},
