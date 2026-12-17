@@ -488,6 +488,52 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                     beta_ref="beta",
                 )
 
+            # Confirm main has the security fix without the unrelated beta feature,
+            # while dev and beta have both.
+            self.assertEqual(_git(repo, "show", "main:requirements.txt"), "urllib3==2.8.1")
+            self.assertEqual(_git(repo, "show", "beta:requirements.txt"), "urllib3==2.8.1")
+            self.assertEqual(_git(repo, "show", "dev:requirements.txt"), "urllib3==2.8.1")
+            self.assertEqual(_git(repo, "show", "dev:src/feature.py"), "BETA_FEATURE = True")
+            self.assertEqual(_git(repo, "show", "beta:src/feature.py"), "BETA_FEATURE = True")
+            with self.assertRaises(AssertionError):
+                _git(repo, "show", "main:src/feature.py")
+
+            # Negative check: identical +/- line applied to a different code location
+            # in the same file must be rejected because surrounding context differs.
+            _git(repo, "checkout", "main")
+            (repo / "src" / "app.py").write_text(
+                "def auth_gate():\n    allow = False\n    return allow\n\n\n"
+                "def helper_flag():\n    allow = False\n    return allow\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src/app.py")
+            _git(repo, "commit", "-m", "chore: add two functions")
+            _git(repo, "checkout", "dev")
+            (repo / "src" / "app.py").write_text(
+                "def auth_gate():\n    allow = False\n    return allow\n\n\n"
+                "def helper_flag():\n    allow = True\n    return allow\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src/app.py")
+            _git(repo, "commit", "-m", "fix: enable helper_flag")
+            helper_dev = _git(repo, "rev-parse", "HEAD")
+            _git(repo, "checkout", "-b", "security/2026.11-sec5c", "main")
+            (repo / "src" / "app.py").write_text(
+                "def auth_gate():\n    allow = True\n    return allow\n\n\n"
+                "def helper_flag():\n    allow = False\n    return allow\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src/app.py")
+            _git(repo, "commit", "-m", f"fix: wrong location\n\n(cherry picked from commit {helper_dev})")
+            with self.assertRaisesRegex(ValueError, "patch content differs"):
+                verify_local_git_propagation(
+                    repo,
+                    main_ref="main",
+                    security_ref="security/2026.11-sec5c",
+                    dev_ref="dev",
+                    beta_ref="beta",
+                )
+
             # Negative check 1: branching security directly from beta fails ancestry check.
             _git(repo, "checkout", "-b", "security/2026.11-sec3", "beta")
             with self.assertRaisesRegex(ValueError, "branch cleanly from main"):

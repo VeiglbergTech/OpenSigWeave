@@ -154,23 +154,33 @@ def _commit_changed_files(repo_dir: Path, sha: str) -> tuple[str, ...]:
 
 
 def normalize_unified_patch(patch_text: str) -> tuple[str, ...]:
-    """Extract exact +/- change lines from a unified diff, ignoring shifted hunk line numbers."""
+    """Normalize a unified diff: strip shifted hunk line numbers, preserve context and +/- lines."""
     if not isinstance(patch_text, str) or not patch_text.strip():
         raise ValueError("Missing or empty patch content")
-    changes: list[str] = []
+    normalized: list[str] = []
+    has_change = False
     for line in patch_text.splitlines():
-        if line.startswith(("+++ ", "--- ", "@@ ")):
+        if line.startswith(("+++ ", "--- ")):
             continue
-        if line.startswith(("+", "-")) or line == r"\ No newline at end of file":
-            changes.append(line)
-    if not changes:
+        if line.startswith("@@ "):
+            # Strip line numbers (e.g. '@@ -14,7 +14,7 @@ def foo():' -> '@@ def foo():')
+            # so shifted line offsets pass while hunk boundaries and function headers remain bound.
+            header_suffix = re.sub(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", "@@", line)
+            normalized.append(header_suffix)
+            continue
+        if line.startswith(("+", "-")):
+            has_change = True
+            normalized.append(line)
+        elif line.startswith(" ") or line == r"\ No newline at end of file":
+            normalized.append(line)
+    if not has_change:
         raise ValueError("Patch contains no verifiable content changes")
-    return tuple(changes)
+    return tuple(normalized)
 
 
 def _commit_file_patches(repo_dir: Path, sha: str) -> dict[str, tuple[str, object]]:
-    """Map each changed file in a commit to its normalized patch lines (or blob SHA for binary)."""
-    diff_text = _run_git(repo_dir, "diff-tree", "--no-commit-id", "--no-renames", "-p", "-U0", "-r", sha)
+    """Map each changed file in a commit to its normalized patch lines with context (or blob SHA)."""
+    diff_text = _run_git(repo_dir, "diff-tree", "--no-commit-id", "--no-renames", "-p", "-U3", "-r", sha)
     if not diff_text:
         raise ValueError(f"Commit {sha} has no diff content")
     sections = re.split(r"(?m)^(?=diff --git )", diff_text)

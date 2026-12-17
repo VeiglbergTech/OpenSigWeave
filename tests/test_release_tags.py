@@ -198,7 +198,8 @@ class VersionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
         publish_amd64, rest = release_yml.split("  publish_amd64:\n", 1)[1].split("  publish_arm64:\n", 1)
-        publish_arm64, publish = rest.split("  publish:\n", 1)
+        publish_arm64, publish_tail = rest.split("  publish:\n", 1)
+        publish = publish_tail.split("  verify_installer:\n", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", publish_amd64)
         self.assertIn("runs-on: ubuntu-24.04-arm", publish_arm64)
         for leg in (publish_amd64, publish_arm64):
@@ -208,6 +209,7 @@ class VersionTests(unittest.TestCase):
             self.assertIn("scripts/verify_release_manifest.py verify-pushed-arch", leg)
             self.assertIn('--github-output "$GITHUB_OUTPUT"', leg)
         self.assertIn("needs: [verify, publish_amd64, publish_arm64]", publish)
+        self.assertNotIn("environment: ghcr-release", publish)
         self.assertIn("EXPECTED_AMD64_MANIFEST_DIGEST: ${{ needs.publish_amd64.outputs.manifest_digest }}", publish)
         self.assertIn("EXPECTED_AMD64_CONFIG_DIGEST: ${{ needs.publish_amd64.outputs.config_digest }}", publish)
         self.assertIn("EXPECTED_ARM64_MANIFEST_DIGEST: ${{ needs.publish_arm64.outputs.manifest_digest }}", publish)
@@ -223,7 +225,7 @@ class VersionTests(unittest.TestCase):
         self.assertIn('wc -l)" -eq 15', release_yml)
 
         security_yml = (root / ".github/workflows/security.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '17 4 * * *'", security_yml)
+        self.assertIn("cron: '*/30 * * * *'", security_yml)
         self.assertIn("tumbleweed-security-watch:", security_yml)
         self.assertIn("scripts/security_release_train.py monitor", security_yml)
 
