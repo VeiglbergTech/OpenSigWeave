@@ -49,7 +49,11 @@ def revoke_logout_event(db, provider_id, event, *, now=None):
     except IntegrityError:
         db.rollback()
         return False
-    for model in (BrowserSessionDB, PendingBrowserAuthenticationDB):
+    # Delete pending rows FIRST. A concurrent confirmation holds the pending
+    # row lock until its browser-session INSERT commits. PostgreSQL READ
+    # COMMITTED then sees that issued session in the following DELETE.
+    # SQLite serializes the write transactions.
+    for model in (PendingBrowserAuthenticationDB, BrowserSessionDB):
         query = db.query(model).filter(model.auth_source == "oidc",
                                        model.auth_provider_id == provider_id)
         if event["sub"] is not None:

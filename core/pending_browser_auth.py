@@ -83,11 +83,11 @@ def start_pending_authentication(session: dict, db, identity: dict, secret: str,
 
 
 def consume_pending_authentication(session: dict, db, secret: str, csrf_token: str,
-                                   selection: str) -> tuple[dict, str, bool]:
+                                   selection: str, *, commit: bool = True) -> tuple[dict, str, bool]:
     """Atomically consume exactly once; caller validates current provider policy.
 
-    Consumption is committed before final issuance; a subsequent failure
-    requires a fresh authentication and cannot resurrect the ticket.
+    The HTTP caller uses commit=False and commits consumption together with
+    final session issuance, so logout cannot miss the transition.
     """
     ticket = session.get("pending_browser_auth")
     csrf = session.get("pending_browser_csrf")
@@ -120,6 +120,7 @@ def consume_pending_authentication(session: dict, db, secret: str, csrf_token: s
         PendingBrowserAuthenticationDB.expires_at > now).delete(synchronize_session=False)
     if changed != 1:
         raise ValueError("Pending authentication already used")
-    db.commit()
+    if commit:
+        db.commit()
     session.clear()
     return identity, redirect_path, selection == "remember"

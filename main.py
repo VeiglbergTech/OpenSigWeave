@@ -1322,7 +1322,7 @@ async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db))
         if selection == "remember" and not policy["offer_remember_me"]:
             raise ValueError("Extended session is no longer available")
         identity, redirect_path, remember = consume_pending_authentication(
-            request.session, db, session_secret, csrf, selection)
+            request.session, db, session_secret, csrf, selection, commit=False)
         if identity.get("auth_source") in {"ldap", "oidc"}:
             if not managed_login_still_authorized(db, identity):
                 raise ValueError("Identity provider authorization changed")
@@ -1336,6 +1336,14 @@ async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db))
         return RedirectResponse(redirect_path, status_code=303)
     except (ValueError, UnicodeError, KeyError, TypeError):
         db.rollback()
+        # A failed confirmation requires a fresh login, even if the issuance
+        # transaction rolled back after successfully consuming the ticket.
+        if isinstance(locals().get("ticket"), str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            from models import PendingBrowserAuthenticationDB
+            db.query(PendingBrowserAuthenticationDB).filter(
+                PendingBrowserAuthenticationDB.token_hash == hashlib.sha256(ticket.encode("ascii")).hexdigest()
+            ).delete(synchronize_session=False)
+            db.commit()
         request.session.clear()
         reference = new_reference()
         logger.warning("Pending authentication rejected: code=OSW-AUTH-003 reference=%s", reference)

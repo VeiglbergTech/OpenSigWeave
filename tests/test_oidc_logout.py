@@ -33,3 +33,32 @@ class LogoutTests(unittest.TestCase):
                 self.assertEqual([x.auth_provider_id for x in db.query(BrowserSessionDB)],["second"])
         finally:
             engine.dispose()
+
+    def test_logout_revokes_pending_and_issued_state(self):
+        from models import PendingBrowserAuthenticationDB
+        from core.pending_browser_auth import start_pending_authentication, consume_pending_authentication
+        from core.browser_session import finish_browser_login
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        event = {"jti":correlation_hash("logout"),"sub":correlation_hash("subject"),"sid":None}
+        identity = {"auth_source":"oidc","auth_provider_id":"first","oidc_subject_hash":event["sub"]}
+        secret = "s"*48
+        policy = {"duration_seconds":3600,"offer_remember_me":True,"remember_duration_seconds":86400}
+        try:
+            with Session(engine) as db:
+                pending, confirming = {}, {}
+                start_pending_authentication(pending,db,identity,secret)
+                start_pending_authentication(confirming,db,identity,secret)
+                user, _, remember = consume_pending_authentication(
+                    confirming,db,secret,confirming["pending_browser_csrf"],"remember",commit=False)
+                confirming["user"] = user
+                finish_browser_login(confirming,policy,db=db,remember=remember)
+                self.assertEqual(db.query(BrowserSessionDB).count(),1)
+                self.assertEqual(db.query(PendingBrowserAuthenticationDB).count(),1)
+                self.assertTrue(revoke_logout_event(db,"first",event))
+                self.assertEqual(db.query(BrowserSessionDB).count(),0)
+                self.assertEqual(db.query(PendingBrowserAuthenticationDB).count(),0)
+                with self.assertRaises(ValueError):
+                    consume_pending_authentication(pending,db,secret,pending["pending_browser_csrf"],"standard")
+        finally:
+            engine.dispose()
