@@ -133,7 +133,10 @@ def build(root: Path, revision: str, output: Path, tracked: list[str]) -> str:
                         item.size, item.mtime = len(raw), 0
                         item.uid = item.gid = 0
                         item.uname = item.gname = ""
-                        item.mode = 0o600
+                        # Source inside the image must be readable by the runtime UID.
+                        item.mode = 0o600 if name == MANIFEST else (
+                            0o755 if name == "scripts/osw-adapter.sh" else 0o644
+                        )
                         archive.addfile(item, io.BytesIO(raw))
         if output.stat().st_size > MAX_ARCHIVE_BYTES:
             raise BundleError("Compressed build context exceeds the size limit")
@@ -232,10 +235,10 @@ def verify_and_stage(archive_path: Path, digest: str, revision: str, destination
     try:
         for name in sorted(hashes):
             dest = staging / name
-            dest.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            dest.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
             with dest.open("xb") as stream:
                 stream.write(entries[name])
-            dest.chmod(0o600)
+            dest.chmod(0o755 if name == "scripts/osw-adapter.sh" else 0o644)
         manifest_dst = staging / MANIFEST
         with manifest_dst.open("xb") as stream:
             stream.write(json.dumps(manifest, sort_keys=True, indent=2).encode())
