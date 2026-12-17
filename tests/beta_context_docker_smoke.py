@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,8 +76,12 @@ def main() -> int:
             # This executes inside the *new* image and verifies runtime,
             # Alembic inputs and the build-time adapter inventory.
             command(
-                "docker", "run", "--rm", "--entrypoint", "sh", IMAGE,
-                "-ec",
+                "docker", "run", "--rm", "--entrypoint", "sh",
+                "-e", "APP_ALLOWED_HOSTS=localhost",
+                "-e", "SECRET_KEY=" + secrets.token_urlsafe(48),
+                "-e", "ENGINE_API_KEY=" + secrets.token_urlsafe(48),
+                "-e", "LOCAL_ADMIN_BOOTSTRAP_HASH=" + ("a" * 64),
+                IMAGE, "-ec",
                 'test -s /app/main.py; '
                 'test -s /app/scripts/runtime_entrypoint.py; '
                 'test -s /app/branding/logo.svg; '
