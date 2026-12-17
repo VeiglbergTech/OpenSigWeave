@@ -32,16 +32,18 @@ WORKDIR /app
 
 RUN zypper --non-interactive refresh \
     && zypper --non-interactive dup --no-recommends \
-    && zypper --non-interactive install --no-recommends python315 python315-pip age postgresql17 openssl ca-certificates shadow \
+    && zypper --non-interactive install --no-recommends python315 python3-pip age postgresql17 openssl ca-certificates shadow \
     && zypper clean --all
 # Preserve Python 3.15 and PostgreSQL 17 as comparison requirements.
 RUN /usr/bin/python3.15 -c 'import sys; assert sys.version_info[:2] == (3,15), sys.version' \
     && /usr/bin/python3.15 -m venv --without-pip /opt/osw-venv
 ENV PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:$PATH
 COPY requirements.txt ./
-RUN /usr/bin/python3.15 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
-    && /usr/bin/python3.15 -m pip --python /opt/osw-venv/bin/python check \
-    && zypper --non-interactive remove python315-pip && zypper clean --all \
+RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
+    && /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python check \
+    && pip_package="$(rpm -q --qf '%{NAME}' --whatprovides python3-pip)" \
+    && test -n "$pip_package" \
+    && zypper --non-interactive remove "$pip_package" && zypper clean --all \
     && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None'
 RUN python -c 'import re, subprocess; tools=("psql","pg_dump","pg_restore"); assert all(re.search(r"\b17\.", subprocess.check_output([tool,"--version"],text=True)) for tool in tools), "PostgreSQL 17 client required"'
 

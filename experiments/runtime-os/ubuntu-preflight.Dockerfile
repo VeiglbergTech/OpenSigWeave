@@ -13,6 +13,11 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
 # ubuntu-preflight: native distribution packages; CI resolves exact digest.
+FROM ubuntu:26.10 AS pgdg-key
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends curl ca-certificates gpg \
+    && curl --fail --silent --show-error --location https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc \
+    && test "$(gpg --batch --show-keys --with-colons /tmp/pgdg.asc | awk -F: '$1=="fpr"{print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 FROM ubuntu:26.10
 
 ARG OSW_RELEASE_TAG=""
@@ -30,9 +35,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
+# Ubuntu 26.10 native repositories do not contain PostgreSQL 17.
+# Trust the official PostgreSQL project key only for its scoped repository.
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3.15 python3.15-venv age postgresql-client-17 openssl ca-certificates \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3.15 python3.15-venv age openssl ca-certificates
+COPY --from=pgdg-key /tmp/pgdg.asc /usr/share/keyrings/pgdg.asc
+RUN printf '%s\n' 'deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt stonking-pgdg main' > /etc/apt/sources.list.d/osw-pgdg.list \
+    && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: -1' '' 'Package: postgresql-client-17 postgresql-client-common libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 500' > /etc/apt/preferences.d/osw-pgdg \
+    && apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-cache policy postgresql-client-17 libpq5 \
+    && dpkg-query -W -f='${Version}\n' postgresql-client-17 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' postgresql-client-17)" ge 17.12 \
     && rm -rf /var/lib/apt/lists/*
 # Preserve Python 3.15 and PostgreSQL 17 as comparison requirements.
 RUN /usr/bin/python3.15 -c 'import sys; assert sys.version_info[:2] == (3,15), sys.version' \

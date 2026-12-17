@@ -34,7 +34,8 @@ if candidate == "fedora-minimal":
     assert isinstance(grype.get("matches"), list), "Missing Grype results"
     db = (grype.get("descriptor") or {}).get("db") or {}
     assert db, "Missing Grype vulnerability database metadata"
-    assert not db.get("error"), "Grype database error"
+    assert not db.get("error") and (db.get("status") or {}).get("valid") is True, "Invalid Grype database"
+    assert "fedora" in (db.get("providers") or {}), "Missing Fedora advisory provider"
     for m in grype["matches"]:
         v = m["vulnerability"]
         p = m["artifact"]

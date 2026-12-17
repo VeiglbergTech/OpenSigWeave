@@ -594,7 +594,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight, azure-linux]
+        runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight]
     env:
       CANDIDATE: ${{ matrix.runtime }}
       COMPOSE_FILE: compose.yaml:compose.build.yaml
@@ -694,7 +694,7 @@ jobs:
       - name: Record actual Fedora RPM inventory
         if: matrix.runtime == 'fedora-minimal'
         run: |
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint rpm opensigweave-source-test:local -qa --qf '%{NAME}\\n' > "$RUNNER_TEMP/runtime-evidence/rpm-names.txt"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint rpm opensigweave-source-test:local -qa --qf '%{NAME}\n' > "$RUNNER_TEMP/runtime-evidence/rpm-names.txt"
       - name: Summarize vulnerabilities (not a release gate)
         run: python3 experiments/runtime-os/summarize.py "$RUNNER_TEMP/runtime-evidence"
       - name: Set up Python
