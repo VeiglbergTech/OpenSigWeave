@@ -23,7 +23,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REPO_API = "https://api.github.com/repos/VeiglbergTech/OpenSigWeave"
-TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])$")  # Stable bundles only
+TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*|-sec[1-9]\d*)?$")  # Stable bundles only
 COMMIT = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
 FORMAT = "opensigweave-release-bundle-v1"
