@@ -248,9 +248,17 @@ def mailcow_root(value: str) -> Path:
     mount._trusted_directory(rspamd)
     # This subprocess interprets root-run project configuration: never start
     # it before verifying the containing directories and input file.
-    services = subprocess.run(["docker", "compose", "config", "--services"],
-                              cwd=root, capture_output=True, text=True, check=True)
-    if "rspamd-mailcow" not in services.stdout.splitlines():
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    if snapshot.approved(root):
+        present = "rspamd-mailcow" in snapshot.read(root)["services"]
+    else:
+        services = subprocess.run(["docker", "compose", "config", "--services"],
+                                  cwd=root, capture_output=True, text=True, check=True)
+        present = "rspamd-mailcow" in services.stdout.splitlines()
+    if not present:
         raise ValueError("Current Compose project has no rspamd-mailcow service")
     return root
 
