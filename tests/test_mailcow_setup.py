@@ -189,7 +189,10 @@ class MailcowSetupTests(unittest.TestCase):
             state = setup.load_state()
             self.assertEqual(state["protected_key_sha256"], setup.digest((key + "\n").encode()))
             self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
-            self.assertIn("engine_api_key =", self.config_path.read_text())
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"',
+                          self.config_path.read_text())
+            self.assertNotIn("  engine_api_key =", self.config_path.read_text())
+            self.assertNotIn(key, self.config_path.read_text())
             setup.activate(self.root)
             conf = self.config_path.read_text()
             self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', conf)
