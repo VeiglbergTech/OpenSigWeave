@@ -409,6 +409,57 @@ class LifecycleCliTests(unittest.TestCase):
             finalize.assert_called_once()
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "repair")
 
+    def test_beta_repair_commits_new_image_id_after_verified_uncached_rebuild(self):
+        import hashlib
+        import json
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        effective = json.dumps({
+            "name": "osw-existing",
+            "services": {"opensigweave": {
+                "image": "opensigweave-beta:local", "pull_policy": "never"
+            }}
+        })
+        record["effective_compose_sha256"] = hashlib.sha256(effective.encode()).hexdigest()
+        new_id = "sha256:" + "d" * 64
+        rebuilt = {"done": False}
+        def docker(*args):
+            if "Config.Env" in str(args):
+                return ("OSW_RELEASE_SHA=" + record["git_commit"] + "\n"
+                        "OSW_RELEASE_TAG=2026.12-beta")
+            if "Config.Labels" in str(args):
+                return record["git_commit"]
+            return new_id if rebuilt["done"] else record["image_id"]
+        def compose(*args, **kwargs):
+            if args[0] == "config":
+                return effective
+            if args[0] == "build":
+                rebuilt["done"] = True
+            return ""
+        inspected = {**record, "image_id": new_id}
+        with patch.dict("os.environ", {}, clear=True), patch(
+                "scripts.deploy_common.exclusive_lock") as lock, patch(
+                "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                "scripts.deploy_common.parse_env", return_value={}), patch(
+                "scripts.deploy_common.validate_config"), patch(
+                "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                "scripts.deploy_common.compose", side_effect=compose), patch(
+                "scripts.deploy_common.docker", side_effect=docker), patch(
+                "scripts.deploy_common.healthcheck"), patch(
+                "scripts.lifecycle_legacy.inspect_legacy", return_value=inspected), patch(
+                "scripts.lifecycle_journal.begin"), patch(
+                "scripts.lifecycle_journal.advance"), patch(
+                "scripts.lifecycle_journal.finalize") as finalize:
+            lock.return_value.__enter__ = lambda *a: None
+            lock.return_value.__exit__ = lambda *a: None
+            self.assertEqual(cli._repair_verified_beta(record), 0)
+            self.assertTrue(rebuilt["done"])
+            self.assertEqual(finalize.call_args.args[2]["image_id"], new_id)
+            self.assertEqual(finalize.call_args.args[2]["git_commit"], record["git_commit"])
+
     @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     def test_repair_resume_without_journal_is_rejected(self):

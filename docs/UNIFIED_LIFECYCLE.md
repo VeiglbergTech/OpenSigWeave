@@ -15,7 +15,7 @@
 | `./osw.sh update --dry-run` | Verified read-only preflight and source comparison. |
 | `./osw.sh update --prefetch` | Fetches approved source/release assets without service recreation or schema changes. |
 | `./osw.sh update` | Same-channel **managed Beta only**: uses the audited source updater, migration/backup rules and running health gate. After independent verification, atomically updates lifecycle metadata. |
-| `./osw.sh repair` | **Managed Beta only**, re-creates the application container from the **exact locally verified image ID**, without pulling, building, or migrating schema or touching PostgreSQL service. |
+| `./osw.sh repair` | **Managed Beta only**: verifies the existing image and exact installed source commit, rebuilds that commit **without Docker build cache**, independently checks the new image's revision and release identity, then recreates only the application container. Base image layers may be refreshed; application registry pulls and database migrations are prohibited. The new image ID is committed only after the healthy container is verified. |
 | `./osw.sh repair --resume` | Completes only an interrupted repair whose original image and deployment are **already healthy**. No container recreation. |
 | `./osw.sh update --resume` | Completes only the outer journal of a Beta update whose legacy updater **already finished** and whose new target is healthy. An incomplete legacy migration journal blocks this operation. |
 
@@ -59,3 +59,5 @@ automatic recovery from failed migrations, and unattended recovery on a
 different Docker host. An unchanged Git commit alone is not image or
 database integrity proof. The CI and issue status must be reviewed before
 deploying this candidate.
+
+**Repair and interrupted rebuilds:** A normal Beta repair rebuilds the exact installed source commit with `docker compose build --no-cache --pull`. The build can refresh the Dockerfile's base image layers, but cannot select another OSW source revision. If interrupted after the mutable local tag has been replaced, the stored old image identity may no longer match; in that case `repair --resume` intentionally refuses recovery. Do not delete the journal or retry blindly: preserve both image IDs and perform a reviewed, isolated recovery. An unverified rebuilding operation must never be treated as a successful version update.
