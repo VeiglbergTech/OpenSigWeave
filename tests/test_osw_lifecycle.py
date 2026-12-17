@@ -283,6 +283,49 @@ class LifecycleCliTests(unittest.TestCase):
             with self.assertRaises(cli.LifecycleBlocked):
                 cli._update_verified_beta(record, cli._args(["update", "--skip-start"]))
 
+    def test_real_transaction_files_commit_only_after_verified_beta_update(self):
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        target = {**record, "git_commit": "d" * 40, "last_successful_operation": "update"}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            with patch.object(cli, "ROOT", root), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch.object(cli, "_execute", return_value=0), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.parse_env", return_value={}), patch(
+                    "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                    "scripts.deploy_common.remote_sha", return_value="d" * 40), patch(
+                    "scripts.lifecycle_legacy.inspect_legacy", return_value=target):
+                self.assertEqual(cli._update_verified_beta(record, cli._args(["update"])), 0)
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), target)
+            self.assertEqual(metadata.stat().st_mode & 0o777, 0o600)
+
+    def test_real_transaction_persists_on_failed_beta_update(self):
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            with patch.object(cli, "ROOT", root), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch.object(cli, "_execute", return_value=7), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.parse_env", return_value={}), patch(
+                    "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                    "scripts.deploy_common.remote_sha", return_value="d" * 40):
+                with self.assertRaises(cli.LifecycleBlocked):
+                    cli._update_verified_beta(record, cli._args(["update"]))
+            self.assertTrue(journal.is_file())
+            self.assertFalse(metadata.exists())
+            self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
+            from scripts.lifecycle_journal import read_transaction
+            self.assertEqual(read_transaction(journal)["stage"], "preflight")
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
