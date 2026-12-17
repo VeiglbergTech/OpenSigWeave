@@ -14,6 +14,7 @@ import os
 import pwd
 from pathlib import Path, PurePosixPath
 import stat
+import socket
 import subprocess
 import struct
 import tempfile
@@ -67,6 +68,58 @@ def _root_group_private() -> bool:
         return False
 
 
+
+def _root_docker_socket_group() -> int | None:
+    """Verify an independently root-controlled, root-served Docker socket.
+
+    A rootless daemon, untrusted socket parent, or merely a group called
+    'docker' does not prove root-equivalent authority.
+    """
+    path = "/run/docker.sock"
+    try:
+        directory = os.lstat("/run")
+        info = os.lstat(path)
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0
+                or directory.st_mode & 0o022 or not stat.S_ISSOCK(info.st_mode)
+                or info.st_uid != 0 or info.st_gid == 0
+                or not info.st_mode & stat.S_IWGRP
+                or info.st_mode & stat.S_IWOTH
+                or grp.getgrgid(info.st_gid).gr_name != "docker"):
+            return None
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2.0)
+            client.connect(path)
+            peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        _, peer_uid, _ = struct.unpack("3i", peer)
+        if peer_uid != 0:
+            return None
+        # Reject a replaced socket between stat and the actual connection.
+        current = os.lstat(path)
+        if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
+            return None
+        return info.st_gid
+    except (OSError, KeyError, ValueError, struct.error):
+        return None
+
+
+def _root_equivalent_acl_uid(uid: int) -> bool:
+    """Only an already Docker-root-equivalent local UID is delegated.
+
+    This does not invent a separate OSW-admin ACL bypass. Membership alone,
+    without a verified root-owned daemon socket, is insufficient.
+    """
+    if uid == 0:
+        return True
+    gid = _root_docker_socket_group()
+    if gid is None:
+        return False
+    try:
+        account = pwd.getpwuid(uid)
+        return gid in os.getgrouplist(account.pw_name, account.pw_gid)
+    except (OSError, KeyError):
+        return False
+
+
 def _acl_writer(path: Path) -> str | None:
     for kind in ("system.posix_acl_access", "system.posix_acl_default"):
         entries = _acl_entries(path, kind)
@@ -77,9 +130,11 @@ def _acl_writer(path: Path) -> str | None:
         for tag, permissions, principal in entries:
             if tag not in (_ACL_TAG_USER, _ACL_TAG_GROUP) or not permissions & mask & _ACL_WRITE:
                 continue
-            if tag == _ACL_TAG_USER and principal == 0:
+            if tag == _ACL_TAG_USER and _root_equivalent_acl_uid(principal):
                 continue
             if tag == _ACL_TAG_GROUP and principal == 0 and _root_group_private():
+                continue
+            if tag == _ACL_TAG_GROUP and principal == _root_docker_socket_group():
                 continue
             label = "DEFAULT_ACL" if kind.endswith("_default") else "ACCESS_ACL"
             identity = "UID" if tag == _ACL_TAG_USER else "GID"
@@ -111,7 +166,9 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
             raise ValueError(f"OSW-BST-002 path={current} reason=NOT_ROOT_OWNED_DIRECTORY")
         if meta.st_mode & 0o002:
             raise ValueError(f"OSW-BST-002 path={current} reason=WORLD_WRITABLE")
-        if meta.st_mode & 0o020 and not (meta.st_gid == 0 and _root_group_private()):
+        if meta.st_mode & 0o020 and not (
+                (meta.st_gid == 0 and _root_group_private())
+                or meta.st_gid == _root_docker_socket_group()):
             raise ValueError(f"OSW-BST-002 path={current} reason=UNTRUSTED_GROUP_WRITABLE_GID_{meta.st_gid}")
         writer = _acl_writer(current)
         if writer:
