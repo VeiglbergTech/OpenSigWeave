@@ -10,6 +10,7 @@ remain stable until an independently tested migration is available.
 ## Install, update and operate
 - [Installation and managed updates](INSTALL_UPDATE.md)
 - [Minimal published release installation](MINIMAL_RELEASE_INSTALL.md)
+- [Minimal host package and verified Beta source (Issue #49)](MINIMAL_HOST_AND_BETA_BUILD.md)
 - [Upgrade and rollback](UPGRADE.md)
 - [Installation contract](PROJECT_INSTALLATION_CONTRACT.md)
 - [Native HTTPS](NATIVE_HTTPS.md)
