@@ -530,9 +530,12 @@ def _restore_legacy(root: Path, payload: bytes, *, preserve_policy: bool = False
 
 
 def managed_block(url: str, secret: str, failure_policy: str = "enabled",
-                  adapter_settings: dict | None = None, *, external: bool = False) -> str:
+                  adapter_settings: dict | None = None, *, external: bool = False,
+                  key_from_mount: bool = False) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
+    if key_from_mount and not external:
+        raise ValueError("Protected Engine key requires the external policy mount")
     settings = adapter_settings or {"inline_images": "external",
                                    "max_response_size": 6291456, "timeout": 5.0}
     if not valid_adapter_settings(settings):
@@ -541,7 +544,8 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
     return (BEGIN + "\n"
             + "opensigweave {\n"
             + "  api_url = " + json.dumps(url) + ";\n"
-            + "  engine_api_key = " + json.dumps(secret) + ";\n"
+            + ("  engine_api_key_file = " + json.dumps(mount.POLICY_TARGET + "/engine.key") + ";\n"
+               if key_from_mount else "  engine_api_key = " + json.dumps(secret) + ";\n")
             + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
             + "  domain_policy_file = " + json.dumps(
                 mount.POLICY_TARGET + "/" + mount.POLICY_FILENAME if external

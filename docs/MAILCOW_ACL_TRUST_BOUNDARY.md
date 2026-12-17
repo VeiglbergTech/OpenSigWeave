@@ -40,6 +40,12 @@ A complete non-root-equivalent ACL mode must therefore **both**:
    are required. Merely checking a hash and later re-opening the original
    file by name is not sufficient.
 
+A new optional Rspamd key-file reader and configuration generator are available as
+an inactive compatibility-safe building block. The reader permits only the
+fixed external policy-mount path and fails closed if the file is absent,
+invalid, or an inline credential is also configured. **Do not enable it
+before the root-controlled volume/key-file lifecycle is implemented.**
+
 Until both conditions and migration/recovery are implemented and tested,
 **non-root-equivalent ACL writers must continue to be rejected**. This is an
 intentional security boundary, not a cosmetic installer preflight bug.
