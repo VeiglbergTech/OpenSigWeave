@@ -19,77 +19,114 @@ from itsdangerous import BadSignature
 from starlette.middleware.sessions import SessionMiddleware
 
 from core.access_control import SESSION_TTL_SECONDS, session_identity_is_active
-from models import BrowserSessionSettingsDB, BrowserSessionDB
+from models import BrowserSessionSettingsDB, BrowserSessionDB, IdPBrowserSessionPolicyDB, IdentityProviderDB
 
 SESSION_DURATIONS = (900, 1800, 3600, 28800, 86400, 604800, 2592000)
 MAX_SESSION_SECONDS = max(SESSION_DURATIONS)
 
 
+def _valid_settings(duration, offered, remembered):
+    if (type(duration) is not int or duration not in SESSION_DURATIONS
+            or type(remembered) is not int or remembered not in SESSION_DURATIONS
+            or type(offered) is not bool or (offered and remembered <= duration)):
+        raise ValueError("Invalid browser session policy")
+    return {"duration_seconds": duration, "offer_remember_me": offered,
+            "remember_duration_seconds": remembered}
+
+
 def read_browser_settings(db) -> dict:
-    """A missing row (including upgrade from older installations) is one hour."""
+    """Local administrator policy; legacy global settings remain upgrade-compatible."""
     row = db.get(BrowserSessionSettingsDB, 1) if hasattr(db, "get") else None
-    if not isinstance(row, BrowserSessionSettingsDB):
-        return {"duration_seconds": SESSION_TTL_SECONDS, "offer_remember_me": False}
-    duration = row.duration_seconds
-    return {
-        "duration_seconds": duration if duration in SESSION_DURATIONS else SESSION_TTL_SECONDS,
-        "offer_remember_me": row.offer_remember_me is True,
-    }
+    if row is None:
+        return _valid_settings(SESSION_TTL_SECONDS, False, 28800)
+    duration = row.duration_seconds if row.duration_seconds in SESSION_DURATIONS else SESSION_TTL_SECONDS
+    remembered = getattr(row, "remember_duration_seconds", None)
+    if remembered not in SESSION_DURATIONS:
+        remembered = next((v for v in SESSION_DURATIONS if v > duration), duration)
+    offered = row.offer_remember_me is True and remembered > duration
+    return _valid_settings(duration, offered, remembered)
+
+
+def read_provider_session_policy(db, source: str, provider_id: str | None = None) -> dict:
+    """Resolve solely from verified login source and immutable Web Interface provider ID."""
+    if source == "local" and provider_id is None:
+        return read_browser_settings(db)
+    if source not in {"ldap", "oidc"} or not isinstance(provider_id, str) or not provider_id:
+        raise ValueError("Unknown authentication source")
+    meta = db.get(IdentityProviderDB, provider_id)
+    if (meta is None or not meta.is_enabled or
+            (source == "ldap" and meta.provider_type != "ldap") or
+            (source == "oidc" and meta.provider_type not in {"oidc", "authentik"})):
+        raise ValueError("Identity provider is not available for browser authentication")
+    row = db.get(IdPBrowserSessionPolicyDB, provider_id)
+    if row is None:
+        raise ValueError("Identity provider has no browser session policy")
+    return _valid_settings(row.duration_seconds, row.offer_remember_me,
+                           row.remember_duration_seconds)
+
+
+def session_policy_for_user(db, user: object) -> dict:
+    if not isinstance(user, dict):
+        raise ValueError("Invalid browser session identity")
+    return read_provider_session_policy(db, user.get("auth_source"),
+                                        user.get("auth_provider_id"))
 
 
 def finish_browser_login(session: dict, settings: dict, *, db=None, remember: bool = False,
                          now: int | None = None) -> None:
-    """Stamp the absolute ceiling once; never refresh it on subsequent requests."""
+    """Establish one fixed, revocable OSW lifetime without extending it on requests."""
     user = session["user"]
-    issued = int(time.time()) if now is None else now
-    duration = settings["duration_seconds"]
-    user["issued_at"] = issued
+    issued = int(time.time()) if now is None else int(now)
+    policy = _valid_settings(settings["duration_seconds"], settings["offer_remember_me"],
+                             settings.get("remember_duration_seconds",
+                                          next((v for v in SESSION_DURATIONS
+                                                if v > settings["duration_seconds"]),
+                                               settings["duration_seconds"])))
+    remembered = bool(remember and policy["offer_remember_me"])
+    duration = policy["remember_duration_seconds"] if remembered else policy["duration_seconds"]
     expires = issued + duration
-    token_expiry = user.get("auth_expires_at")
-    if token_expiry is not None:
-        if isinstance(token_expiry, bool) or not isinstance(token_expiry, (int, float)) or not math.isfinite(token_expiry):
-            raise ValueError("Invalid identity token expiration")
-        expires = min(expires, int(token_expiry))
-    if expires <= issued:
-        raise ValueError("Identity token already expired")
+    user.pop("auth_expires_at", None)  # Token proof was checked at sign-in, not at each OSW request.
+    user["issued_at"] = issued
     user["session_expires_at"] = expires
+    user["session_type"] = "remember" if remembered else "standard"
+    session["remember_me"] = remembered
     if isinstance(db, SQLAlchemySession):
-        # Prune expired records when new logins occur; this does not change
-        # active sessions and avoids unbounded session-table accumulation.
-        db.query(BrowserSessionDB).filter(
-            BrowserSessionDB.expires_at <= issued,
-        ).delete(synchronize_session=False)
-        # Only the SHA-256 digest is stored; the unpredictable identifier never
-        # appears in database dumps. A deleted record revokes even copied cookies.
+        db.query(BrowserSessionDB).filter(BrowserSessionDB.expires_at <= issued).delete(
+            synchronize_session=False)
         session_id = secrets.token_urlsafe(32)
         user["session_id"] = session_id
         db.add(BrowserSessionDB(
             session_hash=hashlib.sha256(session_id.encode("ascii")).hexdigest(),
-            expires_at=expires,
+            issued_at=issued, expires_at=expires,
+            auth_source=user.get("auth_source"), auth_provider_id=user.get("auth_provider_id"),
+            session_type=user["session_type"], effective_expires_at=expires,
+            oidc_subject_hash=user.get("oidc_subject_hash"),
+            oidc_sid_hash=user.get("oidc_sid_hash"),
         ))
         db.commit()
-    session["remember_me"] = bool(remember and settings["offer_remember_me"])
 
 
 def browser_session_allowed(user: object, settings: dict, *, now: float | None = None) -> bool:
-    """Enforce both issuance-time expiry and the CURRENT shorter administrator limit."""
+    """Current policy may shorten, but never lengthen, an issued absolute ceiling."""
     instant = time.time() if now is None else now
     if not session_identity_is_active(user, now=instant):
         return False
     issued = user.get("issued_at")
     if not isinstance(issued, (int, float)) or isinstance(issued, bool) or not math.isfinite(issued):
-        # Historic cookies have a one-hour cryptographic signature validity.
-        return True
-    ttl = settings["duration_seconds"]
+        return True  # Historic cookies are still limited to one hour by signature age.
+    session_type = user.get("session_type", "standard")
+    if session_type not in {"standard", "remember"}:
+        return False
+    ttl = (settings["remember_duration_seconds"] if session_type == "remember"
+           and settings["offer_remember_me"] else settings["duration_seconds"])
     return issued + ttl > instant
 
 
 def browser_session_record_valid(db, user: object, *, now: float | None = None) -> bool:
-    """New-style cookie sessions are valid only while registered server-side."""
     if not isinstance(user, dict):
         return False
     if "session_expires_at" not in user:
-        return True  # Legacy (at most one-hour) signatures during migration.
+        return True  # Legacy cookie has a fixed one-hour ceiling.
     session_id = user.get("session_id")
     if (not isinstance(session_id, str)
             or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", session_id)):
@@ -97,8 +134,18 @@ def browser_session_record_valid(db, user: object, *, now: float | None = None) 
     digest = hashlib.sha256(session_id.encode("ascii")).hexdigest()
     row = db.get(BrowserSessionDB, digest)
     instant = time.time() if now is None else now
-    return (row is not None and row.expires_at > instant
-            and row.expires_at == user.get("session_expires_at"))
+    if not (row is not None and row.expires_at > instant
+            and row.expires_at == user.get("session_expires_at")
+            and (row.effective_expires_at is None or row.effective_expires_at > instant)):
+        return False
+    # Pre-migration issued sessions have no source/type stored. Keep their
+    # old absolute ceiling and their standard-policy limit; do not extend.
+    if row.session_type is None:
+        return user.get("session_type") is None
+    return (row.session_type == user.get("session_type")
+            and row.auth_source == user.get("auth_source")
+            and row.auth_provider_id == user.get("auth_provider_id")
+            and row.issued_at == user.get("issued_at"))
 
 
 def revoke_browser_session(db, user: object) -> None:
@@ -165,10 +212,9 @@ class BrowserSessionMiddleware(SessionMiddleware):
             if message["type"] == "http.response.start":
                 session = scope.get("session") or {}
                 user = session.get("user") if isinstance(session, dict) else None
-                remember = bool(session.get("remember_me")) if isinstance(session, dict) else False
                 expires = user.get("session_expires_at") if isinstance(user, dict) else None
                 remaining = max(0, min(MAX_SESSION_SECONDS, int(expires - time.time()))) if (
-                    remember and isinstance(expires, (int, float))
+                    isinstance(expires, (int, float))
                     and not isinstance(expires, bool) and math.isfinite(expires)
                 ) else 0
                 output = []
@@ -176,10 +222,27 @@ class BrowserSessionMiddleware(SessionMiddleware):
                 for key, value in message.get("headers", []):
                     if key.lower() == b"set-cookie" and value.startswith(prefix) and session:
                         value = re.sub(rb";\s*Max-Age=\d+", b"", value, flags=re.IGNORECASE)
-                        if remember and remaining:
+                        if remaining:
                             value += ("; Max-Age=" + str(remaining)).encode()
                     output.append((key, value))
                 message["headers"] = output
             await send(message)
 
         return await super().__call__(scope, receive, send_with_cookie_policy)
+
+
+def constrain_issued_sessions(db, source, provider_id, standard, offered, remembered):
+    """Persist a monotonically nonincreasing bound in the policy transaction."""
+    from sqlalchemy import case, func
+    query = db.query(BrowserSessionDB).filter(
+        BrowserSessionDB.auth_source == source,
+        BrowserSessionDB.auth_provider_id == provider_id,
+        BrowserSessionDB.issued_at.is_not(None))
+    ttl = case((BrowserSessionDB.session_type == "remember",
+                remembered if offered else standard), else_=standard)
+    candidate = BrowserSessionDB.issued_at + ttl
+    previous = func.coalesce(BrowserSessionDB.effective_expires_at,
+                             BrowserSessionDB.expires_at)
+    query.filter(candidate < previous).update(
+        {BrowserSessionDB.effective_expires_at: candidate},
+        synchronize_session=False)

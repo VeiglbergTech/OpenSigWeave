@@ -8,7 +8,7 @@
 The **Identity Providers** page separates **Web Interface** authentication from
 **User Provisioning** directory/profile lookups. Both tables operate on the
 existing provider records and filesystem-backed `.idp/<slug>/.env` storage;
-there is **no data migration or new provider type**.
+there is **no new provider type**. A separate additive Alembic migration now stores per-provider Web Interface browser-session policies; provisioning remains unchanged.
 
 | Existing provider type | Web Interface | User Provisioning |
 |---|---|---|
@@ -141,3 +141,19 @@ is unhealthy even when the other works.
 ## Release-2 identity evidence boundary
 
 Source tests validate domain-scoped provider configuration, local emergency administration, role separation and strict LDAPS/OIDC certificate verification. A legacy setting disabling LDAP server certificate checks must fail closed; never set verification off as an HTTPS workaround. Native portal HTTPS uses a separate **server** certificate and is not the LDAP/OIDC CA chain or a guaranteed adapter mTLS certificate. For R2-21, actual isolated login/logout, revocation, provider outage, allowed-host callback and role tests remain mandatory; never claim an external directory was contacted solely from mock tests.
+
+## Web Interface browser sessions (Issue #56)
+
+Provider-specific Standard session duration / Enable Remember me /
+Remember me session duration controls belong to **Web Interface → Edit Provider**.
+They are backed by `idp_browser_session_policies`, not the filesystem
+provisioning configuration. The local emergency administrator uses the
+independent local policy. Both resulting cookies persist across browser restarts,
+until their immutable expiry or earlier revocation/policy reduction.
+
+After a verified OIDC/LDAP/local login, a five-minute, single-use encrypted
+pending authentication presents a duration-selection page only if that IdP
+offers Remember me. OIDC token expiry at sign-in remains validated; routine
+subsequent token expiry is independent of the OSW session. See
+[Browser sessions and identity-provider roles](OIDC_GROUPS_AND_BROWSER_SESSIONS.md)
+for migration, revocation boundaries, troubleshooting and live acceptance.
