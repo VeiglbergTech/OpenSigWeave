@@ -30,7 +30,16 @@ for port in config.get("ExposedPorts") or {}:
 for key in ("Entrypoint", "Cmd"):
     if config.get(key):
         lines.append({"Entrypoint":"ENTRYPOINT", "Cmd":"CMD"}[key] + " " + json.dumps(config[key]))
-for k, v in (config.get("Labels") or {}).items():
-    lines.append("LABEL " + quote(k) + "=" + quote(v))
 assert config["User"] == "10001:10001"
 Path(sys.argv[1]).write_text("\n".join(lines)+"\n")
+
+# CLI arguments preserve literal multiline metadata without Dockerfile quoting.
+args = ["docker", "build", "--file", sys.argv[1], "--tag", "opensigweave-source-test:local"]
+for k, v in (config.get("Labels") or {}).items():
+    args.extend(["--label", k + "=" + v])
+subprocess.run(args + ["."], check=True)
+actual = json.loads(subprocess.check_output(
+    ["docker", "image", "inspect", "opensigweave-source-test:local"]))[0]["Config"]
+assert (actual.get("Labels") or {}) == (config.get("Labels") or {}), "Image labels changed"
+for key in ("User", "WorkingDir", "Cmd", "Entrypoint", "ExposedPorts"):
+    assert actual.get(key) == config.get(key), f"Runtime config changed: {key}"

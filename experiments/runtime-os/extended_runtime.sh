@@ -7,8 +7,46 @@ export COMPOSE_PROJECT_NAME=osw-runtime-benchmark
 export ENGINE_API_KEY="$(sed -n 's/^ENGINE_API_KEY=//p' .env)"
 test -n "$ENGINE_API_KEY"
 echo "::add-mask::$ENGINE_API_KEY"
+# Add the synthetic directory ONLY to this disposable benchmark stack.
+overlay="$RUNNER_TEMP/compose.runtime-benchmark.yaml"
+python - "$overlay" <<'PY'
+import json
+import sys
+from pathlib import Path
+fixture = str(Path("tests/runtime_benchmark_directory.py").resolve())
+Path(sys.argv[1]).write_text(json.dumps({"services":{"opensigweave":{
+    "command":["python","/benchmark-directory.py"],
+    "environment":{"OSW_CI_BENCHMARK_FIXTURE":"1","UVICORN_WORKERS":"1"},
+    "volumes":[{"type":"bind","source":fixture,"target":"/benchmark-directory.py","read_only":True}]
+}}}))
+PY
+chmod a+r tests/runtime_benchmark_directory.py
+export COMPOSE_FILE=compose.yaml:compose.build.yaml:"$overlay"
 docker compose up -d --no-build --wait --wait-timeout 180
 docker compose exec -T -e BENCHMARK_DISPOSABLE_DB=1 opensigweave python scripts/seed_signature_benchmark.py --confirm-disposable --senders 64
+docker compose exec -T opensigweave python - <<'PY'
+import uuid
+from database import SessionLocal
+from models import IdentityProviderDB, IdentityCacheDB, IdPProvisioningGroupDB
+with SessionLocal() as db:
+    provider = db.get(IdentityProviderDB, "benchmark-oidc")
+    assert provider is not None and provider.provider_type == "oidc"
+    provider.provider_type = "ldap"
+    db.add(IdPProvisioningGroupDB(id=uuid.uuid4().hex, provider_id=provider.id,
+                                 group_value="ci-benchmark-signatures", is_enabled=True))
+    for cached in db.query(IdentityCacheDB).all():
+        assert cached.email.startswith("benchmark-oidc:user")
+        cached.groups = ["ci-benchmark-signatures"]
+    db.commit()
+PY
+# Negative control: sender outside the fixture's allowlist must not get a signature.
+python - <<'PY'
+import json, os, urllib.request
+req = urllib.request.Request("http://localhost:8085/api/v1/engine/signatures/denied%40bench-static.example.test",
+    headers={"X-Engine-Key":os.environ["ENGINE_API_KEY"]})
+with urllib.request.urlopen(req,timeout=10) as response:
+    assert json.load(response)["html"] == "", "Provisioning negative control failed"
+PY
 id="$(docker compose ps -q opensigweave)"
 docker stats --no-stream --format '{{json .}}' "$id" > "$evidence/idle-stats.json"
 for mode in static rotation large; do
@@ -19,6 +57,11 @@ for mode in static rotation large; do
     done
     wait "$pid"
 done
+docker compose down --volumes
+# Restore the normal entrypoint for backup/recovery tests.
+export COMPOSE_FILE=compose.yaml:compose.build.yaml
+export COMPOSE_PROJECT_NAME=osw-runtime-recovery
+docker compose up -d --no-build --wait --wait-timeout 180
 bash tests/application_backup_recovery_e2e.sh
 bash experiments/runtime-os/classic_backup_interop.sh
 docker compose down --volumes

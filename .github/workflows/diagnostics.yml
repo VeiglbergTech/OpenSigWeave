@@ -632,6 +632,9 @@ jobs:
           if [[ "$CANDIDATE" != debian-current ]]; then
             cp "experiments/runtime-os/$CANDIDATE.Dockerfile" Dockerfile
           fi
+          if [[ "$CANDIDATE" == ubuntu-preflight && "$(uname -m)" == aarch64 ]]; then
+            echo "NOTICE: Ubuntu 26.10 arm64 PGDG PostgreSQL 17 availability was blocked in the preceding run; retrying the signed repositories without a major-version fallback." | tee "$RUNNER_TEMP/runtime-evidence/architecture-notice.txt"
+          fi
           python3 experiments/runtime-os/pin_bases.py Dockerfile "$RUNNER_TEMP/runtime-evidence"
       - name: Build candidate and record runtime facts
         run: |
@@ -648,7 +651,6 @@ jobs:
           docker image inspect opensigweave-runtime-reference:local --format '{{json .}}' > "$evidence/reference-image.json"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/component_evidence.py "$CANDIDATE" > "$evidence/component-evidence.json"
           python3 experiments/runtime-os/build_minimized.py "$RUNNER_TEMP/Dockerfile.minimized"
-          docker build --file "$RUNNER_TEMP/Dockerfile.minimized" --tag opensigweave-source-test:local .
           echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
           docker image inspect opensigweave-source-test:local --format '{{json .}}' > "$evidence/image.json"
           docker image inspect opensigweave-source-test:local --format '{{.Id}}' > "$evidence/image-id.txt"
@@ -1004,6 +1006,7 @@ jobs:
           retention-days: 14
 
       - name: Enforce experimental vulnerability policy
+        if: always() && !cancelled()
         run: python3 experiments/runtime-os/security_gate.py "$RUNNER_TEMP/runtime-evidence/trivy.json" "$CANDIDATE"
       - name: Record compatibility result and upload evidence
         if: always()
