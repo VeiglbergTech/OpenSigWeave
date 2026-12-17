@@ -106,8 +106,6 @@ async function run() {
     editor.$nextTick=async()=>{};
     await editor.fetchAll();
     assert.equal(editor.mappingRoles.length,5);
-    assert.deepEqual(Array.from(editor.localRememberDurationOptions(), v=>v.value),
-        [28800,86400,604800,2592000]);
     const policy = editor.form.browser_session_settings;
     policy.offer_remember_me = true;
     policy.remember_duration_seconds = 28800;
@@ -121,6 +119,10 @@ async function run() {
     editor.updateProviderStandardDuration({target:{value:"900"}});
     assert.equal(editor.providerRememberUnavailable(),false);
     assert.equal(policy.offer_remember_me,false);
+    assert.equal(Object.hasOwn(editor.validSessionPolicy(policy),"remember_duration_seconds"),false);
+    editor.updateProviderRememberEnabled({target:{checked:true}});
+    assert.equal(policy.offer_remember_me,true);
+    assert.ok(editor.providerRememberDurationOptions().some(v=>v.value===policy.remember_duration_seconds));
     assert.equal(editor.validSessionPolicy({duration_seconds:3600,offer_remember_me:true,remember_duration_seconds:3600}),null);
     assert.ok(!calls.some(call=>call.path === '/api/admin/oidc-role-mappings' ||
         call.path === '/api/admin/idp-provisioning-groups'),

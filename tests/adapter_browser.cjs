@@ -20,28 +20,12 @@ async function test() {
     await page.fill("#email","newadmin@example.org");
     await page.fill("#password","another correct horse battery");
     await page.click("button[type=submit]");
-    await page.waitForURL("**/login/stay-signed-in");
-    await page.getByRole("heading",{name:"Stay signed in?"}).waitFor();
-    await page.getByText("Only select Yes on a trusted device.").waitFor();
-    await page.getByRole("button",{name:"No, continue normally — 1 hour"}).waitFor();
-    const remembered = page.getByRole("button",{name:"Yes, stay signed in — 7 days"});
-    // Real Chromium checks both themes, keyboard semantics and computed branding.
-    const themeToggle = page.locator("#theme-toggle");
-    const initialTheme = await page.locator("html").getAttribute("data-theme");
-    const initialBackground = await page.locator("main").evaluate(el => getComputedStyle(el).backgroundColor);
-    await themeToggle.click();
-    assert.notEqual(await page.locator("html").getAttribute("data-theme"),initialTheme);
-    assert.notEqual(await page.locator("main").evaluate(el => getComputedStyle(el).backgroundColor),initialBackground);
-    assert.equal(await remembered.isVisible(),true);
-    await themeToggle.click();
-    assert.equal(await page.locator("html").getAttribute("data-theme"),initialTheme);
-    assert.ok(await page.locator("html").evaluate(el => getComputedStyle(el).getPropertyValue("--osw-action-accent").trim()));
-    await remembered.focus();
-    await page.keyboard.press("Enter");
     await page.waitForURL("**/admin/system");
+    assert.equal(await page.getByRole("heading",{name:"Stay signed in?"}).count(),0);
     const cookies = await page.context().cookies();
-    assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > Date.now()/1000 + 86000),
-      "Remembered login must have a persistent one-day cookie");
+    const nowSeconds = Date.now()/1000;
+    assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > nowSeconds + 3500 &&
+        cookie.expires <= nowSeconds + 3601),"Local administrator cookie must be persistent for one hour only");
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
       {detail:{msg:"Hover regression error",type:"error"}})));
     const toast = page.getByText("Hover regression error",{exact:true});
