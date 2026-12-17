@@ -304,6 +304,9 @@ def ensure_policy_directory() -> Path:
 
 
 PROTECTED_KEY_NAME = "engine.key"
+KEY_DIRECTORY = Path("/var/lib/opensigweave-adapter/private/engine-key")
+KEY_TARGET = "/etc/opensigweave-key"
+KEY_MOUNT_ENABLED = False
 
 
 def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
@@ -316,13 +319,17 @@ def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
     if (not isinstance(secret, str) or not 32 <= len(secret) <= 4096
             or any(ord(char) < 33 or ord(char) > 126 for char in secret)):
         raise ValueError("Invalid Engine key material")
-    parent = POLICY_DIRECTORY.parent
+    parent = KEY_DIRECTORY.parent
+    _trusted_directory(parent.parent)
+    if not os.path.lexists(parent):
+        # Create only the dedicated private OSW parent; never chmod Mailcow.
+        parent.mkdir(mode=0o700)
     _trusted_directory(parent)
     meta = parent.lstat()
     if stat.S_IMODE(meta.st_mode) & 0o077:
         raise ValueError(f"OSW-BST-002 path={parent} reason=PROTECTED_KEY_PARENT_NOT_PRIVATE")
-    _trusted_directory(POLICY_DIRECTORY, create=True)
-    target = POLICY_DIRECTORY / PROTECTED_KEY_NAME
+    _trusted_directory(KEY_DIRECTORY, create=True)
+    target = KEY_DIRECTORY / PROTECTED_KEY_NAME
     if os.path.lexists(target):
         raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_ALREADY_EXISTS")
     data = (secret + "\n").encode("ascii")
@@ -340,12 +347,12 @@ def verify_staged_engine_key(expected_sha: str) -> Path:
     """
     if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
         raise ValueError("Invalid staged Engine key digest")
-    parent = POLICY_DIRECTORY.parent
+    parent = KEY_DIRECTORY.parent
     _trusted_directory(parent)
     if stat.S_IMODE(parent.lstat().st_mode) & 0o077:
         raise ValueError(f"OSW-BST-002 path={parent} reason=PROTECTED_KEY_PARENT_NOT_PRIVATE")
-    _trusted_directory(POLICY_DIRECTORY)
-    path = POLICY_DIRECTORY / PROTECTED_KEY_NAME
+    _trusted_directory(KEY_DIRECTORY)
+    path = KEY_DIRECTORY / PROTECTED_KEY_NAME
     content = _protected_regular(path, limit=4097)
     if content is None or not hmac.compare_digest(_sha(content), expected_sha):
         raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_INTEGRITY_FAILED")
@@ -387,6 +394,10 @@ def override_bytes() -> bytes:
         "target": POLICY_TARGET, "read_only": True,
         "bind": {"create_host_path": False},
     }]
+    if KEY_MOUNT_ENABLED:
+        volumes.append({"type": "bind", "source": str(KEY_DIRECTORY),
+                        "target": KEY_TARGET, "read_only": True,
+                        "bind": {"create_host_path": False}})
     if RSPAMD_DIRECTORY is not None:
         volumes.append({"type": "bind", "source": str(RSPAMD_DIRECTORY),
                         "target": RSPAMD_TARGET, "read_only": True,
@@ -459,6 +470,8 @@ def verify_mounts(mounts: list, *, live: bool = False, required: bool = True) ->
     if not isinstance(mounts, list):
         raise ValueError("Invalid Rspamd mount inventory")
     expected = {POLICY_TARGET: POLICY_DIRECTORY}
+    if KEY_MOUNT_ENABLED:
+        expected[KEY_TARGET] = KEY_DIRECTORY
     if RSPAMD_DIRECTORY is not None:
         expected[RSPAMD_TARGET] = RSPAMD_DIRECTORY
     matches = {target: 0 for target in expected}
@@ -501,8 +514,8 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     # source. When a staged key exists, its private parent is also sensitive:
     # aliasing that parent to an unrelated service defeats 0700 host isolation.
     protected = [STORAGE_ROOT] if STORAGE_ROOT is not None else [POLICY_DIRECTORY]
-    if os.path.lexists(POLICY_DIRECTORY / PROTECTED_KEY_NAME):
-        protected.append(POLICY_DIRECTORY.parent)
+    if os.path.lexists(KEY_DIRECTORY / PROTECTED_KEY_NAME):
+        protected.append(KEY_DIRECTORY.parent)
     for volume in (config.get("volumes") or {}).values():
         if isinstance(volume, dict):
             device = (volume.get("driver_opts") or {}).get("device")

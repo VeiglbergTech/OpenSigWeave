@@ -14,7 +14,7 @@ class MailcowSetupTests(unittest.TestCase):
         secret = "a-provisioned-key-that-must-not-leak-123456"
         block = setup.managed_block("https://engine.example.test/", secret,
                                     external=True, key_from_mount=True)
-        self.assertIn('engine_api_key_file = "/etc/opensigweave-policy/engine.key"', block)
+        self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', block)
         self.assertNotIn(secret, block)
         self.assertNotIn("  engine_api_key =", block)
         with self.assertRaisesRegex(ValueError, "requires the external policy mount"):
@@ -23,7 +23,7 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_rspamd_key_file_reader_is_pinned_to_a_single_mount_path(self):
         lua = (Path(__file__).resolve().parents[1] / "rspamd/opensigweave.lua").read_text()
-        self.assertIn('module_options.engine_api_key_file ~= "/etc/opensigweave-policy/engine.key"', lua)
+        self.assertIn('module_options.engine_api_key_file ~= "/etc/opensigweave-key/engine.key"', lua)
         self.assertIn("or type(io.open)", lua)
         self.assertIn("protected Engine key unavailable or invalid", lua)
 
