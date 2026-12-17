@@ -125,7 +125,8 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
             response = asyncio.run(main.managed_oidc_callback("oidc-one",request,db=db))
         raw = base64.b64encode(json.dumps(request.session,separators=(",",":")).encode())
         self.client.cookies.clear()
-        self.client.cookies.set(self.COOKIE,TimestampSigner(main.session_secret).sign(raw).decode())
+        self.client.cookies.set(self.COOKIE,TimestampSigner(main.session_secret).sign(raw).decode(),
+                                domain="app.example.org", path="/")
         return response
 
     def _finish_pending(self, remember):
