@@ -197,11 +197,22 @@ class VersionTests(unittest.TestCase):
     def test_dual_arch_manifest_verification_atomic_alias_and_watch(self):
         root = Path(__file__).resolve().parents[1]
         release_yml = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        publish_arch, publish = release_yml.split("  publish_arch:\n", 1)[1].split("  publish:\n", 1)
-        self.assertIn("runner: ubuntu-24.04", publish_arch)
-        self.assertIn("runner: ubuntu-24.04-arm", publish_arch)
-        self.assertIn("scripts/verify_release_manifest.py verify-local-evidence", publish_arch)
-        self.assertIn("scripts/verify_release_manifest.py verify-pushed-arch", publish_arch)
+        publish_amd64, rest = release_yml.split("  publish_amd64:\n", 1)[1].split("  publish_arm64:\n", 1)
+        publish_arm64, publish = rest.split("  publish:\n", 1)
+        self.assertIn("runs-on: ubuntu-24.04", publish_amd64)
+        self.assertIn("runs-on: ubuntu-24.04-arm", publish_arm64)
+        for leg in (publish_amd64, publish_arm64):
+            self.assertIn("manifest_digest: ${{ steps.push.outputs.manifest_digest }}", leg)
+            self.assertIn("config_digest: ${{ steps.push.outputs.config_digest }}", leg)
+            self.assertIn("scripts/verify_release_manifest.py verify-local-evidence", leg)
+            self.assertIn("scripts/verify_release_manifest.py verify-pushed-arch", leg)
+            self.assertIn('--github-output "$GITHUB_OUTPUT"', leg)
+        self.assertIn("needs: [verify, publish_amd64, publish_arm64]", publish)
+        self.assertIn("EXPECTED_AMD64_MANIFEST_DIGEST: ${{ needs.publish_amd64.outputs.manifest_digest }}", publish)
+        self.assertIn("EXPECTED_AMD64_CONFIG_DIGEST: ${{ needs.publish_amd64.outputs.config_digest }}", publish)
+        self.assertIn("EXPECTED_ARM64_MANIFEST_DIGEST: ${{ needs.publish_arm64.outputs.manifest_digest }}", publish)
+        self.assertIn("EXPECTED_ARM64_CONFIG_DIGEST: ${{ needs.publish_arm64.outputs.config_digest }}", publish)
+        self.assertIn('--expected-manifest-digest "$expected_manifest"', publish)
         self.assertIn("verify-multiarch-index", publish)
         self.assertIn("verify-alias-parity", publish)
         self.assertLess(

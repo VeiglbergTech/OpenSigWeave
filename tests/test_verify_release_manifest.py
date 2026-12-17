@@ -207,6 +207,43 @@ class VerifyReleaseManifestTests(unittest.TestCase):
                     expected_index_digest=str(idx_res["index_digest"]),
                 )
 
+    def test_verify_pushed_arch_enforces_expected_manifest_digest_and_writes_outputs(self):
+        from scripts.verify_release_manifest import main as manifest_main
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            cfg_digest = "sha256:" + "a" * 64
+            manifest_raw = json.dumps({
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": {"digest": cfg_digest},
+                "layers": [{"digest": "sha256:" + "b" * 64}],
+            }).encode("utf-8")
+            manifest_path = work / "amd64.json"
+            manifest_path.write_bytes(manifest_raw)
+            expected_manifest = _digest(manifest_raw)
+
+            gh_out = work / "gh_output.txt"
+            rc = manifest_main([
+                "verify-pushed-arch",
+                "--arch", "amd64",
+                "--manifest-file", str(manifest_path),
+                "--expected-config-digest", cfg_digest,
+                "--expected-manifest-digest", expected_manifest,
+                "--github-output", str(gh_out),
+            ])
+            self.assertEqual(rc, 0)
+            output_text = gh_out.read_text(encoding="utf-8")
+            self.assertIn(f"manifest_digest={expected_manifest}\n", output_text)
+            self.assertIn(f"config_digest={cfg_digest}\n", output_text)
+
+            with self.assertRaisesRegex(ValueError, "manifest digest"):
+                verify_pushed_arch_manifest(
+                    arch="amd64",
+                    manifest_file=manifest_path,
+                    expected_config_digest=cfg_digest,
+                    expected_manifest_digest="sha256:" + "f" * 64,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

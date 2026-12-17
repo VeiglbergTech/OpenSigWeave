@@ -153,6 +153,49 @@ def _commit_changed_files(repo_dir: Path, sha: str) -> tuple[str, ...]:
     return files
 
 
+def normalize_unified_patch(patch_text: str) -> tuple[str, ...]:
+    """Extract exact +/- change lines from a unified diff, ignoring shifted hunk line numbers."""
+    if not isinstance(patch_text, str) or not patch_text.strip():
+        raise ValueError("Missing or empty patch content")
+    changes: list[str] = []
+    for line in patch_text.splitlines():
+        if line.startswith(("+++ ", "--- ", "@@ ")):
+            continue
+        if line.startswith(("+", "-")) or line == r"\ No newline at end of file":
+            changes.append(line)
+    if not changes:
+        raise ValueError("Patch contains no verifiable content changes")
+    return tuple(changes)
+
+
+def _commit_file_patches(repo_dir: Path, sha: str) -> dict[str, tuple[str, object]]:
+    """Map each changed file in a commit to its normalized patch lines (or blob SHA for binary)."""
+    diff_text = _run_git(repo_dir, "diff-tree", "--no-commit-id", "--no-renames", "-p", "-U0", "-r", sha)
+    if not diff_text:
+        raise ValueError(f"Commit {sha} has no diff content")
+    sections = re.split(r"(?m)^(?=diff --git )", diff_text)
+    patches: dict[str, tuple[str, object]] = {}
+    for section in sections:
+        if not section.strip():
+            continue
+        first_line = section.splitlines()[0]
+        match = re.match(r"^diff --git a/(.+) b/(.+)$", first_line)
+        if not match:
+            raise ValueError(f"Unparseable diff header in commit {sha}: {first_line!r}")
+        path = match.group(2)
+        if "Binary files " in section or "\nGIT binary patch\n" in section:
+            blob_sha = _run_git(repo_dir, "rev-parse", "--verify", f"{sha}:{path}")
+            patches[path] = ("blob", blob_sha)
+        else:
+            hunk_idx = section.find("\n@@ ")
+            if hunk_idx == -1:
+                raise ValueError(f"Missing unified diff hunk for {path} in commit {sha}")
+            patches[path] = ("patch", normalize_unified_patch(section[hunk_idx + 1:]))
+    if not patches:
+        raise ValueError(f"Commit {sha} produced no verifiable file patches")
+    return patches
+
+
 def verify_local_git_propagation(
     repo_dir: Path,
     *,
@@ -220,6 +263,10 @@ def verify_local_git_propagation(
         if _commit_changed_files(repo_dir, sec_commit) != _commit_changed_files(repo_dir, origin_sha):
             raise ValueError(
                 f"Security commit {sec_commit} modifies a different file set than reviewed {dev_ref} commit {origin_sha}"
+            )
+        if _commit_file_patches(repo_dir, sec_commit) != _commit_file_patches(repo_dir, origin_sha):
+            raise ValueError(
+                f"Security commit {sec_commit} patch content differs from reviewed {dev_ref} commit {origin_sha}"
             )
         dev_origin_commits.append(origin_sha)
 
