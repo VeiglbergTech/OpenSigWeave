@@ -54,6 +54,7 @@ LIFECYCLE_HELPER = "scripts/mailcow_lifecycle.py"
 PACKAGE_HELPER = "scripts/adapter_package.py"
 DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
 TRUST_HELPER = "scripts/adapter_trust.py"
+COMPOSE_SNAPSHOT_HELPER = "scripts/mailcow_compose_snapshot.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
 STORAGE_ROOT: Path | None = None
 STORAGE_IGNORE = b"# OpenSigWeave managed local data; never commit secrets or backups\n*\n"
@@ -76,6 +77,13 @@ def run(args: list[str], cwd: Path | None = None) -> None:
         options.update(adapter_lock.sync_subprocess_options())
     if QUIET_COMMANDS:
         options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+    if len(args) >= 3 and args[:2] == ["docker", "compose"] and cwd is not None:
+        if __package__:
+            from . import mailcow_compose_snapshot as snapshot
+        else:
+            import mailcow_compose_snapshot as snapshot
+        if snapshot.approved(cwd):
+            args = snapshot.command(cwd, args[2:])
     subprocess.run(args, cwd=cwd, check=True, **options)
 
 
@@ -357,7 +365,8 @@ def load_state() -> dict | None:
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
                              "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
-                             "package_hash", "distribution_hash", "trust_hash", "protected_key_sha256"}
+                             "package_hash", "distribution_hash", "trust_hash", "protected_key_sha256",
+                             "compose_snapshot_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -695,6 +704,7 @@ def _manager_assets() -> tuple:
         (RUNTIME / "adapter_package.py", PACKAGE_HELPER, "package_hash", 0o644),
         (RUNTIME / "adapter_distribution.py", DISTRIBUTION_HELPER, "distribution_hash", 0o644),
         (RUNTIME / "adapter_trust.py", TRUST_HELPER, "trust_hash", 0o644),
+        (RUNTIME / "mailcow_compose_snapshot.py", COMPOSE_SNAPSHOT_HELPER, "compose_snapshot_hash", 0o644),
     )
 
 
@@ -709,6 +719,7 @@ def _verify_mount_helper(state: dict) -> None:
         ("package_hash", "adapter_package.py", "signed package verifier"),
         ("distribution_hash", "adapter_distribution.py", "release distribution"),
         ("trust_hash", "adapter_trust.py", "publisher trust"),
+        ("compose_snapshot_hash", "mailcow_compose_snapshot.py", "protected Compose helper"),
     ):
         if state.get(label):
             content = checked_regular(RUNTIME / name)
@@ -1129,7 +1140,7 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
         raise ValueError("A pinned 40-character release revision is required")
     files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER,
              LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER, PACKAGE_HELPER,
-             DISTRIBUTION_HELPER, TRUST_HELPER)
+             DISTRIBUTION_HELPER, TRUST_HELPER, COMPOSE_SNAPSHOT_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -1579,6 +1590,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "package_hash": digest(values[PACKAGE_HELPER]),
                 "distribution_hash": digest(values[DISTRIBUTION_HELPER]),
                 "trust_hash": digest(values[TRUST_HELPER]),
+                "compose_snapshot_hash": digest(values[COMPOSE_SNAPSHOT_HELPER]),
                 "launcher_hash": digest(launcher_bytes()),
                 "activation_status": "prepared",
             }

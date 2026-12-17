@@ -47,6 +47,7 @@ ASSETS = (
     "scripts/adapter_trust.py",
     "scripts/mailcow_lifecycle.py",
     "scripts/mailcow_policy_mount.py",
+    "scripts/mailcow_compose_snapshot.py",
     "scripts/mailcow_setup.py",
     "scripts/osw_adapter.py",
     "scripts/sync_domain_policy.py",
