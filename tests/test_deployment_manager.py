@@ -710,7 +710,7 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
             path = Path(work) / ".env"
             path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\n', encoding="utf-8")
             path.chmod(0o600)
-            with patch.object(update, "ENV", path), self.assertRaises(update.DeploymentError):
+            with patch.object(update, "ENV", path), self.assertRaisesRegex(Exception, "Managed Beta requires persistent local Compose image selection"):
                 update.beta_local_image()
 
 
