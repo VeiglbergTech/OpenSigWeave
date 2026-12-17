@@ -171,6 +171,72 @@ def _install_verified_beta() -> None:
     finalize(JOURNAL, METADATA, inspected)
 
 
+def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
+    """Commit a same-channel Beta update only after the legacy updater's own
+    backup, migration integrity, image identity, health and journal gates pass.
+
+    A failed or interrupted subprocess leaves our separate recovery blocker,
+    preventing a second attempt that could overwrite post-migration data.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_compose import assert_beta_pinned
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_compose import assert_beta_pinned
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy
+    if host.bundle_mode() or host.current_channel() != "beta":
+        raise LifecycleBlocked("Managed Beta updates require the authorized Beta source checkout")
+    if args.skip_start or args.resume:
+        raise LifecycleBlocked("Managed Beta updates require verified post-update health before committing metadata")
+    # Explicitly refuse insecure source selectors or environment overrides.
+    host.pristine()
+    assert_beta_pinned(host.parse_env(ROOT / ".env"))
+    if record.get("compose_project") is None:
+        raise LifecycleBlocked("Cannot update an installation without an immutable Compose project identity")
+    remote = host.remote_sha("beta")
+    if remote == record["git_commit"]:
+        # For an unchanged source, the existing updater can still validate a
+        # stale/replaced local image, but its decision remains health-gated.
+        pass
+    if not isinstance(remote, str) or not __import__("re").fullmatch(r"[a-f0-9]{40}", remote):
+        raise LifecycleBlocked("Beta target is not an exact Git commit")
+    options: list[str] = ["--beta"]
+    for enabled, flag in (
+        (args.yes, "--yes"),
+        (args.approve_breaking, "--approve-breaking"),
+        (args.continue_without_backup, "--continue-without-backup"),
+    ):
+        if enabled:
+            options.append(flag)
+    if args.continue_without_backup and not args.yes:
+        raise LifecycleBlocked("An explicit unbacked update requires --yes")
+    # Provenance and lifecycle transaction identity are durable before the
+    # audited updater may check out any source or touch persistent data.
+    begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
+    result = _execute("update_manager.py", *options)
+    if result != 0:
+        raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
+    inspected = inspect_legacy()
+    if (inspected["channel"] != "beta"
+            or inspected["git_commit"] != remote
+            or inspected.get("compose_project") != record["compose_project"]):
+        raise LifecycleBlocked("Updated Beta provenance differs from approved target")
+    inspected["last_successful_operation"] = "update"
+    # The legacy updater already verified backup policy, migration integrity,
+    # image and running container before returning a successful exit code.
+    stages = ("preflight", "backup-verified", "artifact-verified",
+              "migration", "restart-verify", "commit-metadata")
+    for previous, following in zip(stages, stages[1:]):
+        advance(JOURNAL, expected_stage=previous, next_stage=following)
+    finalize(JOURNAL, METADATA, inspected)
+    print(f"Verified managed Beta update complete: {remote}")
+    return 0
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
@@ -231,9 +297,11 @@ def dispatch(argv: list[str] | None = None) -> int:
             "update_manager.py", plan_mode,
             *(["--beta"] if target == "beta" else []),
         )
-    # No deployment mutation is permitted until the legacy updater's journal
-    # and the persistent channel metadata are committed as one verified lifecycle.
-    raise LifecycleBlocked("Unified channel update requires verified metadata commit and Compose pinning; use the existing audited update manager until migration is completed")
+    if target == "beta":
+        return _update_verified_beta(record, args)
+    # Stable execution is still gated on immutable GHCR registry manifests
+    # and compatible Stable bundle release upgrades.
+    raise LifecycleBlocked("Stable deployment update requires verified registry digest and release compatibility")
 
 
 def main(argv: list[str] | None = None) -> int:
