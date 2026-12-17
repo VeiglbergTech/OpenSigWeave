@@ -165,7 +165,13 @@ def approve(root: Path, candidate: Path, sha256: str) -> str:
     if data is None or _sha(data) != sha256:
         raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_CANDIDATE_CHANGED")
     config = validate(data)
-    mount._trusted_directory(STORE.parent)
+    parent = STORE.parent
+    mount._trusted_directory(parent.parent, create=True)
+    if not os.path.lexists(parent):
+        parent.mkdir(mode=0o700)
+    mount._trusted_directory(parent)
+    if stat.S_IMODE(parent.stat().st_mode) & 0o077:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_PARENT_NOT_PRIVATE")
     if not os.path.lexists(STORE):
         STORE.mkdir(mode=0o700)
     _private_directory()
