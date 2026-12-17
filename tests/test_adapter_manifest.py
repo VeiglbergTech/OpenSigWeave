@@ -49,6 +49,17 @@ class AdapterManifestTests(unittest.TestCase):
         with patch.dict(os.environ, {"OSW_RELEASE_TAG": "2026.12-alpha"}), self.assertRaises(ValueError):
             manifest.build_manifest(self.root)
 
+    def test_security_patch_tags_keep_stable_engine_identity(self):
+        for tag in ("2026.12-sec1", "2026.12-sec10", "2026.12.1", "2026.12.12"):
+            with self.subTest(tag=tag), patch.dict(os.environ, {"OSW_RELEASE_TAG": tag}):
+                self.assertEqual(manifest.engine_identity(), (tag, "a" * 40, "stable"))
+                result = manifest.build_manifest(self.root)
+                self.assertEqual(result["engine_version"], tag)
+                self.assertFalse(result["installable"])
+        for tag in ("2026.12-sec0", "2026.12.0", "2026.12-sec01", "2026.12-rehearsal1", "2026.12-sec1-rehearsal1"):
+            with self.subTest(tag=tag), patch.dict(os.environ, {"OSW_RELEASE_TAG": tag}):
+                self.assertEqual(manifest.engine_identity(), ("", "", ""))
+
     def test_missing_and_symlink_fail_closed(self):
         path = self.root / manifest.FILES[0]
         path.unlink()

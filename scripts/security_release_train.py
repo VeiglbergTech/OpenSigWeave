@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -42,8 +42,10 @@ DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_MIRROR_HOSTS = frozenset({"download.opensuse.org", "downloadcontent.opensuse.org"})
 ALLOWED_REGISTRY_HOSTS = frozenset({"registry.opensuse.org", "auth.opensuse.org"})
+FORBIDDEN_SECURITY_PATCH_FILES = frozenset({"alembic.ini"})
+FORBIDDEN_SECURITY_PATCH_DIRS = ("migrations/", "experiments/")
 FORBIDDEN_SECURITY_PATCH_PREFIXES = ("migrations/", "alembic.ini", "experiments/")
-ALLOWED_SECURITY_PATCH_PREFIXES = (
+ALLOWED_SECURITY_PATCH_FILES = frozenset({
     "Dockerfile",
     "requirements.txt",
     "compose.yaml",
@@ -58,6 +60,8 @@ ALLOWED_SECURITY_PATCH_PREFIXES = (
     "update.sh",
     "generate_config.sh",
     "export_backup_key.sh",
+})
+ALLOWED_SECURITY_PATCH_DIRS = (
     "src/",
     "core/",
     "adapters/",
@@ -70,6 +74,7 @@ ALLOWED_SECURITY_PATCH_PREFIXES = (
     "docs/",
     ".github/",
 )
+ALLOWED_SECURITY_PATCH_PREFIXES = tuple(sorted(ALLOWED_SECURITY_PATCH_FILES)) + ALLOWED_SECURITY_PATCH_DIRS
 MAX_TWO_HOUR_SECONDS = 7200
 
 
@@ -82,9 +87,10 @@ def validate_security_patch_paths(changed_paths: list[str]) -> None:
     for path in changed_paths:
         if not isinstance(path, str) or not path or path.startswith("/") or ".." in Path(path).parts:
             raise ValueError(f"Invalid path in security release diff: {path!r}")
-        if path in FORBIDDEN_SECURITY_PATCH_PREFIXES or path.startswith(FORBIDDEN_SECURITY_PATCH_PREFIXES):
+        if path in FORBIDDEN_SECURITY_PATCH_FILES or path.startswith(FORBIDDEN_SECURITY_PATCH_DIRS):
             raise ValueError(f"Security-only release cannot modify restricted path: {path}")
-        if not (path in ALLOWED_SECURITY_PATCH_PREFIXES or path.startswith(ALLOWED_SECURITY_PATCH_PREFIXES)):
+        # Exact file names must match exactly; only directories match by prefix.
+        if not (path in ALLOWED_SECURITY_PATCH_FILES or path.startswith(ALLOWED_SECURITY_PATCH_DIRS)):
             raise ValueError(f"Path outside security-only release scope: {path}")
 
 
@@ -140,7 +146,7 @@ def _run_git(repo_dir: Path, *args: str) -> str:
 
 
 def _commit_changed_files(repo_dir: Path, sha: str) -> tuple[str, ...]:
-    output = _run_git(repo_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
+    output = _run_git(repo_dir, "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", sha)
     files = tuple(sorted(line for line in output.splitlines() if line.strip()))
     if not files:
         raise ValueError(f"Commit {sha} changes no files")
@@ -177,7 +183,9 @@ def verify_local_git_propagation(
             raise ValueError("Security branch shares unapproved commits with beta")
 
     diff_paths = [
-        line for line in _run_git(repo_dir, "diff", "--name-only", f"{main_sha}..{security_sha}").splitlines()
+        line for line in _run_git(
+            repo_dir, "diff", "--no-renames", "--name-only", f"{main_sha}..{security_sha}"
+        ).splitlines()
         if line.strip()
     ]
     validate_security_patch_paths(diff_paths)
@@ -290,14 +298,12 @@ def _fetch_upstream_tumbleweed_digest() -> str:
     if status == 401 and www_auth:
         realm, service, scope = _parse_bearer_challenge(www_auth)
         parsed = urlsplit(realm)
-        query_parts = []
-        if service:
-            query_parts.append(f"service={service}")
-        if scope:
-            query_parts.append(f"scope={scope}")
+        if parsed.query or parsed.fragment:
+            raise RuntimeError("Untrusted registry token realm")
+        query = {key: value for key, value in (("service", service), ("scope", scope)) if value}
         token_path = parsed.path or "/"
-        if query_parts:
-            token_path = f"{token_path}?{'&'.join(query_parts)}"
+        if query:
+            token_path = f"{token_path}?{urlencode(query)}"
         auth_conn = HTTPSConnection(parsed.hostname or "", timeout=15)
         try:
             auth_conn.request(
@@ -380,14 +386,28 @@ def _load_arch_evidence(evidence_dir: Path, arch: str) -> dict[str, object]:
     sbom = json.loads((evidence_dir / "sbom.cdx.json").read_text(encoding="utf-8"))
     kdc_surface = json.loads((evidence_dir / "kerberos-kdc-surface.json").read_text(encoding="utf-8"))
 
-    verified = verify_tumbleweed_security(trivy, inventory, sbom, kdc_surface)
+    # The release gates (docker-image-audit, publish_arch) keep rejecting
+    # HIGH/CRITICAL findings. The watch must still report them with a detection
+    # timestamp, so structural checks run on a copy without vulnerability rows
+    # while the findings themselves are recorded as an alert.
+    all_findings = sorted(
+        {
+            (str(v.get("VulnerabilityID") or ""), str(v.get("PkgName") or ""), str(v.get("Severity") or "").upper())
+            for result in (trivy.get("Results") or [])
+            if isinstance(result, dict)
+            for v in (result.get("Vulnerabilities") or [])
+            if isinstance(v, dict) and str(v.get("Severity") or "").upper() in {"HIGH", "CRITICAL"}
+        }
+    )
+    structural = dict(trivy)
+    if isinstance(trivy.get("Results"), list):
+        structural["Results"] = [
+            {key: value for key, value in result.items() if key != "Vulnerabilities"}
+            if isinstance(result, dict) else result
+            for result in trivy["Results"]
+        ]
+    verified = verify_tumbleweed_security(structural, inventory, sbom, kdc_surface)
     packages = extract_verified_packages(inventory)
-    all_findings = [
-        v
-        for result in (trivy.get("Results") or [])
-        for v in (result.get("Vulnerabilities") or [])
-        if str(v.get("Severity") or "").upper() in {"HIGH", "CRITICAL"}
-    ]
     return {
         "os": verified["os"],
         "rpm_packages": verified["rpm_packages"],
@@ -395,6 +415,9 @@ def _load_arch_evidence(evidence_dir: Path, arch: str) -> dict[str, object]:
         "cve_2026_137717": verified["cve_2026_137717"],
         "packages": packages,
         "high_critical_findings": len(all_findings),
+        "high_critical_ids": [
+            {"id": vid, "package": pkg, "severity": sev} for vid, pkg, sev in all_findings
+        ],
     }
 
 
@@ -462,7 +485,9 @@ def evaluate_upstream_watch(
             "amd64": amd64_data["packages"],
             "arm64": arm64_data["packages"],
         },
-        "action_required": digest_drift,
+        "action_required": digest_drift or bool(
+            amd64_data["high_critical_findings"] or arm64_data["high_critical_findings"]
+        ),
     }
 
 
@@ -691,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prop.add_argument("--security-ref", required=True)
     p_prop.add_argument("--dev-ref", default="dev")
     p_prop.add_argument("--beta-ref", default="beta")
+    p_prop.add_argument("--require-beta", action="store_true",
+                        help="Fail unless beta already contains every cherry-picked fix")
     p_prop.add_argument("--output", type=Path)
 
     args = parser.parse_args(argv)
@@ -716,8 +743,17 @@ def main(argv: list[str] | None = None) -> int:
                     f"- Base digest drift detected: `{result['digest_drift_detected']}`",
                     f"- AMD64 packages: `{json.dumps(result['verified_packages']['amd64'], sort_keys=True)}`",
                     f"- ARM64 packages: `{json.dumps(result['verified_packages']['arm64'], sort_keys=True)}`",
+                    f"- HIGH/CRITICAL findings: amd64={result['architectures']['amd64']['high_critical_findings']}, "
+                    f"arm64={result['architectures']['arm64']['high_critical_findings']}",
+                    f"- Action required: `{result['action_required']}`",
                 ],
             )
+            if result["digest_drift_detected"]:
+                print("::warning::Tumbleweed base image digest drift detected; review a security-only rebuild")
+            for arch in ("amd64", "arm64"):
+                count = result["architectures"][arch]["high_critical_findings"]
+                if count:
+                    print(f"::warning::{count} HIGH/CRITICAL finding(s) in {arch} image evidence")
         elif args.command == "lead-time":
             if args.verified_packages_json:
                 verified_packages = json.loads(args.verified_packages_json)
@@ -785,6 +821,10 @@ def main(argv: list[str] | None = None) -> int:
                 beta_ref=args.beta_ref,
             )
             _write_json(args.output, result)
+            if args.require_beta and not result["beta_contains_all"]:
+                raise ValueError(
+                    f"beta does not yet contain security fixes: {result['missing_in_beta']}"
+                )
         print(json.dumps(result, sort_keys=True))
         return 0
     except (ValueError, KeyError, OSError, RuntimeError, Exception) as exc:
