@@ -122,6 +122,50 @@ This is **not** general ACL trust-boundary support: non-root-equivalent writers
 to the Mailcow project are still rejected. The separate root-controlled
 Compose snapshot/cutover architecture needed to support them remains open.
 
+## Root-approved Compose snapshot and privileged command isolation
+
+The adapter now ships the signed `mailcow_compose_snapshot.py` helper.
+Its first-use approval consumes a **separately reviewed, root-owned,
+SHA-256-pinned, fully resolved Compose JSON** document, not Mailcow's
+ACL-writable project YAML. Approval is deliberate and cannot adopt an
+existing or modified receipt, configuration or protected `.env` file.
+The approved material lives under
+`/var/lib/opensigweave-adapter/private/compose-snapshot` (0700).
+A SHA-256 approval receipt binds it to the exact Mailcow root and project.
+
+For a root-run approval from a trusted copy of this source tree:
+
+```bash
+python3 -m scripts.mailcow_compose_snapshot \
+  --root /opt/mailcow-dockerized \
+  --candidate /root/reviewed-mailcow-compose.json \
+  --sha256 <approved-64-character-sha256>
+```
+
+The candidate must be placed independently under a root-owned protected
+ancestor and reviewed *before* approval. Do not generate or approve one by
+blindly running Docker Compose as root against a writable Mailcow directory.
+
+When an approval is present, OpenSigWeave's central Compose runner,
+effective configuration inspection, container lookup, bootstrap discovery
+and compatibility probes use explicit `-f`, `--project-directory` and
+`--env-file` values referencing the protected snapshot. Other Mailcow
+Compose override files and implicit environment files are not selected.
+Any changed/missing approval material fails closed. Validation rejects
+indirect Compose includes, build contexts, service `env_file`, variable
+interpolation, privileged Rspamd configuration, unresolved bind paths,
+Docker socket mounts and aliases of private OSW storage outside the
+one expected Rspamd read-only Engine key mount.
+
+**The snapshot is deliberately not automatic ACL permission approval.**
+Existing Mailcow directory/adapter-runtime integrity guards remain active.
+Additionally, every change to the Compose project requires an explicitly
+reviewed, re-approved snapshot; the current single-generation approval
+does not yet implement a transactional snapshot replacement. These two
+items, together with full Rspamd/SMTP beta acceptance, must be complete
+before non-root-equivalent writers on Mailcow project paths can be
+supported. No existing Mailcow permissions or ACLs are changed.
+
 ## Implementation stages and acceptance
 
 1. **Completed in draft #77:** classify effective named-user/group ACL writers, ACL masks and default ACLs, and report the rejecting path; validate project inputs before executing root-run Compose discovery. An ACL writer is now accepted **only when already independently root-equivalent through a verified root-owned, root-served Unix Docker socket, unrestricted rootful Docker daemon without authorization plugins or user namespaces, and actual OS group membership**, or a root-only GID-0 group. A user name, web checkbox, or ordinary sudo group alone never authorizes an ACL writer. A daemon with non-root peer credentials fails closed. This narrow host authorization does not imply a general safe protected activation design.
