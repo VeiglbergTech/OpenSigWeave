@@ -393,9 +393,13 @@ class LifecycleCliTests(unittest.TestCase):
             lock.return_value.__exit__ = lambda *a: None
             compose.side_effect = lambda *args, **kwargs: effective if args[0] == "config" else ""
             self.assertEqual(cli._repair_verified_beta(record), 0)
-            self.assertEqual(compose.call_count, 3)
-            service = compose.call_args_list[2]
+            self.assertEqual(compose.call_count, 4)
             self.assertEqual(compose.call_args_list[1].args[0], "ps")
+            build = compose.call_args_list[2]
+            self.assertEqual(build.args[0], "build")
+            self.assertIn("--no-cache", build.args)
+            self.assertEqual(build.args[-1], "opensigweave")
+            service = compose.call_args_list[3]
             self.assertEqual(service.args[0], "up")
             self.assertIn("--no-build", service.args)
             self.assertIn("--no-deps", service.args)
