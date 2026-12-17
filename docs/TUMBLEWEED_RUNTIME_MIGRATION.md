@@ -21,6 +21,16 @@ Issue #79's earlier statement that no production candidate was authorized is sup
 
 The independent [SUSE record](https://www.suse.com/security/cve/CVE-2026-137717.html) describes a krb5 KDC denial of service for upstream versions earlier than 1.22.4 and is currently `Pending`. The experiment installed `krb5 1.22.3-2.1` on both architectures. Do **not** mark this CVE resolved from the zero-findings Trivy result. A vendor-verified patched RPM or a newer upstream version and complete scanner inventory are required before release. If an applicable fix is unavailable, the build/release must remain blocked; never allowlist the CVE merely to pass CI.
 
+### Kerberos KDC-specific applicability evidence — December 2026
+
+**CVE-2026-137717 is a KDC server vulnerability**, where unauthenticated AS-REQ messages can exhaust the Kerberos Key Distribution Center stack. MIT fixed upstream `krb5` 1.22.4; openSUSE Tumbleweed's experimental image still had the older `krb5` 1.22.3. The `krb5` *client* RPM is not equivalent to `krb5-server`: openSUSE publishes KDC as a separate server RPM.
+
+For **each final image and CPU architecture**, CI now requires the RPM inventory, Trivy OS and Python scans, CycloneDX SBOM, and an independent file-existence/command-path scan performed inside that exact non-root read-only image. The gate refuses a pre-1.22.4 package unless there is **no** `krb5-server`, `krb5-mini`, or Heimdal server RPM, **no** executable `krb5kdc` on PATH, and no server binaries at the explicit KDC installation paths. If every check passes, this specific KDC vulnerability is **not applicable** to the OSW application container because the affected KDC server code is not present; it is **not** called patched. If verification fails or the server component is added later, the gate blocks. Every reported vulnerability remains in the raw scan; no global allowlist, scanner skip or security-policy weakening is permitted. The preferable long-term remediation remains a verified signed upstream 1.22.4/vendor-backport update.
+
+This does **not** assess other krb5 1.22.4 security changes affecting client libraries, nor a separately hosted Samba Active Directory KDC: they have their own security exposure and must be patched independently.
+
+Sources: [MIT krb5 1.22.4 release](https://www.mit.edu/~kerberos/krb5-latest/), [SUSE CVE](https://www.suse.com/security/cve/CVE-2026-137717.html), [openSUSE krb5-server packaging](https://www.rpmfind.net/linux/RPM/opensuse/tumbleweed/x86_64/krb5-server-1.22.3-1.1.x86_64.html).
+
 ## Migration inventory
 
 | Area | `dev` baseline | Required migration action |
