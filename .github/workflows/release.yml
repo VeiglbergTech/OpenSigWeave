@@ -376,7 +376,11 @@ jobs:
               --blocker "external-timestamps|Release Maintainer|Detection and upstream vendor fix availability timestamps were not recorded in commit trailers"
             )
           fi
-          python3 scripts/security_release_train.py lead-time "${sla_args[@]}"
+          # Reporting only: the alias above is already digest-verified, so an
+          # exceeded or unparseable SLA record must not fail after publication.
+          if ! python3 scripts/security_release_train.py lead-time "${sla_args[@]}"; then
+            echo "::warning::Two-hour lead-time record incomplete or target exceeded without documented blocker; maintainer must record blocker and owner"
+          fi
           {
             echo "## GHCR release image"
             echo "Published: \`$IMAGE_NAME:$VERSION\` (\`$INDEX_DIGEST\`)"

@@ -10,7 +10,7 @@ import stat
 
 REPOSITORY = "VeiglbergTech/OpenSigWeave"
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
+VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*|\.[1-9][0-9]*)?\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 MAX_FILE = 1024 * 1024
 # The shell lifecycle and existing Lua modules form the exact source inventory.

@@ -162,6 +162,122 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                     upstream_digest=PINNED_DIGEST,
                 )
 
+    def test_exact_file_names_do_not_match_by_prefix(self):
+        for bad in (["Dockerfile.bad"], ["main.py.bak"], ["requirements.txt.orig"], ["alembic.ini.bak"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_security_patch_paths(bad)
+        validate_security_patch_paths(["compose.native-https.yaml", "core/adapter_manifest.py"])
+
+    def test_watch_reports_cve_findings_instead_of_aborting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            amd64 = work / "amd64"
+            arm64 = work / "arm64"
+            _write_arch_evidence(amd64)
+            _write_arch_evidence(arm64)
+            trivy_path = amd64 / "trivy.json"
+            trivy = json.loads(trivy_path.read_text(encoding="utf-8"))
+            trivy["Results"][0]["Vulnerabilities"] = [
+                {"VulnerabilityID": "CVE-2026-0001", "PkgName": "openssl", "Severity": "CRITICAL"},
+                {"VulnerabilityID": "CVE-2026-0002", "PkgName": "zlib", "Severity": "LOW"},
+            ]
+            trivy_path.write_text(json.dumps(trivy), encoding="utf-8")
+            report = evaluate_upstream_watch(
+                dockerfile_path=ROOT / "Dockerfile",
+                amd64_evidence=amd64,
+                arm64_evidence=arm64,
+                detection_timestamp="2026-12-17T10:00:00Z",
+                upstream_digest=PINNED_DIGEST,
+            )
+            self.assertFalse(report["digest_drift_detected"])
+            self.assertTrue(report["action_required"])
+            self.assertEqual(report["architectures"]["amd64"]["high_critical_findings"], 1)
+            self.assertEqual(
+                report["architectures"]["amd64"]["high_critical_ids"],
+                [{"id": "CVE-2026-0001", "package": "openssl", "severity": "CRITICAL"}],
+            )
+            self.assertEqual(report["architectures"]["arm64"]["high_critical_findings"], 0)
+            from contextlib import redirect_stdout
+            import io
+            from scripts.security_release_train import main as train_main
+            summary_path = work / "watch-summary.md"
+            cli_out = io.StringIO()
+            with redirect_stdout(cli_out):
+                rc = train_main([
+                    "monitor",
+                    "--dockerfile", str(ROOT / "Dockerfile"),
+                    "--amd64-evidence", str(amd64),
+                    "--arm64-evidence", str(arm64),
+                    "--upstream-digest", "sha256:" + "1" * 64,
+                    "--summary", str(summary_path),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("::warning::Tumbleweed base image digest drift detected", cli_out.getvalue())
+            self.assertIn("::warning::1 HIGH/CRITICAL finding(s) in amd64 image evidence", cli_out.getvalue())
+            self.assertIn("Action required: `True`", summary_path.read_text(encoding="utf-8"))
+            # Structural evidence gaps still fail closed.
+            trivy["Results"] = [{"Class": "os-pkgs"}]
+            trivy_path.write_text(json.dumps(trivy), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeSecurityError, "coverage"):
+                evaluate_upstream_watch(
+                    dockerfile_path=ROOT / "Dockerfile",
+                    amd64_evidence=amd64,
+                    arm64_evidence=arm64,
+                    upstream_digest=PINNED_DIGEST,
+                )
+
+    def test_registry_token_query_is_urlencoded_and_realm_query_rejected(self):
+        from unittest.mock import patch
+        import scripts.security_release_train as train
+
+        calls = []
+
+        class Response:
+            def __init__(self, status, headers=None, body=b""):
+                self.status = status
+                self._headers = headers or {}
+                self._body = body
+
+            def read(self, _limit):
+                return self._body
+
+            def getheader(self, name):
+                return self._headers.get(name)
+
+        class Connection:
+            def __init__(self, host, timeout):
+                self.host = host
+
+            def request(self, method, path, headers=None):
+                calls.append((self.host, method, path, dict(headers or {})))
+
+            def getresponse(self):
+                host, method, path, headers = calls[-1]
+                if host == "auth.opensuse.org":
+                    return Response(200, body=b'{"token": "t"}')
+                if "Authorization" in headers:
+                    return Response(200, {"Docker-Content-Digest": PINNED_DIGEST})
+                return Response(401, {"WWW-Authenticate": challenge})
+
+            def close(self):
+                pass
+
+        challenge = ('Bearer realm="https://auth.opensuse.org/api/v2/token",'
+                     'service="SUSE Linux Docker Registry",scope="repository:opensuse/tumbleweed:pull"')
+        with patch.object(train, "HTTPSConnection", Connection):
+            self.assertEqual(train._fetch_upstream_tumbleweed_digest(), PINNED_DIGEST)
+        token_path = [c[2] for c in calls if c[0] == "auth.opensuse.org"][0]
+        self.assertEqual(
+            token_path,
+            "/api/v2/token?service=SUSE+Linux+Docker+Registry&scope=repository%3Aopensuse%2Ftumbleweed%3Apull",
+        )
+        challenge = 'Bearer realm="https://auth.opensuse.org/token?x=1",service="s"'
+        calls.clear()
+        with patch.object(train, "HTTPSConnection", Connection), self.assertRaises(RuntimeError):
+            train._fetch_upstream_tumbleweed_digest()
+        with self.assertRaises(RuntimeError):
+            train._parse_bearer_challenge('Bearer realm="https://evil.example.test/token"')
+
     def test_assess_two_hour_target_and_external_dependency_disclosure(self):
         pkgs = {
             "amd64": {"krb5": "1.22.4-1.1"},
@@ -288,9 +404,10 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             self.assertTrue(before_beta_prop["dev_contains_all"])
             self.assertFalse(before_beta_prop["beta_contains_all"])
 
-            # Independently propagate CVE fix 1 into beta.
+            # Propagate CVE fix 1 into beta via the only allowed path:
+            # the verified dev -> beta fast-forward.
             _git(repo, "checkout", "beta")
-            _git(repo, "cherry-pick", "-x", sec1_dev)
+            _git(repo, "merge", "--ff-only", "dev")
             after_beta_prop = verify_local_git_propagation(
                 repo,
                 main_ref="main",
@@ -333,6 +450,30 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             self.assertTrue(consecutive["dev_contains_all"])
             self.assertFalse(consecutive["beta_contains_all"])
 
+            from scripts.security_release_train import main as train_main
+            from contextlib import redirect_stderr, redirect_stdout
+            import io
+            cli = ["verify-propagation", "--repo-dir", str(repo), "--security-ref", "security/2026.11-sec2"]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(train_main(cli), 0)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(train_main(cli + ["--require-beta"]), 1)
+            self.assertIn("beta does not yet contain", err.getvalue())
+
+            # Negative check: renaming a migration out of migrations/ is still detected.
+            _git(repo, "checkout", "-b", "security/2026.11-sec5", "main")
+            _git(repo, "mv", "migrations/0001.py", "src/moved.py")
+            _git(repo, "commit", "-m", f"fix: rename\n\n(cherry picked from commit {sec2_dev})")
+            with self.assertRaisesRegex(ValueError, "restricted path: migrations/0001.py"):
+                verify_local_git_propagation(
+                    repo,
+                    main_ref="main",
+                    security_ref="security/2026.11-sec5",
+                    dev_ref="dev",
+                    beta_ref="beta",
+                )
+
             # Negative check 1: branching security directly from beta fails ancestry check.
             _git(repo, "checkout", "-b", "security/2026.11-sec3", "beta")
             with self.assertRaisesRegex(ValueError, "branch cleanly from main"):
@@ -366,6 +507,18 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                     repo,
                     base_ref="main",
                     target_ref="security/2026.11-sec4",
+                )
+
+            # Negative check: removing a .env.example key breaks rollback compatibility.
+            _git(repo, "checkout", "-b", "security/2026.11-sec6", "main")
+            (repo / ".env.example").write_text("SECRET_KEY=replace\n", encoding="utf-8")
+            _git(repo, "add", ".env.example")
+            _git(repo, "commit", "-m", "bad env removal")
+            with self.assertRaisesRegex(RuntimeError, "removed configuration keys"):
+                verify_rollback_compatibility(
+                    repo,
+                    base_ref="main",
+                    target_ref="security/2026.11-sec6",
                 )
 
     def test_security_release_train_documentation_coverage(self):

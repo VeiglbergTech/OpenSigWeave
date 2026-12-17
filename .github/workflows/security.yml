@@ -383,6 +383,8 @@ jobs:
   tumbleweed-security-watch:
     name: Tumbleweed upstream digest and security watch
     needs: [docker-image-audit]
+    # Report detection even on the day a CVE makes the image audit fail.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
