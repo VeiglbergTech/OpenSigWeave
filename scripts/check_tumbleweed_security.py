@@ -23,9 +23,15 @@ def rpm_inventory(content: str) -> dict[str, tuple[str, str, str]]:
         if len(fields) != 4 or any(not item for item in fields):
             raise RuntimeSecurityError("Malformed RPM inventory")
         name, version, arch, source = fields
-        if name in result:
-            raise RuntimeSecurityError(f"Duplicate RPM {name}")
-        result[name] = (version, arch, source)
+        # RPM can retain multiple installed gpg-pubkey records with
+        # different key IDs. Those are valid and must stay in the inventory.
+        key = name
+        if key in result:
+            if name == "gpg-pubkey":
+                key = f"{name}@{version}"
+            if key in result:
+                raise RuntimeSecurityError(f"Ambiguous duplicate RPM {name}")
+        result[key] = (version, arch, source)
     if len(result) < 30:
         raise RuntimeSecurityError("Missing or incomplete RPM inventory")
     return result

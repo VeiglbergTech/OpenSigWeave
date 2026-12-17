@@ -76,6 +76,14 @@ class TumbleweedSecurityTests(unittest.TestCase):
         with self.assertRaises(RuntimeSecurityError):
             verify(report, inventory, {}, surface)
 
+    def test_multiple_signing_key_records_remain_inventory_visible(self):
+        rows = [f"lib-{i}\t1.0.0-1\tx86_64\tlib.src.rpm" for i in range(35)]
+        rows += ["gpg-pubkey\t1.1-1\tnoarch\t(none)",
+                 "gpg-pubkey\t2.2-1\tnoarch\t(none)"]
+        packages = rpm_inventory("\n".join(rows))
+        self.assertIn("gpg-pubkey", packages)
+        self.assertIn("gpg-pubkey@2.2-1", packages)
+
     def test_rpm_inventory_parsing(self):
         with self.assertRaises(RuntimeSecurityError):
             rpm_inventory("broken inventory")

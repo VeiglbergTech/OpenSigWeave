@@ -164,7 +164,15 @@ def exercise(t, server):
                         while prompt not in output:
                             if (time.monotonic() > deadline or process.poll() is not None
                                     or len(output) > 65536):
-                                t.fail("Expected bootstrap prompt missing: " + prompt.decode())
+                                # This historical bootstrap test runs against a disposable
+                                # adapter stub. Redact high-entropy output before including
+                                # any failure diagnostics in public CI logs.
+                                safe = output.decode("utf-8", "replace")
+                                safe = safe.replace(main.ENGINE_API_KEY, "[redacted]")
+                                safe = re.sub(r"[A-Za-z0-9_./+-]{32,}", "[redacted]", safe)
+                                t.fail("Expected bootstrap prompt missing: " + prompt.decode()
+                                       + " (exit=" + str(process.poll()) + ")"
+                                       + "; sanitized output: " + safe[-1800:])
                             if select.select([master], [], [], 0.2)[0]:
                                 output += os.read(master, 4096)
                         t.assertFalse(main.ENGINE_API_KEY.encode() in output)
