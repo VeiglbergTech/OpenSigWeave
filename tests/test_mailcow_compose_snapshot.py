@@ -96,6 +96,17 @@ class ComposeSnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "COMPOSE_SNAPSHOT"):
                 snap.validate(json.dumps(value).encode())
 
+    def test_docker_socket_and_private_storage_never_leak_to_other_services(self):
+        value = json.loads(self.data())
+        for source in ("/var/run/docker.sock", str(snap.STORE.parent),
+                       str(snap.STORE), "/"):
+            with self.subTest(source=source):
+                data = json.loads(json.dumps(value))
+                data["services"]["other"]["volumes"] = [
+                    {"type": "bind", "source": source, "target": "/expose", "read_only": True}]
+                with self.assertRaisesRegex(ValueError, "PROTECTED_SOURCE"):
+                    snap.validate(json.dumps(data).encode())
+
     def test_store_must_be_private(self):
         snap.STORE.mkdir(mode=0o755)
         self.candidate.write_bytes(self.data())
