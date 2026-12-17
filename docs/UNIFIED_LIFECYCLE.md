@@ -14,7 +14,7 @@
 | `./osw.sh update --check` | Read-only check after exact installed release verification. |
 | `./osw.sh update --dry-run` | Verified read-only preflight and source comparison. |
 | `./osw.sh update --prefetch` | Fetches approved source/release assets without service recreation or schema changes. |
-| `./osw.sh update` | Same-channel **managed Beta only**: uses the audited source updater, migration/backup rules and running health gate. After independent verification, atomically updates lifecycle metadata. |
+| `./osw.sh update` | Same-channel **managed Beta only**: uses the audited source updater, migration/backup rules and running health gate. After independent verification, atomically updates lifecycle metadata. Eligible post-update image cleanup may be requested separately. |
 | `./osw.sh repair` | **Managed Beta only**: verifies the existing image and exact installed source commit, rebuilds that commit **without Docker build cache**, independently checks the new image's revision and release identity, then recreates only the application container. Base image layers may be refreshed; application registry pulls and database migrations are prohibited. The new image ID is committed only after the healthy container is verified. |
 | `./osw.sh repair --resume` | Completes only an interrupted repair whose original image and deployment are **already healthy**. No container recreation. |
 | `./osw.sh update --resume` | Completes only the outer journal of a Beta update whose legacy updater **already finished** and whose new target is healthy. An incomplete legacy migration journal blocks this operation. |
@@ -61,3 +61,33 @@ database integrity proof. The CI and issue status must be reviewed before
 deploying this candidate.
 
 **Repair and interrupted rebuilds:** A normal Beta repair rebuilds the exact installed source commit with `docker compose build --no-cache --pull`. The build can refresh the Dockerfile's base image layers, but cannot select another OSW source revision. If interrupted after the mutable local tag has been replaced, the stored old image identity may no longer match; in that case `repair --resume` intentionally refuses recovery. Do not delete the journal or retry blindly: preserve both image IDs and perform a reviewed, isolated recovery. An unverified rebuilding operation must never be treated as a successful version update.
+
+
+## Optional cleanup of the previous image
+
+For a successful **same-channel** Beta update or Beta repair, the CLI may
+offer the English question \`Want to delete old images? [y/N]\` after
+committing the new running image identity. A non-interactive invocation and
+an empty/negative answer retain old images. Explicitly authorize unattended
+cleanup with \`./osw.sh update --cleanup-old-image\` or
+\`./osw.sh repair --cleanup-old-image\`. This cleanup option is rejected for
+read-only update checks, prefetch and interrupted-operation resume.
+
+Only the immediately previous **immutable image ID** is considered.
+Cleanup skips different release channels, identical images, different
+Compose projects, changed filesystem layouts or Alembic revisions, and any
+unavailable old Git commit. The previous image must still carry the recorded
+OSW Beta revision/release identity, have **no retained repository tags or
+registry digests**, and be unused by **all** Docker containers, including
+stopped containers from unrelated Compose projects. A second reference
+check precedes a single, non-forced \`docker image rm <exact-old-id>\`.
+No \`prune\`, force removal, volumes, base images, or foreign images are
+touched. Any uncertainty or Docker error retains the image without
+invalidating the successful operation.
+
+Cleanup removes the local quick-recovery image. It is intentionally blocked
+when database schema or persistent filesystem layout changed because
+recovery compatibility has not been independently established. Stable
+image cleanup stays disabled until digest-verified published release
+recovery has been implemented and exercised. The mere presence of a Git
+object is not proof of safe schema downgrades.
