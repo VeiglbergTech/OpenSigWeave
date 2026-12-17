@@ -234,6 +234,55 @@ class LifecycleCliTests(unittest.TestCase):
                 cli._install_verified_beta()
         execute.assert_not_called()
 
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "_execute", return_value=0)
+    def test_same_channel_beta_update_commits_only_after_verified_result(self, execute):
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        verified = dict(record)
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.parse_env", return_value={}), patch(
+                "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                "scripts.deploy_common.remote_sha", return_value="d" * 40), patch(
+                "scripts.lifecycle_journal.begin") as begin, patch(
+                "scripts.lifecycle_journal.advance") as advance, patch(
+                "scripts.lifecycle_journal.finalize") as finalize, patch(
+                "scripts.lifecycle_legacy.inspect_legacy",
+                return_value={**verified, "git_commit": "d" * 40}):
+            self.assertEqual(cli._update_verified_beta(record, cli._args(["update"])), 0)
+            execute.assert_called_once_with("update_manager.py", "--beta")
+            begin.assert_called_once()
+            self.assertEqual(advance.call_count, 5)
+            self.assertEqual(finalize.call_args.args[2]["git_commit"], "d" * 40)
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "_execute", return_value=7)
+    def test_failed_beta_updater_does_not_commit_new_metadata(self, execute):
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.parse_env", return_value={}), patch(
+                "scripts.lifecycle_compose.assert_beta_pinned"), patch(
+                "scripts.deploy_common.remote_sha", return_value="d" * 40), patch(
+                "scripts.lifecycle_journal.begin") as begin, patch(
+                "scripts.lifecycle_journal.advance") as advance, patch(
+                "scripts.lifecycle_journal.finalize") as finalize:
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._update_verified_beta(record, cli._args(["update"]))
+            begin.assert_called_once()
+            advance.assert_not_called()
+            finalize.assert_not_called()
+
+    def test_beta_update_rejects_stop_before_health(self):
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"):
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._update_verified_beta(record, cli._args(["update", "--skip-start"]))
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
