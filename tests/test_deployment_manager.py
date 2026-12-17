@@ -179,6 +179,7 @@ class ConfigTests(unittest.TestCase):
         ), patch.object(cfg, "create_config") as create:
             self.assertEqual(cfg.main(["--generate-admin-password"]), 0)
             self.assertNotIn("bind_address", create.call_args.kwargs)
+            self.assertIs(create.call_args.kwargs["native_https"], True)
         with self.assertRaises(SystemExit) as exited:
             cfg.main(["--bind-address", "127.0.0.1"])
         self.assertEqual(exited.exception.code, 2)
