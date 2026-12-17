@@ -398,20 +398,88 @@ def _resume_verified_beta_repair(record: dict) -> int:
         return 0
 
 
+def _resume_verified_beta_update(record: dict) -> int:
+    """Complete an interrupted outer Beta transaction only if the legacy
+    updater already finished and the exact target is running and healthy.
+
+    It must NEVER repeat a migration, fetch code, rebuild images or clear the
+    older update journal. A pending legacy journal requires its own separate
+    verified recovery procedure before this one can finish.
+    """
+    import re
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import advance, finalize, read_transaction
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import advance, finalize, read_transaction
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None or transaction["operation"] != "update"
+                or transaction["target_channel"] != "beta"
+                or record["channel"] != "beta"
+                or not record.get("compose_project")):
+            raise LifecycleBlocked("Recovery journal does not authorize Beta update completion")
+        target = transaction["target_commit"]
+        if not re.fullmatch(r"[a-f0-9]{40}", target):
+            raise LifecycleBlocked("Untrusted Beta recovery target")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked(
+                "Legacy update journal still exists; verified migration recovery must finish first"
+            )
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Cannot verify official Beta checkout for recovery")
+        host.pristine()
+        if host.current_sha() != target:
+            raise LifecycleBlocked("Actual source revision differs from pending target")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Beta update recovery refuses Docker/Compose host override: " + key)
+        # The independent observer checks a healthy running target, OCI
+        # provenance, matching Compose image, PostgreSQL and Alembic head.
+        actual = inspect_legacy()
+        if (actual["channel"] != "beta"
+                or actual["git_commit"] != target
+                or actual.get("compose_project") != record["compose_project"]):
+            raise LifecycleBlocked("Healthy recovered Beta target could not be verified")
+        # This recovery cannot prove that a new migration's retained data was
+        # correct unless the legacy updater has already completed and removed
+        # its journal. The live Alembic and storage checks remain mandatory.
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        stage = transaction["stage"]
+        if stage not in stages:
+            raise LifecycleBlocked("Invalid Beta update recovery stage")
+        for previous, following in zip(stages[stages.index(stage):], stages[stages.index(stage) + 1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        actual["last_successful_operation"] = "update"
+        finalize(JOURNAL, METADATA, actual)
+        print("Verified already healthy Beta update and cleared outer recovery journal")
+        return 0
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
-        # A repair resume is the sole explicit exception: it may ONLY
-        # validate the already healthy exact image and close its journal.
-        if args.command == "repair" and args.resume:
+        # Resume never deploys or migrates: it only validates an already
+        # healthy exact target before clearing a journal.
+        if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
             record = read(METADATA)
             if record is None:
-                raise LifecycleBlocked("Cannot resume repair without installed deployment identity")
-            return _resume_verified_beta_repair(record)
+                raise LifecycleBlocked("Cannot resume without previous installed deployment identity")
+            if args.command == "repair":
+                return _resume_verified_beta_repair(record)
+            if (args.beta or args.stable or args.yes or args.approve_breaking
+                    or args.continue_without_backup or args.skip_start):
+                raise LifecycleBlocked("Update resume cannot include channel or deployment mutation flags")
+            return _resume_verified_beta_update(record)
         raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
     record = read(METADATA)
-    if args.command == "repair" and args.resume:
-        raise LifecycleBlocked("No interrupted repair transaction exists")
+    if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
+        raise LifecycleBlocked("No interrupted lifecycle transaction exists")
     if args.command == "repair":
         if record is None:
             raise LifecycleBlocked("Repair requires a previously verified installed release")
