@@ -20,11 +20,11 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: Benchmark suite to run (dev only)
+        description: Benchmark suite (dev) or runtime experiment (experiment branch)
         required: true
         default: rspamd-load
         type: choice
-        options: [rspamd-load, engine, web, mime, signature]
+        options: [rspamd-load, engine, web, mime, signature, runtime-comparison, runtime-security-snapshot]
       profile:
         description: Signature engine load (engine task only)
         required: true
@@ -586,21 +586,16 @@ jobs:
           retention-days: 7
 
   runtime_comparison:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/experiment/runtime-os-comparison'
+    if: github.ref == 'refs/heads/experiment/runtime-os-comparison' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.task == 'runtime-comparison' || inputs.task == 'runtime-security-snapshot')))
     name: Runtime comparison (${{ matrix.runtime }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 85
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         runtime: [alpine, fedora-minimal, tumbleweed, ubuntu-preflight]
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        arch: ${{ fromJSON(inputs.task == 'runtime-security-snapshot' && '["amd64"]' || '["amd64","arm64"]') }}
     env:
       CANDIDATE: ${{ matrix.runtime }}
       COMPOSE_FILE: compose.yaml:compose.build.yaml
@@ -651,6 +646,7 @@ jobs:
             sleep "$((attempt * 15))"
           done
           docker image inspect opensigweave-runtime-reference:local --format '{{json .}}' > "$evidence/reference-image.json"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python opensigweave-runtime-reference:local /app/experiments/runtime-os/component_evidence.py "$CANDIDATE" > "$evidence/component-evidence.json"
           python3 experiments/runtime-os/build_minimized.py "$RUNNER_TEMP/Dockerfile.minimized"
           docker build --file "$RUNNER_TEMP/Dockerfile.minimized" --tag opensigweave-source-test:local .
           echo "$(( $(date +%s) - start ))" > "$evidence/build-seconds.txt"
@@ -714,20 +710,26 @@ jobs:
       - name: Summarize vulnerabilities (not a release gate)
         run: python3 experiments/runtime-os/summarize.py "$RUNNER_TEMP/runtime-evidence"
       - name: Set up Python
+        if: inputs.task != 'runtime-security-snapshot'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
       - name: Install application and Playwright test dependencies
+        if: inputs.task != 'runtime-security-snapshot'
         run: |
           python -m pip install -r requirements.txt
           npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
       - name: Test classic and post-quantum recovery compatibility
+        if: inputs.task != 'runtime-security-snapshot'
         run: python -m unittest discover -s tests -p test_experiment_age_recovery.py -v
       - name: Install only Chromium headless shell on the runner
+        if: inputs.task != 'runtime-security-snapshot'
         run: npx playwright install --with-deps --only-shell chromium
       - name: Exercise mail server setup over HTTPS in Chromium
+        if: inputs.task != 'runtime-security-snapshot'
         run: python tests/adapter_browser.py
       - name: Test standalone Docker stack and browser end-to-end
+        if: inputs.task != 'runtime-security-snapshot'
         timeout-minutes: 20
         run: |
           postgres_password='ci-password'
@@ -977,9 +979,11 @@ jobs:
           db.close()
           PY
       - name: Benchmark real signature rendering and verify native HTTPS
+        if: inputs.task != 'runtime-security-snapshot'
         timeout-minutes: 18
         run: bash experiments/runtime-os/extended_runtime.sh
       - name: Probe future Python wheel and native development compatibility
+        if: inputs.task != 'runtime-security-snapshot'
         timeout-minutes: 25
         run: |
           set -Eeuo pipefail
@@ -1014,4 +1018,4 @@ jobs:
           name: runtime-evidence-${{ matrix.runtime }}-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/runtime-evidence/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90

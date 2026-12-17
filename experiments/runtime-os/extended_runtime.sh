@@ -12,7 +12,7 @@ docker compose exec -T -e BENCHMARK_DISPOSABLE_DB=1 opensigweave python scripts/
 id="$(docker compose ps -q opensigweave)"
 docker stats --no-stream --format '{{json .}}' "$id" > "$evidence/idle-stats.json"
 for mode in static rotation large; do
-    python scripts/benchmark_engine.py --domain "bench-$mode.example.test" --sender-count 64 --levels 1,5,10,25 --requests-per-level 100 --warmup 10 --fail-on-errors --output "$evidence/benchmark-$mode.json" &
+    python scripts/benchmark_engine.py --base-url http://localhost:8085 --domain "bench-$mode.example.test" --sender-count 64 --levels 1,5,10,25 --requests-per-level 100 --warmup 10 --fail-on-errors --output "$evidence/benchmark-$mode.json" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         docker stats --no-stream --format '{{json .}}' "$id" >> "$evidence/load-stats-$mode.jsonl"
@@ -20,6 +20,7 @@ for mode in static rotation large; do
     wait "$pid"
 done
 bash tests/application_backup_recovery_e2e.sh
+bash experiments/runtime-os/classic_backup_interop.sh
 docker compose down --volumes
 # New native HTTPS stack; validate TLS trust and persistence, not curl -k.
 export COMPOSE_FILE=compose.yaml:compose.build.yaml:compose.native-https.yaml
