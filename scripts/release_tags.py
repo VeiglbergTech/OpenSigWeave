@@ -16,19 +16,49 @@ from http.client import HTTPSConnection
 
 REPOSITORY = "VeiglbergTech/OpenSigWeave"
 TAG_RE = re.compile(
-    r"^(20[0-9]{2})\.(0[1-9]|1[0-2])(?:-(alpha|beta)([1-9][0-9]*)?)?$"
+    r"^(?P<year>20[0-9]{2})\.(?P<month>0[1-9]|1[0-2])"
+    r"(?:"
+    r"-(?P<prerelease>alpha|beta)(?P<prerelease_num>[1-9][0-9]*)?"
+    r"|"
+    r"(?:(?:-sec(?P<sec_num>[1-9][0-9]*))|(?:\.(?P<patch_num>[1-9][0-9]*)))?"
+    r"(?:-rehearsal(?P<rehearsal_num>[1-9][0-9]*))?"
+    r")$"
 )
 
 
-def parse_release_tag(tag: str) -> tuple[str, str]:
-    """Return the immutable version tag and ONE matching moving alias."""
+def classify_release_tag(tag: str) -> dict[str, object]:
+    """Classify release tag channel, security-patch, and rehearsal attributes."""
     result = TAG_RE.fullmatch(tag)
     if not result:
         raise ValueError(
             "Expected YYYY.MM-alpha, YYYY.MM-alpha1, YYYY.MM-beta, "
-            "YYYY.MM-beta1, or YYYY.MM (stable); alpha0 is invalid"
+            "YYYY.MM-beta1, YYYY.MM (stable), YYYY.MM-sec1, YYYY.MM.1, "
+            "or a -rehearsal1 variant; alpha0/sec0/rehearsal0 are invalid"
         )
-    return tag, result.group(3) or "latest"
+    prerelease = result.group("prerelease")
+    base_stable_tag = f"{result.group('year')}.{result.group('month')}"
+    is_security_patch = bool(result.group("sec_num") or result.group("patch_num"))
+    is_rehearsal = bool(result.group("rehearsal_num"))
+    if prerelease:
+        alias = prerelease
+    elif is_rehearsal:
+        alias = "rehearsal"
+    else:
+        alias = "latest"
+    return {
+        "version": tag,
+        "alias": alias,
+        "base_stable_tag": base_stable_tag,
+        "is_prerelease": bool(prerelease),
+        "is_security_patch": is_security_patch,
+        "is_rehearsal": is_rehearsal,
+    }
+
+
+def parse_release_tag(tag: str) -> tuple[str, str]:
+    """Return the immutable version tag and ONE matching moving alias."""
+    info = classify_release_tag(tag)
+    return str(info["version"]), str(info["alias"])
 
 
 def github_get(token: str, path: str) -> dict:
@@ -102,9 +132,43 @@ def wait_for_main_gates(token: str, sha: str, limit_seconds: int = 3000) -> None
         time.sleep(30)
 
 
+def verify_security_tag_ancestry(version: str, revision: str) -> str | None:
+    """Ensure security-only patch tags descend from their approved base stable tag."""
+    info = classify_release_tag(version)
+    if not info["is_security_patch"]:
+        return None
+    base_tag = str(info["base_stable_tag"])
+    lookup = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{base_tag}^{{}}"],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    base_sha = lookup.stdout.strip()
+    if lookup.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        if info["is_rehearsal"]:
+            return None
+        raise RuntimeError(
+            f"Security release tag {version} requires existing base stable tag {base_tag}"
+        )
+    if base_sha == revision:
+        raise RuntimeError(
+            f"Security release tag {version} must point to a patched commit beyond {base_tag}"
+        )
+    ancestry = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", base_sha, revision],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    if ancestry.returncode != 0:
+        raise RuntimeError(
+            f"Security release commit {revision} does not descend from {base_tag} ({base_sha})"
+        )
+    return base_sha
+
+
 def main() -> int:
     try:
-        version, alias = parse_release_tag(os.environ["GITHUB_REF_NAME"])
+        info = classify_release_tag(os.environ["GITHUB_REF_NAME"])
+        version = str(info["version"])
+        alias = str(info["alias"])
         if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
             raise RuntimeError("Unexpected repository")
         token = os.environ["GH_TOKEN"]
@@ -121,9 +185,17 @@ def main() -> int:
         ).strip()
         if tag_revision != revision:
             raise RuntimeError("Release tag does not resolve to trusted main checkout")
+        verify_security_tag_ancestry(version, revision)
         wait_for_main_gates(token, revision)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-            out.write(f"version={version}\nalias={alias}\nrevision={revision}\n")
+            out.write(
+                f"version={version}\n"
+                f"alias={alias}\n"
+                f"revision={revision}\n"
+                f"base_stable_tag={info['base_stable_tag']}\n"
+                f"is_security_patch={'true' if info['is_security_patch'] else 'false'}\n"
+                f"is_rehearsal={'true' if info['is_rehearsal'] else 'false'}\n"
+            )
         print(f"Authorized: {version} and {alias} from {revision}")
         return 0
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

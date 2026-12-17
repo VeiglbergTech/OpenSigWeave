@@ -113,7 +113,10 @@ class MinimalReleaseBundleTests(unittest.TestCase):
                     bundle.fetch_verified_bundle(self.VERSION, Path(work) / "reject")
 
     def test_stable_only_rejects_alpha_and_malformed_publication(self):
-        for tag in ("2026.11-alpha", "2026.11-beta1", "latest", "../2026.11"):
+        self.assertEqual(bundle.asset_name("2026.11-sec1"), "opensigweave-2026.11-sec1-install.tar.gz")
+        self.assertEqual(bundle.asset_name("2026.11.1"), "opensigweave-2026.11.1-install.tar.gz")
+        for tag in ("2026.11-alpha", "2026.11-beta1", "latest", "../2026.11",
+                    "2026.11-sec0", "2026.11.0", "2026.11-sec1-rehearsal1"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 bundle.asset_name(tag)
         with patch.object(bundle, "_api", return_value={

@@ -24,12 +24,34 @@ class VersionTests(unittest.TestCase):
                          ("2026.11-beta1", "beta"))
         self.assertEqual(release_tags.parse_release_tag("2026.11"),
                          ("2026.11", "latest"))
+        self.assertEqual(release_tags.parse_release_tag("2026.11-sec1"),
+                         ("2026.11-sec1", "latest"))
+        self.assertEqual(release_tags.parse_release_tag("2026.11.1"),
+                         ("2026.11.1", "latest"))
+        self.assertEqual(release_tags.parse_release_tag("2026.11-sec1-rehearsal1"),
+                         ("2026.11-sec1-rehearsal1", "rehearsal"))
+        self.assertEqual(release_tags.parse_release_tag("2026.11.1-rehearsal2"),
+                         ("2026.11.1-rehearsal2", "rehearsal"))
+        self.assertEqual(release_tags.parse_release_tag("2026.11-rehearsal1"),
+                         ("2026.11-rehearsal1", "rehearsal"))
+        sec_info = release_tags.classify_release_tag("2026.11-sec1")
+        self.assertEqual(sec_info["base_stable_tag"], "2026.11")
+        self.assertTrue(sec_info["is_security_patch"])
+        self.assertFalse(sec_info["is_rehearsal"])
+        rehearsal_info = release_tags.classify_release_tag("2026.11-sec1-rehearsal1")
+        self.assertEqual(rehearsal_info["alias"], "rehearsal")
+        self.assertTrue(rehearsal_info["is_security_patch"])
+        self.assertTrue(rehearsal_info["is_rehearsal"])
 
     def test_rejects_invalid_versions(self):
         for invalid in (
             "2026.11-alpha0", "2026.11-alpha01", "2026.13-alpha",
             "2026.00", "v2026.11-alpha", "2026.11-rc",
             "2026.11-alpha-1", "2026.11-alpha;exit",
+            "2026.11-sec0", "2026.11-sec01", "2026.11-sec",
+            "2026.11.0", "2026.11.01", "2026.11-rehearsal0",
+            "2026.11-rehearsal", "2026.11-alpha1-rehearsal1",
+            "2026.11-alpha-sec1", "2026.11-sec1.1", "2026.11.1-sec1",
         ):
             with self.subTest(tag=invalid):
                 with self.assertRaises(ValueError):
@@ -135,6 +157,42 @@ class VersionTests(unittest.TestCase):
             with patch.object(release_tags, 'wait_for_main_gates') as wait:
                 self.assertEqual(release_tags.main(), 1)
                 wait.assert_not_called()
+
+
+    @patch.object(release_tags.subprocess, 'run')
+    def test_security_tag_ancestry_checks(self, run_cmd):
+        base_sha = 'a' * 40
+        patch_sha = 'b' * 40
+        run_cmd.side_effect = [
+            type('P', (), {'returncode': 0, 'stdout': base_sha + '\n'})(),
+            type('P', (), {'returncode': 0, 'stdout': ''})(),
+        ]
+        self.assertEqual(
+            release_tags.verify_security_tag_ancestry('2026.11-sec1', patch_sha),
+            base_sha,
+        )
+        run_cmd.side_effect = [
+            type('P', (), {'returncode': 1, 'stdout': ''})(),
+        ]
+        with self.assertRaisesRegex(RuntimeError, 'requires existing base stable tag'):
+            release_tags.verify_security_tag_ancestry('2026.11-sec1', patch_sha)
+        run_cmd.side_effect = [
+            type('P', (), {'returncode': 1, 'stdout': ''})(),
+        ]
+        self.assertIsNone(
+            release_tags.verify_security_tag_ancestry('2026.11-sec1-rehearsal1', patch_sha)
+        )
+        run_cmd.side_effect = [
+            type('P', (), {'returncode': 0, 'stdout': base_sha + '\n'})(),
+        ]
+        with self.assertRaisesRegex(RuntimeError, 'patched commit beyond'):
+            release_tags.verify_security_tag_ancestry('2026.11-sec1', base_sha)
+        run_cmd.side_effect = [
+            type('P', (), {'returncode': 0, 'stdout': base_sha + '\n'})(),
+            type('P', (), {'returncode': 1, 'stdout': ''})(),
+        ]
+        with self.assertRaisesRegex(RuntimeError, 'does not descend from'):
+            release_tags.verify_security_tag_ancestry('2026.11.1', patch_sha)
 
 
 if __name__ == "__main__":
