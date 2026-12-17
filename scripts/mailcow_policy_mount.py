@@ -103,7 +103,11 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
                 raise
             current.mkdir(mode=0o755)
             meta = current.lstat()
-        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0:
+        if stat.S_ISLNK(meta.st_mode):
+            raise ValueError(f"OSW-BST-002 path={current} reason=SYMLINKED_DIRECTORY")
+        if not stat.S_ISDIR(meta.st_mode):
+            raise ValueError(f"OSW-BST-002 path={current} reason=NOT_A_DIRECTORY")
+        if meta.st_uid != 0:
             raise ValueError(f"OSW-BST-002 path={current} reason=NOT_ROOT_OWNED_DIRECTORY")
         if meta.st_mode & 0o002:
             raise ValueError(f"OSW-BST-002 path={current} reason=WORLD_WRITABLE")
@@ -123,14 +127,14 @@ def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
     if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
             or meta.st_uid != 0 or meta.st_mode & 0o022
             or meta.st_size > limit):
-        raise ValueError("Unsafe or unexpected managed policy/override file")
+        raise ValueError(f"OSW-BST-002 path={path} reason=UNTRUSTED_MANAGED_FILE")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if ((meta.st_dev, meta.st_ino) != (opened.st_dev, opened.st_ino)
                 or opened.st_nlink != 1 or opened.st_uid != 0
                 or not stat.S_ISREG(opened.st_mode) or opened.st_mode & 0o022):
-            raise ValueError("Managed file changed during validation")
+            raise ValueError(f"OSW-BST-002 path={path} reason=MANAGED_FILE_CHANGED")
         content = stream.read(limit + 1)
     if len(content) > limit:
         raise ValueError("Managed file exceeds size limit")

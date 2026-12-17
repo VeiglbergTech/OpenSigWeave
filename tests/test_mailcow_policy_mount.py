@@ -71,9 +71,48 @@ class PolicyMountTests(unittest.TestCase):
         with patch.object(mount.os, "geteuid", return_value=0), patch.object(
                 mount.Path, "lstat", fake_lstat), patch.object(
                 mount.os, "getxattr", side_effect=OSError(__import__("errno").ENODATA, "no acl")):
-            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=/opt/linked reason=NOT_ROOT_OWNED_DIRECTORY"):
+            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=/opt/linked reason=SYMLINKED_DIRECTORY"):
                 mount._trusted_directory(Path("/opt/linked"))
 
+
+    def test_writeable_mailcow_parent_is_never_used_for_privileged_activation(self):
+        import stat
+        from types import SimpleNamespace
+        def fake_lstat(path):
+            path = str(path)
+            is_mailcow = path == "/opt/mailcow-dockerized"
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | (0o775 if is_mailcow else 0o755),
+                st_uid=0, st_gid=0)
+        acl = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0),
+                       (16, 7, 0), (32, 5, 0))
+        def fake_xattr(path, name, **kwargs):
+            if str(path) == "/opt/mailcow-dockerized" and name.endswith("_access"):
+                return acl
+            raise OSError(__import__("errno").ENODATA, "no ACL")
+        with patch.object(mount.os, "geteuid", return_value=0), patch.object(
+                mount.Path, "lstat", fake_lstat), patch.object(
+                    mount.os, "getxattr", side_effect=fake_xattr), patch.object(
+                    mount, "_root_group_private", return_value=True), patch.object(
+                    mount.Path, "mkdir") as mkdir:
+            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=/opt/mailcow-dockerized reason=ACCESS_ACL_UID_1000_WRITABLE"):
+                mount._trusted_directory(Path("/opt/mailcow-dockerized/data/conf/osw-adapter/private"), create=True)
+            mkdir.assert_not_called()
+
+    def test_root_owned_regular_file_refuses_symlink_and_link_replacement(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            actual = root / "regular"
+            actual.write_bytes(b"fixture")
+            linked = root / "linked"
+            linked.symlink_to(actual)
+            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=.*linked reason=UNTRUSTED_MANAGED_FILE"):
+                mount._protected_regular(linked)
+            # Multiple hard links permit untracked replacement of a privileged input.
+            other = root / "second"
+            os.link(actual, other)
+            with self.assertRaisesRegex(ValueError, "OSW-BST-002 path=.*regular reason=UNTRUSTED_MANAGED_FILE"):
+                mount._protected_regular(actual)
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},
