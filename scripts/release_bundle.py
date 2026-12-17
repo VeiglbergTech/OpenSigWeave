@@ -46,6 +46,7 @@ FILES = (
     "scripts/release_bundle.py",
     "scripts/lifecycle_metadata.py",
     "scripts/lifecycle_compose.py",
+    "scripts/lifecycle_cleanup.py",
     "scripts/lifecycle_journal.py",
     "scripts/lifecycle_legacy.py",
     "scripts/osw_lifecycle.py",
