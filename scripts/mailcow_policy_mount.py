@@ -198,6 +198,30 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
             raise ValueError(f"OSW-BST-002 path={current} reason={writer}")
 
 
+def _open_regular_no_symlink_ancestors(path: Path) -> int:
+    """Open through pinned directory descriptors, never resolving a symlink.
+
+    O_NOFOLLOW on the last component still follows replacement symlinks in
+    parents. Pinned directory descriptors protect the walk from rename races.
+    """
+    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
+        raise ValueError(f"OSW-BST-002 path={path} reason=INVALID_MANAGED_FILE_PATH")
+    directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for component in path.parts[1:-1]:
+            next_directory = os.open(
+                component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=directory)
+            os.close(directory)
+            directory = next_directory
+        return os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       dir_fd=directory)
+    except OSError:
+        raise ValueError(f"OSW-BST-002 path={path} reason=UNTRUSTED_MANAGED_FILE") from None
+    finally:
+        os.close(directory)
+
+
 def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
     """Read only a protected, single-link regular file, with bounded size."""
     try:
@@ -210,7 +234,7 @@ def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
         raise ValueError(f"OSW-BST-002 path={path} reason=UNTRUSTED_MANAGED_FILE")
     # A mode 0644 file can still have an effective named-user POSIX ACL.
     # Inspect the opened inode, not only the replaceable path.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = _open_regular_no_symlink_ancestors(path)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if ((meta.st_dev, meta.st_ino) != (opened.st_dev, opened.st_ino)

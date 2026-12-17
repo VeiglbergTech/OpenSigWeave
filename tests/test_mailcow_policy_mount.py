@@ -268,6 +268,33 @@ class PolicyMountTests(unittest.TestCase):
             self.assertTrue(mount._root_equivalent_acl_uid(1000))
             self.assertFalse(mount._root_equivalent_acl_uid(1000))
 
+    def test_open_regular_rejects_symlinked_ancestor_even_if_final_is_regular(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            actual = root / "trusted"
+            actual.mkdir()
+            (actual / "managed.json").write_bytes(b"fixture")
+            (root / "alias").symlink_to(actual, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "UNTRUSTED_MANAGED_FILE"):
+                mount._open_regular_no_symlink_ancestors(root / "alias" / "managed.json")
+
+    def test_open_regular_pins_directory_inode_before_accessing_file(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            source = root / "parent"
+            source.mkdir()
+            target = source / "data"
+            target.write_bytes(b"original")
+            fd = mount._open_regular_no_symlink_ancestors(target)
+            try:
+                source.rename(root / "renamed")
+                replacement = root / "parent"
+                replacement.mkdir()
+                (replacement / "data").write_bytes(b"attacker")
+                self.assertEqual(os.read(fd, 100), b"original")
+            finally:
+                os.close(fd)
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},
