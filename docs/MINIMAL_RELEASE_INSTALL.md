@@ -23,18 +23,20 @@ install.sh
 update.sh
 generate_config.sh
 compose.yaml
+compose.native-https.yaml
 .env.example
 auth_config.py
 scripts/config_manager.py
 scripts/deploy_common.py
 scripts/install_manager.py
+scripts/native_ports.py
 scripts/update_manager.py
 scripts/release_target.py
 scripts/release_bundle.py
 .opensigweave-release.json
 ```
 
-These **13 files** are the complete archive. No Git data, tests, CI files,
+These **15 entries** (14 allowlisted files plus the manifest) are the complete archive. No Git data, tests, CI files,
 application source, Python dependencies, Node.js/npm modules, CKEditor source,
 migrations or mailserver-specific adapter files belong to it. The entire
 compressed archive has a strict 3 MiB limit, each file a 2 MiB limit and total
@@ -57,9 +59,10 @@ Image references:
 - Database: `postgres:17-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065`
 
 The PostgreSQL image uses a pinned multi-platform manifest digest. The
-**currently implemented GHCR publishing workflow builds the application for
-linux/amd64 only**, so the verified bundle installer requires an x86_64 Linux
-host until a multi-platform release process is implemented and verified.
+`release.yml` workflow on `dev` builds native linux/amd64 and linux/arm64
+application images and verifies the multi-architecture index digest; this is
+not yet promoted to `main` or exercised by a published release (#36, #82).
+Until a published release confirms it, treat x86_64 as the only verified host.
 
 ## Host requirements
 
@@ -106,8 +109,8 @@ import hashlib, io, json, re, shutil, sys, tarfile
 from pathlib import Path
 
 version = sys.argv[1]
-if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", version):
-    raise SystemExit("Use the exact approved stable YYYY.MM tag")
+if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*|-sec[1-9]\d*)?", version):
+    raise SystemExit("Use the exact approved stable YYYY.MM, YYYY.MM-secN or YYYY.MM.N tag")
 asset = f"opensigweave-{version}-install.tar.gz"
 release = json.loads(Path(f"release-{version}.json").read_text())
 if (release.get("tag_name") != version or release.get("draft")
@@ -125,8 +128,9 @@ if (not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
     raise SystemExit("Missing or incorrect published SHA-256 digest")
 allowed = {
     "install.sh", "update.sh", "generate_config.sh", "compose.yaml",
-    ".env.example", "auth_config.py", "scripts/config_manager.py",
-    "scripts/deploy_common.py", "scripts/install_manager.py",
+    "compose.native-https.yaml", ".env.example", "auth_config.py",
+    "scripts/config_manager.py", "scripts/deploy_common.py",
+    "scripts/install_manager.py", "scripts/native_ports.py",
     "scripts/update_manager.py", "scripts/release_target.py",
     "scripts/release_bundle.py", ".opensigweave-release.json",
 }
@@ -277,7 +281,8 @@ are separate from core installation tests.
 
 ## Release publication and outstanding acceptance tests
 
-`.github/workflows/publish-release-installer.yml` can attach the package
+The `verify_installer` and `package` jobs in `.github/workflows/release.yml`
+(formerly `publish-release-installer.yml`) can attach the package
 **only to an already published, non-draft stable GitHub Release**. It checks
 the tag/main ancestry and pulls the corresponding exact-version GHCR image
 to confirm its source revision, version and embedded release metadata. It
