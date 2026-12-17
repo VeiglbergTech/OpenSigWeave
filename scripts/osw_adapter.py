@@ -32,7 +32,7 @@ VERSION = "0.1.0"
 CONFIG = Path("/etc/opensigweave-adapter/config.json")
 BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
 READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version", "migration-check"})
-ACTIONS = ("install", "update", "check", "status", "verify", "migration-check", "repair", "rollback",
+ACTIONS = ("install", "update", "check", "status", "verify", "migration-check", "migrate-key", "repair", "rollback",
            "backup", "uninstall", "sync", "doctor", "version", "recover",
            "trust-init", "trust-rotate")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
@@ -561,6 +561,14 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
             # outage must not undo an otherwise successful installation.
             if hasattr(backend, "report_candidate") and not backend.report_candidate(ctx, package, exact=True):
                 print("Initial status unavailable. The policy timer will retry.", file=sys.stderr)
+    elif action == "migrate-key":
+        if state.state != "managed" or state.integrity != "verified":
+            raise LifecycleError(Exit.INTEGRITY, "VERIFIED_ACTIVE_INSTALLATION_REQUIRED")
+        if not hasattr(backend, "migrate_protected_key"):
+            raise LifecycleError(Exit.UNAVAILABLE, "PROTECTED_KEY_MIGRATION_UNSUPPORTED")
+        # No unattended cutover; requires an explicit operator approval.
+        _approve(args, action=action)
+        backend.migrate_protected_key(ctx)
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")

@@ -488,6 +488,9 @@ class MailcowLifecycle:
                 raise LifecycleError(Exit.INTEGRITY, reason) from None
             raise LifecycleError(Exit.INTEGRITY, "PROTECTED_KEY_MIGRATION_PREFLIGHT_FAILED") from None
 
+    def migrate_protected_key(self, ctx: Context) -> None:
+        self._call(setup.migrate_protected_engine_key, ctx)
+
     def repair(self, ctx: Context, candidate: Candidate) -> None:
         """Restore only absent, hash-proven immutable files; never overwrite drift."""
         self.verify_source(candidate)
