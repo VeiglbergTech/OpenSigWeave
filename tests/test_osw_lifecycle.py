@@ -258,14 +258,55 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_journal.begin") as begin, patch(
                 "scripts.lifecycle_journal.advance") as advance, patch(
                 "scripts.lifecycle_journal.finalize") as finalize, patch(
-                "scripts.lifecycle_legacy.inspect_legacy", return_value=record):
+                "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
+                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
             cli._install_verified_beta()
             execute.assert_called_once_with("install_manager.py", "--channel", "beta",
-                                            "--disposable-rehearsal")
+                                            "--disposable-rehearsal", "--native-https")
             begin.assert_called_once()
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "install")
             self.assertNotIn("OSW_MANAGED_LIFECYCLE", __import__("os").environ)
+
+    def test_explicit_native_https_and_proxy_modes_conflict(self):
+        with self.assertRaises(SystemExit):
+            cli._args(["install", "--beta", "--native-https", "--proxy-mode"])
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
+    @patch.object(cli, "_execute", return_value=0)
+    def test_explicit_proxy_mode_is_only_fresh_install_opt_out(self, execute):
+        record = fixture("beta")
+        with tempfile.TemporaryDirectory() as work, patch.object(cli, "ROOT", Path(work)), patch(
+                "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
+                "scripts.deploy_common.remote_sha", return_value="a" * 40), patch(
+                "scripts.lifecycle_journal.begin"), patch(
+                "scripts.lifecycle_journal.advance"), patch(
+                "scripts.lifecycle_journal.finalize"), patch(
+                "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
+                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=False):
+            cli._install_verified_beta(proxy_mode=True)
+            execute.assert_called_once_with(
+                "install_manager.py", "--channel", "beta", "--disposable-rehearsal", "--proxy-mode")
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "_execute")
+    def test_noninteractive_default_https_refuses_before_creating_journal(self, execute):
+        with tempfile.TemporaryDirectory() as work, patch.object(cli, "ROOT", Path(work)), patch(
+                "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                "scripts.deploy_common.pristine"), patch(
+                "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
+                "scripts.deploy_common.remote_sha", return_value="a" * 40), patch(
+                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=False), patch(
+                "scripts.lifecycle_journal.begin") as begin:
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._install_verified_beta()
+            begin.assert_not_called()
+            execute.assert_not_called()
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "_execute")
