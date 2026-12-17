@@ -27,6 +27,38 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertIn("or type(io.open)", lua)
         self.assertIn("protected Engine key unavailable or invalid", lua)
 
+    def test_protected_key_state_matches_verified_secret(self):
+        key = "a-provisioned-key-that-must-not-leak-123456"
+        digest = setup.digest((key + "\n").encode())
+        state = {"protected_key_sha256": digest}
+        with patch.object(setup.mount, "verify_staged_engine_key",
+                          return_value=Path("/sealed/engine.key")) as verify:
+            setup._verify_protected_key(state, key)
+            verify.assert_called_once_with(digest)
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_MISMATCH"):
+                setup._verify_protected_key(state, "different-provisioned-key-1234567890")
+        with patch.object(setup.mount, "verify_staged_engine_key",
+                          side_effect=ValueError("OSW-BST-002 path=/sealed/engine.key reason=PROTECTED_KEY_INTEGRITY_FAILED")):
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_INTEGRITY_FAILED"):
+                setup._verify_protected_key(state, key)
+
+    def test_protected_key_config_reconstruction_omits_inline_secret(self):
+        key = "a-provisioned-key-that-must-not-leak-123456"
+        state = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+                 "failure_policy": "enabled",
+                 "protected_key_sha256": setup.digest((key + "\n").encode()),
+                 "override_hash": "b" * 64}
+        block = setup.managed_block(state["engine_url"], key, external=True,
+                                    key_from_mount=True)
+        with patch.object(setup, "_key", return_value=key):
+            rest, old = setup.split_config("before\n" + block + "\nafter", state)
+        self.assertEqual(old, block)
+        self.assertNotIn(key, old)
+        self.assertIn("before", rest)
+        with patch.object(setup, "_key", return_value=key):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                setup.split_config("before\n" + block.replace("engine_api_key_file", "engine_api_key") + "\nafter", state)
+
     def test_mailcow_root_blocks_untrusted_acl_before_docker(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as name:
