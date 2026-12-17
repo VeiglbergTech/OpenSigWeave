@@ -367,8 +367,14 @@ class MailcowLifecycle:
                 import mailcow_compose_snapshot as snapshot
             if snapshot.approved(cwd):
                 args = snapshot.command(cwd, args[2:])
+                environment = snapshot.environment()
+            else:
+                environment = None
+        else:
+            environment = None
         result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                                check=True, timeout=20)
+                                check=True, timeout=20,
+                                **({"env": environment} if environment is not None else {}))
         if len(result.stdout) > 16384:
             raise ValueError("oversized compatibility probe")
         return result.stdout.strip()
