@@ -15,6 +15,8 @@ A **fresh, interactive, isolated** Release-2 source installation can select `nat
 
 For Caddy/Nginx and existing HTTP upstreams use `./install.sh --proxy-mode` on a **fresh** installation; existing `.env` installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
 
+**Proposed app-container runtime change (Issue #79; not released):** A new OSW application image may use openSUSE Tumbleweed while the **Docker host remains Debian or Ubuntu**. Do not install `zypper` on hosts or convert Mailcow host scripts. Image updates must use the existing managed updater, preserve `.env` and named volumes, and pass an isolated old-image-to-new-image upgrade/recovery drill first. Until that acceptance is recorded, install/update commands here continue to refer to the current approved release. See [migration checklist](TUMBLEWEED_RUNTIME_MIGRATION.md).
+
 ## Host requirements
 
 Linux x86_64/aarch64, Docker Engine >= 24, Docker Compose v2 >= 2.20,
