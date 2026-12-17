@@ -9,7 +9,7 @@
 minimal installer asset. No stable Release 2 installer or stable tag has been
 published or approved by this work.
 
-**Runtime migration draft (Issue #79):** No new release tags or edition tags are introduced. A future stable/alpha/beta image must retain `ghcr.io/veiglbergtech/opensigweave`, its existing version tags and channel aliases. The existing x64-only release job must be validated and extended to publish a verified AMD64+ARM64 manifest before approving the Tumbleweed release; do not infer multi-architecture publication from experimental or security job builds. Separate security-only releases must branch from approved stable code and must not incorporate unrelated beta features. This process is still a release blocker, not an accepted production migration.
+**Runtime migration draft (Issue #79) & security release train (Issue #82):** No new edition tags are introduced. A future stable/alpha/beta image retains `ghcr.io/veiglbergtech/opensigweave`, its version tags and channel aliases. `.github/workflows/release.yml` on `dev` now builds native AMD64 and ARM64 legs, validates exact pushed manifest and multi-architecture index digests, and updates the moving alias atomically. Security-only patch releases (`YYYY.MM-secN` / `YYYY.MM.N`) and disposable tagged rehearsals (`-rehearsalM`) branch from approved `main` without incorporating unrelated `beta` features; see [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md). This remains unpromoted on `dev` and is not an accepted production release (#34, #36).
 
 ## Version tags (no extra Git branches)
 
@@ -21,12 +21,14 @@ published or approved by this work.
 | `2026.11-beta` | `:2026.11-beta` | `:beta` |
 | `2026.11-beta1` | `:2026.11-beta1` | `:beta` |
 | `2026.11` | `:2026.11` | `:latest` |
+| `2026.11-sec1`, `2026.11.1` | `:2026.11-sec1`, `:2026.11.1` | `:latest` |
+| `2026.11-sec1-rehearsal1` | `:2026.11-sec1-rehearsal1` | `:rehearsal` |
 
 The image name is `ghcr.io/veiglbergtech/opensigweave`. A release adds an immutable
 version-named tag and **only one corresponding moving alias**. Alpha never changes
-`beta` or `latest`. `latest` represents stable releases only. The three moving tags
-are **container-image tags, not Git branches**. Git branches remain `dev`, `beta`,
-and `main`. New versions are explicitly created by the maintainer; no daily
+`beta` or `latest`, and disposable rehearsals update only `:rehearsal`. `latest` represents stable releases only. The moving tags
+are **container-image tags, not Git branches**. Permanent Git branches remain `dev`, `beta`,
+and `main` (short-lived `security/YYYY.MM-secN` PR branches are verified against approved `main` and `dev`). New versions are explicitly created by the maintainer; no daily
 version bump, main promotion, Git tag creation or Release publication is automatic.
 
 ## Release approval and publishing

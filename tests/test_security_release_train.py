@@ -368,6 +368,36 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                     target_ref="security/2026.11-sec4",
                 )
 
+    def test_security_release_train_documentation_coverage(self):
+        doc_path = ROOT / "docs" / "SECURITY_RELEASE_TRAIN.md"
+        self.assertTrue(doc_path.is_file())
+        guide = doc_path.read_text(encoding="utf-8")
+        for required_phrase in (
+            "Release conditions",
+            "ghcr-release",
+            "Emergency rollback",
+            "two-hour",
+            "does not claim an unconditional",
+            "not yet promoted to `main`",
+            "has not yet executed",
+            "mlkem768x25519",
+            "Owner",
+        ):
+            self.assertIn(required_phrase, guide)
+
+        for linked_file in (
+            "README.md",
+            "docs/README.md",
+            "docs/RELEASE_PROCESS.md",
+            "docs/BRANCH_STRATEGY.md",
+            "docs/CI_WORKFLOWS.md",
+            "docs/UPGRADE.md",
+            "docs/TUMBLEWEED_RUNTIME_MIGRATION.md",
+        ):
+            with self.subTest(linked_file=linked_file):
+                text = (ROOT / linked_file).read_text(encoding="utf-8")
+                self.assertIn("SECURITY_RELEASE_TRAIN.md", text)
+
 
 if __name__ == "__main__":
     unittest.main()
