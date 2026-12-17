@@ -219,6 +219,31 @@ if module_options.domain_policy_file ~= nil then
     end
 end
 local ENGINE_API_KEY = module_options.engine_api_key
+-- The alternative file source is fixed to an external read-only OSW mount.
+-- An arbitrary path or simultaneous inline key is never accepted.
+if module_options.engine_api_key_file ~= nil then
+    if ENGINE_API_KEY ~= nil
+        or module_options.engine_api_key_file ~= "/etc/opensigweave-policy/engine.key"
+        or type(io) ~= "table" or type(io.open) ~= "function" then
+        rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid protected Engine key configuration")
+        return
+    end
+    local ok, key = pcall(function()
+        local handle = io.open(module_options.engine_api_key_file, "rb")
+        if not handle then return nil end
+        local data = handle:read(4098)
+        handle:close()
+        if type(data) ~= "string" then return nil end
+        if data:sub(-1) == "\n" then data = data:sub(1, -2) end
+        if #data < 32 or #data > 4096 or data:find("[^!-~]") then return nil end
+        return data
+    end)
+    if not ok or not key then
+        rspamd_logger.errx(rspamd_config, "OpenSigWeave: protected Engine key unavailable or invalid")
+        return
+    end
+    ENGINE_API_KEY = key
+end
 local API_URL_BASE = module_options.api_url
 local REQUEST_TIMEOUT = tonumber(module_options.timeout) or 5.0
 local INLINE_IMAGE_MODE = module_options.inline_images or "external"
