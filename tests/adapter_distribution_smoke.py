@@ -38,8 +38,17 @@ COMMITS = {}
 
 def publish(version, revision, private, public, pin):
     tag = pkg.release_id(version, "beta")
-    profile = dict(zip(pkg.PROFILE_FIELDS, ("debian", "13", platform.machine(),
-                   platform.python_version(), "257", "2.40.0", "b"*40, "4.2.3", "2026.12-beta")))
+    # This synthetic host runs inside the disposable Engine image. Its
+    # actual OS identity changed with the Engine runtime migration. Sign
+    # only the observed fixture profile; never relax production matching.
+    host_os = platform.freedesktop_os_release()
+    host_python = subprocess.check_output(
+        ["/usr/bin/python3", "-IB", "-c", "import platform; print(platform.python_version())"],
+        text=True,
+    ).strip()
+    profile = dict(zip(pkg.PROFILE_FIELDS, (host_os["ID"], host_os["VERSION_ID"],
+                   platform.machine(), host_python, "257", "2.40.0", "b"*40",
+                   "4.2.3", "2026.12-beta")))
     now = int(time.time())
     raw, archive = pkg.build(Path.cwd(), adapter_version=version, manager_version=VERSION,
         channel="beta", revision=revision, sequence=int(version.split(".")[1]),
