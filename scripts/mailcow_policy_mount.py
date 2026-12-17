@@ -7,7 +7,6 @@ This module is not a standalone installer or a new supported CLI.
 from __future__ import annotations
 
 import errno
-import functools
 import grp
 import hashlib
 import json
@@ -48,7 +47,8 @@ _ACL_WRITE = 0x02
 
 def _acl_entries(path: Path, name: str) -> list[tuple[int, int, int]]:
     try:
-        raw = os.getxattr(path, name, follow_symlinks=False)
+        raw = (os.getxattr(path, name) if isinstance(path, int)
+               else os.getxattr(path, name, follow_symlinks=False))
     except OSError as exc:
         if exc.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
             return []
@@ -70,7 +70,6 @@ def _root_group_private() -> bool:
 
 
 
-@functools.lru_cache(maxsize=1)
 def _root_docker_socket_group() -> int | None:
     """Verify an independently root-controlled, root-served Docker socket.
 
@@ -209,13 +208,19 @@ def _protected_regular(path: Path, *, limit: int = 1024 * 1024) -> bytes | None:
             or meta.st_uid != 0 or meta.st_mode & 0o022
             or meta.st_size > limit):
         raise ValueError(f"OSW-BST-002 path={path} reason=UNTRUSTED_MANAGED_FILE")
+    # A mode 0644 file can still have an effective named-user POSIX ACL.
+    # Inspect the opened inode, not only the replaceable path.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if ((meta.st_dev, meta.st_ino) != (opened.st_dev, opened.st_ino)
                 or opened.st_nlink != 1 or opened.st_uid != 0
-                or not stat.S_ISREG(opened.st_mode) or opened.st_mode & 0o022):
+                or not stat.S_ISREG(opened.st_mode) or opened.st_mode & 0o022
+                or opened.st_size > limit):
             raise ValueError(f"OSW-BST-002 path={path} reason=MANAGED_FILE_CHANGED")
+        acl_writer = _acl_writer(stream.fileno())
+        if acl_writer:
+            raise ValueError(f"OSW-BST-002 path={path} reason=MANAGED_FILE_{acl_writer}")
         content = stream.read(limit + 1)
     if len(content) > limit:
         raise ValueError("Managed file exceeds size limit")

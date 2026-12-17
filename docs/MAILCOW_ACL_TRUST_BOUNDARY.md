@@ -16,6 +16,7 @@ A principal with effective write access to any ancestor of a path can rename or 
 - Treat `docker compose config` as parsing untrusted project data when its directory is ACL-writable. The resulting configuration must not be used by a privileged Docker client until it has been resolved and verified against a protected input/snapshot with no replaceable dependencies.
 - For activation, avoid later re-opening verified paths by name in a writable directory. Use directory-file-descriptor-relative, no-follow and inode-checked operations and a root-controlled staging location. Explicitly handle symlinks, parent renames, inherited default ACLs, mount aliases and alternate Compose inputs (including environment files and includes).
 - Reject with a path-specific `OSW-BST-002` reason when the trust or atomic activation conditions cannot be proved. Do not retry commands or weaken integrity, publisher, release and rollback checks.
+- Revalidate effective named-user/group write ACLs on the **opened file descriptor** before reading protected managed files. Root-equivalent Docker membership must be rechecked rather than cached across security checks; otherwise revoked rights may remain erroneously approved.
 
 ## Implementation stages and acceptance
 
