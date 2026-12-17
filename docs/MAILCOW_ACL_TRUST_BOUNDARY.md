@@ -95,11 +95,32 @@ ancestry and cross-service/named-volume isolation. It returns eligibility
 metadata only; it never includes the key, changes host files, stages a key
 or recreates Rspamd.
 
-Passing preflight is **not** sufficient authorization to change an existing
-Compose override. The actual journaled replacement and cutover must preserve
-the old override and inline block, fail safely before Docker recreation and
-keep the recovery journal through an uncertain recreation. Until that is
-implemented and tested, migration remains intentionally non-mutating.
+Passing preflight is **not** permission to bypass the protected Compose
+trust boundary. On a previously activated, independently trusted installation,
+the explicit `osw-adapter migrate-key` command now performs a journaled
+cutover after an administrator approves it. It repeats preflight immediately
+before any mutation, computes exact old/new Compose and Rspamd block hashes,
+stages a dedicated key, and replaces only the verified OSW-managed Compose
+override and configuration block.
+
+The v7 journal retains the old override and inline configuration, new
+key digest and both override hashes. Before Rspamd recreation, a failure
+restores the original files and removes only the verified staged key. An
+uncertain container recreation **retains the journal**: run
+`osw-adapter recover` explicitly after inspecting the host. Recovery
+reinstates the prior Compose override and configuration, recreates the old
+Rspamd runtime where required, then discards the staged key after the old
+runtime is verified. Unrelated or modified resources cannot be adopted.
+
+A successful cutover verifies the new bind mount and its readability as the
+`_rspamd` worker, validates the configuration and leaves SMTP acceptance
+unverified until a real beta host test. Downgrading to a previous adapter
+release without protected-key support is blocked instead of silently
+restoring an inline secret.
+
+This is **not** general ACL trust-boundary support: non-root-equivalent writers
+to the Mailcow project are still rejected. The separate root-controlled
+Compose snapshot/cutover architecture needed to support them remains open.
 
 ## Implementation stages and acceptance
 
