@@ -125,6 +125,7 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "sync_policy", side_effect=self._sync_fixture),
             patch.object(setup, "run"),
             patch.object(setup.mount, "POLICY_DIRECTORY", base / "external-policy"),
+            patch.object(setup.mount, "KEY_MOUNT_ENABLED", False),
             patch.object(setup.mount, "_trusted_directory"),
             patch.object(setup.mount, "_protected_regular", side_effect=setup.checked_regular),
             patch.object(setup.mount, "effective_config", side_effect=self._effective_config),
@@ -152,6 +153,9 @@ class MailcowSetupTests(unittest.TestCase):
         if (root / setup.mount.OVERRIDE_NAME).exists():
             volumes = [{"type": "bind", "source": str(setup.mount.POLICY_DIRECTORY),
                         "target": setup.mount.POLICY_TARGET, "read_only": True}]
+            if setup.mount.KEY_MOUNT_ENABLED:
+                volumes.append({"type": "bind", "source": str(setup.mount.KEY_DIRECTORY),
+                                "target": setup.mount.KEY_TARGET, "read_only": True})
         return {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": volumes}}}
 
     def _ensure_policy_directory(self):
@@ -169,6 +173,52 @@ class MailcowSetupTests(unittest.TestCase):
                               "files": {name: setup.digest((self.source / name).read_bytes())
                                         for name in files}}),
             encoding="utf-8")
+
+
+    def test_protected_fresh_install_stages_and_activates_separate_key_mount(self):
+        key = "k" * 40
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        private = Path(self.temp.name) / "key-parent"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          engine_key=key, protected_engine_key=True)
+            state = setup.load_state()
+            self.assertEqual(state["protected_key_sha256"], setup.digest((key + "\n").encode()))
+            self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
+            self.assertIn("engine_api_key =", self.config_path.read_text())
+            setup.activate(self.root)
+            conf = self.config_path.read_text()
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', conf)
+            self.assertNotIn("  engine_api_key =", conf)
+            self.assertNotIn(key, conf)
+            self.assertTrue(setup.load_state()["override_hash"])
+            self.assertTrue(setup.mount.KEY_MOUNT_ENABLED)
+            self.assertFalse(setup.JOURNAL.exists())
+
+    def test_protected_key_stage_is_rolled_back_if_prepare_fails(self):
+        key = "k" * 40
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        private = Path(self.temp.name) / "key-parent"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        def fail_sync(*args, **kwargs):
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
+            raise RuntimeError("controlled sync failure")
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "sync_policy", side_effect=fail_sync):
+            with self.assertRaisesRegex(RuntimeError, "controlled"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              engine_key=key, protected_engine_key=True)
+            self.assertFalse((keydir / "engine.key").exists())
+            self.assertFalse(setup.SECRET.exists())
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertIsNone(setup.load_state())
 
     def test_signed_key_is_written_only_inside_recoverable_transaction(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
