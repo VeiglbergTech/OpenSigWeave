@@ -12,17 +12,15 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Python 3.15.2 (2026-10-25 security release), Debian 13 / Trixie; multi-platform index digest.
-FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+# Verified multi-architecture openSUSE manifest from experiment run 50012626190.
+# Changes to this index require rebuilding and revalidating BOTH architectures.
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7 AS osw-builder
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
-# Legacy beta-only build option; regular beta builds are eligible by default.
-# Deliberately not an ENV variable.
 ARG OSW_ADAPTER_ACCEPTANCE_BUILD=0
 ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     OSW_RELEASE_SHA=${OSW_RELEASE_SHA}
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -30,29 +28,35 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Apply security updates available for the pinned Debian base image.
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends age postgresql-client openssl \
-    # Trixie has no fix yet for CVE-2026-119586 / CVE-2026-91094. Upgrade only
-    # the affected runtime packages to Debian's fixed Sid versions.
-    && printf '%s\n' 'deb http://deb.debian.org/debian sid main' > /etc/apt/sources.list.d/opensigweave-security.list \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        dpkg=1.23.12 libsqlite3-0=3.55.0-1 \
-    && rm -f /etc/apt/sources.list.d/opensigweave-security.list \
-    && rm -rf /var/lib/apt/lists/*
+# Keep the distribution's existing signing keys and repository signature checks.
+# On a mirror outage, retry ONLY via the official openSUSE content endpoint.
+RUN if ! zypper --non-interactive refresh; then \
+        for repository in /etc/zypp/repos.d/*.repo; do \
+            [ -f "$repository" ] || continue; \
+            sed -i -e 's|http://download.opensuse.org/|https://downloadcontent.opensuse.org/|g' \
+                   -e 's|https://download.opensuse.org/|https://downloadcontent.opensuse.org/|g' "$repository"; \
+        done; \
+        zypper --non-interactive refresh; \
+    fi \
+    && zypper --non-interactive dup --no-recommends \
+    && zypper --non-interactive install --no-recommends \
+        python315 python3-pip age postgresql17 openssl ca-certificates \
+    && zypper clean --all
 
+# The Python 3.15 environment uses native Tumbleweed libraries. No wheel
+# installer or build compiler is required in the final runtime filesystem.
+RUN /usr/bin/python3.15 -c 'import sys; assert sys.version_info[:3] >= (3,15,3),sys.version' \
+    && /usr/bin/python3.15 -m venv --without-pip /opt/osw-venv
+ENV PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:$PATH
 COPY requirements.txt ./
-# Upgrade the build-time package installer; it bundles third-party libraries.
-# After installing all pinned dependencies, remove pip from the production
-# filesystem. OpenSigWeave does not need a package installer at runtime.
-RUN python -c 'import sys; assert sys.version_info[:3] == (3, 15, 2), sys.version' \
-    && python -m pip install --no-cache-dir --upgrade pip==26.3 \
-    && python -m pip install --no-cache-dir -r requirements.txt \
-    && python -m pip check \
-    && python -m pip uninstall -y pip \
-    && test ! -d /usr/local/lib/python3.15/site-packages/pip
+RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
+    && /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python check \
+    && package="$(rpm -q --qf '%{NAME}' --whatprovides python3-pip)" \
+    && test -n "$package" \
+    && zypper --non-interactive remove "$package" \
+    && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None' \
+    && python -c 'import subprocess; tools=("psql","pg_dump","pg_restore"); assert all(" 17." in subprocess.check_output([t,"--version"],text=True) for t in tools), "PostgreSQL 17 tools required"' \
+    && zypper clean --all
 
 COPY . .
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
@@ -63,27 +67,48 @@ COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/
 COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png
 COPY --from=ckeditor /assets/asset-metrics.json /app/asset-metrics.json
 
-RUN groupadd --gid 10001 opensigweave \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin opensigweave \
+# Keep the application tree immutable even if a future operator accidentally
+# drops the read-only root mount; only explicit data locations are writable.
+RUN python scripts/create_runtime_user.py \
     && mkdir -p /data/signatures /app/.idp /app/backups /app/tls \
-    && chown -R 10001:10001 /app /data \
-    && chmod 0700 /app/backups /app/tls
-
-# Freeze the adapter inventory outside the application user's writable tree.
-# Unversioned/dev and alpha builds do not acquire a release manifest.
-RUN install -d -o root -g root -m 0755 /usr/local/share/opensigweave \
+    && chown -R 0:0 /app /data \
+    && chmod -R go-w /app /data \
+    && chown -R 10001:10001 /data/signatures /app/.idp /app/backups /app/tls \
+    && chmod 0700 /data/signatures /app/.idp /app/backups /app/tls \
+    && install -d -o root -g root -m 0755 /usr/local/share/opensigweave \
     && case "$OSW_ADAPTER_ACCEPTANCE_BUILD" in \
          0) python -m core.adapter_build_manifest ;; \
          1) python -m core.adapter_build_manifest --acceptance ;; \
          *) echo "Invalid adapter acceptance build mode" >&2; exit 1 ;; \
        esac
 
+# Preserve authoritative inventory and RPM database for OS/CVE/SBOM coverage.
+# Program binaries, metadata and License files are not equivalent: remove
+# unused frontends but leave metadata and shared libraries intact.
+RUN rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n' \
+        > /usr/local/share/opensigweave/rpm-packages.tsv \
+    && test -s /usr/local/share/opensigweave/rpm-packages.tsv \
+    && rm -f /bin/rpm /usr/bin/rpm /bin/rpm2cpio /usr/bin/rpm2cpio /bin/zypper /usr/bin/zypper \
+    && rm -rf /usr/lib64/python3.15/ensurepip \
+    && test ! -e /usr/bin/zypper \
+    && python -c 'import importlib.util; assert importlib.util.find_spec("pip") is None'
+
+# The final stage contains neither package-manager executables nor pip, but
+# retains RPM metadata and the shell used by existing OSW diagnostics/CI.
+FROM scratch AS osw-runtime
+COPY --from=osw-builder / /
+ARG OSW_RELEASE_TAG=""
+ARG OSW_RELEASE_SHA=""
+ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
+    OSW_RELEASE_SHA=${OSW_RELEASE_SHA} \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app:/app/src \
+    PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WORKDIR /app
+LABEL org.opencontainers.image.base.name="registry.opensuse.org/opensuse/tumbleweed" \
+      org.opencontainers.image.base.digest="sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7"
 USER 10001:10001
-
 EXPOSE 8085 8443
-
-# Only initialize a genuinely new database here. Existing schema upgrades must
-# pass the managed updater's journal, backup and integrity checks first.
-# Keep the default to one process; operators may scale after verifying DB capacity
-# and provider configuration. PostgreSQL serializes rotation across workers.
-CMD ["sh", "-c", "python scripts/startup_migration.py && alembic upgrade head && exec python scripts/web_runtime.py"]
+# Preserve the existing migration integrity preflight, Alembic order and Uvicorn.
+CMD ["python", "scripts/runtime_entrypoint.py"]

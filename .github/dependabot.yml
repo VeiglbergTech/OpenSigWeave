@@ -4,7 +4,9 @@ updates:
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: daily
+      time: "07:00"
+      timezone: Europe/Berlin
       day: monday
     open-pull-requests-limit: 5
     groups:

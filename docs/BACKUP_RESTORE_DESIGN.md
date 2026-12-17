@@ -4,6 +4,19 @@
 certified by a real cross-host recovery or real SMB/NFS failure drill.
 No production acceptance follows from a successful GitHub Actions run.
 
+**Tumbleweed cross-image portability (Issue #79; release validation is pending):**
+Application backups are portable at the OS-container level, but their crypto
+tool and database schema compatibility must be established separately.
+Tumbleweed's `age` 1.4 supports native hybrid post-quantum identities in
+addition to classic `AGE-SECRET-KEY-` identities. A newer hybrid-age backup is
+**not automatically readable by older versions of age**. For rollback, retain a
+known-good image and an independently restorable classic-age backup (or
+previously verified age-compatible archive) and preserve out-of-band TLS keys,
+`.env` and recovery identities. Evidence must cover Debian → Tumbleweed and
+Tumbleweed → Tumbleweed restore, interrupted migration, and eligible schema
+downgrades without feeding unknown backup formats to old binaries.
+See [runtime migration evidence](TUMBLEWEED_RUNTIME_MIGRATION.md).
+
 ## Supported workflow
 
 OpenSigWeave uses the in-application **Backup Locations**, **Backup Rules**
