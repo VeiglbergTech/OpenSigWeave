@@ -208,6 +208,10 @@ class PromotionProofTests(unittest.TestCase):
             ("schema migration", {"changed_files": [{"filename": "migrations/versions/0020_bad.py", "status": "added"}]}, "restricted path"),
             ("extra smuggled file", {"cherry_files": [{"filename": "requirements.txt", "status": "modified", "patch": valid_patch}, {"filename": "main.py", "status": "modified", "patch": valid_patch}]}, "unexpected files"),
             ("smuggled patch content in same file", {"cherry_files": [{"filename": "requirements.txt", "status": "modified", "patch": smuggled_patch}], "dev_files": [{"filename": "requirements.txt", "status": "modified", "patch": valid_patch}]}, "patch content differs"),
+            ("wrong code location with identical +/- lines", {
+                "cherry_files": [{"filename": "main.py", "status": "modified", "patch": "@@ -10,4 +10,4 @@ def auth_check():\n def auth_check():\n-    return False\n+    return True\n     # end"}],
+                "dev_files": [{"filename": "main.py", "status": "modified", "patch": "@@ -40,4 +40,4 @@ def helper_fn():\n def helper_fn():\n-    return False\n+    return True\n     # end"}],
+            }, "patch content differs"),
             ("missing patch and blob sha", {"cherry_files": [{"filename": "requirements.txt", "status": "modified"}]}, "Missing verifiable patch content"),
             ("beta feature leak", {"beta_sec_base": beta_feat}, "unapproved commits with beta"),
             ("missing dev security ci", {"dev_runs": [run(TESTS_WORKFLOW, sha=dev_1)]}, "dev push CI for security fix"),

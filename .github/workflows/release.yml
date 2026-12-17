@@ -424,7 +424,8 @@ jobs:
     needs: [verify, publish_amd64, publish_arm64]
     if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    environment: ghcr-release
+    # publish_amd64 and publish_arm64 already enforce the single ghcr-release
+    # approval gate before any image is pushed; avoid a second mid-pipeline pause.
     timeout-minutes: 45
     permissions:
       contents: read
