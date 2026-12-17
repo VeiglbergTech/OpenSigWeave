@@ -384,7 +384,8 @@ def load_state() -> dict | None:
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
                    for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
                                 "manager_hash", "lifecycle_hash", "launcher_hash",
-                                "package_hash", "distribution_hash", "trust_hash"))
+                                "package_hash", "distribution_hash", "trust_hash",
+                                 "compose_snapshot_hash"))
             or (any(name in value for name in ("package_hash", "distribution_hash", "trust_hash"))
                 and not all(name in value for name in ("package_hash", "distribution_hash", "trust_hash",
                                                        "manager_hash", "lifecycle_hash", "launcher_hash")))
