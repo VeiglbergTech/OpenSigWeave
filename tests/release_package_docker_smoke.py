@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import hashlib
-import ipaddress
 import importlib.util
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -31,6 +31,8 @@ FIRST_SHA = os.environ.get("GITHUB_SHA", "a" * 40)
 SECOND_SHA = "b" * 40
 IMAGE = "ghcr.io/veiglbergtech/opensigweave"
 PORT = 18085
+HTTPS_PORT = 18445
+CERTIFICATE: Path | None = None
 
 
 def command(*args: str, cwd: Path = PROJECT) -> str:
@@ -92,14 +94,15 @@ def stage_bundle(tag: str, revision: str, root: Path) -> tuple[Path, dict]:
     return target, manifest
 
 
-def request(path: str, *, data: dict | None = None, cookie: str = "",
-            trusted_https_proxy: bool = False):
-    connection = HTTPConnection("127.0.0.1", PORT, timeout=20)
+def request(path: str, *, data: dict | None = None, cookie: str = ""):
+    """Real HTTPS with X.509 hostname verification, never forged proxy headers."""
+    if CERTIFICATE is None:
+        raise RuntimeError("TLS trust anchor not verified")
+    context = ssl.create_default_context(cafile=str(CERTIFICATE))
+    connection = HTTPSConnection("localhost", HTTPS_PORT, timeout=20, context=context)
     try:
         body = urlencode(data).encode() if data is not None else None
         headers = {"Host": "localhost"}
-        if trusted_https_proxy:
-            headers["X-Forwarded-Proto"] = "https"
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         if cookie:
@@ -112,46 +115,44 @@ def request(path: str, *, data: dict | None = None, cookie: str = "",
         connection.close()
 
 
-def prepare_trusted_ci_proxy_fixture(root: Path) -> None:
-    """Simulate trusted HTTPS termination inside CI, never production TLS."""
-    cid = command("docker", "compose", "ps", "-q", "opensigweave", cwd=root)
-    gateway = command("docker", "inspect", "--format",
-                      "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", cid)
+def assert_plain_http_redirect_and_body_rejection() -> None:
+    """HTTP may redirect safe reads but must not accept administrator secrets."""
+    connection = HTTPConnection("127.0.0.1", PORT, timeout=20)
     try:
-        address = ipaddress.ip_address(gateway)
-    except ValueError as exc:
-        raise RuntimeError("Cannot identify isolated Docker bridge gateway") from exc
-    if not address.is_private or address.is_loopback or address.is_unspecified:
-        raise RuntimeError("Unsafe synthetic reverse-proxy gateway; refusing trust")
-    config = root / ".env"
-    original = config.read_text(encoding="utf-8")
-    updated, count = re.subn(
-        r'(?m)^TRUSTED_PROXY_CIDRS=[^\r\n]*$',
-        'TRUSTED_PROXY_CIDRS="' + gateway + '/32"', original,
-    )
-    if count != 1:
-        raise RuntimeError("Missing or repeated trusted proxy configuration")
-    temporary = root / ".env.proxy-staging"
-    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(updated)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, config)
+        connection.request("GET", "/login", headers={"Host": "localhost"})
+        response = connection.getresponse()
+        assert response.status == 308, "HTTP must redirect /login to HTTPS"
+        location = dict((k.lower(), val) for k, val in response.getheaders()).get("location")
+        assert location == f"https://localhost:{HTTPS_PORT}/login", location
+        response.read()
+        connection.request("POST", "/setup", body="password=never-on-http",
+                           headers={"Host": "localhost", "Content-Type": "application/x-www-form-urlencoded"})
+        response = connection.getresponse()
+        assert response.status == 403, "Plain HTTP must reject setup POST bodies"
+        response.read()
     finally:
-        temporary.unlink(missing_ok=True)
-    # Restart alone would not load changed container environment.
-    command("docker", "compose", "up", "-d", "--no-build",
-            "--no-deps", "--force-recreate", "--wait",
-            "--wait-timeout", "240", "opensigweave", cwd=root)
+        connection.close()
+
+
+def trust_installed_native_tls_certificate(root: Path, sandbox: Path) -> None:
+    """CI alone trusts the exact generated self-signed cert, not public trust."""
+    global CERTIFICATE
+    pem = command("docker", "compose", "exec", "-T", "opensigweave",
+                  "cat", "/app/tls/server.crt", cwd=root)
+    path = sandbox / "ci-native-https-certificate.pem"
+    path.write_text(pem + "\n", encoding="ascii")
+    path.chmod(0o600)
+    certificate = ssl._ssl._test_decode_cert(str(path))
+    assert any(value == "localhost" for kind, value in certificate["subjectAltName"]
+               if kind == "DNS"), "Native TLS certificate lacks localhost SAN"
+    CERTIFICATE = path
 
 
 def complete_web_bootstrap(root: Path) -> None:
     token = (root / ".admin-setup-token").read_text().strip()
     assert len(token) >= 48
-    assert request("/setup")[0] == 403, "Plain HTTP browser setup must be rejected"
-    status, headers, body = request("/setup", trusted_https_proxy=True)
+    assert_plain_http_redirect_and_body_rejection()
+    status, headers, body = request("/setup")
     assert status == 200, f"Trusted HTTPS proxy fixture setup returned {status}"
     csrf = re.search(r'name="csrf_token" value="([^"]+)"', body)
     assert csrf is not None, "Missing first-run CSRF token"
@@ -163,7 +164,7 @@ def complete_web_bootstrap(root: Path) -> None:
         "csrf_token": csrf.group(1), "setup_token": token,
         "email": "release-smoke@example.test",
         "password": password, "confirm_password": password,
-    }, cookie="; ".join(cookies), trusted_https_proxy=True)
+    }, cookie="; ".join(cookies))
     assert status == 303, f"First-run administrator setup failed: HTTP {status}"
     assert request("/login")[0] == 200, "Login not accessible after administrator setup"
     assert request("/readyz")[0] == 200, "Application not ready after initial setup"
@@ -201,23 +202,25 @@ def main() -> int:
 
         def create_ci_config(**kwargs):
             config_manager.create_config(**kwargs)
-            # HTTPS-only secure browser cookies remain enabled. An exact
-            # private Docker gateway simulates trusted TLS termination below.
+            # CI uses real native TLS with host-verified certificate and a
+            # disposable browser session cookie; no forwarded-header spoofing.
             with (install_root / ".env").open("a", encoding="utf-8") as file:
                 file.write('SESSION_COOKIE_NAME="osw-ci-session"\n')
 
         try:
             with patch.object(deploy_common, "git", side_effect=forbid_git), \
-                 patch.object(config_manager, "_free_port", return_value=PORT), \
                  patch.object(config_manager, "prompt", return_value="127.0.0.1"), \
+                 patch.object(config_manager.sys, "stdin") as stdin, \
+                 patch("native_ports.select_ports", return_value=(PORT, HTTPS_PORT)), \
                  patch.object(install_manager, "create_config", side_effect=create_ci_config), \
                  patch.object(release_bundle, "release_commit_sha", return_value=FIRST_SHA), \
                  patch.object(install_manager, "compose", side_effect=installed_compose):
+                stdin.isatty.return_value = True
                 install_manager.perform_install(
                     None, hostname="localhost", allowed_hosts="localhost",
                     trusted_proxy_cidrs="",
                 )
-            prepare_trusted_ci_proxy_fixture(install_root)
+            trust_installed_native_tls_certificate(install_root, sandbox)
             complete_web_bootstrap(install_root)
             original_env = deploy_common.parse_env(install_root / ".env")
             assert original_env["OSW_IMAGE_TAG"] == OLD_TAG
@@ -306,7 +309,7 @@ def main() -> int:
                 "docker", "inspect", "-f", "{{.Config.Image}}", app_id,
             )
             assert running_image == f"{IMAGE}:{NEW_TAG}"
-            print("PASS: synthetic local package install, secure browser setup, interrupted")
+            print("PASS: synthetic local package install, verified native HTTPS, secure browser setup, interrupted")
             print("      source switch, evidenced post-migration resume, unchanged provider/signature")
             print("      data/credentials/volumes and target image revision; no Git used.")
             print("NOT TESTED: official published Release 2 archive or actual GHCR image.")
