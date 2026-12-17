@@ -320,7 +320,7 @@ def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
             or any(ord(char) < 33 or ord(char) > 126 for char in secret)):
         raise ValueError("Invalid Engine key material")
     parent = KEY_DIRECTORY.parent
-    _trusted_directory(parent.parent)
+    _trusted_directory(parent.parent, create=True)
     if not os.path.lexists(parent):
         # Create only the dedicated private OSW parent; never chmod Mailcow.
         parent.mkdir(mode=0o700)
