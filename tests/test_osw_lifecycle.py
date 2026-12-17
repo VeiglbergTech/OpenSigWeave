@@ -395,7 +395,11 @@ class LifecycleCliTests(unittest.TestCase):
             self.assertEqual(cli._repair_verified_beta(record), 0)
             self.assertEqual(compose.call_count, 3)
             service = compose.call_args_list[2]
-            self.assertEqual(service.args[0], "up" if service.args[0] == "up" else "ps")
+            self.assertEqual(compose.call_args_list[1].args[0], "ps")
+            self.assertEqual(service.args[0], "up")
+            self.assertIn("--no-build", service.args)
+            self.assertIn("--no-deps", service.args)
+            self.assertEqual(service.args[service.args.index("--pull") + 1], "never")
             self.assertEqual(advance.call_count, 5)
             begin.assert_called_once()
             finalize.assert_called_once()
