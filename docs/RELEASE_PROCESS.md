@@ -42,9 +42,11 @@ version bump, main promotion, Git tag creation or Release publication is automat
    the current main HEAD. The [GHCR workflow](../.github/workflows/release.yml)
    starts automatically. It rechecks the current main SHA, both successful
    main push workflows and the exact tag format before any Docker build.
-5. The workflow uses only `[self-hosted, linux, x64]`, builds one Docker image,
-   attaches OCI source/revision/version labels, and pushes the version tag
-   plus the corresponding `alpha`, `beta` or `latest` tag.
+5. On `dev`, the workflow builds native `amd64` (`ubuntu-24.04`) and `arm64`
+   (`ubuntu-24.04-arm`) images. It attaches OCI source/revision/version labels,
+   scans both images, verifies the exact pushed digests and the multi-architecture
+   index, and only then updates the single matching `alpha`, `beta`, `latest` or
+   `rehearsal` alias. Historical releases used one `[self-hosted, linux, x64]` image.
 6. Review the image, set package visibility deliberately, smoke-test the
    released image and publish release notes. A GitHub Release entry can be
    created manually; the GHCR workflow does not create one.

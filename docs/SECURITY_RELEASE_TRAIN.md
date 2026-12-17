@@ -28,14 +28,15 @@ Use the security-only release train only for reviewed fixes targeting:
    git checkout -b security/2026.11-sec1 main
    git cherry-pick -x <verified-dev-sha>
    ```
-4. **Propagate independently to `dev` and `beta`:** The fix already resides on `dev`; ensure `beta` also receives it via normal verified `dev -> beta` fast-forward or an ancestry-verified cherry-pick (`-x`) without merging unrelated `beta` features back into `security/*` or `main`.
-5. **Verify propagation locally before opening the PR:**
+4. **Propagate independently to `dev` and `beta`:** The fix already resides on `dev`. `beta` receives it **only** through the existing verified GitHub App `dev -> beta` fast-forward; never cherry-pick or push directly onto `beta`, and never merge `beta` back into `security/*` or `main`.
+5. **Verify propagation locally before opening the PR** (add `--require-beta` to fail until the `dev -> beta` fast-forward has delivered every fix):
    ```bash
    PYTHONPATH="$PWD:$PWD/src" python3 scripts/security_release_train.py verify-propagation \
      --main-ref main \
      --security-ref security/2026.11-sec1 \
      --dev-ref dev \
-     --beta-ref beta
+     --beta-ref beta \
+     --require-beta
    ```
 6. **Open a manual PR targeting `main`:** The `promotion-policy` gate (`scripts/verify_promotion.py`, executed from protected `main`) verifies:
    - `security/*` branches cleanly from current `main` (`behind_by == 0`) with zero `beta` feature commits.
@@ -72,10 +73,10 @@ To test the end-to-end release pipeline without impacting `:latest`:
 
 1. Ensure the updated `release.yml`, `release_tags.py`, `verify_release_manifest.py`, and `security_release_train.py` are merged to `main` via an approved PR.
 2. Verify `main` push `tests.yml` and `security.yml` are green for the exact target commit.
-3. Push a disposable rehearsal tag referencing `main` HEAD (note: `OSW-Tag-Integrity` prohibits deleting tags once pushed, so increment `-rehearsalM` for subsequent drills):
+3. Push a disposable rehearsal tag referencing `main` HEAD (note: `OSW-Tag-Integrity` prohibits deleting tags once pushed, so increment `-rehearsalM` for subsequent drills). Use `YYYY.MM-rehearsalM` for an unpatched `main` HEAD; a `YYYY.MM-secN-rehearsalM` tag is only valid once `main` contains a cherry-picked fix beyond an existing `YYYY.MM` tag, because the gate rejects a security tag on the unpatched base commit:
    ```bash
-   git tag -a 2026.11-sec1-rehearsal1 -m "Disposable security release train rehearsal" main
-   git push origin 2026.11-sec1-rehearsal1
+   git tag -a 2026.11-rehearsal1 -m "Disposable release train rehearsal" main
+   git push origin 2026.11-rehearsal1
    ```
 4. Approve the `ghcr-release` environment deployment manually in GitHub Actions.
 5. Verify the run summary discloses detection timestamp, upstream availability status, verified AMD64/ARM64 package versions, test/publish UTC timestamps, exact multi-arch index and child digests, and confirms `:latest` was not modified.
@@ -84,8 +85,15 @@ To test the end-to-end release pipeline without impacting `:latest`:
 
 ## 5. Vendor security watch and two-hour target disclosure
 
-- **Daily monitoring (`.github/workflows/security.yml`):** Runs daily (`cron: '17 4 * * *'`) as well as on push, PR, and manual dispatch. `tumbleweed-security-watch` downloads both `amd64` and `arm64` security evidence artifacts and runs `scripts/security_release_train.py monitor`, which verifies `Dockerfile` base-image digest pins and official `download.opensuse.org` / `downloadcontent.opensuse.org` mirrors, fails closed on missing `gpg-pubkey` RPM signatures or asymmetric per-arch security fixes, queries `registry.opensuse.org` for upstream `tumbleweed:latest` digest changes, and records the UTC `detection_timestamp`.
-- **Two-hour target reporting:** `scripts/security_release_train.py lead-time` records `detection_timestamp`, `upstream_fix_timestamp`, `ci_start_timestamp`, `ci_end_timestamp`, `publish_timestamp`, verified package versions, and exact registry digests. Optional commit trailers `Security-Detection-Timestamp:` and `Upstream-Fix-Timestamp:` supply external timestamps for automated calculation; when omitted or `"unresolved"`, the report marks `status: blocked_external_dependency`, `meets_two_hour_target: false`, and `guarantee_claimed: false`.
+- **Daily monitoring (`.github/workflows/security.yml`):** Runs daily (`cron: '17 4 * * *'`) as well as on push, PR, and manual dispatch. `tumbleweed-security-watch` runs whenever the run is not cancelled, including when `docker-image-audit` fails because of a new CVE. It downloads both `amd64` and `arm64` security evidence artifacts and runs `scripts/security_release_train.py monitor`. That check verifies the `Dockerfile` base-image digest pins and the official `download.opensuse.org` / `downloadcontent.opensuse.org` mirrors. It fails closed on missing `gpg-pubkey` RPM signatures, structurally incomplete evidence or asymmetric per-arch security fixes. It queries `registry.opensuse.org` for upstream `tumbleweed:latest` digest changes and records the UTC `detection_timestamp`. HIGH/CRITICAL findings and base-digest drift are written to the report, set `action_required: true` and raise GitHub `::warning::` annotations. The blocking release gates themselves are unchanged.
+- **Two-hour target reporting:** `scripts/security_release_train.py lead-time` records `detection_timestamp`, `upstream_fix_timestamp`, `ci_start_timestamp`, `ci_end_timestamp`, `publish_timestamp`, verified package versions, and exact registry digests. Optional commit trailers `Security-Detection-Timestamp:` and `Upstream-Fix-Timestamp:` on the tagged commit supply external timestamps for automated calculation. When they are omitted or `"unresolved"`, the report marks `status: blocked_external_dependency`, `meets_two_hour_target: false`, and `guarantee_claimed: false`. The record is produced after the verified alias update and is reporting-only: if the target is exceeded without a documented blocker, the job emits a warning instead of failing after publication, and the maintainer must record the blocker and owner.
+
+### Known limitations
+
+- The `publish` job re-verifies each pulled per-architecture manifest, labels and environment against the exact revision and version. It does not receive the `publish_arch` `image-id.txt` across jobs. Tag non-existence checks before push and serialized release concurrency guard against substitution.
+- If one architecture leg pushes `:$VERSION-<arch>` and the other fails, `:latest` remains untouched, but the orphaned per-architecture tag blocks a rerun of the same version. Release a new tag (for example the next `-secN`) instead of overwriting it.
+- The blocking CI and release gates (`docker-image-audit` and `release.yml` `publish_arch`) keep the strict existing policy that rejects **all** HIGH/CRITICAL findings, including unfixed ones, without allowlists or relaxation; `tumbleweed-security-watch` still records and warns on those findings when `docker-image-audit` fails.
+- `verify_promotion.py` compares the cherry-picked file sets, not patch contents. Human review of the `security/* -> main` PR remains mandatory.
 
 ### Documented external dependencies and target blockers
 
