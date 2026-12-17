@@ -514,7 +514,7 @@ def verify_effective_config(config: dict, *, required: bool = True) -> str:
     # source. When a staged key exists, its private parent is also sensitive:
     # aliasing that parent to an unrelated service defeats 0700 host isolation.
     protected = [STORAGE_ROOT] if STORAGE_ROOT is not None else [POLICY_DIRECTORY]
-    if os.path.lexists(KEY_DIRECTORY / PROTECTED_KEY_NAME):
+    if KEY_MOUNT_ENABLED or os.path.lexists(KEY_DIRECTORY / PROTECTED_KEY_NAME):
         protected.append(KEY_DIRECTORY.parent)
     for volume in (config.get("volumes") or {}).values():
         if isinstance(volume, dict):

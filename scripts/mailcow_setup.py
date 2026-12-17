@@ -1449,6 +1449,9 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         runtime = None
     if protected_engine_key:
         mount.KEY_MOUNT_ENABLED = True
+        # Reject any existing cross-service/volume exposure of the future
+        # protected key parent BEFORE creating the credential.
+        mount.verify_effective_config(mount.effective_config(root), required=False)
     if provision_key:
         mount._trusted_directory(SECRET.parent.parent)
         SECRET.parent.mkdir(mode=0o700, exist_ok=True)
