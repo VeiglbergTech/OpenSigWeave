@@ -192,8 +192,44 @@ class PolicyMountTests(unittest.TestCase):
             return base if path == "/run" else sock
         with patch.object(mount.os, "lstat", side_effect=stat_path), patch.object(
                 mount.grp, "getgrgid", return_value=SimpleNamespace(gr_name="docker")), patch.object(
-                mount.socket, "socket", return_value=Client()):
+                mount.socket, "socket", return_value=Client()), patch.object(
+                mount.subprocess, "run") as docker:
+            mount._root_docker_socket_group.cache_clear()
             self.assertIsNone(mount._root_docker_socket_group())
+            docker.assert_not_called()
+            mount._root_docker_socket_group.cache_clear()
+
+    def test_root_served_socket_must_have_unrestricted_rootful_docker_api(self):
+        import json
+        import stat
+        from types import SimpleNamespace
+        root = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        sock = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0,
+                               st_gid=998, st_dev=1, st_ino=2)
+        class Client:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def settimeout(self, value): pass
+            def connect(self, path): pass
+            def getsockopt(self, level, option, size): return struct.pack("3i", 1, 0, 0)
+        def fake_lstat(path):
+            return root if path == "/run" else sock
+        response = lambda payload: SimpleNamespace(stdout=json.dumps(payload))
+        base = {"ServerVersion": "29.0", "Plugins": {"Authorization": []},
+                "SecurityOptions": ["name=seccomp,profile=builtin"]}
+        with patch.object(mount.os, "lstat", side_effect=fake_lstat), patch.object(
+                mount.grp, "getgrgid", return_value=SimpleNamespace(gr_name="docker")), patch.object(
+                mount.socket, "socket", return_value=Client()), patch.object(
+                mount.subprocess, "run") as docker:
+            for info, expected in (
+                (base, 998),
+                ({**base, "Rootless": True}, None),
+                ({**base, "SecurityOptions": ["name=userns"]}, None),
+                ({**base, "Plugins": {"Authorization": ["approval-plugin"]}}, None)):
+                mount._root_docker_socket_group.cache_clear()
+                docker.return_value = response(info)
+                self.assertEqual(mount._root_docker_socket_group(), expected)
+            mount._root_docker_socket_group.cache_clear()
 
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
