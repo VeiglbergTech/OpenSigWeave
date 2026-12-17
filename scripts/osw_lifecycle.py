@@ -55,7 +55,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     update.add_argument("--approve-breaking", action="store_true")
     update.add_argument("--continue-without-backup", action="store_true")
     update.add_argument("--skip-start", action="store_true")
-    sub.add_parser("repair", help="Repair exact installed image (not yet enabled)")
+    repair = sub.add_parser("repair", help="Repair exact installed Beta image or verify interrupted repair")
+    repair.add_argument("--resume", action="store_true",
+                        help="Finish only an already healthy, previously interrupted exact-image repair")
     return parser.parse_args(argv)
 
 
@@ -341,11 +343,75 @@ def _repair_verified_beta(record: dict) -> int:
         return 0
 
 
+def _resume_verified_beta_repair(record: dict) -> int:
+    """Finish an interrupted repair only when its target is already healthy.
+
+    This does NOT recreate services, download or build anything, or repeat
+    potentially unsafe migrations. Journal identity and live running image,
+    schema and effective Compose identity must all agree with last committed
+    deployment metadata before recovery state can be cleared.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import advance, finalize, read_transaction
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import advance, finalize, read_transaction
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None or transaction["operation"] != "repair"
+                or transaction["target_channel"] != "beta"
+                or transaction["target_commit"] != record["git_commit"]):
+            raise LifecycleBlocked("Recovery journal does not authorize an exact-image Beta repair resume")
+        if record["channel"] != "beta" or not record.get("compose_project"):
+            raise LifecycleBlocked("Verified Beta deployment identity is missing")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked("Unresolved legacy update journal forbids repair recovery")
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Recovery cannot verify Beta source channel")
+        host.pristine()
+        if host.current_sha() != record["git_commit"]:
+            raise LifecycleBlocked("Recovery source revision differs from installed metadata")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Recovery refuses Docker/Compose host overrides: " + key)
+        # inspect_legacy verifies Compose, image ID/provenance, PostgreSQL,
+        # Alembic and service health. No service is started as part of resume.
+        installed = inspect_legacy()
+        for key in ("channel", "git_commit", "image_id", "database_schema_version",
+                    "effective_compose_sha256", "compose_project"):
+            if installed.get(key) != record.get(key):
+                raise LifecycleBlocked("Recovery target no longer matches verified installed deployment")
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        stage = transaction["stage"]
+        if stage not in stages:
+            raise LifecycleBlocked("Unrecognized repair recovery stage")
+        for previous, following in zip(stages[stages.index(stage):], stages[stages.index(stage) + 1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        installed["last_successful_operation"] = "repair"
+        finalize(JOURNAL, METADATA, installed)
+        print("Verified already healthy Beta repair and cleared recovery journal")
+        return 0
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
+        # A repair resume is the sole explicit exception: it may ONLY
+        # validate the already healthy exact image and close its journal.
+        if args.command == "repair" and args.resume:
+            record = read(METADATA)
+            if record is None:
+                raise LifecycleBlocked("Cannot resume repair without installed deployment identity")
+            return _resume_verified_beta_repair(record)
         raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
     record = read(METADATA)
+    if args.command == "repair" and args.resume:
+        raise LifecycleBlocked("No interrupted repair transaction exists")
     if args.command == "repair":
         if record is None:
             raise LifecycleBlocked("Repair requires a previously verified installed release")
