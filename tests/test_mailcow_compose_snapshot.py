@@ -55,6 +55,21 @@ class ComposeSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ALREADY_APPROVED"):
             snap.approve(self.root, self.candidate, sha)
 
+    def test_lifecycle_routes_all_docker_compose_commands_to_pinned_snapshot(self):
+        from scripts import mailcow_setup as setup
+        from scripts import mailcow_policy_mount as mount
+        data = self.data()
+        self.candidate.write_bytes(data)
+        snap.approve(self.root, self.candidate, hashlib.sha256(data).hexdigest())
+        with patch.object(setup.subprocess, "run") as process:
+            setup.run(["docker", "compose", "up", "-d", "--no-deps",
+                       "rspamd-mailcow"], self.root)
+            cmd = process.call_args.args[0]
+            self.assertEqual(cmd, snap.command(self.root, [
+                "up", "-d", "--no-deps", "rspamd-mailcow"]))
+            self.assertNotIn(str(self.root), cmd)
+        self.assertEqual(mount.effective_config(self.root), snap.read(self.root))
+
     def test_tampering_or_missing_receipt_fails_closed(self):
         data = self.data()
         self.candidate.write_bytes(data)
