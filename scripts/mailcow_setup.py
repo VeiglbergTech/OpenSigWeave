@@ -581,9 +581,9 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"), external=bool(state.get("override_hash")),
-                                              key_from_mount=bool(state.get("protected_key_sha256")
-                                                                  and state.get("override_hash")))):
+                                             state.get("adapter_settings"),
+                                              external=bool(state.get("override_hash") or state.get("protected_key_sha256")),
+                                              key_from_mount=bool(state.get("protected_key_sha256")))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -1425,10 +1425,13 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Missing managed global adapter launcher")
     # Same-revision, intact and unchanged preparation is a true no-op:
     # no rewritten files, checkpoint, timer change or restart.
+    # Never write an inline secret even transiently on protected installs.
+    # An unactivated file-based adapter fails closed until its read-only bind
+    # mount is verified and the Rspamd container is recreated.
+    use_protected_key = bool(protected_engine_key or (previous and previous.get("protected_key_sha256")))
     block = managed_block(url, key, failure_policy, adapter_settings,
-                          external=bool(previous and previous.get("override_hash")),
-                          key_from_mount=bool(previous and previous.get("protected_key_sha256")
-                                              and previous.get("override_hash")))
+                          external=bool(use_protected_key or (previous and previous.get("override_hash"))),
+                          key_from_mount=use_protected_key)
     new_config = (rest + "\n\n" if rest else "") + block + "\n"
     if previous and previous["revision"] == revision and original_conf == new_config:
         print("Already prepared at the same revision; configuration left unchanged")
