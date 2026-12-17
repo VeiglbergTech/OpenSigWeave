@@ -18,7 +18,8 @@ class ComposeSnapshotTests(unittest.TestCase):
         store = base / "private" / "compose"
         store.parent.mkdir(mode=0o700)
         for k, v in (("STORE", store), ("SOURCE", store / "compose.json"),
-                     ("RECEIPT", store / "approval.json"), ("EMPTY_ENV", store / "empty.env")):
+                     ("RECEIPT", store / "approval.json"), ("EMPTY_ENV", store / "empty.env"),
+                     ("PENDING", store / "replace-pending.json")):
             item = patch.object(snap, k, v)
             item.start()
             self.addCleanup(item.stop)
