@@ -9,6 +9,8 @@
 minimal installer asset. No stable Release 2 installer or stable tag has been
 published or approved by this work.
 
+**Runtime migration draft (Issue #79):** No new release tags or edition tags are introduced. A future stable/alpha/beta image must retain `ghcr.io/veiglbergtech/opensigweave`, its existing version tags and channel aliases. The existing x64-only release job must be validated and extended to publish a verified AMD64+ARM64 manifest before approving the Tumbleweed release; do not infer multi-architecture publication from experimental or security job builds. Separate security-only releases must branch from approved stable code and must not incorporate unrelated beta features. This process is still a release blocker, not an accepted production migration.
+
 ## Version tags (no extra Git branches)
 
 | Git release tag | GHCR version tag | Moving image tag |

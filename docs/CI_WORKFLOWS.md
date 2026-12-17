@@ -69,6 +69,8 @@ than assumed from this architecture. The promotion script still requires the
 entire successful exact-SHA `tests.yml` workflow and other conditional gates;
 it never promotes based on the `unit` job alone.
 
+**Draft Tumbleweed migration extension:** `security.yml` now builds the application on native AMD64 and ARM64 GitHub runners and records source commit, local image configuration digest, RPM package/source inventory, full Trivy report and CycloneDX SBOM per architecture. The original host-side Debian/Ubuntu `apt` steps in `tests.yml` must stay: they configure the test runner and are not OSW image dependencies. The RPM security gate must fail if platform detection, scanner package coverage, or the Kerberos advisory is unresolved. A multi-arch security build is not equivalent to a published multi-arch manifest or a real upgrade test; neither is yet accepted. Keep both the original fixable-CVE gate and other security jobs active.
+
 ## Security and promotion invariants
 
 - `tests.yml` and `security.yml` must run on `dev`, `beta` and `main`
