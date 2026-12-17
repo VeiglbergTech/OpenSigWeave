@@ -224,6 +224,86 @@ class MailcowSetupTests(unittest.TestCase):
             self.assertFalse(setup.JOURNAL.exists())
             self.assertIsNone(setup.load_state())
 
+    def test_existing_inline_key_migration_cutover_and_repeated_preflight_refusal(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        original_state = setup.load_state()
+        original_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True):
+            setup.migrate_protected_engine_key(self.root)
+            state = setup.load_state()
+            self.assertNotEqual(state["override_hash"], original_state["override_hash"])
+            self.assertEqual(state["protected_key_sha256"], setup.digest(("k" * 40 + "\n").encode()))
+            self.assertTrue(setup.mount.KEY_MOUNT_ENABLED)
+            self.assertNotEqual(setup.mount.read_override(self.root), original_override)
+            config = self.config_path.read_text()
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', config)
+            self.assertNotIn("  engine_api_key =", config)
+            self.assertNotIn("k" * 40, config)
+            self.assertTrue((keydir / "engine.key").exists())
+            self.assertFalse(setup.JOURNAL.exists())
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_ALREADY_CONFIGURED"):
+                setup.plan_protected_key_migration(self.root)
+
+    def test_existing_inline_key_migration_recovery_after_uncertain_recreate(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        old_state = setup.load_state()
+        old_conf = self.config_path.read_bytes()
+        old_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        def fail_recreate(args, cwd=None):
+            if args[:3] == ["docker", "compose", "up"]:
+                raise RuntimeError("controlled recreate failure")
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True):
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "controlled recreate failure"):
+                    setup.migrate_protected_engine_key(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state()["activation_status"], "uncertain")
+            setup.recover(self.root)
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state(), old_state)
+            self.assertEqual(self.config_path.read_bytes(), old_conf)
+            self.assertEqual(setup.mount.read_override(self.root), old_override)
+            self.assertFalse((keydir / "engine.key").exists())
+
+    def test_existing_inline_key_migration_stage_failure_keeps_original_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        old_state = setup.load_state()
+        old_config = self.config_path.read_bytes()
+        old_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True), patch.object(
+                setup.mount, "stage_protected_engine_key",
+                side_effect=RuntimeError("controlled stage failure")):
+            with self.assertRaisesRegex(RuntimeError, "controlled stage failure"):
+                setup.migrate_protected_engine_key(self.root)
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state(), old_state)
+            self.assertEqual(self.config_path.read_bytes(), old_config)
+            self.assertEqual(setup.mount.read_override(self.root), old_override)
+            self.assertFalse(keydir.exists())
+
     def test_existing_install_migration_preflight_only_reviews_existing_state(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         setup.prepare(self.root, self.source, "a" * 40, url)
