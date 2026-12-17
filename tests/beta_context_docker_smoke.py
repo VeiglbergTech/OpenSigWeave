@@ -78,6 +78,7 @@ def main() -> int:
             command(
                 "docker", "run", "--rm", "--entrypoint", "sh",
                 "-e", "APP_ALLOWED_HOSTS=localhost",
+                "-e", "SIGNATURE_STORAGE_PATH=/data/signatures",
                 "-e", "SECRET_KEY=" + secrets.token_urlsafe(48),
                 "-e", "ENGINE_API_KEY=" + secrets.token_urlsafe(48),
                 "-e", "LOCAL_ADMIN_BOOTSTRAP_HASH=" + ("a" * 64),
