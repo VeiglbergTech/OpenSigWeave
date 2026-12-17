@@ -43,6 +43,11 @@ A complete non-root-equivalent ACL mode must therefore **both**:
 A protected first-use key-staging primitive additionally requires a private
 root-controlled host parent and creates a single 0644 read-only-container
 credential under that parent, with an exclusive no-clobber publication.
+Integrity-bound staged-key verification and rollback primitives now also
+reject untracked changes, invalid key formats and unexpected permission modes.
+The rollback step never unlinks a key that no longer matches the recorded
+digest. It is not a substitute for journaling or a protected Compose snapshot.
+
 It is deliberately not yet wired to activation: the caller must journal,
 validate and rollback the key mount as a transaction, and must never leak
 any equivalent inline key into Mailcow's ACL-writable configuration.

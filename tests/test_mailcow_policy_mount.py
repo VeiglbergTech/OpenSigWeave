@@ -325,6 +325,48 @@ class PolicyMountTests(unittest.TestCase):
                     mount.stage_protected_engine_key(secret)
             trusted.assert_not_called()
 
+
+    def test_staged_key_verification_and_rollback_are_integrity_bound(self):
+        with tempfile.TemporaryDirectory() as name:
+            parent = Path(name)
+            parent.chmod(0o700)
+            policy = parent / "policy"
+            key = "a" * 40
+            def trust(path, create=False):
+                if create:
+                    path.mkdir(parents=True, exist_ok=True)
+            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+                    mount, "_trusted_directory", side_effect=trust), patch.object(
+                    mount, "_protected_regular", side_effect=lambda path, limit=4097: path.read_bytes() if path.exists() else None):
+                path, sha = mount.stage_protected_engine_key(key)
+                self.assertEqual(mount.verify_staged_engine_key(sha), path)
+                with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_INTEGRITY_FAILED"):
+                    mount.discard_staged_engine_key("0" * 64)
+                self.assertTrue(path.exists())
+                mount.discard_staged_engine_key(sha)
+                self.assertFalse(path.exists())
+
+    def test_staged_key_rollback_refuses_changed_permissions_and_content(self):
+        with tempfile.TemporaryDirectory() as name:
+            parent = Path(name)
+            parent.chmod(0o700)
+            policy = parent / "policy"
+            def trust(path, create=False):
+                if create:
+                    path.mkdir(parents=True, exist_ok=True)
+            with patch.object(mount, "POLICY_DIRECTORY", policy), patch.object(
+                    mount, "_trusted_directory", side_effect=trust), patch.object(
+                    mount, "_protected_regular", side_effect=lambda path, limit=4097: path.read_bytes() if path.exists() else None):
+                path, sha = mount.stage_protected_engine_key("k" * 40)
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_MODE_INVALID"):
+                    mount.discard_staged_engine_key(sha)
+                path.chmod(0o644)
+                path.write_bytes(b"modified")
+                with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_INTEGRITY_FAILED"):
+                    mount.discard_staged_engine_key(sha)
+                self.assertEqual(path.read_bytes(), b"modified")
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},
