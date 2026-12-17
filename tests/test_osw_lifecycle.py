@@ -131,7 +131,9 @@ class LifecycleCliTests(unittest.TestCase):
     @patch.object(cli, "_execute")
     def test_check_refuses_mutating_flags(self, execute, verify, read_metadata):
         self.assertEqual(cli.main(["update", "--check", "--skip-start"]), 4)
-        self.assertEqual(cli.main(["update", "--check", "--prefetch"]), 4)
+        with self.assertRaises(SystemExit) as caught:
+            cli.main(["update", "--check", "--prefetch"])
+        self.assertEqual(caught.exception.code, 2)
         execute.assert_not_called()
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
@@ -192,7 +194,7 @@ class LifecycleCliTests(unittest.TestCase):
     @patch.object(cli, "_execute", return_value=0)
     def test_fresh_beta_requires_approved_source_and_records_verified_install(self, execute):
         record = fixture("beta")
-        with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+        with tempfile.TemporaryDirectory() as work, patch.object(cli, "ROOT", Path(work)), patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(
                 "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
