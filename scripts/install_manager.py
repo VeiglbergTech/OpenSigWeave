@@ -147,15 +147,19 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                     return
                 info("Existing services are healthy but image tag differs from the verified release; resuming")
         else:
-            if native_https is None:
-                if sys.stdin.isatty():
-                    choice = input("Web mode [native/proxy] [native]: ").strip().lower() or "native"
-                    if choice not in ("native", "proxy"):
-                        raise DeploymentError("Web mode must be native or proxy", 4)
-                    native_https = choice == "native"
-                else:
-                    native_https = False
-                    info("Non-interactive installation preserves the reverse-proxy mode; use an interactive console for native HTTPS")
+            # HTTPS is mandatory for every fresh host installation. The existing
+            # reverse-proxy-only path remains valid for already installed hosts,
+            # but cannot be selected when creating a new deployment.
+            if native_https is False:
+                raise DeploymentError(
+                    "Fresh installations require native HTTPS; proxy-only mode is unsupported", 4
+                )
+            native_https = True
+            if not sys.stdin.isatty():
+                raise DeploymentError(
+                    "Fresh native HTTPS requires an interactive console for trusted "
+                    "proxy IP/CIDR input and HTTP/HTTPS port confirmation", 4
+                )
             create_config(hostname=hostname, admin_email=admin_email,
                           allowed_hosts=allowed_hosts, trusted_proxy_cidrs=trusted_proxy_cidrs,
                           generate_admin_password=generate_admin_password,
@@ -255,9 +259,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-proxy-cidrs", help="Comma-separated trusted proxy IPs/CIDRs (empty by default)")
     parser.add_argument("--generate-admin-password", action="store_true",
                         help="Save a generated first-login password in a 0600 file")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--native-https", action="store_true", help="Interactive native HTTPS on first install")
-    mode.add_argument("--proxy-mode", action="store_true", help="Use existing external proxy deployment mode")
+    parser.add_argument("--native-https", action="store_true",
+                        help="Compatibility flag; native HTTPS is always enabled on fresh installs")
     parser.add_argument("--disposable-rehearsal", action="store_true",
                         help="Explicit, isolated beta first installation; not a stable release")
     args = parser.parse_args(argv)
@@ -267,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                         trusted_proxy_cidrs=args.trusted_proxy_cidrs,
                         generate_admin_password=args.generate_admin_password,
                         disposable_rehearsal=args.disposable_rehearsal,
-                        native_https=True if args.native_https else False if args.proxy_mode else None)
+                        native_https=True if args.native_https else None)
         return 0
     except (DeploymentError, OSError, EOFError, KeyboardInterrupt, ValueError) as exc:
         code = exc.code if isinstance(exc, DeploymentError) else 4
