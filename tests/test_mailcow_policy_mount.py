@@ -151,6 +151,31 @@ class PolicyMountTests(unittest.TestCase):
                 mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid in (0, 1000, 1001)):
             self.assertIsNone(mount._acl_writer(Path("/opt/mailcow-dockerized")))
 
+
+    def test_existing_root_group_and_root_equivalent_named_acl_is_accepted_unchanged(self):
+        import stat
+        from errno import ENODATA
+        from types import SimpleNamespace
+        root = Path("/opt/mailcow-dockerized/data/conf/rspamd")
+        acl = self.acl((1, 7, 0), (2, 7, 1000), (4, 5, 0),
+                       (16, 7, 0), (32, 5, 0))
+        def fake_lstat(path):
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | (0o775 if str(path).startswith("/opt/mailcow-dockerized") else 0o755),
+                st_uid=0, st_gid=0)
+        def fake_xattr(path, name, **kwargs):
+            if str(path).startswith("/opt/mailcow-dockerized") and name.endswith(("_default", "_access")):
+                return acl
+            raise OSError(ENODATA, "no ACL")
+        with patch.object(mount.os, "geteuid", return_value=0), patch.object(
+                mount.Path, "lstat", fake_lstat), patch.object(
+                mount.os, "getxattr", side_effect=fake_xattr), patch.object(
+                mount, "_root_group_private", return_value=True), patch.object(
+                mount, "_root_equivalent_acl_uid", side_effect=lambda uid: uid in (0, 1000)), patch.object(
+                mount.Path, "mkdir") as mkdir:
+            mount._trusted_directory(root)
+            mkdir.assert_not_called()
+
     def test_docker_socket_authorization_fails_closed_for_non_root_daemon(self):
         import stat
         from types import SimpleNamespace
