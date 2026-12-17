@@ -42,6 +42,11 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     install.add_argument("--beta", action="store_true")
     install.add_argument("--stable", action="store_true", help=argparse.SUPPRESS)
     install.add_argument("--disposable-rehearsal", action="store_true")
+    web_mode = install.add_mutually_exclusive_group()
+    web_mode.add_argument("--native-https", action="store_true",
+                          help="Native HTTPS is the default for fresh managed installations")
+    web_mode.add_argument("--proxy-mode", action="store_true",
+                          help="Explicitly choose an external reverse proxy instead of native HTTPS")
     update = sub.add_parser("update", help="Update the recorded channel")
     channel = update.add_mutually_exclusive_group()
     channel.add_argument("--beta", action="store_true")
@@ -119,7 +124,7 @@ def _adopt_verified_existing_installation(requested: str) -> None:
         atomic_write(METADATA, installed)
 
 
-def _install_verified_beta() -> None:
+def _install_verified_beta(*, proxy_mode: bool = False) -> None:
     """Install exact authorized Beta source through the audited isolated installer.
 
     --beta is explicit operator consent to an isolated fresh rehearsal. The
@@ -148,6 +153,12 @@ def _install_verified_beta() -> None:
         raise LifecycleBlocked("Beta checkout must match the exact current approved Beta branch HEAD")
     if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
         raise LifecycleBlocked("Existing host configuration cannot be overwritten by fresh Beta install")
+    if not proxy_mode and not sys.stdin.isatty():
+        raise LifecycleBlocked(
+            "Native HTTPS installation requires an interactive console for explicit "
+            "HTTP/HTTPS port confirmation; use --proxy-mode only for an intentional "
+            "external TLS reverse proxy deployment"
+        )
     # Recovery state must be established before the installer creates any
     # credentials, Compose project, named volume or migrated schema.
     begin(JOURNAL, operation="install", target_channel="beta", target_commit=revision)
@@ -155,7 +166,8 @@ def _install_verified_beta() -> None:
     os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
     try:
         result = _execute("install_manager.py", "--channel", "beta",
-                          "--disposable-rehearsal")
+                          "--disposable-rehearsal",
+                          "--proxy-mode" if proxy_mode else "--native-https")
     finally:
         if previous is None:
             os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
@@ -557,12 +569,17 @@ def dispatch(argv: list[str] | None = None) -> int:
         if record:
             raise LifecycleBlocked("Existing installation detected; use update, not install")
         if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
+            if args.proxy_mode or args.native_https:
+                raise LifecycleBlocked(
+                    "An existing installation's HTTPS/reverse-proxy mode cannot be "
+                    "changed by an install flag; review a backed-up migration"
+                )
             requested = "beta" if args.beta else "stable"
             _adopt_verified_existing_installation(requested)
             print(f"Verified existing {requested} installation; protected metadata recorded")
             return 0
         if args.beta:
-            _install_verified_beta()
+            _install_verified_beta(proxy_mode=args.proxy_mode)
             print("Verified managed Beta installation completed with persistent local image identity")
             return 0
         if args.disposable_rehearsal:
