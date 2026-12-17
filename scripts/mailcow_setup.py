@@ -1357,7 +1357,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         else:
             provision_key = True
     else:
-        key = _key(create=previous is None)
+        # Protected fresh installs must not create credentials before the
+        # durable transaction journal. Require signed provisioning or an
+        # existing protected key rather than falling back to interactive
+        # nontransactional secret creation.
+        key = _key(create=previous is None and not protected_engine_key)
     if len(key) < 32 or len(key) > 4096 or any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in key):
         raise ValueError("Invalid saved ENGINE_API_KEY")
     # Explicit adoption preserves the entire legacy configuration and module
