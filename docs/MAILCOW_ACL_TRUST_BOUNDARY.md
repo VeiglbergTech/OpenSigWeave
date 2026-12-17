@@ -19,6 +19,31 @@ A principal with effective write access to any ancestor of a path can rename or 
 - Revalidate effective named-user/group write ACLs on the **opened file descriptor** before reading protected managed files. Root-equivalent Docker membership must be rechecked rather than cached across security checks; otherwise revoked rights may remain erroneously approved.
 - Traverse protected managed-file paths through pinned directory descriptors using `O_DIRECTORY | O_NOFOLLOW` for every ancestor, then open the final inode with `O_NOFOLLOW`. A filename-only `O_NOFOLLOW` check is insufficient when a parent can be renamed or replaced.
 
+## Credential and Compose execution boundary
+
+The current Mailcow Rspamd block writes an `engine_api_key` value into
+`data/conf/rspamd/rspamd.conf.local`. Even if that file itself is mode
+`0600`, a non-root principal with write access to one of its parent
+directories can replace the pathname and potentially recover the key during
+a privileged update/rewrite. Simply moving OSW's original key file to
+`/etc` does not fix that second copy.
+
+A complete non-root-equivalent ACL mode must therefore **both**:
+
+1. Keep the manager, signing trust, backups, history, journal and credentials
+   under independently root-controlled ancestors, and deliver secrets to
+   Rspamd through a deliberately scoped, read-only mechanism that does not
+   leave an equivalent credential in an ACL-writable Mailcow file.
+2. Avoid invoking privileged `docker compose` against replaceable project
+   YAML, environment files, include/extends sources or other indirect inputs.
+   A stable, verified, root-owned snapshot and a no-race activation mechanism
+   are required. Merely checking a hash and later re-opening the original
+   file by name is not sufficient.
+
+Until both conditions and migration/recovery are implemented and tested,
+**non-root-equivalent ACL writers must continue to be rejected**. This is an
+intentional security boundary, not a cosmetic installer preflight bug.
+
 ## Implementation stages and acceptance
 
 1. **Completed in draft #77:** classify effective named-user/group ACL writers, ACL masks and default ACLs, and report the rejecting path; validate project inputs before executing root-run Compose discovery. An ACL writer is now accepted **only when already independently root-equivalent through a verified root-owned, root-served Unix Docker socket, unrestricted rootful Docker daemon without authorization plugins or user namespaces, and actual OS group membership**, or a root-only GID-0 group. A user name, web checkbox, or ordinary sudo group alone never authorizes an ACL writer. A daemon with non-root peer credentials fails closed. This narrow host authorization does not imply a general safe protected activation design.
