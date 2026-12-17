@@ -1,0 +1,116 @@
+# Security-only release train (Issue #82)
+
+**Status:** Implemented on development branch; **not yet promoted to `main` and not production-certified**. Live GitHub tagged execution on `main`, `ghcr-release` environment approval, and published GHCR multi-architecture image validation (#36) remain pending until the updated workflows are explicitly reviewed and promoted to `main`.
+
+This procedure delivers reviewed security fixes to the stable release line **without promoting unrelated `dev` or `beta` features** and without altering protected-branch rules (`#34`) or weakening security gates (`#36`).
+
+## 1. Release conditions and scope boundaries
+
+Use the security-only release train only for reviewed fixes targeting:
+
+- OpenSUSE Tumbleweed base-image digest updates or signed vendor RPM security fixes (`Dockerfile`).
+- Pinned Python dependency security updates (`requirements.txt`).
+- Narrow, reviewed application or adapter security patches.
+
+**Mandatory exclusions:**
+
+- **No `beta` features:** Security release branches must never merge from `beta` or carry unapproved feature commits.
+- **No schema migrations:** `migrations/` and `alembic.ini` cannot be modified in a security-only release, ensuring database state stays compatible with the previous stable image for immediate rollback.
+- **No experimental content:** `experiments/` paths are forbidden.
+- **No scanner relaxation:** Trivy HIGH/CRITICAL fixable gates, CycloneDX SBOM generation, RPM signing-key verification (`gpg-pubkey`), KDC applicability proof, and CodeQL gates remain mandatory on both `amd64` and `arm64`.
+
+## 2. Branching, tags, and independent `dev`/`beta` propagation
+
+1. **Integrate and test the fix on `dev` first:** Land the reviewed CVE fix commit on `dev` and verify exact-SHA `tests.yml` and `security.yml` push runs succeed.
+2. **Branch from approved `main`:** Create `security/YYYY.MM-secN` or `security/YYYY.MM.N` (for example, `security/2026.11-sec1`) from the current approved `main` HEAD (descending from the base stable release tag `YYYY.MM`).
+3. **Cherry-pick reviewed commits with `-x`:** Apply only the reviewed security fix commit(s) from `dev`:
+   ```bash
+   git checkout -b security/2026.11-sec1 main
+   git cherry-pick -x <verified-dev-sha>
+   ```
+4. **Propagate independently to `dev` and `beta`:** The fix already resides on `dev`; ensure `beta` also receives it via normal verified `dev -> beta` fast-forward or an ancestry-verified cherry-pick (`-x`) without merging unrelated `beta` features back into `security/*` or `main`.
+5. **Verify propagation locally before opening the PR:**
+   ```bash
+   PYTHONPATH="$PWD:$PWD/src" python3 scripts/security_release_train.py verify-propagation \
+     --main-ref main \
+     --security-ref security/2026.11-sec1 \
+     --dev-ref dev \
+     --beta-ref beta
+   ```
+6. **Open a manual PR targeting `main`:** The `promotion-policy` gate (`scripts/verify_promotion.py`, executed from protected `main`) verifies:
+   - `security/*` branches cleanly from current `main` (`behind_by == 0`) with zero `beta` feature commits.
+   - Every commit is single-parent with a single `(cherry picked from commit <dev-sha>)` trailer.
+   - Each `<dev-sha>` is in `dev` ancestry, passed exact-SHA `dev` push `tests.yml` and `security.yml`, and touched the exact same file set as the cherry-picked commit.
+   - Changed paths exclude `migrations/`, `alembic.ini`, and `experiments/`.
+   - PR merge preview tree matches the verified `security/*` tree.
+
+### Security and rehearsal tag semantics
+
+| Git tag | Moving GHCR alias | Purpose |
+| --- | --- | --- |
+| `YYYY.MM-sec1`, `YYYY.MM.1` | `:latest` | Immutable security-only stable release; retains `:latest` without overwriting `:YYYY.MM` |
+| `YYYY.MM-sec1-rehearsal1`, `YYYY.MM.1-rehearsal1`, `YYYY.MM-rehearsal1` | `:rehearsal` | Disposable tagged rehearsal with `ghcr-release` approval; never moves `:latest`, `:beta`, or `:alpha`; ignored by `release_target` and `release_bundle` |
+
+Before building, `scripts/release_tags.py` verifies `YYYY.MM-secN` / `YYYY.MM.N` descends from `YYYY.MM` (and is not the same unpatched commit) and checks `scripts/security_release_train.py rollback-check`.
+
+## 3. Native dual-architecture build, exact digest verification, and atomic alias updates
+
+In `.github/workflows/release.yml`:
+
+1. **`verify` job (read-only, protected `main`):** Validates tag format, base stable tag ancestry, `main` HEAD alignment, completed `main` push `tests.yml` + `security.yml`, and cross-version rollback compatibility.
+2. **`publish_arch` job (`ubuntu-24.04` for `amd64`, `ubuntu-24.04-arm` for `arm64`, `environment: ghcr-release`):**
+   - Refuses to overwrite any existing `:$VERSION` or `:$VERSION-<arch>` tag in GHCR.
+   - Builds natively per architecture, enforces UID/GID `10001:10001`, captures `image-id.txt`, `rpm-packages.tsv`, `os-release`, and KDC attack-surface evidence.
+   - Runs Trivy HIGH/CRITICAL JSON + CycloneDX SBOM, verifies local evidence (`scripts/verify_release_manifest.py verify-local-evidence`), blocks fixable HIGH/CRITICAL CVEs, pushes `:$VERSION-<arch>`, and validates the pushed GHCR manifest `config.digest` against `image-id.txt` (`verify-pushed-arch`).
+3. **`publish` job (`ubuntu-latest`, `environment: ghcr-release`):**
+   - Pulls and validates both pushed per-architecture manifests (`revision`, `version`, `OSW_RELEASE_SHA`, `OSW_RELEASE_TAG`, and `verify-pushed-arch`), extracts `rpm-packages.tsv` from both architectures without host binary execution, assembles `:$VERSION`, and verifies the multi-architecture OCI index (`verify-multiarch-index`).
+   - **Atomic alias update:** Updates `:$ALIAS` (`:latest`, `:rehearsal`, `:beta`, or `:alpha`) **only after** `verify-multiarch-index` succeeds, then runs `verify-alias-parity`. A failed or interrupted build, scan, or manifest check leaves `:latest` untouched.
+
+## 4. Disposable tagged rehearsal and `ghcr-release` approval
+
+To test the end-to-end release pipeline without impacting `:latest`:
+
+1. Ensure the updated `release.yml`, `release_tags.py`, `verify_release_manifest.py`, and `security_release_train.py` are merged to `main` via an approved PR.
+2. Verify `main` push `tests.yml` and `security.yml` are green for the exact target commit.
+3. Push a disposable rehearsal tag referencing `main` HEAD (note: `OSW-Tag-Integrity` prohibits deleting tags once pushed, so increment `-rehearsalM` for subsequent drills):
+   ```bash
+   git tag -a 2026.11-sec1-rehearsal1 -m "Disposable security release train rehearsal" main
+   git push origin 2026.11-sec1-rehearsal1
+   ```
+4. Approve the `ghcr-release` environment deployment manually in GitHub Actions.
+5. Verify the run summary discloses detection timestamp, upstream availability status, verified AMD64/ARM64 package versions, test/publish UTC timestamps, exact multi-arch index and child digests, and confirms `:latest` was not modified.
+
+**Current rehearsal status:** Local Git propagation, rollback compatibility, manifest digest verification, and tag gates pass in offline unit/integration tests (`tests/test_security_release_train.py`, `tests/test_verify_release_manifest.py`, `tests/test_verify_promotion.py`, `tests/test_release_tags.py`). A **live tagged rehearsal on `main` with `ghcr-release` environment approval has not yet executed** because `feat/82-security-release-train` is not yet promoted to `main`.
+
+## 5. Vendor security watch and two-hour target disclosure
+
+- **Daily monitoring (`.github/workflows/security.yml`):** Runs daily (`cron: '17 4 * * *'`) as well as on push, PR, and manual dispatch. `tumbleweed-security-watch` downloads both `amd64` and `arm64` security evidence artifacts and runs `scripts/security_release_train.py monitor`, which verifies `Dockerfile` base-image digest pins and official `download.opensuse.org` / `downloadcontent.opensuse.org` mirrors, fails closed on missing `gpg-pubkey` RPM signatures or asymmetric per-arch security fixes, queries `registry.opensuse.org` for upstream `tumbleweed:latest` digest changes, and records the UTC `detection_timestamp`.
+- **Two-hour target reporting:** `scripts/security_release_train.py lead-time` records `detection_timestamp`, `upstream_fix_timestamp`, `ci_start_timestamp`, `ci_end_timestamp`, `publish_timestamp`, verified package versions, and exact registry digests. Optional commit trailers `Security-Detection-Timestamp:` and `Upstream-Fix-Timestamp:` supply external timestamps for automated calculation; when omitted or `"unresolved"`, the report marks `status: blocked_external_dependency`, `meets_two_hour_target: false`, and `guarantee_claimed: false`.
+
+### Documented external dependencies and target blockers
+
+OpenSigWeave **does not claim an unconditional two-hour SLA guarantee** when external dependencies are unresolved:
+
+| Blocker / dependency | Impact on two-hour target | Owner |
+| --- | --- | --- |
+| Upstream openSUSE Tumbleweed RPM build, mirror sync, or CVE backport availability | Security fix cannot be packaged until a signed vendor fix or base digest is published upstream | Upstream openSUSE / Release Maintainer (daily watch) |
+| Manual `security/* -> main` PR review (`#34`) and `ghcr-release` environment approval | Publication halts at environment protection gate until a human maintainer approves | Repository Maintainer / Organization Administrator |
+| Initial promotion of dual-arch `release.yml` and `verify_promotion.py` to `main` (`#36`) | Required before tagged `main` security releases or live rehearsals run the hardened workflow | Repository Maintainer |
+| External Mailcow/SMTP/OIDC live validation outside disposable CI (`#14`, `#36`) | Synthetic CI validates build/scan/digest/rollback gates, not live mail-server delivery | Release Maintainer |
+
+## 6. Emergency rollback and `age` backup compatibility
+
+Because security-only releases forbid schema migrations (`migrations/`, `alembic.ini`) and dropped `.env` keys (`rollback-check`), rolling back to a separately tested prior stable image (`OSW_IMAGE_TAG=<previous_stable_tag>`) requires no database downgrade:
+
+1. **Verify backup/key format compatibility before rolling back across major tool boundaries:**
+   ```bash
+   PYTHONPATH="$PWD:$PWD/src" python3 scripts/security_release_train.py rollback-check \
+     --base-ref <previous-stable-tag> \
+     --target-ref <current-release-ref> \
+     --archive-path /path/to/backup.age \
+     --identity-path /path/to/age-identity.txt \
+     --target-lacks-pq
+   ```
+   Omit `--target-lacks-pq` when rolling back between Tumbleweed `age >= 1.3` releases; include `--target-lacks-pq` when rolling back to an older Debian release lacking post-quantum (`mlkem768x25519` / `AGE-SECRET-KEY-PQ-`) support. Old tools must never be forced to read hybrid PQ archives.
+2. **Pin the previous verified stable image tag and matching Git revision/bundle:** Set `OSW_IMAGE_TAG` in `.env` to the separately tested previous immutable tag (never leave it on a broken version, and verify `org.opencontainers.image.revision` matches the target checkout/manifest) and restart with `docker compose up -d`.
+3. **If application or database state was independently modified:** Restore a separately verified compatible `.age` archive into a **fresh isolated Compose project** following [UPGRADE.md](UPGRADE.md) and [CROSS_HOST_RESTORE_DRILL.md](CROSS_HOST_RESTORE_DRILL.md).
