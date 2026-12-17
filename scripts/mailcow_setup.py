@@ -1072,6 +1072,11 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
     # external snapshot across rollback, but restore it if it was removed
     # as part of an interrupted explicit uninstall/cross-layout rollback.
     retain = ("policy",)
+    migration = data.get("protected_key_migration")
+    if migration is not None:
+        # Keep the new key accessible until the previous running container
+        # and override have been restored. Do not remove it mid-recreate.
+        retain += ("external-engine-key",)
     if (data["files"].get("override") is not None
             and checked_regular(mount.POLICY_DIRECTORY / mount.POLICY_FILENAME) is not None):
         retain += ("external-policy",)
@@ -1080,6 +1085,9 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
     if checked_regular(TIMER) is not None and data["files"]["timer"] is None:
         _disable_timer()
     _restore_snapshot(root, payload, retain=retain)
+    if migration is not None:
+        # The snapshot restores the previous inline-key installation.
+        mount.KEY_MOUNT_ENABLED = False
     if runtime["recreate"]:
         run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
              "rspamd-mailcow"], root)
@@ -1090,6 +1098,11 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
         else:
             _verify_no_active_mount(root)
     _restore_timer_runtime(runtime)
+    if migration is not None:
+        expected_sha = data["key_rollback_sha256"]
+        target = mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME
+        if os.path.lexists(target):
+            mount.discard_staged_engine_key(expected_sha)
 
 
 def recover(root: Path) -> None:
