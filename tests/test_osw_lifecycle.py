@@ -462,6 +462,68 @@ class LifecycleCliTests(unittest.TestCase):
             self.assertTrue(journal.exists())
             self.assertEqual(m.read(metadata)["last_successful_operation"], "install")
 
+    def test_beta_update_resume_finalizes_only_healthy_previously_committed_target(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        target = {**record, "git_commit": "d" * 40, "last_successful_operation": "update"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal = folder / "lifecycle-transaction.json"
+            metadata = folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value="d" * 40), patch(
+                    "scripts.lifecycle_legacy.inspect_legacy", return_value=target), patch.object(
+                    cli, "_execute") as execute:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 0)
+                execute.assert_not_called()
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), target)
+
+    def test_beta_update_resume_does_not_override_legacy_incomplete_migration(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal = folder / "lifecycle-transaction.json"
+            metadata = folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal",
+                    return_value={"stage": "migration-snapshot"}), patch.object(
+                    cli, "_execute") as execute:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+                execute.assert_not_called()
+            self.assertTrue(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_beta_update_resume_rejects_channel_switch_options(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal = folder / "lifecycle-transaction.json"
+            metadata = folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch.object(
+                    cli, "_resume_verified_beta_update") as resume:
+                self.assertEqual(cli.main(["update", "--resume", "--stable"]), 4)
+                resume.assert_not_called()
+            self.assertTrue(journal.exists())
+
     def test_metadata_rejects_bad_schema_and_channel(self):
         for name, value in [("schema", 2), ("channel", "main"), ("git_commit", "invalid")]:
             item = fixture()
