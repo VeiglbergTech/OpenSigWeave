@@ -97,9 +97,10 @@ class PromotionProofTests(unittest.TestCase):
         source_name="security/2026.11-sec1",
         merge_tree=None,
     ):
-        changed_files = changed_files or [{"filename": "requirements.txt", "status": "modified"}]
-        cherry_files = cherry_files or [{"filename": "requirements.txt", "status": "modified"}]
-        dev_files = dev_files or [{"filename": "requirements.txt", "status": "modified"}]
+        default_patch = "@@ -1,1 +1,1 @@\n-urllib3==2.8.0\n+urllib3==2.8.1"
+        changed_files = changed_files or [{"filename": "requirements.txt", "status": "modified", "patch": default_patch}]
+        cherry_files = cherry_files or [{"filename": "requirements.txt", "status": "modified", "patch": default_patch}]
+        dev_files = dev_files or [{"filename": "requirements.txt", "status": "modified", "patch": default_patch}]
         if commit_message is None:
             commit_message = f"fix(security): bump dep\n\n(cherry picked from commit {dev_origin_sha})"
         parents = [{"sha": main_sha}] if parents is None else parents
@@ -170,6 +171,9 @@ class PromotionProofTests(unittest.TestCase):
             dev_origin_sha=dev_1,
             beta_main_base=main_0,
             beta_sec_base=main_0,
+            # Shifted hunk line numbers on main with identical +/- lines must still pass.
+            cherry_files=[{"filename": "requirements.txt", "status": "modified", "patch": "@@ -14,1 +14,1 @@\n-urllib3==2.8.0\n+urllib3==2.8.1"}],
+            dev_files=[{"filename": "requirements.txt", "status": "modified", "patch": "@@ -22,1 +22,1 @@\n-urllib3==2.8.0\n+urllib3==2.8.1"}],
         )
         with patch("scripts.verify_promotion.api", side_effect=handler):
             res = verify("VeiglbergTech/OpenSigWeave", "main", "security/2026.11-sec1", "VeiglbergTech/OpenSigWeave", sec_1, 99)
@@ -195,12 +199,16 @@ class PromotionProofTests(unittest.TestCase):
         sec_1 = "1" * 40
         dev_1 = "d" * 40
         beta_feat = "b" * 40
+        valid_patch = "@@ -1,1 +1,1 @@\n-urllib3==2.8.0\n+urllib3==2.8.1"
+        smuggled_patch = "@@ -1,1 +1,2 @@\n-urllib3==2.8.0\n+urllib3==2.8.1\n+beta-feature==9.9.9"
 
         bad_cases = [
             ("diverged from main", {"behind_by": 1}, "cleanly from current main"),
             ("missing trailer", {"commit_message": "fix: no cherry-pick trailer"}, "cherry-pick origin"),
             ("schema migration", {"changed_files": [{"filename": "migrations/versions/0020_bad.py", "status": "added"}]}, "restricted path"),
-            ("extra smuggled file", {"cherry_files": [{"filename": "requirements.txt", "status": "modified"}, {"filename": "main.py", "status": "modified"}]}, "unexpected files"),
+            ("extra smuggled file", {"cherry_files": [{"filename": "requirements.txt", "status": "modified", "patch": valid_patch}, {"filename": "main.py", "status": "modified", "patch": valid_patch}]}, "unexpected files"),
+            ("smuggled patch content in same file", {"cherry_files": [{"filename": "requirements.txt", "status": "modified", "patch": smuggled_patch}], "dev_files": [{"filename": "requirements.txt", "status": "modified", "patch": valid_patch}]}, "patch content differs"),
+            ("missing patch and blob sha", {"cherry_files": [{"filename": "requirements.txt", "status": "modified"}]}, "Missing verifiable patch content"),
             ("beta feature leak", {"beta_sec_base": beta_feat}, "unapproved commits with beta"),
             ("missing dev security ci", {"dev_runs": [run(TESTS_WORKFLOW, sha=dev_1)]}, "dev push CI for security fix"),
         ]

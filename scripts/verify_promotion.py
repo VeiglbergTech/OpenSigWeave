@@ -9,6 +9,7 @@ from scripts.auto_promote_beta import (
 from scripts.security_release_train import (
     CHERRY_PICK_RE,
     SECURITY_BRANCH_RE,
+    normalize_unified_patch,
     validate_security_patch_paths,
 )
 
@@ -62,22 +63,32 @@ def security_source_ci_proof(repo, sha):
     return states
 
 
-def _commit_file_set(repo, sha):
+def _commit_file_patches(repo, sha):
     payload = api("GET", f"repos/{repo}/commits/{expected_sha(sha)}")
     files = payload.get("files")
     if not isinstance(files, list) or not files or len(files) >= 300:
         raise ValueError("Incomplete or truncated commit file metadata")
-    paths = set()
+    patches = {}
     for entry in files:
         if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str) or not entry["filename"]:
             raise ValueError("Malformed commit file metadata")
-        paths.add(entry["filename"])
-        if entry.get("status") == "renamed":
+        filename = entry["filename"]
+        status = str(entry.get("status") or "")
+        if status == "renamed":
             old = entry.get("previous_filename")
             if not isinstance(old, str) or not old:
                 raise ValueError("Missing renamed file source in commit metadata")
-            paths.add(old)
-    return paths
+            patches[old] = ("renamed_from", filename)
+        patch_text = entry.get("patch")
+        if isinstance(patch_text, str) and patch_text.strip():
+            patches[filename] = ("patch", normalize_unified_patch(patch_text))
+        else:
+            blob_sha = entry.get("sha")
+            if isinstance(blob_sha, str) and len(blob_sha) == 40 and all(c in "0123456789abcdef" for c in blob_sha):
+                patches[filename] = ("blob", status, blob_sha)
+            else:
+                raise ValueError(f"Missing verifiable patch content for {filename} in commit metadata")
+    return patches
 
 
 def verify_security_branch(repo, source, source_sha):
@@ -135,8 +146,12 @@ def verify_security_branch(repo, source, source_sha):
         dev_sha = expected_sha(picked[0])
         beta_dev_proof(repo, dev_sha)
         verified_origins[dev_sha] = security_source_ci_proof(repo, dev_sha)
-        if _commit_file_set(repo, cherry_sha) != _commit_file_set(repo, dev_sha):
+        cherry_patches = _commit_file_patches(repo, cherry_sha)
+        dev_patches = _commit_file_patches(repo, dev_sha)
+        if set(cherry_patches) != set(dev_patches):
             raise ValueError("Cherry-picked security commit modified unexpected files relative to dev")
+        if cherry_patches != dev_patches:
+            raise ValueError("Cherry-picked security commit patch content differs from reviewed dev commit")
     return verified_origins
 
 

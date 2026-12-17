@@ -41,7 +41,7 @@ Use the security-only release train only for reviewed fixes targeting:
 6. **Open a manual PR targeting `main`:** The `promotion-policy` gate (`scripts/verify_promotion.py`, executed from protected `main`) verifies:
    - `security/*` branches cleanly from current `main` (`behind_by == 0`) with zero `beta` feature commits.
    - Every commit is single-parent with a single `(cherry picked from commit <dev-sha>)` trailer.
-   - Each `<dev-sha>` is in `dev` ancestry, passed exact-SHA `dev` push `tests.yml` and `security.yml`, and touched the exact same file set as the cherry-picked commit.
+   - Each `<dev-sha>` is in `dev` ancestry, passed exact-SHA `dev` push `tests.yml` and `security.yml`, and matches the cherry-picked commit's **file set and normalized patch content** (ignoring shifted hunk line numbers, while rejecting any smuggled or altered lines in the same file).
    - Changed paths exclude `migrations/`, `alembic.ini`, and `experiments/`.
    - PR merge preview tree matches the verified `security/*` tree.
 
@@ -59,21 +59,24 @@ Before building, `scripts/release_tags.py` verifies `YYYY.MM-secN` / `YYYY.MM.N`
 In `.github/workflows/release.yml`:
 
 1. **`verify` job (read-only, protected `main`):** Validates tag format, base stable tag ancestry, `main` HEAD alignment, completed `main` push `tests.yml` + `security.yml`, and cross-version rollback compatibility.
-2. **`publish_arch` job (`ubuntu-24.04` for `amd64`, `ubuntu-24.04-arm` for `arm64`, `environment: ghcr-release`):**
-   - Refuses to overwrite any existing `:$VERSION` or `:$VERSION-<arch>` tag in GHCR.
-   - Builds natively per architecture, enforces UID/GID `10001:10001`, captures `image-id.txt`, `rpm-packages.tsv`, `os-release`, and KDC attack-surface evidence.
-   - Runs Trivy HIGH/CRITICAL JSON + CycloneDX SBOM, verifies local evidence (`scripts/verify_release_manifest.py verify-local-evidence`), blocks fixable HIGH/CRITICAL CVEs, pushes `:$VERSION-<arch>`, and validates the pushed GHCR manifest `config.digest` against `image-id.txt` (`verify-pushed-arch`).
-3. **`publish` job (`ubuntu-latest`, `environment: ghcr-release`):**
-   - Pulls and validates both pushed per-architecture manifests (`revision`, `version`, `OSW_RELEASE_SHA`, `OSW_RELEASE_TAG`, and `verify-pushed-arch`), extracts `rpm-packages.tsv` from both architectures without host binary execution, assembles `:$VERSION`, and verifies the multi-architecture OCI index (`verify-multiarch-index`).
+2. **`publish_amd64` (`ubuntu-24.04`) and `publish_arm64` (`ubuntu-24.04-arm`) jobs (`environment: ghcr-release`):**
+   - Refuse to overwrite any existing `:$VERSION` or `:$VERSION-<arch>` tag in GHCR.
+   - Build natively per architecture, enforce UID/GID `10001:10001`, capture `image-id.txt`, `rpm-packages.tsv`, `os-release`, and KDC attack-surface evidence.
+   - Run Trivy HIGH/CRITICAL JSON + CycloneDX SBOM, verify local evidence (`scripts/verify_release_manifest.py verify-local-evidence`), block fixable HIGH/CRITICAL CVEs, push `:$VERSION-<arch>`, validate the pushed GHCR manifest `config.digest` against `image-id.txt` (`verify-pushed-arch`), and export both the verified `manifest_digest` and `config_digest` as job outputs.
+3. **`publish` job (`ubuntu-latest`, `needs: [verify, publish_amd64, publish_arm64]`, `environment: ghcr-release`):**
+   - Receives the exact post-scan verified `manifest_digest` and `config_digest` outputs from `publish_amd64` and `publish_arm64`, inspects each pushed `:$VERSION-<arch>` manifest, and **blocks publication** if either digest does not match (`verify-pushed-arch --expected-manifest-digest ... --expected-config-digest ...`).
+   - Pulls each verified digest, reconfirms `local_id == expected_config`, `revision`, `version`, `OSW_RELEASE_SHA`, and `OSW_RELEASE_TAG`, extracts `rpm-packages.tsv` from both architectures without host binary execution, assembles `:$VERSION`, and verifies the multi-architecture OCI index (`verify-multiarch-index`).
    - **Atomic alias update:** Updates `:$ALIAS` (`:latest`, `:rehearsal`, `:beta`, or `:alpha`) **only after** `verify-multiarch-index` succeeds, then runs `verify-alias-parity`. A failed or interrupted build, scan, or manifest check leaves `:latest` untouched.
 
-## 4. Disposable tagged rehearsal and `ghcr-release` approval
+## 4. Missing stable base & disposable tagged rehearsal without modifying `:latest`
+
+**Current stable-base prerequisite:** No approved stable `YYYY.MM` Git tag exists on `main` yet (only `2026.11-alpha` is published, and `main` currently predates the `#79` Tumbleweed runtime migration). Because `scripts/release_tags.py` requires a real `YYYY.MM-secN` / `YYYY.MM.N` tag to descend from an existing stable `YYYY.MM` base tag, a production security-only release cannot execute until an approved stable `YYYY.MM` baseline is promoted and tagged on `main`.
 
 To test the end-to-end release pipeline without impacting `:latest`:
 
 1. Ensure the updated `release.yml`, `release_tags.py`, `verify_release_manifest.py`, and `security_release_train.py` are merged to `main` via an approved PR.
 2. Verify `main` push `tests.yml` and `security.yml` are green for the exact target commit.
-3. Push a disposable rehearsal tag referencing `main` HEAD (note: `OSW-Tag-Integrity` prohibits deleting tags once pushed, so increment `-rehearsalM` for subsequent drills). Use `YYYY.MM-rehearsalM` for an unpatched `main` HEAD; a `YYYY.MM-secN-rehearsalM` tag is only valid once `main` contains a cherry-picked fix beyond an existing `YYYY.MM` tag, because the gate rejects a security tag on the unpatched base commit:
+3. Push a disposable rehearsal tag referencing `main` HEAD (note: `OSW-Tag-Integrity` prohibits deleting tags once pushed, so increment `-rehearsalM` for subsequent drills). Use `YYYY.MM-rehearsalM` for an unpatched `main` HEAD (or when no `YYYY.MM` base tag exists yet); a `YYYY.MM-secN-rehearsalM` tag is only valid once `main` contains a cherry-picked fix beyond an existing `YYYY.MM` tag, because the gate rejects a security tag on the unpatched base commit. Rehearsal tags update **only `:rehearsal`** and never touch `:latest`, `:beta`, or `:alpha`:
    ```bash
    git tag -a 2026.11-rehearsal1 -m "Disposable release train rehearsal" main
    git push origin 2026.11-rehearsal1
@@ -81,7 +84,7 @@ To test the end-to-end release pipeline without impacting `:latest`:
 4. Approve the `ghcr-release` environment deployment manually in GitHub Actions.
 5. Verify the run summary discloses detection timestamp, upstream availability status, verified AMD64/ARM64 package versions, test/publish UTC timestamps, exact multi-arch index and child digests, and confirms `:latest` was not modified.
 
-**Current rehearsal status:** Local Git propagation, rollback compatibility, manifest digest verification, and tag gates pass in offline unit/integration tests (`tests/test_security_release_train.py`, `tests/test_verify_release_manifest.py`, `tests/test_verify_promotion.py`, `tests/test_release_tags.py`). A **live tagged rehearsal on `main` with `ghcr-release` environment approval has not yet executed** because `feat/82-security-release-train` is not yet promoted to `main`.
+**Current rehearsal status:** Local Git propagation, patch-content parity, rollback compatibility, manifest digest verification, and tag gates pass in offline unit/integration tests (`tests/test_security_release_train.py`, `tests/test_verify_release_manifest.py`, `tests/test_verify_promotion.py`, `tests/test_release_tags.py`). A **live tagged rehearsal on `main` with `ghcr-release` environment approval has not yet executed** because `feat/82-security-release-train` is not yet promoted to `main`.
 
 ## 5. Vendor security watch and two-hour target disclosure
 
@@ -90,10 +93,10 @@ To test the end-to-end release pipeline without impacting `:latest`:
 
 ### Known limitations
 
-- The `publish` job re-verifies each pulled per-architecture manifest, labels and environment against the exact revision and version. It does not receive the `publish_arch` `image-id.txt` across jobs. Tag non-existence checks before push and serialized release concurrency guard against substitution.
+- No stable `YYYY.MM` base tag exists on `main` yet (only `2026.11-alpha`); a production `YYYY.MM-secN` release requires an approved stable `YYYY.MM` baseline on `main` first.
 - If one architecture leg pushes `:$VERSION-<arch>` and the other fails, `:latest` remains untouched, but the orphaned per-architecture tag blocks a rerun of the same version. Release a new tag (for example the next `-secN`) instead of overwriting it.
-- The blocking CI and release gates (`docker-image-audit` and `release.yml` `publish_arch`) keep the strict existing policy that rejects **all** HIGH/CRITICAL findings, including unfixed ones, without allowlists or relaxation; `tumbleweed-security-watch` still records and warns on those findings when `docker-image-audit` fails.
-- `verify_promotion.py` compares the cherry-picked file sets, not patch contents. Human review of the `security/* -> main` PR remains mandatory.
+- The blocking CI and release gates (`docker-image-audit` and `release.yml` `publish_amd64` / `publish_arm64`) keep the strict existing policy that rejects **all** HIGH/CRITICAL findings, including unfixed ones, without allowlists or relaxation; `tumbleweed-security-watch` still records and warns on those findings when `docker-image-audit` fails.
+- Human review of the `security/* -> main` PR remains mandatory even though `verify_promotion.py` now checks normalized patch content in addition to file sets.
 
 ### Documented external dependencies and target blockers
 

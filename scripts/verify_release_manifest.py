@@ -126,14 +126,21 @@ def verify_pushed_arch_manifest(
     arch: str,
     manifest_file: Path,
     expected_config_digest: str,
+    expected_manifest_digest: str | None = None,
 ) -> dict[str, str]:
-    """Verify pushed GHCR single-arch manifest references the scanned image config digest."""
+    """Verify pushed GHCR single-arch manifest references the scanned image config and manifest digests."""
     if arch not in {"amd64", "arm64"}:
         raise ValueError(f"Unsupported architecture: {arch}")
     if not DIGEST_RE.fullmatch(expected_config_digest):
         raise ValueError("Invalid expected config digest")
+    if expected_manifest_digest is not None and not DIGEST_RE.fullmatch(expected_manifest_digest):
+        raise ValueError("Invalid expected manifest digest")
     raw = _read_bounded_bytes(manifest_file)
     manifest_digest = _sha256_digest(raw)
+    if expected_manifest_digest is not None and manifest_digest != expected_manifest_digest:
+        raise ValueError(
+            f"Pushed {arch} manifest digest {manifest_digest} != verified {expected_manifest_digest}"
+        )
     data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or data.get("schemaVersion") != 2:
         raise ValueError("Pushed manifest must be schemaVersion 2")
@@ -266,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     p_arch.add_argument("--arch", required=True, choices=("amd64", "arm64"))
     p_arch.add_argument("--manifest-file", type=Path, required=True)
     p_arch.add_argument("--expected-config-digest", required=True)
+    p_arch.add_argument("--expected-manifest-digest")
     p_arch.add_argument("--github-output", type=Path)
 
     p_idx = subparsers.add_parser("verify-multiarch-index")
@@ -300,8 +308,15 @@ def main(argv: list[str] | None = None) -> int:
                 arch=args.arch,
                 manifest_file=args.manifest_file,
                 expected_config_digest=args.expected_config_digest,
+                expected_manifest_digest=args.expected_manifest_digest,
             )
-            _write_github_output(args.github_output, {"manifest_digest": result["manifest_digest"]})
+            _write_github_output(
+                args.github_output,
+                {
+                    "manifest_digest": result["manifest_digest"],
+                    "config_digest": result["config_digest"],
+                },
+            )
         elif args.command == "verify-multiarch-index":
             result = verify_multiarch_index(
                 index_file=args.index_file,

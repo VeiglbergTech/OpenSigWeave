@@ -474,6 +474,20 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                     beta_ref="beta",
                 )
 
+            # Negative check: smuggled extra content in the same file is rejected.
+            _git(repo, "checkout", "-b", "security/2026.11-sec5b", "main")
+            (repo / "Dockerfile").write_text("FROM tumbleweed-updated\n# smuggled change\n", encoding="utf-8")
+            _git(repo, "add", "Dockerfile")
+            _git(repo, "commit", "-m", f"build(runtime): tampered cherry-pick\n\n(cherry picked from commit {sec2_dev})")
+            with self.assertRaisesRegex(ValueError, "patch content differs"):
+                verify_local_git_propagation(
+                    repo,
+                    main_ref="main",
+                    security_ref="security/2026.11-sec5b",
+                    dev_ref="dev",
+                    beta_ref="beta",
+                )
+
             # Negative check 1: branching security directly from beta fails ancestry check.
             _git(repo, "checkout", "-b", "security/2026.11-sec3", "beta")
             with self.assertRaisesRegex(ValueError, "branch cleanly from main"):
