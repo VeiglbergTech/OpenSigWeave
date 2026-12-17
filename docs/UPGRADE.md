@@ -12,6 +12,8 @@
 
 **Native HTTPS migration guard:** preserve `opensigweave-tls` (both `server.crt` and `server.key`) in a separately encrypted recovery copy; application profile backups do not automatically include this named volume. Before a staged upgrade verify the chosen host HTTP/HTTPS ports, expected fingerprint and absence of external reverse-proxy interference. Do not silently convert `APP_PORT` or `APP_BIND_ADDRESS`. A successful `./update.sh --check` is not a restore drill. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md).
 
+**Cross-distribution image rollback (Issue #79):** The OSW application's container OS may change without changing the host or Docker volume owners. Before first Tumbleweed rollout, test a real published Debian OSW image with persistent PostgreSQL data, `.idp` secrets, signature assets, backup volume, and native HTTPS certificate/key; replace **only** the application image, verify persistent contents, and test `repair` and reverse image rollback. Old releases must never be forced to parse new hybrid-age or database schemas they do not recognize. Capture a separately verified classic-age or format-compatible backup and all external keys before migration. This drill is **pending** and not implied by source CI.
+
 ## 1. Preflight and backup
 
 1. Record the current Git commit (`git rev-parse HEAD`), Docker image ID (`docker image inspect`), deployment host, external URL and expected DNS/reverse-proxy routing. Record the running Mailcow/Rspamd version separately if that adapter is enabled.
