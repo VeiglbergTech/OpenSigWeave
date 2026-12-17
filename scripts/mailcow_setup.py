@@ -1637,6 +1637,64 @@ def _require_equivalent_legacy_policy(root: Path) -> None:
         raise ValueError("Legacy policy is missing, invalid or differs from the active policy; refusing unsafe rollback")
 
 
+def plan_protected_key_migration(root: Path) -> dict:
+    """Read-only preflight for an already activated inline-key installation.
+
+    No key staging, Compose edits, daemon recreation or state changes occur.
+    A clean plan is NOT authorization to bypass the protected Compose boundary.
+    """
+    _require_no_pending_transaction()
+    state = load_state()
+    if not state or state.get("root") != str(root):
+        raise ValueError("PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED")
+    if state.get("protected_key_sha256"):
+        raise ValueError("PROTECTED_KEY_ALREADY_CONFIGURED")
+    if not state.get("override_hash") or state.get("activation_status") != "configured-unverified":
+        raise ValueError("PROTECTED_KEY_MIGRATION_ACTIVE_EXTERNAL_MOUNT_REQUIRED")
+    # Verify the currently installed scripts, config, timer, policy and actual
+    # container before considering a future credential cutover.
+    status(root)
+    mount.KEY_MOUNT_ENABLED = False
+    old_override = mount.read_override(root)
+    if old_override != mount.override_bytes() or digest(old_override) != state["override_hash"]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED")
+    key = _key(create=False)
+    current = checked_regular(root / "data/conf/rspamd/rspamd.conf.local")
+    if current is None or not split_config(current.decode("utf-8"), state, key=key)[1]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+    # A migration cannot silently adopt a staged key or replace a foreign
+    # private directory or symlink. Existing host ancestors must be trusted.
+    target = mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME
+    if os.path.lexists(target) or os.path.lexists(mount.KEY_DIRECTORY):
+        raise ValueError("PROTECTED_KEY_MIGRATION_FOREIGN_KEY_PATH")
+    parent = mount.KEY_DIRECTORY.parent
+    if os.path.lexists(parent):
+        mount._trusted_directory(parent)
+        if stat.S_IMODE(parent.lstat().st_mode) & 0o077:
+            raise ValueError("PROTECTED_KEY_MIGRATION_PARENT_NOT_PRIVATE")
+    else:
+        mount._trusted_directory(parent.parent)
+    # Check that existing service/volume mount sources would not disclose the
+    # new key's parent. This does not open or trust unverified Compose inputs.
+    mount.KEY_MOUNT_ENABLED = True
+    try:
+        effective = mount.effective_config(root)
+        mount.verify_effective_config(effective)
+    finally:
+        mount.KEY_MOUNT_ENABLED = False
+    return {
+        "eligible": True,
+        "mode": "read_only_preflight",
+        "installation_revision": state["revision"],
+        "current_policy_layout": "external",
+        "current_key_mode": "inline",
+        "target_key_mode": "read_only_mount",
+        "requires_protected_compose_cutover": True,
+        "requires_explicit_approval": True,
+        "changes_applied": False,
+    }
+
+
 def activate(root: Path) -> None:
     _require_no_pending_transaction()
     status(root, allow_legacy_migration=True)
