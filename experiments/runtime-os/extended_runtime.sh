@@ -2,7 +2,17 @@
 set -Eeuo pipefail
 evidence="$RUNNER_TEMP/runtime-evidence"
 # Previous browser step destroys its disposable database. Refuse to seed existing data.
-trap 'docker compose down --volumes || true' EXIT
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [[ "$status" != 0 ]]; then
+        docker compose ps || true
+        docker compose logs --no-color --tail=150 opensigweave || true
+    fi
+    docker compose down --volumes || true
+    exit "$status"
+}
+trap cleanup EXIT
 export COMPOSE_PROJECT_NAME=osw-runtime-benchmark
 export ENGINE_API_KEY="$(sed -n 's/^ENGINE_API_KEY=//p' .env)"
 test -n "$ENGINE_API_KEY"
@@ -46,6 +56,18 @@ req = urllib.request.Request("http://localhost:8085/api/v1/engine/signatures/den
     headers={"X-Engine-Key":os.environ["ENGINE_API_KEY"]})
 with urllib.request.urlopen(req,timeout=10) as response:
     assert json.load(response)["html"] == "", "Provisioning negative control failed"
+# Positive control: immutable synthetic principal must rotate without repetition.
+import re
+def selected():
+    req = urllib.request.Request("http://localhost:8085/api/v1/engine/signatures/user0000%40bench-rotation.example.test",
+        headers={"X-Engine-Key":os.environ["ENGINE_API_KEY"]})
+    with urllib.request.urlopen(req,timeout=10) as response:
+        html = json.load(response)["html"]
+    match = re.search(r"BENCHMARK_SIGNATURE rotation ([0-2])",html)
+    assert match, "Rotation did not return a fixture signature"
+    return match.group(1)
+first, second = selected(), selected()
+assert first != second, "Consecutive rotation repeated a signature"
 PY
 id="$(docker compose ps -q opensigweave)"
 docker stats --no-stream --format '{{json .}}' "$id" > "$evidence/idle-stats.json"

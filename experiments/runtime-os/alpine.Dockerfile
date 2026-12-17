@@ -30,7 +30,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apk upgrade --no-cache && apk add --no-cache age postgresql17-client openssl
+# CVE-2026-119586: require the patched native SQLite package on both architectures.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache age postgresql17-client openssl 'sqlite-libs>=3.54.1-r1' \
+    && apk info -v sqlite-libs
 
 COPY requirements.txt ./
 # Upgrade the build-time package installer; it bundles third-party libraries.

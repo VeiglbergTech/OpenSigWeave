@@ -5,6 +5,7 @@ read-only in a dedicated disposable Compose stack, and is never the normal
 entrypoint. The real provisioning guard and rendering service remain active.
 """
 import os
+import uuid
 import re
 import subprocess
 import sys
@@ -26,7 +27,7 @@ class SyntheticDirectory:
         if not re.fullmatch(r"user00(?:[0-5][0-9]|6[0-3])@bench-(?:static|rotation|large)\.example\.test", email):
             return IdentityAttributes()
         return IdentityAttributes(
-            principal_id=email, first_name="Benchmark", last_name="User",
+            principal_id=uuid.uuid5(uuid.NAMESPACE_DNS, email).hex, first_name="Benchmark", last_name="User",
             groups=frozenset({"ci-benchmark-signatures"}),
         )
 
