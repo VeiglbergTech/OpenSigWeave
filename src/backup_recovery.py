@@ -15,6 +15,17 @@ import subprocess
 
 IDENTITY_RELATIVE_PATH = ".recovery/age-identity.txt"
 
+# age 1.4 defaults to hybrid ML-KEM-768 + X25519 identities.
+# Retain the existing classic recipient limit; bound the larger PQ format.
+_PQ_RECIPIENT = re.compile(r"age1pq1[0-9a-z]{1,4089}")
+_NATIVE_IDENTITY = re.compile(r"(?m)^AGE-SECRET-KEY-(?:PQ-)?[A-Z0-9]+$")
+
+
+def _valid_recipient(value: str) -> bool:
+    if value.startswith("age1pq1"):
+        return _PQ_RECIPIENT.fullmatch(value) is not None
+    return value.startswith("age1") and len(value) <= 200
+
 
 class RecoveryKeyError(Exception):
     pass
@@ -50,7 +61,7 @@ def automatic_identity(work_root: Path) -> Path:
             raise RecoveryKeyError("Unsafe recovery identity symlink")
         if not path.exists():
             private = _age()
-            if not re.search(r"(?m)^AGE-SECRET-KEY-[A-Z0-9]+$", private):
+            if not _NATIVE_IDENTITY.search(private):
                 raise RecoveryKeyError("age-keygen returned an invalid recovery identity")
             key_fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             try:
@@ -76,13 +87,13 @@ def recipient_for_backup(work_root: Path) -> str:
     inline = os.environ.get("BACKUP_AGE_IDENTITY", "").strip()
     file = os.environ.get("BACKUP_AGE_IDENTITY_FILE", "").strip()
     if recipient or inline or file:
-        if (not recipient or not recipient.startswith("age1") or len(recipient) > 200
+        if (not _valid_recipient(recipient)
                 or bool(inline) == bool(file)):
             raise RecoveryKeyError("Incomplete age configuration; supply recipient and exactly one identity source")
         return recipient
     path = automatic_identity(work_root)
     public = _age("-y", str(path)).strip()
-    if not public.startswith("age1") or len(public) > 200:
+    if not _valid_recipient(public):
         raise RecoveryKeyError("Unable to derive age public recipient from recovery identity")
     return public
 

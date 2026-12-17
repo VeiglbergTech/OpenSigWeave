@@ -21,8 +21,17 @@ concurrency:
 
 jobs:
   unit:
-    # Follow the latest hosted Ubuntu runner. Lua 5.1 comes from universe.
-    runs-on: ubuntu-latest
+    name: Python and host regressions (${{ matrix.arch }})
+    # Both native hosted architectures; Ubuntu apt is a HOST test dependency.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 35
     services:
       postgres:
@@ -187,8 +196,16 @@ jobs:
             PYTHONPATH="$PWD:$PWD/src" python3 tests/mailcow_policy_mount_docker_smoke.py
 
   browser_e2e:
-    name: Browser and container integration
-    runs-on: ubuntu-latest
+    name: Browser and container integration (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 18
     steps:
       - name: Check out exact source
@@ -447,8 +464,16 @@ jobs:
           retention-days: 14
 
   release_backup:
-    name: Release installer and encrypted backup/restore
-    runs-on: ubuntu-latest
+    name: Release installer and encrypted backup/restore (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 14
     steps:
       - name: Check out exact source
@@ -494,8 +519,16 @@ jobs:
           rm -f .env
 
   native_https:
-    name: Native HTTPS certificate, redirect and Docker smoke
-    runs-on: ubuntu-latest
+    name: Native HTTPS certificate, redirect and Docker smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     timeout-minutes: 25
     env:
       COMPOSE_FILE: compose.yaml:compose.native-https.yaml:compose.build.yaml
