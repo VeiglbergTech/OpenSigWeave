@@ -276,13 +276,26 @@ def replace(root: Path, candidate: Path, sha256: str, previous_sha256: str) -> s
 def main() -> None:
     parser = argparse.ArgumentParser(description="Explicit approval of an independently reviewed Mailcow Compose snapshot")
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--sha256")
+    parser.add_argument("--replace-previous-sha256")
+    parser.add_argument("--recover-replacement", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("OSW-BST-002 reason=ROOT_REQUIRED")
-    approve(args.root, args.candidate, args.sha256)
-    print("Approved protected Compose snapshot")
+    if args.recover_replacement:
+        if args.candidate or args.sha256 or args.replace_previous_sha256:
+            parser.error("Recovery does not accept a replacement candidate")
+        recover_replacement(args.root)
+        print("Recovered previous protected Compose snapshot")
+    else:
+        if args.candidate is None or args.sha256 is None:
+            parser.error("Candidate and approved SHA-256 are required")
+        if args.replace_previous_sha256:
+            replace(args.root, args.candidate, args.sha256, args.replace_previous_sha256)
+        else:
+            approve(args.root, args.candidate, args.sha256)
+        print("Approved protected Compose snapshot")
 
 
 if __name__ == "__main__":
