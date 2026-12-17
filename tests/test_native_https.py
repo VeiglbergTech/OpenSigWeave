@@ -111,7 +111,7 @@ class ConfigurationTests(unittest.TestCase):
         questions = []
         def answer(question, default=""):
             questions.append(question)
-            if question.startswith("Trusted proxy IPs/CIDRs"):
+            if question.startswith("Trusted proxy IPs/CIDRs (comma-separated)"):
                 return "10.44.0.5, 2001:db8:44::/64"
             if question.startswith("Application bind IP"):
                 return "127.0.0.1"
@@ -132,7 +132,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(values["APP_HTTPS_PORT"], "8443")
         self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.native-https.yaml")
         self.assertEqual(questions, [
-            "Trusted proxy IPs/CIDRs",
+            "Trusted proxy IPs/CIDRs (comma-separated)",
             "Application bind IP (0.0.0.0 = all IPv4 interfaces)",
         ])
         select.assert_called_once_with("127.0.0.1", interactive=True)
