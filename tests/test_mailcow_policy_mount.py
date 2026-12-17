@@ -407,6 +407,22 @@ class PolicyMountTests(unittest.TestCase):
             self.assertIn(str(mount.KEY_DIRECTORY).encode(), data)
             self.assertNotEqual(base, data)
 
+    def test_future_private_key_parent_isolation_checks_all_service_sources(self):
+        base = self.config()
+        with patch.object(mount, "KEY_DIRECTORY", Path("/var/lib/osw-private/key")):
+            mount.verify_future_key_parent_isolation(base)
+            injected = copy.deepcopy(base)
+            injected["services"]["other"] = {"volumes": [
+                {"type": "bind", "source": "/var/lib/osw-private", "target": "/leak",
+                 "read_only": True}]}
+            with self.assertRaisesRegex(ValueError, "future private Engine key"):
+                mount.verify_future_key_parent_isolation(injected)
+            injected = copy.deepcopy(base)
+            injected["volumes"] = {"foreign": {"driver_opts": {
+                "device": "/var/lib/osw-private/key"}}}
+            with self.assertRaisesRegex(ValueError, "future private Engine key"):
+                mount.verify_future_key_parent_isolation(injected)
+
     def test_exact_effective_bind(self):
         self.assertEqual(mount.verify_effective_config(self.config()), "mailcow")
         for update in ({"read_only": False}, {"source": "/tmp/foreign"},

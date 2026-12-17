@@ -224,6 +224,41 @@ class MailcowSetupTests(unittest.TestCase):
             self.assertFalse(setup.JOURNAL.exists())
             self.assertIsNone(setup.load_state())
 
+    def test_existing_install_migration_preflight_only_reviews_existing_state(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        prior = {label: setup.checked_regular(path)
+                 for label, path in setup._transaction_paths(self.root).items()}
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir):
+            result = setup.plan_protected_key_migration(self.root)
+            self.assertTrue(result["eligible"])
+            self.assertFalse(result["changes_applied"])
+            self.assertTrue(result["requires_protected_compose_cutover"])
+            self.assertFalse(keydir.exists())
+        self.assertEqual(prior, {label: setup.checked_regular(path)
+                                 for label, path in setup._transaction_paths(self.root).items()})
+
+    def test_existing_install_migration_preflight_refuses_missing_or_foreign_key(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with self.assertRaisesRegex(ValueError, "ACTIVE_EXTERNAL_MOUNT_REQUIRED"):
+            setup.plan_protected_key_migration(self.root)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir()
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir):
+            with self.assertRaisesRegex(ValueError, "FOREIGN_KEY_PATH"):
+                setup.plan_protected_key_migration(self.root)
+        self.assertFalse((keydir / "engine.key").exists())
+
     def test_signed_key_is_written_only_inside_recoverable_transaction(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
         key = "fresh-signed-install-key-" + "x" * 24
