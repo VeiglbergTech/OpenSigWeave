@@ -18,6 +18,10 @@ class FakeAdapter:
         return Path(value)
     def discover(self, ctx):
         return self.state
+    def plan_protected_key_migration(self, ctx):
+        self.calls.append(("migration-check",))
+        return {"eligible": True, "changes_applied": False}
+
     def verify_source(self, candidate):
         self.calls.append(("verify_source", candidate.revision))
     def plan(self, ctx, candidate, **kwargs):
@@ -101,6 +105,21 @@ class ManagerTests(unittest.TestCase):
                 str(self.root), "--channel", "beta", "--yes", *self.source())
             self.assertEqual(code, 0)
             self.assertTrue(apply.call_args.kwargs["protected_engine_key"])
+
+    def test_migration_check_is_read_only_and_returns_machine_readable_plan(self):
+        code, result = self.run_cli("migration-check", "--mailserver-root",
+                                    str(self.root), "--json")
+        self.assertEqual(code, manager.Exit.CONFLICT)
+        self.assertIn("MANAGED_INSTALL_REQUIRED", result)
+        self.assertEqual(self.install()[0], 0)
+        code, result = self.run_cli("migration-check", "--mailserver-root",
+                                    str(self.root), "--json")
+        self.assertEqual(code, 0)
+        report = json.loads(result)
+        self.assertTrue(report["eligible"])
+        self.assertFalse(report["changes_applied"])
+        self.assertIn(("migration-check",), self.fake.calls)
+        self.assertNotIn("apply", [call[0] for call in self.fake.calls[-1:]])
 
     def test_version_is_unprivileged_and_does_not_claim_other_adapters(self):
         code, output = self.run_cli("version", "--json")
