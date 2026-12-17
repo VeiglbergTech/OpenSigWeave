@@ -84,6 +84,23 @@ Until both conditions and migration/recovery are implemented and tested,
 **non-root-equivalent ACL writers must continue to be rejected**. This is an
 intentional security boundary, not a cosmetic installer preflight bug.
 
+## Existing-installation migration preflight
+
+The `osw-adapter migration-check --json` read-only action now verifies an
+already-activated external-policy installation before any prospective key
+migration: installed files and trusted state, active container and policy
+mount, the original Compose override digest, the existing managed inline
+configuration, the key source, clean transaction state, private destination
+ancestry and cross-service/named-volume isolation. It returns eligibility
+metadata only; it never includes the key, changes host files, stages a key
+or recreates Rspamd.
+
+Passing preflight is **not** sufficient authorization to change an existing
+Compose override. The actual journaled replacement and cutover must preserve
+the old override and inline block, fail safely before Docker recreation and
+keep the recovery journal through an uncertain recreation. Until that is
+implemented and tested, migration remains intentionally non-mutating.
+
 ## Implementation stages and acceptance
 
 1. **Completed in draft #77:** classify effective named-user/group ACL writers, ACL masks and default ACLs, and report the rejecting path; validate project inputs before executing root-run Compose discovery. An ACL writer is now accepted **only when already independently root-equivalent through a verified root-owned, root-served Unix Docker socket, unrestricted rootful Docker daemon without authorization plugins or user namespaces, and actual OS group membership**, or a root-only GID-0 group. A user name, web checkbox, or ordinary sudo group alone never authorizes an ACL writer. A daemon with non-root peer credentials fails closed. This narrow host authorization does not imply a general safe protected activation design.

@@ -465,6 +465,28 @@ class MailcowLifecycle:
         finally:
             self._provisioning_key = None
 
+    def plan_protected_key_migration(self, ctx: Context) -> dict:
+        try:
+            return setup.plan_protected_key_migration(ctx.root)
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError) as exc:
+            reason = str(exc)
+            # Do not expose arbitrary host paths or secret-bearing failures.
+            allowed = {
+                "PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED",
+                "PROTECTED_KEY_ALREADY_CONFIGURED",
+                "PROTECTED_KEY_MIGRATION_ACTIVE_EXTERNAL_MOUNT_REQUIRED",
+                "PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED",
+                "PROTECTED_KEY_MIGRATION_CONFIG_CHANGED",
+                "PROTECTED_KEY_MIGRATION_FOREIGN_KEY_PATH",
+                "PROTECTED_KEY_MIGRATION_PARENT_NOT_PRIVATE",
+            }
+            if reason in allowed:
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            if reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200 and all(
+                    32 <= ord(ch) < 127 for ch in reason):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            raise LifecycleError(Exit.INTEGRITY, "PROTECTED_KEY_MIGRATION_PREFLIGHT_FAILED") from None
+
     def repair(self, ctx: Context, candidate: Candidate) -> None:
         """Restore only absent, hash-proven immutable files; never overwrite drift."""
         self.verify_source(candidate)

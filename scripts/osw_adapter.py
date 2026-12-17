@@ -31,8 +31,8 @@ if __name__ == "__main__":
 VERSION = "0.1.0"
 CONFIG = Path("/etc/opensigweave-adapter/config.json")
 BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
-READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version"})
-ACTIONS = ("install", "update", "check", "status", "verify", "repair", "rollback",
+READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version", "migration-check"})
+ACTIONS = ("install", "update", "check", "status", "verify", "migration-check", "repair", "rollback",
            "backup", "uninstall", "sync", "doctor", "version", "recover",
            "trust-init", "trust-rotate")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
@@ -450,6 +450,13 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         backend.uninstall_all(ctx)
         return _report(action, ctx, Discovery("absent"), removed_all=True)
     if action in READ_ACTIONS:
+        if action == "migration-check":
+            if state.state != "managed":
+                raise LifecycleError(Exit.CONFLICT, "PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED")
+            if not hasattr(backend, "plan_protected_key_migration"):
+                raise LifecycleError(Exit.UNAVAILABLE, "PROTECTED_KEY_MIGRATION_UNSUPPORTED")
+            result = backend.plan_protected_key_migration(ctx)
+            return _report(action, ctx, state, **result)
         if action == "check":
             if args.release_version or trusted:
                 try:
