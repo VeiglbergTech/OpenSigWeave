@@ -168,6 +168,11 @@ class CleanupDockerSafetyTests(unittest.TestCase):
         self.assertEqual(git_calls, [call("cat-file", "-e", "a" * 40 + "^{commit}")])
         self.assertNotIn(("image", "prune"), actions)
 
+    def test_dangling_docker_placeholder_is_not_a_named_retained_tag(self):
+        status, actions, _ = self._invoke(retained_tags='["<none>:<none>"]')
+        self.assertEqual(status, "removed")
+        self.assertIn(("image", "rm", "sha256:" + "a" * 64), actions)
+
     def test_keeps_previous_image_when_any_stopped_container_uses_it(self):
         status, actions, _ = self._invoke(additional_container=True)
         self.assertEqual(status, "retained")
