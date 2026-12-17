@@ -1196,7 +1196,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             system_senders: list[str] | None = None,
             max_message_size_mib: int | None = None,
             max_output_size_mib: int | None = None,
-            confirm_isolated_capacity_test: bool = False, *, engine_key: str | None = None) -> None:
+            confirm_isolated_capacity_test: bool = False, *, engine_key: str | None = None,
+            protected_engine_key: bool = False) -> None:
     _require_no_pending_transaction()
     values = _assert_source(source, revision)
     url = engine_url(url)
@@ -1204,6 +1205,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
     previous = load_state()
     if previous:
         _verify_protected_key(previous)
+    if protected_engine_key and (previous is not None or adopt_unmanaged or STORAGE_ROOT is None):
+        raise ValueError("Protected Engine key opt-in requires a fresh managed installation")
     if STORAGE_ROOT is not None:
         if adopt_unmanaged:
             raise ValueError("Manual adoption requires legacy layout until migration is supported")
@@ -1437,11 +1440,14 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         runtime = _timer_runtime()
     else:
         runtime = None
+    if protected_engine_key:
+        mount.KEY_MOUNT_ENABLED = True
     if provision_key:
         mount._trusted_directory(SECRET.parent.parent)
         SECRET.parent.mkdir(mode=0o700, exist_ok=True)
         mount._trusted_directory(SECRET.parent)
-    before = _snapshot(root)
+    protected_digest = digest((key + "\n").encode("ascii")) if protected_engine_key else None
+    before = _snapshot(root, key_rollback_sha256=protected_digest)
     journal = _runtime_journal(before, runtime) if runtime is not None else before
     atomic(JOURNAL, journal, 0o600)
     try:
@@ -1451,6 +1457,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         if provision_key:
             mount._trusted_directory(SECRET.parent)
             mount._create_exclusive(SECRET, (key + "\n").encode(), mode=0o600)
+        if protected_engine_key:
+            staged, staged_sha = mount.stage_protected_engine_key(key)
+            if not hmac.compare_digest(staged_sha, protected_digest):
+                raise ValueError("Protected Engine key staged digest mismatch")
         if previous:
             checkpoint = _previous_revision(before)
             atomic(UPDATE_BACKUP, checkpoint, 0o600)
@@ -1519,6 +1529,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             }
             if adapter_settings:
                 next_state["adapter_settings"] = adapter_settings
+            if protected_digest:
+                next_state["protected_key_sha256"] = protected_digest
             if previous:
                 next_state["update_backup_sha256"] = digest(checkpoint)
                 for label in ("service_hash", "timer_hash", "override_hash",
