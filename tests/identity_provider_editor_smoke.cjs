@@ -42,8 +42,9 @@ async function fetch(url, opts={}) {
     const u = new URL(url, 'https://test.example');
     const path = u.pathname;
     calls.push({path, method, body:opts.body});
-    if (path === '/api/admin/browser-session-settings')
-        return response({duration_seconds:3600, offer_remember_me:true});
+    if (path === '/api/admin/local-browser-session-settings')
+        return response({duration_seconds:3600, offer_remember_me:true,
+                         remember_duration_seconds:86400});
     if (path === '/api/admin/oidc-role-mappings/roles') return response(roles);
     if (path === '/api/admin/identity-providers' && method === 'GET') return response(store.providers);
     if (path.startsWith('/api/admin/identity-providers/') && method === 'PUT') {

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stay signed in? · {{ app_name }}</title>
+  <link rel="stylesheet" href="/static/css/tailwind.css?v={{ static_version() }}">
+  <link rel="stylesheet" href="/static/css/portal.css?v={{ static_version() }}">
+  {% if has_favicon %}<link rel="icon" href="/branding/favicon">{% endif %}
+  <script src="/static/js/theme.js?v={{ static_version() }}"></script>
+  <script defer src="/static/js/branding.js?v={{ static_version() }}"></script>
+</head>
+<body class="osw-auth-page min-h-screen bg-gray-900 text-gray-100 flex items-center justify-center p-6" data-app-color="{{ app_color|e }}">
+ <main class="osw-auth-card w-full max-w-md rounded-xl border border-gray-700 bg-gray-800 p-8 shadow-xl">
+  {% if has_logo %}<img src="/branding/logo.png" data-osw-brand-logo alt="{{ app_name }} logo" class="max-h-32 max-w-full object-contain mx-auto mb-5">{% endif %}
+  <div class="flex items-center justify-between gap-3 mb-6">
+    <h1 class="text-xl font-semibold app-brand">Stay signed in?</h1>
+    <button id="theme-toggle" type="button" aria-pressed="false" aria-label="Switch to light mode" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium">Light mode</button>
+  </div>
+  <p class="mb-2">Keep your session active for longer on this device.</p>
+  <p class="mb-6 text-sm text-gray-400">Only select Yes on a trusted device.</p>
+  <form action="/login/stay-signed-in" method="post" class="space-y-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" name="selection" value="remember" class="w-full rounded bg-blue-600 hover:bg-blue-500 p-3 font-medium">Yes, stay signed in — {{ remember_duration }}</button>
+    <button type="submit" name="selection" value="standard" class="w-full rounded border border-gray-600 bg-gray-900 hover:bg-gray-700 p-3 font-medium">No, continue normally — {{ standard_duration }}</button>
+  </form>
+ </main>
+ <footer class="osw-site-footer" aria-label="Application attribution"><a href="https://github.com/VeiglbergTech/OpenSigWeave" target="_blank" rel="noopener noreferrer">Powered by OpenSigWeave</a></footer>
+</body>
+</html>
