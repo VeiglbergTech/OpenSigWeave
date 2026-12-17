@@ -237,13 +237,121 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     return 0
 
 
+def _repair_verified_beta(record: dict) -> int:
+    """Recreate only the already verified managed Beta application container.
+
+    No Docker pull, source checkout, image build, database migration or
+    PostgreSQL recreation. A failed operation retains its recovery blocker.
+    """
+    import hashlib
+    import json
+    import re
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Beta repair requires the authorized local Beta checkout")
+        if record.get("channel") != "beta" or not record.get("compose_project"):
+            raise LifecycleBlocked("Repair requires persisted verified Beta and Compose project identity")
+        host.pristine()
+        if host.current_sha() != record["git_commit"]:
+            raise LifecycleBlocked("Source revision changed; repair must not update code")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked("Unresolved legacy update journal requires manual recovery")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Repair refuses external Docker/Compose environment overrides: " + key)
+        env = host.parse_env(ROOT / ".env")
+        host.validate_config(env)
+        assert_beta_pinned(env)
+        effective = host.compose("config", "--format", "json")
+        try:
+            config = json.loads(effective)
+            application = config["services"]["opensigweave"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise LifecycleBlocked("Unverifiable repair Compose configuration") from exc
+        if (config.get("name") != record["compose_project"]
+                or application.get("image") != BETA_IMAGE
+                or application.get("pull_policy") != "never"
+                or hashlib.sha256(effective.encode("utf-8")).hexdigest()
+                    != record["effective_compose_sha256"]):
+            raise LifecycleBlocked("Repair Compose identity or fingerprint differs from installed version")
+        image_id = host.docker("image", "inspect", "--format", "{{.Id}}", BETA_IMAGE).strip()
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) or image_id != record["image_id"]:
+            raise LifecycleBlocked("Exact installed Beta image ID is unavailable; refusing rebuild or pull")
+        revision = host.docker(
+            "image", "inspect", "--format",
+            '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+            BETA_IMAGE,
+        ).strip()
+        variables = host.docker(
+            "image", "inspect", "--format",
+            '{{range .Config.Env}}{{println .}}{{end}}', BETA_IMAGE,
+        ).splitlines()
+        from scripts.deploy_common import BETA_ENGINE_TAG
+        if (revision != record["git_commit"]
+                or "OSW_RELEASE_SHA=" + record["git_commit"] not in variables
+                or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in variables):
+            raise LifecycleBlocked("Installed local image lacks matching source and release provenance")
+        cid = host.compose("ps", "-q", "opensigweave").strip()
+        if cid:
+            if not re.fullmatch(r"[a-f0-9]{12,64}", cid):
+                raise LifecycleBlocked("Cannot identify the existing application container")
+            running_image = host.docker(
+                "container", "inspect", "--format", "{{.Image}}", cid,
+            ).strip()
+            if running_image != image_id:
+                raise LifecycleBlocked("Existing container uses a different image; refusing repair")
+        # From here onward, a power loss must require explicit recovery.
+        begin(JOURNAL, operation="repair", target_channel="beta",
+              target_commit=record["git_commit"])
+        try:
+            host.compose(
+                "up", "-d", "--no-build", "--pull", "never", "--no-deps",
+                "--force-recreate", "--wait", "--wait-timeout", "240",
+                "opensigweave", timeout=600,
+            )
+            host.healthcheck(env)
+            inspected = inspect_legacy()
+            for field in ("channel", "git_commit", "image_id",
+                          "database_schema_version", "effective_compose_sha256",
+                          "compose_project"):
+                if inspected.get(field) != record.get(field):
+                    raise LifecycleBlocked("Repaired deployment differs from previously verified state")
+        except Exception as exc:
+            raise LifecycleBlocked(
+                "Exact-image repair failed; recovery journal retained for manual inspection"
+            ) from exc
+        inspected["last_successful_operation"] = "repair"
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        for previous, following in zip(stages, stages[1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        finalize(JOURNAL, METADATA, inspected)
+        print("Verified exact-image Beta repair complete; database and source unchanged")
+        return 0
+
+
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
     record = read(METADATA)
     if args.command == "repair":
-        raise LifecycleBlocked("Exact-version repair requires verified image provenance; not available yet")
+        if record is None:
+            raise LifecycleBlocked("Repair requires a previously verified installed release")
+        if record["channel"] != "beta":
+            raise LifecycleBlocked("Stable repair requires verified immutable registry image provenance")
+        return _repair_verified_beta(record)
     if args.command == "install":
         if args.stable:
             raise LifecycleBlocked("Use ./osw.sh install for Stable")
