@@ -7,6 +7,7 @@ This module is not a standalone installer or a new supported CLI.
 from __future__ import annotations
 
 import errno
+import functools
 import grp
 import hashlib
 import json
@@ -69,6 +70,7 @@ def _root_group_private() -> bool:
 
 
 
+@functools.lru_cache(maxsize=1)
 def _root_docker_socket_group() -> int | None:
     """Verify an independently root-controlled, root-served Docker socket.
 
@@ -93,12 +95,34 @@ def _root_docker_socket_group() -> int | None:
         _, peer_uid, _ = struct.unpack("3i", peer)
         if peer_uid != 0:
             return None
+        # Verify the daemon is an unrestricted rootful Docker API, not a
+        # root-owned proxy for a restricted/rootless endpoint.
+        result = subprocess.run(
+            ["/usr/bin/docker", "--host", "unix:///run/docker.sock",
+             "info", "--format", "{{json .}}"],
+            capture_output=True, text=True, timeout=5, check=True,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+                 "DOCKER_CONFIG": "/root/.docker"},
+        )
+        daemon = json.loads(result.stdout)
+        if not isinstance(daemon, dict) or not daemon.get("ServerVersion"):
+            return None
+        if daemon.get("Rootless") is True:
+            return None
+        security = daemon.get("SecurityOptions")
+        plugins = daemon.get("Plugins")
+        if (not isinstance(security, list) or not isinstance(plugins, dict)
+                or plugins.get("Authorization") not in (None, [])
+                or any("rootless" in str(item).lower() or "userns" in str(item).lower()
+                       for item in security)):
+            return None
         # Reject a replaced socket between stat and the actual connection.
         current = os.lstat(path)
         if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
             return None
         return info.st_gid
-    except (OSError, KeyError, ValueError, struct.error):
+    except (OSError, KeyError, ValueError, struct.error, subprocess.SubprocessError,
+            json.JSONDecodeError):
         return None
 
 
