@@ -775,7 +775,8 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
     }
 
 
-def _snapshot(root: Path, *, key_rollback_sha256: str | None = None) -> bytes:
+def _snapshot(root: Path, *, key_rollback_sha256: str | None = None,
+              key_migration: dict | None = None) -> bytes:
     entries = {}
     preserve_legacy = _legacy_policy_untrusted(root)
     for label, path in _transaction_paths(root).items():
@@ -790,6 +791,10 @@ def _snapshot(root: Path, *, key_rollback_sha256: str | None = None) -> bytes:
                 "preserve_legacy_policy": preserve_legacy}
     if mount.KEY_MOUNT_ENABLED:
         snapshot["local_storage"] = STORAGE_ROOT is not None
+    if key_migration is not None:
+        if not mount.KEY_MOUNT_ENABLED or set(key_migration) != {"old_override_sha256", "new_override_sha256"}:
+            raise ValueError("Invalid protected-key migration journal metadata")
+        snapshot["protected_key_migration"] = key_migration
     if mount.KEY_MOUNT_ENABLED:
         digest_value = key_rollback_sha256
         if digest_value is None:
@@ -840,6 +845,14 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                 or len(set(refs)) != len(refs) or not set(refs) <= set(FILES.values())):
             raise ValueError("Invalid central Rspamd recovery references")
         rspamd_references(root)
+    migration = data.get("protected_key_migration")
+    if migration is not None:
+        if (version != 7 or not isinstance(migration, dict)
+                or set(migration) != {"old_override_sha256", "new_override_sha256"}
+                or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                       for value in migration.values())):
+            raise ValueError("Invalid protected-key migration checkpoint")
+        required.add("protected_key_migration")
     if data["version"] == 7:
         required.add("key_rollback_sha256")
         if not isinstance(data.get("key_rollback_sha256"), str) or not re.fullmatch(
@@ -888,11 +901,20 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                     raise ValueError("Foreign or changed adapter launcher; refusing recovery")
             if label == "override":
                 expected = mount.override_bytes()
-                if (raw is not None and raw != expected) or (current is not None and current != expected):
-                    raise ValueError("Foreign or changed Compose override; refusing recovery")
-                if STORAGE_ROOT is not None or raw is not None or current is not None:
-                    mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
-                                        allow_pending_reference=STORAGE_ROOT is not None)
+                if migration is not None:
+                    if (raw is None or digest(raw) != migration["old_override_sha256"]
+                            or digest(expected) != migration["new_override_sha256"]
+                            or current not in (raw, expected)):
+                        raise ValueError("Protected-key migration Compose override changed; refusing recovery")
+                    # The pathname is still independently protected; old/new
+                    # bytes are accepted only with the journaled digests.
+                    mount._trusted_directory(path.parent)
+                else:
+                    if (raw is not None and raw != expected) or (current is not None and current != expected):
+                        raise ValueError("Foreign or changed Compose override; refusing recovery")
+                    if STORAGE_ROOT is not None or raw is not None or current is not None:
+                        mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
+                                            allow_pending_reference=STORAGE_ROOT is not None)
         records[label] = raw
     if validate_only:
         return
@@ -912,6 +934,12 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                     raise ValueError("Protected Engine key recovery integrity mismatch")
             continue
         if label == "override":
+            if migration is not None:
+                if raw != checked_regular(path):
+                    destination = mount.OVERRIDE_SOURCE or path
+                    mount._trusted_directory(destination.parent)
+                    atomic(destination, raw, 0o644)
+                continue
             if STORAGE_ROOT is not None:
                 mount.restore_pending_override(root, raw)
                 continue
