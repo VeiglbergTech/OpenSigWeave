@@ -16,11 +16,12 @@ updates, repairs and release-channel changes. No app Python source,
 migrations, editor dependencies or development Git history is needed on
 the host to run a published, digest-pinned Stable application image.
 
-The **default first install should select native HTTPS** without requiring
-a separately installed reverse proxy. Today the legacy installer has an
-interactive native-HTTPS option but this default is not universally wired
-into the new `osw.sh` path; existing proxy installations must not be changed
-implicitly. A separate HTTPS certificate management issue covers UI upload.
+**All new installations require native HTTPS** with confirmed HTTP/HTTPS
+port choices. The interactive wizard asks for trusted upstream proxy
+IPs/CIDRs (blank for none); trusted proxies are not a substitute for portal
+TLS. Unattended first installation fails closed rather than selecting an
+HTTP-only mode. Existing proxy-based installations must not be changed
+implicitly. HTTPS certificate UI administration is tracked in Issue #87.
 
 ## Beta build context (new, not yet deployed)
 
