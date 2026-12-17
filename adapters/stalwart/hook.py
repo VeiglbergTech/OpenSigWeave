@@ -268,15 +268,24 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
         for name in parsed.keys()
         if name.casefold().startswith("content-") or name.casefold() == "mime-version"
     }
+    # Header matching is case-insensitive, but retain the established wire
+    # spelling for MIME headers consumed by existing integrations and tests.
+    wire_names = {name.casefold(): name for name, _ in headers}
+    wire_names.update({name.casefold(): name for name in parsed.keys()})
+    wire_names.update({name.casefold(): name for name in (
+        "Content-Type", "Content-Transfer-Encoding", "MIME-Version",
+        "Content-ID", "Content-Disposition",
+    )})
     for name in dict.fromkeys((*original_mime_headers, *final_mime_headers)):
         old_values = original_mime_headers.get(name, [])
         new_values = final_mime_headers.get(name, [])
         if old_values == new_values:
             continue
+        wire_name = wire_names[name]
         for _ in old_values:
-            modifications.append({"type": "deleteHeader", "name": name, "index": 0})
+            modifications.append({"type": "deleteHeader", "name": wire_name, "index": 0})
         for value in new_values:
-            modifications.append({"type": "addHeader", "name": name, "value": value})
+            modifications.append({"type": "addHeader", "name": wire_name, "value": value})
 
     modifications.extend([
         {"type": "replaceContents", "value": final_contents},
