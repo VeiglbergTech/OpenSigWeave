@@ -113,7 +113,10 @@ jobs:
               raise SystemExit("No Ubuntu Components entries found")
           path.write_text("".join(lines), encoding="utf-8")
           PY
-          sudo apt-get update
+          # Restrict Lua package refresh to the official signed Ubuntu repository.
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=-
           sudo apt-get install -y lua5.1
           luac5.1 -p rspamd/opensigweave.lua rspamd/opensigweave_mime.lua rspamd/opensigweave_cid.lua rspamd/opensigweave_domain_policy.lua rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_mime_text_views_test.lua tests/rspamd_limits_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_guard_test.lua
