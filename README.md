@@ -4,6 +4,8 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager
 
+**Runtime migration (unreleased):** [Issue #79 migration status and evidence](docs/TUMBLEWEED_RUNTIME_MIGRATION.md). The development application-container image is being migrated from Debian to openSUSE Tumbleweed; **Debian and Ubuntu Docker hosts remain supported**. No released image, Alpine edition, production rollout or update is authorized by this draft migration. Published images retain their documented runtime until a verified release is approved.
+
 **Source layout:** Most internal Python helper modules now live under [`src/`](src/) while retaining their original import names. For local tests use `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. The Docker image, GitHub Actions and root shell entrypoints set the corresponding paths automatically. See [source layout](docs/SOURCE_LAYOUT.md).
 
 **Contributors and automation:** [development agent instructions](AGENTS.md) · [documentation index](docs/README.md) · [current CI workflow reference](docs/CI_WORKFLOWS.md).

@@ -89,7 +89,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSLo /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          # Retry transient release-download failures; checksum and scan remain mandatory.
+          curl --retry 4 --retry-delay 5 --retry-max-time 420 --connect-timeout 15 --max-time 150 -fsSLo /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks git --config=.gitleaks.toml --redact=100 --report-format=json --report-path=/tmp/gitleaks-report.json --exit-code=0 --log-opts="--all" .
@@ -116,6 +117,7 @@ jobs:
       - name: Trivy repository scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig,secret
@@ -241,9 +243,17 @@ jobs:
           PY
 
   docker-image-audit:
-    name: Scan built application Docker image
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    name: Scan built application Docker image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,7 +263,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker build --pull --tag opensigweave:security-scan .
+          docker build --pull --platform linux/${{ matrix.arch }} --tag opensigweave:security-scan .
+          test "$(docker image inspect opensigweave:security-scan --format '{{.Architecture}}')" = "${{ matrix.arch }}"
           docker image inspect opensigweave:security-scan --format '{{.Id}}'
           image_user="$(docker image inspect opensigweave:security-scan --format '{{.Config.User}}')"
           test "$image_user" = '10001:10001' || { echo "::error::Application image must run as non-root UID:GID 10001:10001 (got: $image_user)"; exit 1; }
@@ -265,12 +276,15 @@ jobs:
           set -euo pipefail
           mkdir -p security-evidence
           docker image inspect opensigweave:security-scan --format '{{.Id}}' > security-evidence/image-id.txt
-          # Trivy reports binary packages, not their source packages. Read
-          # Debian's authoritative binary-to-source mapping from this image.
+          # Generated inside the image before RPM frontends are removed;
+          # the authoritative RPM database remains available for Syft/Trivy.
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --entrypoint dpkg-query opensigweave:security-scan -W \
-            -f='${binary:Package}\t${source:Package}\n' > security-evidence/debian-source-packages.tsv
-          test -s security-evidence/debian-source-packages.tsv
+            --entrypoint cat opensigweave:security-scan \
+            /usr/local/share/opensigweave/rpm-packages.tsv > security-evidence/rpm-packages.tsv
+          test -s security-evidence/rpm-packages.tsv
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint cat opensigweave:security-scan /etc/os-release > security-evidence/os-release.txt
+          grep -Eq '^ID="?opensuse-tumbleweed"?$' security-evidence/os-release.txt
           printf '%s\n' "${GITHUB_SHA}" > security-evidence/source-commit.txt
           echo "Scanning image ID $(cat security-evidence/image-id.txt) built from commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
       # Record all unfixed findings. They must not be silently excluded from the
@@ -278,6 +292,7 @@ jobs:
       - name: Export full HIGH/CRITICAL Trivy JSON (including unfixed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: image
           image-ref: opensigweave:security-scan
           scanners: vuln
@@ -289,6 +304,7 @@ jobs:
       - name: Generate CycloneDX SBOM for exact build
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: image
           image-ref: opensigweave:security-scan
           scanners: vuln
@@ -303,22 +319,40 @@ jobs:
           python3 scripts/summarize_trivy_image.py \
             --report security-evidence/trivy.json \
             --image-id-file security-evidence/image-id.txt \
-            --debian-sources security-evidence/debian-source-packages.tsv \
             --source-sha "${GITHUB_SHA}" \
             --output security-evidence/triage.json \
             --summary "$GITHUB_STEP_SUMMARY"
-      # The reviewed list is a change-detection gate, never a Trivy ignore list.
-      # Any new unfixed HIGH/CRITICAL CVE must be triaged before dev promotion.
-      - name: Gate new unreviewed HIGH/CRITICAL CVEs
+      - name: Record actual Kerberos KDC attack-surface evidence
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/check_image_cve_baseline.py security-evidence/triage.json
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python opensigweave:security-scan -c '
+          import json, pathlib, shutil
+          paths = ("/usr/sbin/krb5kdc", "/usr/lib/mit/krb5kdc", "/usr/local/sbin/krb5kdc")
+          print(json.dumps({"checked_paths": paths,
+                            "server_binaries_found": [p for p in paths if pathlib.Path(p).exists()],
+                            "path_krb5kdc": shutil.which("krb5kdc")}, sort_keys=True))
+          ' > security-evidence/kerberos-kdc-surface.json
+          python3 -m json.tool security-evidence/kerberos-kdc-surface.json >/dev/null
+      # Do not silently hide Kerberos CVEs. Independently validate the exact
+      # attack surface and require the server-side KDC to be absent on both CPUs
+      # for an upstream-vulnerable krb5 client package to be non-applicable.
+      - name: Verify RPM scan and explicit KDC applicability
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check_tumbleweed_security.py \
+            security-evidence/trivy.json \
+            security-evidence/rpm-packages.tsv \
+            security-evidence/sbom.cdx.json \
+            security-evidence/kerberos-kdc-surface.json
       # Block deployment for a HIGH/CRITICAL vulnerability with an available fix.
-      # Debian-unfixed findings remain visible in the full report above.
+      # Unfixed findings remain visible in the full report above.
       - name: Block fixable HIGH/CRITICAL vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.77.0
           scan-type: image
           image-ref: opensigweave:security-scan
           scanners: vuln
@@ -330,7 +364,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-security-evidence-${{ github.sha }}
+          name: image-security-evidence-${{ matrix.arch }}-${{ github.sha }}
           path: security-evidence/
           if-no-files-found: warn
           retention-days: 90
