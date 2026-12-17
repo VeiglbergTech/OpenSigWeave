@@ -5,12 +5,14 @@ root-run rendering from an untrusted Mailcow directory. The pinned Compose
 file has no implicit .env, override or project-directory discovery.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import tempfile
 
 if __package__:
     from . import mailcow_policy_mount as mount
@@ -21,6 +23,7 @@ STORE = Path("/var/lib/opensigweave-adapter/private/compose-snapshot")
 SOURCE = STORE / "compose.json"
 RECEIPT = STORE / "approval.json"
 EMPTY_ENV = STORE / "empty.env"
+PENDING = STORE / "replace-pending.json"
 MAX_DOCUMENT = 2 * 1024 * 1024
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 INDIRECT = frozenset({"include", "extends", "env_file", "build", "develop",
@@ -100,14 +103,16 @@ def _private_directory() -> None:
 
 
 def approved(root: Path) -> bool:
-    if not any(os.path.lexists(p) for p in (SOURCE, RECEIPT, EMPTY_ENV)):
+    if not any(os.path.lexists(p) for p in (SOURCE, RECEIPT, EMPTY_ENV, PENDING)):
         return False
     read(root)
     return True
 
 
-def read(root: Path) -> dict:
+def read(root: Path, *, allow_pending: bool = False) -> dict:
     _private_directory()
+    if os.path.lexists(PENDING) and not allow_pending:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_REPLACEMENT_PENDING")
     doc = mount._protected_regular(SOURCE, limit=MAX_DOCUMENT)
     receipt_data = mount._protected_regular(RECEIPT, limit=8192)
     env_data = mount._protected_regular(EMPTY_ENV, limit=1)
@@ -164,7 +169,7 @@ def approve(root: Path, candidate: Path, sha256: str) -> str:
     if not os.path.lexists(STORE):
         STORE.mkdir(mode=0o700)
     _private_directory()
-    if any(os.path.lexists(p) for p in (SOURCE, RECEIPT, EMPTY_ENV)):
+    if any(os.path.lexists(p) for p in (SOURCE, RECEIPT, EMPTY_ENV, PENDING)):
         raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_ALREADY_APPROVED")
     receipt = (json.dumps({"root": str(root), "sha256": sha256,
                            "project": config["name"]}, sort_keys=True) + "\n").encode()
@@ -172,6 +177,99 @@ def approve(root: Path, candidate: Path, sha256: str) -> str:
     mount._create_exclusive(EMPTY_ENV, b"", mode=0o600)
     mount._create_exclusive(RECEIPT, receipt, mode=0o600)
     read(root)
+    return sha256
+
+
+def _atomic(path: Path, data: bytes) -> None:
+    _private_directory()
+    fd, temporary = tempfile.mkstemp(prefix=".osw-compose-", dir=STORE)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        mount._fsync_directory(STORE)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def recover_replacement(root: Path) -> str:
+    """Restore only the exact old generation from a protected journal."""
+    _private_directory()
+    raw = mount._protected_regular(PENDING, limit=MAX_DOCUMENT * 2 + 16384)
+    if raw is None:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_NO_PENDING_REPLACEMENT")
+    try:
+        journal = json.loads(raw)
+        if set(journal) != {"root", "old_sha256", "new_sha256", "old_doc", "old_receipt", "new_receipt"}:
+            raise ValueError()
+        if journal["root"] != str(root):
+            raise ValueError()
+        old_doc = base64.b64decode(journal["old_doc"], validate=True)
+        old_receipt = base64.b64decode(journal["old_receipt"], validate=True)
+        new_receipt = base64.b64decode(journal["new_receipt"], validate=True)
+        if (_sha(old_doc) != journal["old_sha256"]
+                or not DIGEST.fullmatch(journal["old_sha256"])
+                or not DIGEST.fullmatch(journal["new_sha256"])
+                or json.loads(old_receipt)["sha256"] != journal["old_sha256"]):
+            raise ValueError()
+    except (TypeError, KeyError, ValueError):
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_PENDING_INVALID") from None
+    current_doc = mount._protected_regular(SOURCE, limit=MAX_DOCUMENT)
+    current_receipt = mount._protected_regular(RECEIPT, limit=8192)
+    if (current_doc is None or _sha(current_doc) not in
+            (journal["old_sha256"], journal["new_sha256"])
+            or current_receipt not in (old_receipt, new_receipt)):
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_RECOVERY_CONFLICT")
+    _atomic(SOURCE, old_doc)
+    _atomic(RECEIPT, old_receipt)
+    read(root, allow_pending=True)
+    PENDING.unlink()
+    mount._fsync_directory(STORE)
+    return journal["old_sha256"]
+
+
+def replace(root: Path, candidate: Path, sha256: str, previous_sha256: str) -> str:
+    """Explicit, journaled operator-approved switch; fail closed on crash."""
+    current = read(root)
+    previous = mount._protected_regular(SOURCE, limit=MAX_DOCUMENT)
+    previous_receipt = mount._protected_regular(RECEIPT, limit=8192)
+    if not DIGEST.fullmatch(previous_sha256) or _sha(previous) != previous_sha256:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_PREVIOUS_CHANGED")
+    if not DIGEST.fullmatch(sha256):
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_DIGEST_REQUIRED")
+    mount._trusted_directory(candidate.parent)
+    data = mount._protected_regular(candidate, limit=MAX_DOCUMENT)
+    if data is None or _sha(data) != sha256:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_CANDIDATE_CHANGED")
+    proposed = validate(data)
+    if proposed["name"] != current["name"]:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_PROJECT_CHANGED")
+    if sha256 == previous_sha256:
+        raise ValueError("OSW-BST-002 reason=COMPOSE_SNAPSHOT_UNCHANGED")
+    new_receipt = (json.dumps({"root": str(root), "sha256": sha256,
+                               "project": proposed["name"]}, sort_keys=True) + "\n").encode()
+    journal = {
+        "root": str(root), "old_sha256": previous_sha256, "new_sha256": sha256,
+        "old_doc": base64.b64encode(previous).decode("ascii"),
+        "old_receipt": base64.b64encode(previous_receipt).decode("ascii"),
+        "new_receipt": base64.b64encode(new_receipt).decode("ascii"),
+    }
+    mount._create_exclusive(PENDING, (json.dumps(journal, sort_keys=True) + "\n").encode(),
+                            mode=0o600)
+    try:
+        _atomic(SOURCE, data)
+        _atomic(RECEIPT, new_receipt)
+        read(root, allow_pending=True)
+    except Exception:
+        recover_replacement(root)
+        raise
+    else:
+        PENDING.unlink()
+        mount._fsync_directory(STORE)
     return sha256
 
 
