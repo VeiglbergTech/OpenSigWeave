@@ -611,12 +611,15 @@ class BetaImageAndMigrationTests(unittest.TestCase):
                 return revision if "Config.Labels" in args[3] else "sha256:expected"
             return "sha256:expected"
         with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
              patch.object(update, "compose", return_value="container-id"):
             self.assertTrue(update.beta_image_current(revision))
         with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
              patch.object(update, "compose", return_value=""):
             self.assertFalse(update.beta_image_current(revision))
-        with patch.object(update, "docker", return_value="old-commit"):
+        with patch.object(update, "docker", return_value="old-commit"), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE):
             self.assertFalse(update.beta_image_current(revision))
 
     def test_integrity_parser_rejects_missing_ambiguous_and_invalid_records(self):
@@ -707,7 +710,7 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
             path = Path(work) / ".env"
             path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\n', encoding="utf-8")
             path.chmod(0o600)
-            with patch.object(update, "ENV", path), self.assertRaises(common.DeploymentError):
+            with patch.object(update, "ENV", path), self.assertRaises(update.DeploymentError):
                 update.beta_local_image()
 
 
