@@ -194,7 +194,7 @@ class PolicyMountTests(unittest.TestCase):
                 mount.grp, "getgrgid", return_value=SimpleNamespace(gr_name="docker")), patch.object(
                 mount.socket, "socket", return_value=Client()), patch.object(
                 mount.subprocess, "run") as docker:
-                        self.assertIsNone(mount._root_docker_socket_group())
+            self.assertIsNone(mount._root_docker_socket_group())
             docker.assert_not_called()
             
     def test_root_served_socket_must_have_unrestricted_rootful_docker_api(self):
@@ -224,7 +224,7 @@ class PolicyMountTests(unittest.TestCase):
                 ({**base, "Rootless": True}, None),
                 ({**base, "SecurityOptions": ["name=userns"]}, None),
                 ({**base, "Plugins": {"Authorization": ["approval-plugin"]}}, None)):
-                                docker.return_value = response(info)
+                docker.return_value = response(info)
                 self.assertEqual(mount._root_docker_socket_group(), expected)
             
     def test_protected_regular_rejects_named_acl_writer_on_open_inode(self):
