@@ -376,7 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--migrate", action="store_true", help="Idempotently append safe missing settings")
     parser.add_argument("--yes", action="store_true", help="Compatibility option; safe migration is automatic")
     parser.add_argument("--hostname", help="Use an explicit public hostname on first install")
-    parser.add_argument("--native-https", action="store_true", help="Interactive native HTTPS on a new installation")
+    parser.add_argument("--native-https", action="store_true",
+                        help="Compatibility flag; new configurations always use native HTTPS")
     parser.add_argument("--admin-email", help="Use an explicit administrator email on first install")
     parser.add_argument("--allowed-hosts", help="Comma-separated portal hostnames (no wildcards or URL schemes)")
     parser.add_argument("--trusted-proxy-cidrs", help="Comma-separated trusted reverse proxy IPs or CIDRs; blank means none")
@@ -392,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                               allowed_hosts=args.allowed_hosts,
                               trusted_proxy_cidrs=args.trusted_proxy_cidrs,
                               generate_admin_password=args.generate_admin_password,
-                              native_https=args.native_https)
+                              native_https=True)
             elif args.check:
                 env = parse_env(ENV)
                 validate_config(env)
