@@ -912,7 +912,294 @@ def update_pending_security_state(
         "deferred_to_next_regular_release": deferred_low_ids,
         "guarantee_claimed": False,
     }
+    state.setdefault("state_revision", 0)
+    state.setdefault("prepared_batches", [])
+    state.setdefault("active_preparation_issue", None)
     return state
+
+
+STATE_BEGIN_MARKER = "<!-- osw-security-state:BEGIN -->"
+STATE_END_MARKER = "<!-- osw-security-state:END -->"
+
+
+def _min_iso_ts(a: str | None, b: str | None) -> str | None:
+    if a and b:
+        return _format_utc(min(_parse_utc_timestamp(a), _parse_utc_timestamp(b)))
+    return a or b
+
+
+def merge_security_states(
+    base_state: dict[str, object] | None,
+    incoming_state: dict[str, object],
+) -> dict[str, object]:
+    """Monotonically merge two security states so concurrent runs never reset deadlines or duplicate batches."""
+    if not isinstance(base_state, dict):
+        merged = json.loads(json.dumps(incoming_state))
+        merged["state_revision"] = int(merged.get("state_revision") or 0) + 1
+        merged.setdefault("prepared_batches", [])
+        merged.setdefault("active_preparation_issue", None)
+        return merged
+
+    merged: dict[str, object] = {
+        "schema_version": 1,
+        "state_revision": max(int(base_state.get("state_revision") or 0), int(incoming_state.get("state_revision") or 0)) + 1,
+        "prepared_batches": sorted(
+            set(str(x) for x in (base_state.get("prepared_batches") or []))
+            | set(str(x) for x in (incoming_state.get("prepared_batches") or []))
+        ),
+        "active_preparation_issue": incoming_state.get("active_preparation_issue") or base_state.get("active_preparation_issue"),
+        "architectures": {},
+    }
+    base_archs = base_state.get("architectures") or {}
+    inc_archs = incoming_state.get("architectures") or {}
+    assert isinstance(base_archs, dict) and isinstance(inc_archs, dict)
+
+    for arch in ("amd64", "arm64"):
+        b_arch = base_archs.get(arch) or {}
+        i_arch = inc_archs.get(arch) or {}
+        b_pending = dict(b_arch.get("pending") or {})
+        i_pending = dict(i_arch.get("pending") or {})
+        combined: dict[str, dict[str, object]] = {}
+        for key in sorted(set(b_pending) | set(i_pending)):
+            if key in b_pending and key in i_pending:
+                bp, ip = b_pending[key], i_pending[key]
+                combined[key] = {
+                    **ip,
+                    "actively_exploited": bool(bp.get("actively_exploited")) or bool(ip.get("actively_exploited")),
+                    "detection_timestamp": _min_iso_ts(bp.get("detection_timestamp"), ip.get("detection_timestamp")),
+                    "fix_available_timestamp": _min_iso_ts(bp.get("fix_available_timestamp"), ip.get("fix_available_timestamp")),
+                    "clock_start_at": _min_iso_ts(bp.get("clock_start_at"), ip.get("clock_start_at")),
+                    "aim_deadline_at": _min_iso_ts(bp.get("aim_deadline_at"), ip.get("aim_deadline_at")),
+                    "deadline_at": _min_iso_ts(bp.get("deadline_at"), ip.get("deadline_at")),
+                    "deadline_missed": bool(bp.get("deadline_missed")) or bool(ip.get("deadline_missed")),
+                }
+            else:
+                combined[key] = dict(b_pending.get(key) or i_pending[key])
+        fix_ready = [e for e in combined.values() if e.get("fix_available_timestamp") is not None]
+        deadlines = [_parse_utc_timestamp(str(e["deadline_at"])) for e in fix_ready if e.get("deadline_at")]
+        earliest = min(deadlines) if deadlines else None
+        merged["architectures"][arch] = {
+            "updated_at": i_arch.get("updated_at") or b_arch.get("updated_at"),
+            "pending": combined,
+            "release_required": bool(deadlines),
+            "batch_deadline_at": _format_utc(earliest) if earliest else None,
+            "batch_deadline_missed": bool(b_arch.get("batch_deadline_missed")) or bool(i_arch.get("batch_deadline_missed")),
+            "batched_cve_ids": sorted(e["id"] for e in fix_ready) if deadlines else [],
+            "deferred_to_next_regular_release": (
+                sorted(e["id"] for e in fix_ready if e.get("severity") == "LOW" and not e.get("actively_exploited"))
+                if not deadlines else []
+            ),
+            "guarantee_claimed": False,
+        }
+    return merged
+
+
+def serialize_state_issue_body(state: dict[str, object]) -> str:
+    """Render durable machine-readable JSON state block for the GitHub tracking issue."""
+    payload = json.dumps(state, indent=2, sort_keys=True)
+    return (
+        "Authoritative durable CVE deadline and security release preparation state.\n"
+        "Managed automatically by `scripts/security_release_train.py`. Do not delete or edit manually.\n\n"
+        f"{STATE_BEGIN_MARKER}\n```json\n{payload}\n```\n{STATE_END_MARKER}\n"
+    )
+
+
+def parse_state_issue_body(body: str) -> dict[str, object]:
+    """Parse durable state JSON from a GitHub tracking issue body; fail closed on corruption."""
+    if STATE_BEGIN_MARKER not in body or STATE_END_MARKER not in body:
+        raise RuntimeSecurityError("Durable security state issue is missing state markers; refusing to reset deadlines")
+    inner = body.split(STATE_BEGIN_MARKER, 1)[1].split(STATE_END_MARKER, 1)[0].strip()
+    inner = re.sub(r"^```(?:json)?\s*|\s*```$", "", inner, flags=re.DOTALL).strip()
+    try:
+        parsed = json.loads(inner)
+    except ValueError as exc:
+        raise RuntimeSecurityError(f"Corrupted durable security state JSON: {exc}") from exc
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("architectures"), dict):
+        raise RuntimeSecurityError("Invalid durable security state schema; refusing to reset deadlines")
+    return parsed
+
+
+def _github_api_request(
+    method: str,
+    path: str,
+    *,
+    token: str,
+    payload: dict[str, object] | None = None,
+) -> object:
+    if not path.startswith("/repos/"):
+        raise RuntimeSecurityError(f"Disallowed GitHub API path: {path!r}")
+    conn = HTTPSConnection("api.github.com", timeout=20)
+    try:
+        body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "OpenSigWeave-security-release-train/1",
+        }
+        if body_bytes is not None:
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=body_bytes, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(2_000_000)
+        if resp.status not in (200, 201):
+            raise RuntimeSecurityError(f"GitHub API {method} {path} returned HTTP {resp.status}")
+        return json.loads(raw.decode("utf-8"))
+    finally:
+        conn.close()
+
+
+def reconcile_security_preparation(
+    state: dict[str, object],
+    *,
+    release_plan: dict[str, object],
+    repo: str,
+    token: str | None = None,
+    github_request=_github_api_request,
+) -> dict[str, object]:
+    """Automatically trigger or update a deduplicated security release preparation issue when required.
+
+    Preserves branch protection and human approvals: creates/updates a tracked preparation
+    issue with per-architecture plan, persistent deadlines, and cherry-pick/trailer instructions
+    without pushing to main/beta or publishing images automatically.
+    """
+    archs = state.get("architectures") or {}
+    assert isinstance(archs, dict)
+    prep_required = any(bool((archs.get(a) or {}).get("release_required")) for a in ("amd64", "arm64"))
+    if not prep_required:
+        return {"action": "noop", "preparation_required": False, "issue_number": state.get("active_preparation_issue")}
+
+    batch_items: list[str] = []
+    deadlines: list[str] = []
+    for arch in ("amd64", "arm64"):
+        a_state = archs.get(arch) or {}
+        if a_state.get("release_required"):
+            for cve in a_state.get("batched_cve_ids") or []:
+                batch_items.append(f"{arch}:{cve}")
+            if a_state.get("batch_deadline_at"):
+                deadlines.append(str(a_state["batch_deadline_at"]))
+    mode = str(release_plan.get("mode") or "none")
+    batch_key = f"{mode}|" + ",".join(sorted(batch_items))
+    earliest_deadline = min(deadlines) if deadlines else "unresolved"
+
+    prep_body = (
+        f"## Automated Security Release Preparation (`{mode}`)\n\n"
+        f"- **Earliest persistent deadline (UTC):** `{earliest_deadline}`\n"
+        f"- **Batch key:** `{batch_key}`\n"
+        f"- **Architectures to rebuild:** `{release_plan.get('architectures_to_rebuild')}`\n"
+        f"- **Architectures to retain unchanged:** `{release_plan.get('architectures_to_retain')}`\n"
+        f"- **Batched findings:** `{', '.join(sorted(batch_items))}`\n\n"
+        "### Maintainer Action Required (Preserving Branch Protection & `ghcr-release` Approval)\n"
+        "1. Review and cherry-pick verified fix commits from `dev` onto `security/YYYY.MM[.N]-secX`.\n"
+        "2. For asymmetric fixes, include `Security-Retain-Arch: <arch>=<prev-tag>@<sha256:...>` in the commit trailer.\n"
+        "3. Open a PR to `main`, obtain required review, tag `YYYY.MM[.N]-secX`, and approve `ghcr-release`.\n"
+    )
+    prepared_batches = list(state.get("prepared_batches") or [])
+    active_issue = state.get("active_preparation_issue")
+
+    if batch_key in prepared_batches and active_issue:
+        return {
+            "action": "deduplicated_existing",
+            "preparation_required": True,
+            "batch_key": batch_key,
+            "issue_number": active_issue,
+        }
+
+    if not token:
+        return {
+            "action": "dry_run_preparation_ready",
+            "preparation_required": True,
+            "batch_key": batch_key,
+            "issue_number": active_issue,
+            "body": prep_body,
+        }
+
+    if active_issue:
+        github_request(
+            "PATCH",
+            f"/repos/{repo}/issues/{active_issue}",
+            token=token,
+            payload={"body": prep_body},
+        )
+        if batch_key not in prepared_batches:
+            prepared_batches.append(batch_key)
+        state["prepared_batches"] = sorted(set(prepared_batches))
+        return {
+            "action": "updated_preparation_issue",
+            "preparation_required": True,
+            "batch_key": batch_key,
+            "issue_number": active_issue,
+        }
+
+    created = github_request(
+        "POST",
+        f"/repos/{repo}/issues",
+        token=token,
+        payload={
+            "title": f"security-release-prep: {mode} ({earliest_deadline})",
+            "body": prep_body,
+            "labels": ["security-release-prep"],
+        },
+    )
+    assert isinstance(created, dict)
+    issue_num = created.get("number")
+    state["active_preparation_issue"] = issue_num
+    if batch_key not in prepared_batches:
+        prepared_batches.append(batch_key)
+    state["prepared_batches"] = sorted(set(prepared_batches))
+    return {
+        "action": "created_preparation_issue",
+        "preparation_required": True,
+        "batch_key": batch_key,
+        "issue_number": issue_num,
+    }
+
+
+def sync_durable_github_state(
+    *,
+    repo: str,
+    token: str,
+    incoming_state: dict[str, object],
+    release_plan: dict[str, object],
+    github_request=_github_api_request,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Load, monotonically merge, reconcile preparation, and persist durable state in GitHub Issues."""
+    issues = github_request(
+        "GET",
+        f"/repos/{repo}/issues?state=open&labels=security-release-state&per_page=5",
+        token=token,
+    )
+    assert isinstance(issues, list)
+    state_issue = issues[0] if issues else None
+    base_state = parse_state_issue_body(str(state_issue.get("body") or "")) if state_issue else None
+    merged = merge_security_states(base_state, incoming_state)
+    prep_result = reconcile_security_preparation(
+        merged,
+        release_plan=release_plan,
+        repo=repo,
+        token=token,
+        github_request=github_request,
+    )
+    body = serialize_state_issue_body(merged)
+    if state_issue:
+        github_request(
+            "PATCH",
+            f"/repos/{repo}/issues/{state_issue['number']}",
+            token=token,
+            payload={"body": body},
+        )
+    else:
+        github_request(
+            "POST",
+            f"/repos/{repo}/issues",
+            token=token,
+            payload={
+                "title": "Security Release Train — Durable CVE Deadline State",
+                "body": body,
+                "labels": ["security-release-state"],
+            },
+        )
+    return merged, prep_result
 
 
 def assess_two_hour_target(
@@ -1103,7 +1390,8 @@ def main(argv: list[str] | None = None) -> int:
     p_mon.add_argument("--upstream-digest")
     p_mon.add_argument("--check-upstream", action="store_true")
     p_mon.add_argument("--require-upstream", action="store_true")
-    p_mon.add_argument("--state-file", type=Path, help="Durable pending CVE deadline state JSON file")
+    p_mon.add_argument("--state-file", type=Path, help="Local pending CVE deadline state JSON file")
+    p_mon.add_argument("--github-state-repo", help="GitHub owner/repo for durable Issue-backed CVE deadline state and preparation trigger")
     p_mon.add_argument("--output", type=Path)
     p_mon.add_argument("--summary", type=Path)
 
@@ -1166,10 +1454,10 @@ def main(argv: list[str] | None = None) -> int:
                 check_upstream=args.check_upstream,
                 require_upstream=args.require_upstream,
             )
-            if args.state_file is not None:
+            if args.state_file is not None or args.github_state_repo:
                 existing_state = (
                     json.loads(args.state_file.read_text(encoding="utf-8"))
-                    if args.state_file.is_file()
+                    if args.state_file is not None and args.state_file.is_file()
                     else None
                 )
                 state = existing_state
@@ -1194,7 +1482,21 @@ def main(argv: list[str] | None = None) -> int:
                         findings=arch_findings,
                         now_timestamp=str(result["detection_timestamp"]),
                     )
-                _write_json(args.state_file, state)
+                prep_result: dict[str, object] | None = None
+                if args.github_state_repo:
+                    import os
+                    gh_token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+                    if not gh_token:
+                        raise RuntimeSecurityError("GH_TOKEN/GITHUB_TOKEN required for --github-state-repo")
+                    state, prep_result = sync_durable_github_state(
+                        repo=args.github_state_repo,
+                        token=gh_token,
+                        incoming_state=state,
+                        release_plan=result["architecture_release_plan"],
+                    )
+                    result["preparation_action"] = prep_result
+                if args.state_file is not None:
+                    _write_json(args.state_file, state)
                 result["pending_security_state"] = state
                 result["preparation_required"] = any(
                     bool((state["architectures"].get(a) or {}).get("release_required"))
