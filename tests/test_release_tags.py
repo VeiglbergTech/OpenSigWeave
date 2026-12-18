@@ -51,7 +51,7 @@ class VersionTests(unittest.TestCase):
             "2026.11-sec0", "2026.11-sec01", "2026.11-sec",
             "2026.11.0", "2026.11.01", "2026.11-rehearsal0",
             "2026.11-rehearsal", "2026.11-alpha1-rehearsal1",
-            "2026.11-alpha-sec1", "2026.11-sec1.1", "2026.11.1-sec1",
+            "2026.11-alpha-sec1", "2026.11-sec1.1", "2026.11.0-sec1",
         ):
             with self.subTest(tag=invalid):
                 with self.assertRaises(ValueError):
@@ -192,7 +192,7 @@ class VersionTests(unittest.TestCase):
             type('P', (), {'returncode': 1, 'stdout': ''})(),
         ]
         with self.assertRaisesRegex(RuntimeError, 'does not descend from'):
-            release_tags.verify_security_tag_ancestry('2026.11.1', patch_sha)
+            release_tags.verify_security_tag_ancestry('2026.11.1-sec1', patch_sha)
 
     def test_dual_arch_manifest_verification_atomic_alias_and_watch(self):
         root = Path(__file__).resolve().parents[1]

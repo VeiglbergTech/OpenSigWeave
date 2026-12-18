@@ -17,13 +17,27 @@ from http.client import HTTPSConnection
 REPOSITORY = "VeiglbergTech/OpenSigWeave"
 TAG_RE = re.compile(
     r"^(?P<year>20[0-9]{2})\.(?P<month>0[1-9]|1[0-2])"
+    r"(?:\.(?P<minor_num>[1-9][0-9]*))?"
     r"(?:"
     r"-(?P<prerelease>alpha|beta)(?P<prerelease_num>[1-9][0-9]*)?"
     r"|"
-    r"(?:(?:-sec(?P<sec_num>[1-9][0-9]*))|(?:\.(?P<patch_num>[1-9][0-9]*)))?"
+    r"(?:-sec(?P<sec_num>[1-9][0-9]*))?"
     r"(?:-rehearsal(?P<rehearsal_num>[1-9][0-9]*))?"
     r")$"
 )
+
+
+def version_sort_key(tag: str) -> tuple[int, int, int, int]:
+    """Return numeric sort key (year, month, minor, sec) for YYYY.MM[.N][-secX] tags."""
+    result = TAG_RE.fullmatch(tag)
+    if not result:
+        raise ValueError(f"Invalid release tag for numeric comparison: {tag!r}")
+    return (
+        int(result.group("year")),
+        int(result.group("month")),
+        int(result.group("minor_num") or 0),
+        int(result.group("sec_num") or 0),
+    )
 
 
 def classify_release_tag(tag: str) -> dict[str, object]:
@@ -32,12 +46,17 @@ def classify_release_tag(tag: str) -> dict[str, object]:
     if not result:
         raise ValueError(
             "Expected YYYY.MM-alpha, YYYY.MM-alpha1, YYYY.MM-beta, "
-            "YYYY.MM-beta1, YYYY.MM (stable), YYYY.MM-sec1, YYYY.MM.1, "
-            "or a -rehearsal1 variant; alpha0/sec0/rehearsal0 are invalid"
+            "YYYY.MM-beta1, YYYY.MM[.N] (stable), YYYY.MM[.N]-secX, "
+            "or a -rehearsal1 variant; alpha0/beta0/.0/sec0/rehearsal0 are invalid"
         )
     prerelease = result.group("prerelease")
-    base_stable_tag = f"{result.group('year')}.{result.group('month')}"
-    is_security_patch = bool(result.group("sec_num") or result.group("patch_num"))
+    minor_num = result.group("minor_num")
+    base_stable_tag = (
+        f"{result.group('year')}.{result.group('month')}.{minor_num}"
+        if minor_num
+        else f"{result.group('year')}.{result.group('month')}"
+    )
+    is_security_patch = bool(result.group("sec_num"))
     is_rehearsal = bool(result.group("rehearsal_num"))
     if prerelease:
         alias = prerelease
@@ -52,7 +71,36 @@ def classify_release_tag(tag: str) -> dict[str, object]:
         "is_prerelease": bool(prerelease),
         "is_security_patch": is_security_patch,
         "is_rehearsal": is_rehearsal,
+        "sort_key": version_sort_key(tag),
     }
+
+
+def verify_regular_release_preserves_security_fixes(
+    tag: str,
+    revision: str,
+    existing_tags: list[str],
+    *,
+    is_ancestor,
+) -> None:
+    """Ensure a new regular release does not lose previously published security releases."""
+    info = classify_release_tag(tag)
+    if info["is_prerelease"] or info["is_rehearsal"] or info["is_security_patch"]:
+        return
+    new_key = version_sort_key(tag)
+    prior_security_tags = [
+        t for t in existing_tags
+        if TAG_RE.fullmatch(t)
+        and classify_release_tag(t)["is_security_patch"]
+        and not classify_release_tag(t)["is_rehearsal"]
+        and version_sort_key(t) < new_key
+    ]
+    if not prior_security_tags:
+        return
+    latest_sec = max(prior_security_tags, key=version_sort_key)
+    if not is_ancestor(latest_sec, revision):
+        raise RuntimeError(
+            f"Regular release {tag} does not include previously published security release {latest_sec}"
+        )
 
 
 def parse_release_tag(tag: str) -> tuple[str, str]:

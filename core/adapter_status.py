@@ -41,7 +41,7 @@ class CandidateEvidence(BaseModel):
                     or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,127}", value)
                            for value in self.profile.values())
                     or self.profile["architecture"] not in ("x86_64", "aarch64")
-                    or not re.fullmatch(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*|\.[1-9][0-9]*)?", self.profile["engine_version"])):
+                    or not re.fullmatch(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?", self.profile["engine_version"])):
                 raise ValueError("Invalid legacy compatibility profile")
         values = (self.version, self.revision, self.manifest_sha256, self.expires_at)
         if self.result == "verified" and not all(values):

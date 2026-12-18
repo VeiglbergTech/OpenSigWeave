@@ -44,6 +44,12 @@ jobs:
       is_security_patch: ${{ steps.gate.outputs.is_security_patch }}
       is_rehearsal: ${{ steps.gate.outputs.is_rehearsal }}
       started_at: ${{ steps.gate.outputs.started_at }}
+      rebuild_amd64: ${{ steps.arch_plan.outputs.rebuild_amd64 }}
+      rebuild_arm64: ${{ steps.arch_plan.outputs.rebuild_arm64 }}
+      retain_amd64_digest: ${{ steps.arch_plan.outputs.retain_amd64_digest }}
+      retain_arm64_digest: ${{ steps.arch_plan.outputs.retain_arm64_digest }}
+      retain_amd64_tag: ${{ steps.arch_plan.outputs.retain_amd64_tag }}
+      retain_arm64_tag: ${{ steps.arch_plan.outputs.retain_arm64_tag }}
     steps:
       - name: Check out trusted main verifier and all tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +67,58 @@ jobs:
           started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           python3 scripts/release_tags.py
           printf 'started_at=%s\n' "$started_at" >> "$GITHUB_OUTPUT"
+      - name: Determine architecture-independent rebuild and retain plan
+        id: arch_plan
+        env:
+          REVISION: ${{ steps.gate.outputs.revision }}
+          IS_SECURITY_PATCH: ${{ steps.gate.outputs.is_security_patch }}
+          BASE_STABLE_TAG: ${{ steps.gate.outputs.base_stable_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rebuild_amd64="true"
+          rebuild_arm64="true"
+          retain_amd64_digest=""
+          retain_arm64_digest=""
+          retain_amd64_tag=""
+          retain_arm64_tag=""
+          if [[ "$IS_SECURITY_PATCH" == "true" ]]; then
+            while IFS= read -r spec; do
+              [[ -z "$spec" ]] && continue
+              arch="${spec%%=*}"
+              rest="${spec#*=}"
+              prev_tag="${rest%%@*}"
+              digest="${rest#*@}"
+              if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::Invalid Security-Retain-Arch digest: $spec"
+                exit 1
+              fi
+              if [[ "$arch" == "amd64" ]]; then
+                rebuild_amd64="false"
+                retain_amd64_digest="$digest"
+                retain_amd64_tag="${prev_tag:-$BASE_STABLE_TAG}"
+              elif [[ "$arch" == "arm64" ]]; then
+                rebuild_arm64="false"
+                retain_arm64_digest="$digest"
+                retain_arm64_tag="${prev_tag:-$BASE_STABLE_TAG}"
+              else
+                echo "::error::Unsupported Security-Retain-Arch architecture: $arch"
+                exit 1
+              fi
+            done < <(git log -1 --format=%B "$REVISION" | sed -nE 's/^Security-Retain-Arch:[[:space:]]*(.+)$/\1/p')
+          fi
+          if [[ "$rebuild_amd64" != "true" && "$rebuild_arm64" != "true" ]]; then
+            echo "::error::At least one architecture must be rebuilt in a security release"
+            exit 1
+          fi
+          {
+            printf 'rebuild_amd64=%s\n' "$rebuild_amd64"
+            printf 'rebuild_arm64=%s\n' "$rebuild_arm64"
+            printf 'retain_amd64_digest=%s\n' "$retain_amd64_digest"
+            printf 'retain_arm64_digest=%s\n' "$retain_arm64_digest"
+            printf 'retain_amd64_tag=%s\n' "$retain_amd64_tag"
+            printf 'retain_arm64_tag=%s\n' "$retain_arm64_tag"
+          } >> "$GITHUB_OUTPUT"
       - name: Verify cross-version rollback compatibility for security patch
         if: steps.gate.outputs.is_security_patch == 'true'
         env:
@@ -82,7 +140,7 @@ jobs:
   publish_amd64:
     name: Build, scan and push native release image (amd64)
     needs: verify
-    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag' && needs.verify.outputs.rebuild_amd64 == 'true'
     runs-on: ubuntu-24.04
     environment: ghcr-release
     timeout-minutes: 90
@@ -250,7 +308,7 @@ jobs:
   publish_arm64:
     name: Build, scan and push native release image (arm64)
     needs: verify
-    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag' && needs.verify.outputs.rebuild_arm64 == 'true'
     runs-on: ubuntu-24.04-arm
     environment: ghcr-release
     timeout-minutes: 90
@@ -418,7 +476,14 @@ jobs:
   publish:
     name: Assemble and publish verified multi-architecture release
     needs: [verify, publish_amd64, publish_arm64]
-    if: github.event_name == 'push' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref_type == 'tag'
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.repository == 'VeiglbergTech/OpenSigWeave' &&
+      github.ref_type == 'tag' &&
+      needs.verify.result == 'success' &&
+      (needs.verify.outputs.rebuild_amd64 != 'true' || needs.publish_amd64.result == 'success') &&
+      (needs.verify.outputs.rebuild_arm64 != 'true' || needs.publish_arm64.result == 'success')
     runs-on: ubuntu-latest
     # publish_amd64 and publish_arm64 already enforce the single ghcr-release
     # approval gate before any image is pushed; avoid a second mid-pipeline pause.
@@ -457,8 +522,15 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           ALIAS: ${{ needs.verify.outputs.alias }}
           REVISION: ${{ needs.verify.outputs.revision }}
+          BASE_STABLE_TAG: ${{ needs.verify.outputs.base_stable_tag }}
           CI_START: ${{ needs.verify.outputs.started_at }}
           IS_REHEARSAL: ${{ needs.verify.outputs.is_rehearsal }}
+          REBUILD_AMD64: ${{ needs.verify.outputs.rebuild_amd64 }}
+          REBUILD_ARM64: ${{ needs.verify.outputs.rebuild_arm64 }}
+          RETAIN_AMD64_DIGEST: ${{ needs.verify.outputs.retain_amd64_digest }}
+          RETAIN_ARM64_DIGEST: ${{ needs.verify.outputs.retain_arm64_digest }}
+          RETAIN_AMD64_TAG: ${{ needs.verify.outputs.retain_amd64_tag }}
+          RETAIN_ARM64_TAG: ${{ needs.verify.outputs.retain_arm64_tag }}
           EXPECTED_AMD64_MANIFEST_DIGEST: ${{ needs.publish_amd64.outputs.manifest_digest }}
           EXPECTED_AMD64_CONFIG_DIGEST: ${{ needs.publish_amd64.outputs.config_digest }}
           EXPECTED_ARM64_MANIFEST_DIGEST: ${{ needs.publish_arm64.outputs.manifest_digest }}
@@ -466,8 +538,6 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$VERSION" && test -n "$ALIAS" && test -n "$REVISION"
-          test -n "$EXPECTED_AMD64_MANIFEST_DIGEST" && test -n "$EXPECTED_AMD64_CONFIG_DIGEST"
-          test -n "$EXPECTED_ARM64_MANIFEST_DIGEST" && test -n "$EXPECTED_ARM64_CONFIG_DIGEST"
           export DOCKER_CONFIG
           DOCKER_CONFIG="$(mktemp -d)"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
@@ -479,32 +549,47 @@ jobs:
 
           for arch in amd64 arm64; do
             if [[ "$arch" == "amd64" ]]; then
+              rebuild="$REBUILD_AMD64"
               expected_manifest="$EXPECTED_AMD64_MANIFEST_DIGEST"
               expected_config="$EXPECTED_AMD64_CONFIG_DIGEST"
+              retain_digest="$RETAIN_AMD64_DIGEST"
             else
+              rebuild="$REBUILD_ARM64"
               expected_manifest="$EXPECTED_ARM64_MANIFEST_DIGEST"
               expected_config="$EXPECTED_ARM64_CONFIG_DIGEST"
+              retain_digest="$RETAIN_ARM64_DIGEST"
             fi
-            docker buildx imagetools inspect --raw "$IMAGE_NAME:$VERSION-$arch" > "$RUNNER_TEMP/$arch-manifest.json"
-            python3 scripts/verify_release_manifest.py verify-pushed-arch \
-              --arch "$arch" \
-              --manifest-file "$RUNNER_TEMP/$arch-manifest.json" \
-              --expected-config-digest "$expected_config" \
-              --expected-manifest-digest "$expected_manifest" >/dev/null
-            docker pull --platform "linux/$arch" "$IMAGE_NAME@$expected_manifest"
-            local_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME@$expected_manifest")"
-            test "$local_id" = "$expected_config"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_NAME@$expected_manifest")" = "$REVISION"
-            test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_NAME@$expected_manifest")" = "$VERSION"
-            docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$expected_manifest" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
-            docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$expected_manifest" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
-            cid="$(docker create --platform "linux/$arch" "$IMAGE_NAME@$expected_manifest")"
+            if [[ "$rebuild" == "true" ]]; then
+              test -n "$expected_manifest" && test -n "$expected_config"
+              docker buildx imagetools inspect --raw "$IMAGE_NAME:$VERSION-$arch" > "$RUNNER_TEMP/$arch-manifest.json"
+              python3 scripts/verify_release_manifest.py verify-pushed-arch \
+                --arch "$arch" \
+                --manifest-file "$RUNNER_TEMP/$arch-manifest.json" \
+                --expected-config-digest "$expected_config" \
+                --expected-manifest-digest "$expected_manifest" >/dev/null
+              docker pull --platform "linux/$arch" "$IMAGE_NAME@$expected_manifest"
+              local_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME@$expected_manifest")"
+              test "$local_id" = "$expected_config"
+              test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_NAME@$expected_manifest")" = "$REVISION"
+              test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE_NAME@$expected_manifest")" = "$VERSION"
+              docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$expected_manifest" | grep -Fx "OSW_RELEASE_SHA=$REVISION"
+              docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_NAME@$expected_manifest" | grep -Fx "OSW_RELEASE_TAG=$VERSION"
+              target_digest="$expected_manifest"
+            else
+              # Security-only arch-independent retention: verify the previously published
+              # immutable digest exists in GHCR and matches the target architecture.
+              test -n "$retain_digest"
+              docker pull --platform "linux/$arch" "$IMAGE_NAME@$retain_digest"
+              test "$(docker image inspect --format '{{.Architecture}}' "$IMAGE_NAME@$retain_digest")" = "$arch"
+              target_digest="$retain_digest"
+            fi
+            cid="$(docker create --platform "linux/$arch" "$IMAGE_NAME@$target_digest")"
             docker cp "$cid:/usr/local/share/opensigweave/rpm-packages.tsv" "$RUNNER_TEMP/$arch-rpm.tsv"
             docker rm -f "$cid" >/dev/null
           done
 
-          AMD64_DIGEST="$EXPECTED_AMD64_MANIFEST_DIGEST"
-          ARM64_DIGEST="$EXPECTED_ARM64_MANIFEST_DIGEST"
+          AMD64_DIGEST="$([[ "$REBUILD_AMD64" == "true" ]] && printf '%s' "$EXPECTED_AMD64_MANIFEST_DIGEST" || printf '%s' "$RETAIN_AMD64_DIGEST")"
+          ARM64_DIGEST="$([[ "$REBUILD_ARM64" == "true" ]] && printf '%s' "$EXPECTED_ARM64_MANIFEST_DIGEST" || printf '%s' "$RETAIN_ARM64_DIGEST")"
           CI_END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           docker buildx imagetools create -t "$IMAGE_NAME:$VERSION" \
@@ -526,6 +611,32 @@ jobs:
             --expected-arm64-digest "$ARM64_DIGEST" >/dev/null
 
           PUBLISH_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ARCH_SPEC_JSON="$(python3 - "$REBUILD_AMD64" "$REBUILD_ARM64" "$AMD64_DIGEST" "$ARM64_DIGEST" "$RETAIN_AMD64_TAG" "$RETAIN_ARM64_TAG" "$PUBLISH_TS" <<'PY'
+          import json, sys
+          r_amd64, r_arm64, d_amd64, d_arm64, t_amd64, t_arm64, ts = sys.argv[1:8]
+          print(json.dumps({
+              "amd64": {
+                  "fix_available": r_amd64 == "true",
+                  "image_digest": d_amd64,
+                  "build_timestamp": ts,
+                  "source_release_tag": t_amd64 or None,
+              },
+              "arm64": {
+                  "fix_available": r_arm64 == "true",
+                  "image_digest": d_arm64,
+                  "build_timestamp": ts,
+                  "source_release_tag": t_arm64 or None,
+              },
+          }))
+          PY
+          )"
+          python3 scripts/security_release_train.py plan-release \
+            --version "$VERSION" \
+            --revision "$REVISION" \
+            --previous-release-tag "$BASE_STABLE_TAG" \
+            --index-digest "$INDEX_DIGEST" \
+            --architectures-json "$ARCH_SPEC_JSON" \
+            --summary "$GITHUB_STEP_SUMMARY" >/dev/null || true
           DETECTION_TS="$(git log -1 --format=%B "$REVISION" | sed -nE 's/^Security-Detection-Timestamp:[[:space:]]*(.+)$/\1/p' | head -n1)"
           UPSTREAM_TS="$(git log -1 --format=%B "$REVISION" | sed -nE 's/^Upstream-Fix-Timestamp:[[:space:]]*(.+)$/\1/p' | head -n1)"
           sla_args=(
