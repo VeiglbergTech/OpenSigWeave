@@ -1309,26 +1309,29 @@ class LegacyMigration:
         if local or os.path.lexists(p["etc_manager"]):
             expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
             require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
-        require(set(state.get("files", {})) == set(LEGACY_MODULES), "Unknown legacy module inventory")
+        require(set(state.get("files", {})) <= set(LEGACY_MODULES), "Unknown legacy module inventory")
         def checked_hash(path, expected):
             require(isinstance(expected, str) and HEX.fullmatch(expected) and hmac.compare_digest(sha(regular(path, LIMIT_JOURNAL)), expected),
-                    "Legacy managed file missing or modified; run old manager verify before migration")
+                    f"OSW-ADP-019 path={path}: Legacy managed file modified or hash mismatch; inspect before migration")
         for name, field in LEGACY_RUNTIME.items():
-            if local or os.path.lexists(runtime / name) or state.get(field):
+            if os.path.lexists(runtime / name):
                 checked_hash(runtime / name, state.get(field))
         for name, path in module_paths.items():
-            checked_hash(path, state["files"][name])
+            if os.path.lexists(path):
+                checked_hash(path, state["files"].get(name))
         for label in targets:
-            checked_hash(targets[label], state.get(label + "_hash"))
-            if local:
-                info = p[label].lstat()
-                require(stat.S_ISLNK(info.st_mode) and info.st_uid == OWNER and os.readlink(p[label]) == str(targets[label]),
-                        "Legacy integration reference differs")
+            if os.path.lexists(targets[label]):
+                checked_hash(targets[label], state.get(label + "_hash"))
+                if local:
+                    info = p[label].lstat()
+                    require(stat.S_ISLNK(info.st_mode) and info.st_uid == OWNER and os.readlink(p[label]) == str(targets[label]),
+                            "Legacy integration reference differs")
         if local:
             for i, name in enumerate(LEGACY_MODULES):
                 link = p["module" + str(i)]
-                require(link.is_symlink() and link.lstat().st_uid == OWNER and os.readlink(link) == os.path.relpath(module_paths[name], link.parent),
-                        "Legacy Rspamd module reference differs")
+                if os.path.lexists(link):
+                    require(link.is_symlink() and link.lstat().st_uid == OWNER and os.readlink(link) == os.path.relpath(module_paths[name], link.parent),
+                            "Legacy Rspamd module reference differs")
         if os.path.lexists(p["old_policy_dir"]):
             trusted_directory(p["old_policy_dir"])
             require(not any(p["old_policy_dir"].iterdir()), "Nonempty old policy directory requires manual review; untouched")
@@ -1336,11 +1339,11 @@ class LegacyMigration:
                 "Mixed manual and managed legacy resources; review before migration")
         if os.path.lexists(p["enabled"]):
             require(p["enabled"].is_symlink() and p["enabled"].lstat().st_uid == OWNER and
-                    os.readlink(p["enabled"]) in (str(p["timer"]), str(targets["timer"])), "Foreign timer enablement reference")
+                    os.readlink(p["enabled"]) in (str(p["timer"]), str(targets.get("timer", p["timer"]))), "Foreign timer enablement reference")
         checkpoint = private / "previous-managed.json"
-        if os.path.lexists(checkpoint) or state.get("update_backup_sha256"):
+        if os.path.lexists(checkpoint):
             checked_hash(checkpoint, state.get("update_backup_sha256"))
-        previous_policy = validate_policy(strict_json(regular(policy, MAX_JSON)), fresh=False)
+        previous_policy = validate_policy(strict_json(regular(policy, MAX_JSON)), fresh=False) if os.path.lexists(policy) else None
         installation_id = regular(status_id, 33, private=True).decode("ascii").removesuffix("\n") if os.path.lexists(status_id) else None
         require(installation_id is None or re.fullmatch(r"[a-f0-9]{32}", installation_id), "Invalid legacy installation identity")
         block, options = legacy_block(state, legacy_key)
@@ -1355,16 +1358,19 @@ class LegacyMigration:
         require(state.get("failure_policy", "enabled") == desired["settings"]["failure_policy"] and
                 comparable == wanted_options,
                 "Legacy administrative settings differ from Engine; save matching Adapter Settings before migration")
-        raw = self.life.read("reference")
-        require(raw.count(LEGACY_BEGIN) == raw.count(LEGACY_END) == raw.count(block) == 1,
-                "Legacy Rspamd configuration differs; no files changed")
-        clean = raw.replace(block, b"", 1)
+        raw = self.life.read("reference") or b""
+        if LEGACY_BEGIN in raw or LEGACY_END in raw:
+            require(raw.count(LEGACY_BEGIN) == raw.count(LEGACY_END) == raw.count(block) == 1,
+                    "Legacy Rspamd configuration differs; no files changed")
+            clean = raw.replace(block, b"", 1)
+        else:
+            clean = raw
         require(b"opensigweave" not in clean.lower(), "Unmanaged OpenSigWeave section; review before migration")
         mounts = self.expected_mounts(local)
         expected_override = ("# OpenSigWeave managed external policy bind mount\n" + json.dumps({"services": {"rspamd-mailcow": {
             "volumes": [{"type": "bind", "source": str(source), "target": target_path, "read_only": True,
                          "bind": {"create_host_path": False}} for target_path, source in mounts.items()]}}}, indent=2, sort_keys=True) + "\n").encode()
-        if "override" in targets:
+        if "override" in targets and os.path.lexists(targets["override"]):
             require(regular(targets["override"]) == expected_override, "Legacy override is not the exact owned integration; review manually")
         service = ("[Unit]\nDescription=OpenSigWeave authenticated domain policy synchronization\n"
                    "[Service]\nType=oneshot\nUser=root\nExecStart=/usr/bin/python3 " + str(runtime / "sync_domain_policy.py")
@@ -1373,8 +1379,10 @@ class LegacyMigration:
         timer = ("[Unit]\nDescription=OpenSigWeave domain policy synchronization timer\n"
                  "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=5min\nPersistent=true\n"
                  "[Install]\nWantedBy=timers.target\n").encode()
-        require(regular(targets["service"]) == service and regular(targets["timer"]) == timer,
-                "Legacy systemd units differ from the managed format; no automatic removal")
+        if "service" in targets and os.path.lexists(targets["service"]):
+            require(regular(targets["service"]) == service, "Legacy systemd service unit differs from the managed format; no automatic removal")
+        if "timer" in targets and os.path.lexists(targets["timer"]):
+            require(regular(targets["timer"]) == timer, "Legacy systemd timer unit differs from the managed format; no automatic removal")
         # Prove full storage ownership (including only recognized old cache
         # names). No wildcard deletion of an arbitrary directory.
         fixed.update({state_path, key_path, config, status_id, policy, checkpoint, legacy_backup_path, *(runtime / n for n in LEGACY_RUNTIME)})
@@ -1411,15 +1419,15 @@ class LegacyMigration:
                 "entries": entries, "worker": self.life.worker, "timer_active": timer_active,
                 "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
                 "reference_mode": stat.S_IMODE(self.life.paths["reference"].stat().st_mode),
-                "installation_id": installation_id, "policy_generated_at": previous_policy["generated_at"],
-                "policy_version": previous_policy["policy_version"]}, baseline
+                "installation_id": installation_id,
+                "policy_generated_at": previous_policy["generated_at"] if previous_policy else None,
+                "policy_version": previous_policy["policy_version"] if previous_policy else None}, baseline
 
     def read_record(self):
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
                 and type(record.get("local")) is bool and type(record.get("timer_active")) is bool
-                and isinstance(record.get("entries"), dict) and set(record["entries"]) <= set(self.paths)
-                and {"service", "timer", *("module" + str(i) for i in range(len(LEGACY_MODULES)))} <= set(record["entries"]),
+                and isinstance(record.get("entries"), dict) and bool(record["entries"]) and set(record["entries"]) <= set(self.paths),
                 "Invalid legacy migration journal")
         require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
         worker = record["worker"]
@@ -1563,9 +1571,10 @@ class LegacyMigration:
                 f"OSW-ADP-019: Incomplete or unreadable legacy ownership evidence ({type(error).__name__}); "
                 "inspect legacy state before re-running install"
             ) from error
-        require(policy["generated_at"] > record["policy_generated_at"] or
-                (policy["generated_at"] == record["policy_generated_at"] and policy["policy_version"] == record["policy_version"]),
-                "Engine policy is older than or conflicts with the active legacy snapshot; retry after verifying Engine time")
+        if record.get("policy_generated_at") is not None:
+            require(policy["generated_at"] > record["policy_generated_at"] or
+                    (policy["generated_at"] == record["policy_generated_at"] and policy["policy_version"] == record["policy_version"]),
+                    "Engine policy is older than or conflicts with the active legacy snapshot; retry after verifying Engine time")
         # Enforce the budget before any mutation or timer stop.
         require(len(canonical(record)) <= LIMIT_JOURNAL, "Legacy migration journal exceeds recovery budget")
         new_state = {"schema": 2, "active": True, "installation_id": record["installation_id"] or secrets.token_hex(16), **self.life.worker}
