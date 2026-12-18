@@ -238,6 +238,30 @@ read-only at `/etc/opensigweave-runtime`) with a root-only SHA-256 manifest at
     Mailcow Rspamd process into a separately approved isolated milter/proxy
     service.
 
+## Explicit trusted Mailcow ACL administrator authorization
+
+For hosts where a trusted local Mailcow administrator legitimately holds POSIX
+ACL write permissions on `/opt/mailcow-dockerized` (such as the reproduced
+`0775` + named-user `rwx` + default ACL layout), `scripts/mailcow_acl_trust.py`
+provides an explicit, root-controlled opt-in trust store under
+`/var/lib/opensigweave-adapter/private/trusted-mailcow-admins.json` (`0600`):
+
+- **Authorize once:** `mailcow_setup.py authorize-mailcow-admin --mailcow-root /opt/mailcow-dockerized --admin-user <username>`
+- **Inspect:** `mailcow_setup.py list-mailcow-admins --mailcow-root /opt/mailcow-dockerized`
+- **Revoke:** `mailcow_setup.py revoke-mailcow-admin --mailcow-root /opt/mailcow-dockerized --admin-user <username>`
+
+Security invariants:
+- No automatic authorization, no blanket ACL bypass, and no hardcoded usernames.
+- Authorized UIDs are bound to their exact local username and re-verified on every
+  operation; newly added ACL users, unknown UIDs, or new members of writable
+  groups immediately trigger `OSW-BST-002` with path, resolved identity,
+  effective permission (`rwx`), reason, and safe remediation action.
+- Authorization applies **only** to Mailcow paths; OSW's own directories under
+  `/var/lib/opensigweave-adapter/` remain strictly root-only.
+- Existing Mailcow permissions, owners, and ACLs are never modified.
+- Authorizing a Mailcow administrator is an explicit trust decision, not
+  same-process isolation from that administrator.
+
 ## Implementation stages and acceptance
 
 1. **Completed in draft #77:** classify effective named-user/group ACL writers, ACL masks and default ACLs, and report the rejecting path; validate project inputs before executing root-run Compose discovery. An ACL writer is now accepted **only when already independently root-equivalent through a verified root-owned, root-served Unix Docker socket, unrestricted rootful Docker daemon without authorization plugins or user namespaces, and actual OS group membership**, or a root-only GID-0 group. A user name, web checkbox, or ordinary sudo group alone never authorizes an ACL writer. A daemon with non-root peer credentials fails closed. This narrow host authorization does not imply a general safe protected activation design.
