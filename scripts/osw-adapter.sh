@@ -1204,8 +1204,16 @@ class LegacyMigration:
         state = strict_json(regular(state_path, MAX_JSON, private=True))
         require(state.get("root") == str(self.root),
                 f"OSW-ADP-019: Legacy state root mismatch (expected {self.root}); review manually")
-        require(not state.get("legacy_backup_sha256") and not os.path.lexists(private / "legacy-backup.json"),
-                "OSW-ADP-019: Adopted legacy backup present; review manually before migration")
+        legacy_backup_path = private / "legacy-backup.json"
+        if os.path.lexists(legacy_backup_path) or state.get("legacy_backup_sha256"):
+            expected_backup_sha = state.get("legacy_backup_sha256")
+            require(
+                os.path.lexists(legacy_backup_path)
+                and isinstance(expected_backup_sha, str)
+                and HEX.fullmatch(expected_backup_sha)
+                and hmac.compare_digest(sha(regular(legacy_backup_path, LIMIT_JOURNAL, private=True)), expected_backup_sha),
+                f"OSW-ADP-019 path={legacy_backup_path}: Adopted legacy backup failed integrity verification; inspect or remove before migration",
+            )
         activation_status = state.get("activation_status")
         recoverable_statuses = ("configured-unverified", "inactive", "uninstalled", "pending", "failed", None)
         require(activation_status in recoverable_statuses,
@@ -1218,9 +1226,9 @@ class LegacyMigration:
             atomic(private / "transaction-pending.json", None)
         require(state.get("engine_url") == credentials["engine_url"],
                 "OSW-ADP-019: Legacy Engine endpoint differs; review configuration before migration")
+        legacy_key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
         if not credentials["key"].startswith("oswadp_"):
-            key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
-            require(hmac.compare_digest(key, credentials["key"]),
+            require(hmac.compare_digest(legacy_key, credentials["key"]),
                     "OSW-ADP-019: Legacy Engine key differs; use an Engine-generated registration token to migrate")
         expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
         require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
@@ -1257,7 +1265,7 @@ class LegacyMigration:
         previous_policy = validate_policy(strict_json(regular(policy, MAX_JSON)), fresh=False)
         installation_id = regular(status_id, 33, private=True).decode("ascii").removesuffix("\n") if os.path.lexists(status_id) else None
         require(installation_id is None or re.fullmatch(r"[a-f0-9]{32}", installation_id), "Invalid legacy installation identity")
-        block, options = legacy_block(state, key)
+        block, options = legacy_block(state, legacy_key)
         wanted_options = normalize_adapter_options(desired["settings"].get("adapter_settings"))
         # New managed Engines deliberately replace the old transport-wide
         # image mode and size knobs. Preserve strict matching for all other
