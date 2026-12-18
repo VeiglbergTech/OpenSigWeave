@@ -1200,16 +1200,28 @@ class LegacyMigration:
             fixed = {p["global_data"] / "private/installed-release.json", p["etc_manager"] / "trust/publisher.json",
                      p["etc_manager"] / "trust/accepted-releases.json"}
         state_path = private / "install-state.json"
-        require(os.path.lexists(state_path), "No recognized managed legacy state; do not remove manual or foreign installation")
+        require(os.path.lexists(state_path), "OSW-ADP-019: No recognized managed legacy state; do not remove manual or foreign installation")
         state = strict_json(regular(state_path, MAX_JSON, private=True))
-        require(state.get("root") == str(self.root) and state.get("activation_status") == "configured-unverified"
-                and isinstance(state.get("revision"), str) and COMMIT.fullmatch(state["revision"])
-                and not state.get("legacy_backup_sha256") and not os.path.lexists(private / "legacy-backup.json")
-                and not os.path.lexists(private / "transaction-pending.json"),
-                "Legacy state is unbound, adopted, inactive or interrupted; recover the previous manager before migration")
-        key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
-        require(state.get("engine_url") == credentials["engine_url"] and hmac.compare_digest(key, credentials["key"]),
-                "Legacy Engine endpoint or key differs; review credentials instead of replacing them")
+        require(state.get("root") == str(self.root),
+                f"OSW-ADP-019: Legacy state root mismatch (expected {self.root}); review manually")
+        require(not state.get("legacy_backup_sha256") and not os.path.lexists(private / "legacy-backup.json"),
+                "OSW-ADP-019: Adopted legacy backup present; review manually before migration")
+        activation_status = state.get("activation_status")
+        recoverable_statuses = ("configured-unverified", "inactive", "uninstalled", "pending", "failed", None)
+        require(activation_status in recoverable_statuses,
+                f"OSW-ADP-019: Unrecognized legacy activation_status={activation_status!r}; review legacy state manually")
+        if activation_status == "configured-unverified":
+            require(isinstance(state.get("revision"), str) and COMMIT.fullmatch(state["revision"]),
+                    "OSW-ADP-019: Legacy state revision is invalid; review legacy state manually")
+        if os.path.lexists(private / "transaction-pending.json"):
+            # Safely remove stale interrupted legacy transaction marker bound to this root.
+            atomic(private / "transaction-pending.json", None)
+        require(state.get("engine_url") == credentials["engine_url"],
+                "OSW-ADP-019: Legacy Engine endpoint differs; review configuration before migration")
+        if not credentials["key"].startswith("oswadp_"):
+            key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
+            require(hmac.compare_digest(key, credentials["key"]),
+                    "OSW-ADP-019: Legacy Engine key differs; use an Engine-generated registration token to migrate")
         expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
         require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
         require(set(state.get("files", {})) == set(LEGACY_MODULES), "Unknown legacy module inventory")
