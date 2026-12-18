@@ -983,6 +983,15 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
 def _require_no_pending_transaction() -> None:
     if checked_regular(JOURNAL) is not None:
         raise ValueError("Interrupted Mailcow transaction: run 'recover' and inspect status first")
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    if snapshot.has_pending():
+        raise ValueError(
+            "OSW-BST-002 code=OSW-SNP-002 reason=COMPOSE_SNAPSHOT_REPLACEMENT_PENDING: "
+            "run 'recover' or '--recover-replacement' first"
+        )
 
 
 def _timer_runtime() -> dict:
@@ -1128,8 +1137,19 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
 
 def recover(root: Path) -> None:
     """Explicit, operator-owned recovery after interruption; never implicit."""
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    recovered_snapshot = False
+    if snapshot.has_pending():
+        snapshot.recover_replacement(root)
+        recovered_snapshot = True
     payload = checked_regular(JOURNAL)
     if payload is None:
+        if recovered_snapshot:
+            print("Recovered previous protected Compose snapshot; validate Rspamd and SMTP before acceptance")
+            return
         raise ValueError("No interrupted Mailcow transaction to recover")
     data = json.loads(payload)
     if "runtime_recovery" in data:

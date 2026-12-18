@@ -180,6 +180,175 @@ class ComposeSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "STORE_NOT_PRIVATE"):
             snap.approve(self.root, self.candidate, hashlib.sha256(self.data()).hexdigest())
 
+    def test_failed_activation_rolls_back_atomically_and_logs_transaction(self):
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:bad-activation"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        self.candidate.write_bytes(newer)
+
+        def failing_activate(_root, _cfg):
+            raise RuntimeError("docker compose up failed: SECRET_SHOULD_NOT_LEAK")
+
+        with self.assertRaisesRegex(ValueError, "OSW-SNP-003.*COMPOSE_SNAPSHOT_ACTIVATION_FAILED"):
+            snap.replace(self.root, self.candidate, new_sha, old_sha, activate=failing_activate)
+
+        self.assertEqual(snap.SOURCE.read_bytes(), original)
+        self.assertEqual(snap.read(self.root)["services"]["other"]["image"], "test")
+        self.assertFalse(snap.PENDING.exists())
+
+        events = snap.read_transaction_log()
+        event_names = [e["event"] for e in events]
+        self.assertEqual(
+            event_names,
+            ["approve_committed", "replace_started", "replace_activation_failed", "replace_rolled_back"],
+        )
+        raw_log = (snap.STORE / "transactions.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_SHOULD_NOT_LEAK", raw_log)
+
+    def test_explicit_rollback_restores_previous_generation(self):
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:v2"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        self.candidate.write_bytes(newer)
+        snap.replace(self.root, self.candidate, new_sha, old_sha)
+        self.assertEqual(snap.read(self.root)["services"]["other"]["image"], "test:v2")
+
+        restored_sha = snap.rollback(self.root)
+        self.assertEqual(restored_sha, old_sha)
+        self.assertEqual(snap.SOURCE.read_bytes(), original)
+        self.assertEqual(snap.read(self.root)["services"]["other"]["image"], "test")
+        events = [e["event"] for e in snap.read_transaction_log()]
+        self.assertIn("rollback_completed", events)
+
+    def test_concurrent_transaction_lock_fails_closed(self):
+        import fcntl
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:concurrent"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        self.candidate.write_bytes(newer)
+
+        lock_path = snap.STORE / ".transaction.lock"
+        fd = snap.os.open(lock_path, snap.os.O_CREAT | snap.os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "OSW-SNP-006.*COMPOSE_SNAPSHOT_LOCKED"):
+                snap.replace(self.root, self.candidate, new_sha, old_sha)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            snap.os.close(fd)
+
+    def test_stale_snapshot_detection_and_unchanged_mailcow_permissions(self):
+        compose_yml = self.root / "docker-compose.yml"
+        compose_yml.write_text("services:\n  rspamd-mailcow:\n    image: rspamd:1\n", encoding="utf-8")
+        compose_yml.chmod(0o644)
+        self.root.chmod(0o755)
+        root_mode_before = self.root.stat().st_mode
+        file_mode_before = compose_yml.stat().st_mode
+
+        data = self.data()
+        self.candidate.write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        snap.approve(self.root, self.candidate, sha)
+
+        fresh = snap.require_fresh(self.root)
+        self.assertTrue(fresh["tracked"])
+        self.assertFalse(fresh["stale"])
+
+        compose_yml.write_text("services:\n  rspamd-mailcow:\n    image: rspamd:2\n", encoding="utf-8")
+        stale = snap.check_staleness(self.root)
+        self.assertTrue(stale["stale"])
+        self.assertEqual(stale["changed"], ["docker-compose.yml"])
+        with self.assertRaisesRegex(ValueError, "OSW-SNP-005.*COMPOSE_SNAPSHOT_STALE"):
+            snap.require_fresh(self.root)
+
+        self.assertEqual(self.root.stat().st_mode, root_mode_before)
+        self.assertEqual(compose_yml.stat().st_mode, file_mode_before)
+
+    def test_symlink_attacks_rejected(self):
+        data = self.data()
+        self.candidate.write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        snap.approve(self.root, self.candidate, sha)
+
+        # Symlink candidate rejected
+        sym_candidate = self.candidate.parent / "sym.json"
+        sym_candidate.symlink_to(self.candidate)
+        with self.assertRaisesRegex(ValueError, "OSW-SNP-001.*COMPOSE_SNAPSHOT_SYMLINK_REJECTED"):
+            snap.approve(self.root, sym_candidate, sha)
+
+        # Symlink SOURCE rejected
+        real_copy = snap.STORE.parent / "outside.json"
+        real_copy.write_bytes(data)
+        snap.SOURCE.unlink()
+        snap.SOURCE.symlink_to(real_copy)
+        with self.assertRaisesRegex(ValueError, "OSW-SNP-001.*COMPOSE_SNAPSHOT_SYMLINK_REJECTED"):
+            snap.read(self.root)
+
+    def test_legacy_receipt_compatibility(self):
+        data = self.data()
+        self.candidate.write_bytes(data)
+        sha = hashlib.sha256(data).hexdigest()
+        snap.approve(self.root, self.candidate, sha)
+
+        # Overwrite receipt with legacy 3-key format (no mailcow_inputs)
+        legacy_receipt = json.dumps({"root": str(self.root), "sha256": sha, "project": "mailcow"}, sort_keys=True) + "\n"
+        snap.RECEIPT.write_text(legacy_receipt, encoding="utf-8")
+
+        self.assertEqual(snap.read(self.root)["name"], "mailcow")
+        staleness = snap.check_staleness(self.root)
+        self.assertFalse(staleness["tracked"])
+        self.assertFalse(staleness["stale"])
+
+    def test_setup_lifecycle_blocks_on_pending_snapshot_and_recovers(self):
+        from scripts import mailcow_setup as setup
+        original = self.data()
+        self.candidate.write_bytes(original)
+        old_sha = hashlib.sha256(original).hexdigest()
+        snap.approve(self.root, self.candidate, old_sha)
+
+        proposed = json.loads(original)
+        proposed["services"]["other"]["image"] = "test:interrupted"
+        newer = json.dumps(proposed).encode()
+        new_sha = hashlib.sha256(newer).hexdigest()
+        next_receipt = snap._build_receipt(self.root, new_sha, "mailcow", {})
+        journal = {
+            "root": str(self.root),
+            "old_sha256": old_sha,
+            "new_sha256": new_sha,
+            "old_doc": snap.base64.b64encode(original).decode(),
+            "old_receipt": snap.base64.b64encode(snap.RECEIPT.read_bytes()).decode(),
+            "new_receipt": snap.base64.b64encode(next_receipt).decode(),
+        }
+        snap.PENDING.write_text(json.dumps(journal), encoding="utf-8")
+        snap.SOURCE.write_bytes(newer)
+
+        with patch.object(setup, "checked_regular", return_value=None):
+            with self.assertRaisesRegex(ValueError, "OSW-SNP-002.*COMPOSE_SNAPSHOT_REPLACEMENT_PENDING"):
+                setup._require_no_pending_transaction()
+            setup.recover(self.root)
+            setup._require_no_pending_transaction()
+
+        self.assertEqual(snap.SOURCE.read_bytes(), original)
+        self.assertFalse(snap.PENDING.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

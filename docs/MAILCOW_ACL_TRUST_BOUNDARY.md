@@ -159,24 +159,45 @@ one expected Rspamd read-only Engine key mount.
 
 An expressly reviewed replacement can use
 `--replace-previous-sha256 <existing-approved-sha256>` with a new
-candidate and digest. The helper journals the previous complete snapshot
-under the same private root-controlled directory, writes both the new
-source and receipt durably and blocks all Compose operations while the
-journal is pending. `--recover-replacement` restores only the verified
-previous source and receipt after an interrupted switch. Both old and new
-SHA-256 values must be provided by the administrator; secrets are never
-logged.
+candidate and digest. The transactional snapshot lifecycle provides:
+
+- **Exclusive concurrency control:** mutating operations (`approve`, `replace`,
+  `recover_replacement`, `rollback`) acquire a non-blocking exclusive host lock
+  (`.transaction.lock`, mode `0600`, `O_NOFOLLOW`) and fail closed with
+  `OSW-SNP-006` on contention.
+- **Pre- and post-update integrity verification:** every transition verifies
+  directory privacy, rejects symlinks, validates the Compose JSON schema and
+  security rules, and confirms SHA-256 digests before and after mutation
+  (`OSW-SNP-001`).
+- **Atomic activation and automatic rollback:** `replace()` journals the
+  previous snapshot and receipt into `replace-pending.json` before swapping
+  `compose.json` and `approval.json` atomically. If post-update verification or
+  an activation callback fails, the previous snapshot is restored automatically
+  (`OSW-SNP-003`) and the previous verified generation is retained for explicit
+  `--rollback` (`OSW-SNP-004` on missing/conflicting backup).
+- **Durable transaction logging:** all lifecycle transitions are appended to
+  `transactions.jsonl` (`0600`, `O_NOFOLLOW`, `fsync`) with timestamps,
+  transaction IDs, old/new SHA-256 digests, and error codes — never credentials
+  or Compose payloads.
+- **Crash recovery and lifecycle gating:** while `replace-pending.json` exists,
+  all Compose commands and `mailcow_setup` lifecycle operations (`install`,
+  `update`, `repair`, `rollback`, `status`) fail closed with `OSW-SNP-002`.
+  Both `--recover-replacement` and `osw-adapter recover` restore only the exact
+  verified previous generation.
+- **Read-only stale snapshot detection:** approvals record SHA-256 fingerprints
+  of tracked Mailcow configuration files (`docker-compose.yml`,
+  `docker-compose.override.yml`, `mailcow.conf`) using `O_NOFOLLOW` without
+  executing Compose or modifying Mailcow permissions/ACLs. `--verify` and
+  `--status` detect drift (`OSW-SNP-005`) while remaining backward-compatible
+  with earlier 3-key receipts.
 
 **The snapshot is deliberately not automatic ACL permission approval.**
-Existing Mailcow directory/adapter-runtime integrity guards remain active.
-Additionally, every change to the Compose project requires an explicitly
-reviewed, re-approved snapshot, using the journaled snapshot replacement
-and recovery path. This mechanism still needs to be integrated with a
-single OSW installer/runtime transaction, along with isolation of
-all executable adapter and Rspamd inputs. Those remaining tasks and
-full Rspamd/SMTP beta acceptance must be complete
-before non-root-equivalent writers on Mailcow project paths can be
-supported. No existing Mailcow permissions or ACLs are changed.
+Existing Mailcow directory/adapter-runtime integrity guards (`OSW-BST-002`)
+remain active. Additionally, every change to the Compose project requires an
+explicitly reviewed, re-approved snapshot. Full Rspamd runtime isolation under
+ACL-writable Mailcow ancestors and beta host SMTP acceptance remain separate
+follow-up gates before non-root-equivalent writers on Mailcow project paths can
+be supported. No existing Mailcow permissions or ACLs are changed.
 
 ## Implementation stages and acceptance
 
