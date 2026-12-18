@@ -1234,7 +1234,11 @@ class LegacyMigration:
             status_id = p["global_data"] / "private/status-installation-id"
             policy = p["global_data"] / "policy/policy.json"
             backup, releases = p["global_data"] / "private/backups", p["global_releases"] / "releases"
-            targets = {name: p[name] for name in ("launcher", "service", "timer", "override")}
+            targets = {name: p[name] for name in ("service", "timer")}
+            if os.path.lexists(p["launcher"]):
+                targets["launcher"] = p["launcher"]
+            if os.path.lexists(p["override"]):
+                targets["override"] = p["override"]
             module_paths = {name: p["module" + str(i)] for i, name in enumerate(LEGACY_MODULES)}
             roots = {name: p[name] for name in global_names if os.path.lexists(p[name])}
             fixed = {p["global_data"] / "private/installed-release.json", p["etc_manager"] / "trust/publisher.json",
@@ -1270,14 +1274,16 @@ class LegacyMigration:
         if not credentials["key"].startswith("oswadp_"):
             require(hmac.compare_digest(legacy_key, credentials["key"]),
                     "OSW-ADP-019: Legacy Engine key differs; use an Engine-generated registration token to migrate")
-        expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
-        require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
+        if local or os.path.lexists(p["etc_manager"]):
+            expected_config = {"schema_version": 1, "adapter": "mailcow_rspamd", "root": str(self.root), "release_channel": target["channel"]}
+            require(strict_json(regular(config, MAX_JSON, private=True)) == expected_config, "Legacy manager root or release channel differs")
         require(set(state.get("files", {})) == set(LEGACY_MODULES), "Unknown legacy module inventory")
         def checked_hash(path, expected):
             require(isinstance(expected, str) and HEX.fullmatch(expected) and hmac.compare_digest(sha(regular(path, LIMIT_JOURNAL)), expected),
                     "Legacy managed file missing or modified; run old manager verify before migration")
         for name, field in LEGACY_RUNTIME.items():
-            checked_hash(runtime / name, state.get(field))
+            if local or os.path.lexists(runtime / name) or state.get(field):
+                checked_hash(runtime / name, state.get(field))
         for name, path in module_paths.items():
             checked_hash(path, state["files"][name])
         for label in targets:
@@ -1326,7 +1332,8 @@ class LegacyMigration:
         expected_override = ("# OpenSigWeave managed external policy bind mount\n" + json.dumps({"services": {"rspamd-mailcow": {
             "volumes": [{"type": "bind", "source": str(source), "target": target_path, "read_only": True,
                          "bind": {"create_host_path": False}} for target_path, source in mounts.items()]}}}, indent=2, sort_keys=True) + "\n").encode()
-        require(regular(targets["override"]) == expected_override, "Legacy override is not the exact owned integration; review manually")
+        if "override" in targets:
+            require(regular(targets["override"]) == expected_override, "Legacy override is not the exact owned integration; review manually")
         service = ("[Unit]\nDescription=OpenSigWeave authenticated domain policy synchronization\n"
                    "[Service]\nType=oneshot\nUser=root\nExecStart=/usr/bin/python3 " + str(runtime / "sync_domain_policy.py")
                    + " --url " + endpoint(state["engine_url"]) + "/api/v1/mail/domain-policy --key-file " + str(key_path)
@@ -1380,7 +1387,7 @@ class LegacyMigration:
         require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
                 and type(record.get("local")) is bool and type(record.get("timer_active")) is bool
                 and isinstance(record.get("entries"), dict) and set(record["entries"]) <= set(self.paths)
-                and {"launcher", "service", "timer", "override", *("module" + str(i) for i in range(len(LEGACY_MODULES)))} <= set(record["entries"]),
+                and {"service", "timer", *("module" + str(i) for i in range(len(LEGACY_MODULES)))} <= set(record["entries"]),
                 "Invalid legacy migration journal")
         require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
         worker = record["worker"]
