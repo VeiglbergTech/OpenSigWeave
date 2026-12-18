@@ -570,6 +570,22 @@ def recover_replacement(root: Path) -> str:
         return _recover_locked(root)
 
 
+def activate_rspamd_container(root: Path, _config: dict | None = None, *, runner=None) -> None:
+    """Reconcile the running rspamd-mailcow container with the pinned snapshot."""
+    import subprocess
+    exec_fn = runner or subprocess.run
+    env = environment()
+    exec_fn(command(root, ["config"]), cwd=STORE, env=env, check=True,
+            capture_output=True, text=True, timeout=30)
+    exec_fn(command(root, ["up", "-d", "--no-deps", "rspamd-mailcow"]),
+            cwd=STORE, env=env, check=True, capture_output=True, text=True, timeout=60)
+    ps = exec_fn(command(root, ["ps", "--status", "running", "rspamd-mailcow"]),
+                 cwd=STORE, env=env, check=True, capture_output=True, text=True, timeout=30)
+    stdout = getattr(ps, "stdout", "")
+    if isinstance(stdout, str) and "rspamd-mailcow" not in stdout:
+        raise RuntimeError("rspamd-mailcow container not running after snapshot activation")
+
+
 def replace(
     root: Path,
     candidate: Path,
@@ -577,12 +593,14 @@ def replace(
     previous_sha256: str,
     *,
     activate=None,
+    rollback_activate=None,
 ) -> str:
     """Explicit, journaled operator-approved switch; fail closed on crash.
 
     If `activate` is provided, it is invoked after the new snapshot is written
     and verified. Any exception raised by `activate` triggers an automatic
-    atomic rollback to the previous verified snapshot.
+    atomic rollback to the previous verified snapshot (and invokes
+    `rollback_activate(root, current)` if provided to reconcile container state).
     """
     with _transaction_lock():
         current = read(root)
@@ -646,6 +664,8 @@ def replace(
                         reason="COMPOSE_SNAPSHOT_ACTIVATION_FAILED",
                     )
                     _recover_locked(root, tx_id=tx_id, event="replace_rolled_back")
+                    if rollback_activate is not None:
+                        rollback_activate(root, current)
                     raise _error("OSW-SNP-003", "COMPOSE_SNAPSHOT_ACTIVATION_FAILED") from exc
         except ValueError as exc:
             if "COMPOSE_SNAPSHOT_ACTIVATION_FAILED" in str(exc):

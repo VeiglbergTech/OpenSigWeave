@@ -194,10 +194,49 @@ candidate and digest. The transactional snapshot lifecycle provides:
 **The snapshot is deliberately not automatic ACL permission approval.**
 Existing Mailcow directory/adapter-runtime integrity guards (`OSW-BST-002`)
 remain active. Additionally, every change to the Compose project requires an
-explicitly reviewed, re-approved snapshot. Full Rspamd runtime isolation under
-ACL-writable Mailcow ancestors and beta host SMTP acceptance remain separate
-follow-up gates before non-root-equivalent writers on Mailcow project paths can
-be supported. No existing Mailcow permissions or ACLs are changed.
+explicitly reviewed, re-approved snapshot. No existing Mailcow permissions or
+ACLs are changed.
+
+## Protected Rspamd runtime isolation and architectural trust boundary
+
+`scripts/mailcow_rspamd_runtime.py` isolates OpenSigWeave's static executable
+Lua modules under `/var/lib/opensigweave-adapter/rspamd-runtime` (mounted
+read-only at `/etc/opensigweave-runtime`) with a root-only SHA-256 manifest at
+`/var/lib/opensigweave-adapter/private/rspamd-runtime-manifest.json` (`0600`):
+
+- **Protected components:**
+  - Static OSW Lua modules (`opensigweave.lua` and sibling modules) verified by
+    SHA-256, `O_NOFOLLOW`, directory-ACL checks (`OSW-RSP-001`), and prepended
+    in `package.path` ahead of `/etc/rspamd/lua` so writable Mailcow Lua
+    directories cannot shadow OSW sibling modules.
+  - Dynamic domain policy store (`/var/lib/opensigweave-adapter/policy` ->
+    `/etc/opensigweave-policy:ro`) and Engine API key
+    (`/var/lib/opensigweave-adapter/private/engine-key` ->
+    `/etc/opensigweave-key:ro`) verified against mount aliasing, overlapping
+    targets, writable mounts, and cross-service exposure (`OSW-RSP-002`).
+  - Rspamd configuration audit rejecting untrusted `.include` directives,
+    dynamic Lua path overrides (`OSW-RSP-003`), and unauthorized OSW policy
+    modifications such as `fail_closed = false` or inline keys (`OSW-RSP-004`).
+  - Container-state reconciliation (`activate_rspamd_container` and
+    `rollback_activate`) ensuring Compose snapshot replacement and rollback
+    reconcile both files and running container state.
+
+- **Fundamental architectural blocker (same-process Rspamd boundary):**
+  - A read-only bind mount protects OSW's static files from direct tampering,
+    **but it does NOT establish a complete security boundary against an
+    untrusted writer to Mailcow's ACL-writable `data/conf/rspamd`**.
+  - Because Mailcow runs Rspamd as a single `_rspamd` process loading
+    `/etc/rspamd` (`data/conf/rspamd`), any principal who can write
+    `rspamd.conf.local`, `local.d/`, or `lua/` executes arbitrary Lua **inside
+    the same OS process** that holds read access to
+    `/etc/opensigweave-key/engine.key` and processes mail.
+  - **Consequence:** `OSW-BST-002` **remains active** for untrusted
+    non-root-equivalent ACL writers on Mailcow's `data/conf/rspamd`. Full
+    isolation against an untrusted `data/conf/rspamd` writer requires either
+    (1) restricting write access to `data/conf/rspamd` to trusted Mailcow
+    administrators, or (2) moving OSW signing and key handling out of the
+    Mailcow Rspamd process into a separately approved isolated milter/proxy
+    service.
 
 ## Implementation stages and acceptance
 
