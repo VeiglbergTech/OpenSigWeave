@@ -162,6 +162,27 @@ class MailcowAclTrustTests(unittest.TestCase):
         self.assertEqual(trust.load_trusted_uids(self.root), frozenset())
         self.assertEqual(self.root.stat().st_mode, mode_before)
 
+    def test_signed_package_assets_match_mailcow_setup_source_inventory(self):
+        from scripts import adapter_package as pkg
+        from scripts import mailcow_setup as setup
+        expected = {
+            *setup.FILES,
+            "scripts/sync_domain_policy.py",
+            "scripts/mailcow_setup.py",
+            setup.MOUNT_HELPER,
+            setup.LOCK_HELPER,
+            setup.MANAGER_HELPER,
+            setup.LIFECYCLE_HELPER,
+            setup.PACKAGE_HELPER,
+            setup.DISTRIBUTION_HELPER,
+            setup.TRUST_HELPER,
+            setup.COMPOSE_SNAPSHOT_HELPER,
+            setup.ACL_TRUST_HELPER,
+            setup.RSPAMD_RUNTIME_HELPER,
+        }
+        self.assertEqual(set(pkg.ASSETS), expected)
+        self.assertEqual(list(pkg.ASSETS), sorted(pkg.ASSETS))
+
 
 if __name__ == "__main__":
     unittest.main()
