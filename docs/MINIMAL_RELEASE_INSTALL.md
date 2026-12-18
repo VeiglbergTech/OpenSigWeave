@@ -47,30 +47,9 @@ scripts/osw_lifecycle.py
 .opensigweave-release.json
 ```
 
-<<<<<<< HEAD
-These **15 entries** (14 allowlisted files plus the manifest) are the complete archive. No Git data, tests, CI files,
-application source, Python dependencies, Node.js/npm modules, CKEditor source,
-migrations or mailserver-specific adapter files belong to it. The entire
-compressed archive has a strict 3 MiB limit, each file a 2 MiB limit and total
-expanded content a 2 MiB limit. Packaging is deterministic (stable tar
-metadata and gzip timestamp). The final size and SHA-256 are release-specific,
-not fixed in advance.
-=======
-No Git history, CI workflows, development tests, application Python code,
-Alembic migrations or Node dependencies are required on the Stable host.
-The archive is a small, deterministic, SHA-256-verified host-management
-bundle with a 3 MiB compressed limit, 2 MiB per-file limit and 2 MiB
-expanded limit. Older root shell wrappers are retained temporarily for
-installed-version compatibility; `osw.sh` is the intended unified entrypoint.
+These **22 entries** (21 host files plus the manifest) describe the current lifecycle candidate inventory. No Git history, CI workflows, development tests, application Python code, Alembic migrations or Node dependencies are required on the Stable host. The archive is a small, deterministic, SHA-256-verified host-management bundle with a 3 MiB compressed limit, 2 MiB per-file limit and 2 MiB expanded limit. Older root shell wrappers are retained temporarily for installed-version compatibility; `osw.sh` is the intended unified entrypoint. This inventory is not an approved Stable release: no published Stable artifact is currently available.
 
-Native HTTPS is intended as the **default for new installations**.
-The overlay `compose.native-https.yaml` is therefore part of the host
-package. The new unified installer must still enforce the default
-consistently and must never silently change existing reverse-proxy installs.
-The [minimal host/Beta build package plan](MINIMAL_HOST_AND_BETA_BUILD.md)
-describes a separate Beta-only source payload; the existing Beta installer
-still requires a verified Git checkout.
->>>>>>> 581a29f (docs(lifecycle): align 22-file Stable installer inventory and Beta package guide (#49) [no-beta-promotion])
+Native HTTPS is intended as the **default for new installations**. The overlay `compose.native-https.yaml` is therefore part of the host package. The new unified installer must still enforce the default consistently and must never silently change existing reverse-proxy installs. The [minimal host/Beta build package plan](MINIMAL_HOST_AND_BETA_BUILD.md) describes a separate Beta-only source payload; the existing Beta installer still requires a verified Git checkout.
 
 `.opensigweave-release.json` contains the exact approved Git commit,
 version, per-file SHA-256 and format revision. The **whole archive SHA-256**
