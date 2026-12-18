@@ -1,5 +1,26 @@
 # Root layout review — issue #49
 
+## PR #72 after dev integration
+
+The checkout at `f98735c` had 534 files, 24 at root. The layout change
+keeps all 534 and moves 12. CI counts the Git index including dotfiles
+and symlinks with `python -m scripts.check_root_layout --max-files 12`.
+
+| Destination | Files |
+| --- | --- |
+| `src/` | main.py, models.py, database.py, auth_config.py |
+| `deploy/` | requirements.txt, alembic.ini, .env.example |
+| `security/` | .gitleaks.toml, .gitleaksignore |
+| `deploy/legacy/` | install.sh, update.sh (release archive inputs) |
+| `scripts/` | export_backup_key.sh (invoke as `./scripts/export_backup_key.sh`) |
+
+The archive retains both legacy wrappers, auth_config.py and .env.example
+at root. Source installations use [osw.sh](UNIFIED_LIFECYCLE.md).
+Existing updaters may load the build overlay after checkout. All Compose
+paths, the project directory and volume names therefore stay unchanged.
+
+## Historical review
+
 Snapshot: `220672d8ac150d2ca73fe5973470d48bde048cf6` (dev, 16 December 2026).
 Git tree inspection returned a complete, non-truncated listing.
 

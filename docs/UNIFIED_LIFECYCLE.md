@@ -19,8 +19,12 @@
 | `./osw.sh repair --resume` | Completes only an interrupted repair whose original image and deployment are **already healthy**. No container recreation. |
 | `./osw.sh update --resume` | Completes only the outer journal of a Beta update whose legacy updater **already finished** and whose new target is healthy. An incomplete legacy migration journal blocks this operation. |
 
-The old `install.sh`, `update.sh` and `generate_config.sh` remain available
-during the transition. A Beta source checkout must remain on the authorized
+Source checkouts use `./osw.sh install`, `./osw.sh update` and `./osw.sh repair`.
+Replace legacy automation before switching revisions. Keep the original checkout,
+image and backup until recovery is verified. Complete any pending legacy update
+with its original tools first. The release builder still ships `install.sh` and
+`update.sh` at archive root for installed clients. The files in `deploy/legacy/`
+are packaging inputs only. `./generate_config.sh` remains at checkout root. A Beta source checkout must remain on the authorized
 `beta` branch, and new managed Beta deployments must not share a production
 Compose project or persistent volumes. Host administrator privileges are still
 necessary to operate Docker; an image runtime OS choice does not modify the

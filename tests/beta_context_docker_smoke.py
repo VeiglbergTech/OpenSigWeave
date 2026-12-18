@@ -57,7 +57,7 @@ def main() -> int:
         assert (stage / "scripts/runtime_entrypoint.py").is_file()
         assert (stage / "core/adapter_build_manifest.py").is_file()
         assert (stage / "migrations/versions").is_dir()
-        assert (stage / "main.py").stat().st_mode & 0o004
+        assert (stage / "src/main.py").stat().st_mode & 0o004
         assert (stage / "core").stat().st_mode & 0o005 == 0o005
         assert (stage / "scripts/osw-adapter.sh").stat().st_mode & 0o111
 
@@ -86,7 +86,7 @@ def main() -> int:
                 "-e", "=".join(("ENGINE_API_KEY", secrets.token_urlsafe(48))),
                 "-e", "LOCAL_ADMIN_BOOTSTRAP_HASH=" + ("a" * 64),
                 IMAGE, "-ec",
-                'test -s /app/main.py; '
+                'test -s /app/src/main.py; test -s /app/alembic.ini; '
                 'test -s /app/scripts/runtime_entrypoint.py; '
                 'test -s /app/branding/logo.svg; '
                 'test -s /app/rspamd/opensigweave_runtime.lua; '

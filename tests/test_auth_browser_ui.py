@@ -58,7 +58,7 @@ class AuthBrowserUITests(unittest.TestCase):
             self.assertIn(text, chooser)
 
     def test_supported_server_routes_and_policy_are_present(self):
-        main = (ROOT / "main.py").read_text(encoding="utf-8")
+        main = (ROOT / "src/main.py").read_text(encoding="utf-8")
         for route in ("/api/admin/oidc-role-mappings/roles",
                       "/api/admin/oidc-group-suggestions",
                       "/api/admin/idp-provisioning-groups",

@@ -1,6 +1,7 @@
 """Offline release-package integrity, host-file scope and Gitless identity tests."""
 import hashlib
 import io
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -20,7 +21,7 @@ class MinimalReleaseBundleTests(unittest.TestCase):
 
     def _source(self, root):
         for path in bundle.FILES:
-            location = root / path
+            location = root / bundle.SOURCE_PATHS.get(path, path)
             location.parent.mkdir(parents=True, exist_ok=True)
             location.write_text(f"# bundled {path}\n", encoding="utf-8")
 
@@ -166,7 +167,7 @@ class MinimalReleaseBundleTests(unittest.TestCase):
                                 item.linkname = "/etc/passwd"
                                 archive.addfile(item)
                                 continue
-                            content = (root / path).read_bytes() if path in bundle.FILES else b"{}"
+                            content = (root / bundle.SOURCE_PATHS.get(path, path)).read_bytes() if path in bundle.FILES else b"{}"
                             item.size = len(content)
                             archive.addfile(item, io.BytesIO(content))
                     corrupt = modified.getvalue()
@@ -214,6 +215,12 @@ class MinimalReleaseBundleTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(archive.extractfile(member).read())
             self.assertEqual(bundle.read_manifest(extracted)["revision"], self.SHA)
+            for name, source in bundle.SOURCE_PATHS.items():
+                self.assertEqual((extracted / name).read_bytes(), (repository / source).read_bytes())
+            for name in ("install.sh", "update.sh", "osw.sh"):
+                subprocess.run(["bash", str(extracted / name), "--help"], cwd=work,
+                               env={"PATH": os.environ["PATH"]},
+                               check=True, capture_output=True)
             services = (extracted / "compose.yaml").read_text().split(chr(10) + "volumes:", 1)[0]
             self.assertEqual(set(__import__("re").findall(r"(?m)^  ([a-z0-9-]+):$", services)),
                              {"postgres", "opensigweave"})
@@ -262,6 +269,8 @@ class MinimalReleaseBundleTests(unittest.TestCase):
             bundle_path = root / "release.tar.gz"
             bundle.build(root, self.VERSION, self.SHA, bundle_path)
             with tarfile.open(bundle_path) as archive:
+                for name in bundle.SOURCE_PATHS:
+                    (root / name).write_bytes(archive.extractfile(name).read())
                 member = archive.extractfile(bundle.MANIFEST)
                 (root / bundle.MANIFEST).write_bytes(member.read())
             with patch.object(deploy_common, "ROOT", root):

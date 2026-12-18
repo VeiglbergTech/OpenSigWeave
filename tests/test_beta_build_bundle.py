@@ -54,7 +54,7 @@ class BetaBuildBundleTests(unittest.TestCase):
             self.assertEqual((dest / "branding/logo.svg").read_bytes(), files["branding/logo.svg"])
             self.assertEqual((dest / "branding/logo.svg").stat().st_mode & 0o777, 0o644)
             self.assertEqual((dest / "migrations").stat().st_mode & 0o777, 0o755)
-            self.assertEqual((dest / "main.py").stat().st_mode & 0o777, 0o644)
+            self.assertEqual((dest / "src/main.py").stat().st_mode & 0o777, 0o644)
             self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
             self.assertFalse((dest / "tests").exists())
             self.assertFalse((dest / ".github").exists())
@@ -86,7 +86,7 @@ class BetaBuildBundleTests(unittest.TestCase):
             root.mkdir()
             files = self._fixture(root)
             (root / "branding/logo.svg").unlink()
-            (root / "branding/logo.svg").symlink_to(root / "main.py")
+            (root / "branding/logo.svg").symlink_to(root / "src/main.py")
             with self.assertRaises(pkg.BundleError):
                 pkg.build(root, self.SHA, Path(work) / "pkg.tar.gz", list(files))
 
@@ -106,7 +106,7 @@ class BetaBuildBundleTests(unittest.TestCase):
                 altered = Path(work) / ("malicious-" + str(is_symlink) + path.replace("/", "_") + ".tar.gz")
                 with tarfile.open(altered, "w:gz") as archive:
                     for item, payload in members:
-                        if item.name == "main.py":
+                        if item.name == "src/main.py":
                             item = tarfile.TarInfo(path)
                             if is_symlink:
                                 item.type = tarfile.SYMTYPE
@@ -127,7 +127,7 @@ class BetaBuildBundleTests(unittest.TestCase):
             private.mkdir(mode=0o700)
             oversized = Path(work) / "huge.tar.gz"
             with tarfile.open(oversized, "w:gz") as archive:
-                item = tarfile.TarInfo("main.py")
+                item = tarfile.TarInfo("src/main.py")
                 item.size = pkg.MAX_FILE_BYTES + 1
                 archive.addfile(item, io.BytesIO(b"X" * item.size))
             digest = hashlib.sha256(oversized.read_bytes()).hexdigest()
@@ -148,7 +148,7 @@ class BetaBuildBundleTests(unittest.TestCase):
             with tarfile.open(good) as original, tarfile.open(tampered, "w:gz") as malicious:
                 for item in original.getmembers():
                     payload = original.extractfile(item).read()
-                    if item.name == "main.py":
+                    if item.name == "src/main.py":
                         payload = b"malicious but not manifested"
                         item.size = len(payload)
                     malicious.addfile(item, io.BytesIO(payload))

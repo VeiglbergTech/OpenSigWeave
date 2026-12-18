@@ -48,7 +48,7 @@ RUN if ! zypper --non-interactive refresh; then \
 RUN /usr/bin/python3.15 -c 'import sys; assert sys.version_info[:3] >= (3,15,3),sys.version' \
     && /usr/bin/python3.15 -m venv --without-pip /opt/osw-venv
 ENV PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:$PATH
-COPY requirements.txt ./
+COPY deploy/requirements.txt ./
 RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
     && /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python check \
     && package="$(rpm -q --qf '%{NAME}' --whatprovides python3-pip)" \
@@ -59,6 +59,7 @@ RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache
     && zypper clean --all
 
 COPY . .
+COPY deploy/alembic.ini ./alembic.ini
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
 COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/ckeditor5.css
 COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md

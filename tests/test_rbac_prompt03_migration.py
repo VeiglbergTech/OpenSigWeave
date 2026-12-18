@@ -18,7 +18,7 @@ class AdditiveRoleMigrationTests(unittest.TestCase):
         environment = os.environ.copy()
         environment["DATABASE_URL"] = f"sqlite:///{database_path}"
         return subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"), *arguments],
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"), *arguments],
             cwd=ROOT, env=environment, capture_output=True, text=True, check=False,
         )
 

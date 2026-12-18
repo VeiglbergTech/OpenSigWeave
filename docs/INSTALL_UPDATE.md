@@ -7,13 +7,20 @@
 > are never silently migrated. See [native HTTPS](NATIVE_HTTPS.md) for all port,
 > trust, backup, rollback and migration requirements.\n\n# Installation, configuration and safe channel-bound updates
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 > Published alpha installations use a manually approved `main` version tag and pull a prebuilt GitHub Container Registry image. `dev`/`beta` remain source-testing channels; this does not certify production use.
 
 ### Release-2 native HTTPS / existing proxy modes
 
 A **fresh, interactive, isolated** Release-2 source installation always selects **native HTTPS**; `./osw.sh install --beta` and the legacy `./install.sh` both require interactive port confirmation. The installer checks read-only host listeners and Docker published TCP ports, proposes 80/8080… and 443/8443…, validates both chosen ports and requires explicit confirmation before creating the protected configuration. Inside the same non-root app container, HTTP redirect uses port 8085 and TLS uses 8443; certificate/key live in the new persistent `opensigweave-tls` volume. No extra container or host daemon is required.
 
-The installer asks for **trusted proxy IPs/CIDRs** (blank for none) and stores the validated list in `TRUSTED_PROXY_CIDRS`. External proxies must connect using HTTPS. There is no fresh-install `--proxy-mode`; existing `.env` reverse-proxy installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
+The installer asks for **trusted proxy IPs/CIDRs** (blank for none) and stores the validated list in `TRUSTED_PROXY_CIDRS`. External proxies must connect using HTTPS. There is no fresh-install `--proxy-mode`; existing `.env` reverse-proxy installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `deploy/.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
 
 **Proposed app-container runtime change (Issue #79; not released):** A new OSW application image may use openSUSE Tumbleweed while the **Docker host remains Debian or Ubuntu**. Do not install `zypper` on hosts or convert Mailcow host scripts. Image updates must use the existing managed updater, preserve `.env` and named volumes, and pass an isolated old-image-to-new-image upgrade/recovery drill first. Until that acceptance is recorded, install/update commands here continue to refer to the current approved release. See [migration checklist](TUMBLEWEED_RUNTIME_MIGRATION.md).
 
@@ -155,7 +162,7 @@ key to a separate protected destination after your first backup:
 
 ```bash
 mkdir -m 700 -p /media/offline/opensigweave-recovery
-./export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
+./scripts/export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
 ```
 
 The target file must not exist. Keep the key on different storage, outside
@@ -314,7 +321,7 @@ configuration and manual database/file restore as described in
 ## Acceptance and limitations
 
 ```bash
-bash -n install.sh generate_config.sh update.sh export_backup_key.sh
+bash -n osw.sh generate_config.sh scripts/export_backup_key.sh
 python3 -m unittest discover -s tests -p test_deployment_manager.py -v
 python3 -m unittest discover -s tests -p test_backup_preupdate.py -v
 python3 -m unittest discover -s tests -p test_backup_engine.py -v

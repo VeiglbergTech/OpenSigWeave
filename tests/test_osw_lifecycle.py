@@ -44,6 +44,7 @@ class LifecycleMetadataTests(unittest.TestCase):
             with self.assertRaises(m.MetadataError):
                 m.atomic_write(path, invalid)
             path.write_text(json.dumps(fixture()))
+            path.chmod(0o644)
             with self.assertRaises(m.MetadataError):
                 m.read(path)
             path.chmod(0o600)

@@ -24,6 +24,8 @@ from deploy_common import (
 # Keep top-level authentication helpers importable on a clean installation.
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(1, str(ROOT / "src"))
 
 ENV = ROOT / ".env"
 GENERATED_PASSWORD_FILE = ROOT / ".admin-recovery-credentials"
