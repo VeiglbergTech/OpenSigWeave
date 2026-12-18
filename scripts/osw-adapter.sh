@@ -269,7 +269,7 @@ def check_generation(directory, manifest):
                 "Local adapter integrity mismatch")
 
 
-def legacy_present(root, store, managed=False):
+def legacy_artifacts(root, store, managed=False):
     locations = legacy_locations(root)
     candidates = tuple(locations[name] for name in ("launcher", "etc_manager", "etc_mailcow", "global_runtime",
                          "global_releases", "service", "timer", "enabled"))
@@ -288,10 +288,15 @@ def legacy_present(root, store, managed=False):
     candidates += tuple(rspamd / ("plugins.d" if name.endswith("/opensigweave.lua") else "lua") / Path(name).name
                         for name in FILES if name.startswith("rspamd/"))
     candidates += (rspamd / "local.d/opensigweave-policy",)
-    if any(os.path.lexists(path) for path in candidates):
-        return True
+    found = [str(path) for path in candidates if os.path.lexists(path)]
     config = rspamd / "rspamd.conf.local"
-    return os.path.lexists(config) and b"opensigweave" in (regular(config, allow_empty=True).replace(REF, b"", 1) if managed else regular(config, allow_empty=True)).lower()
+    if os.path.lexists(config) and b"opensigweave" in (regular(config, allow_empty=True).replace(REF, b"", 1) if managed else regular(config, allow_empty=True)).lower():
+        found.append(str(config))
+    return found
+
+
+def legacy_present(root, store, managed=False):
+    return bool(legacy_artifacts(root, store, managed=managed))
 
 
 def compose(root, *args):
@@ -1481,9 +1486,10 @@ class LegacyMigration:
             record, baseline = self.audit(credentials, target, desired)
         except FileNotFoundError as error:
             missing = getattr(error, "filename", None) or "unknown"
+            detected = ", ".join(legacy_artifacts(self.root, self.life.store, managed=True)) or "none"
             raise Refused(
-                f"OSW-ADP-019 path={missing}: Missing legacy ownership evidence file; "
-                "inspect legacy state or remove obsolete legacy artifacts before re-running install"
+                f"OSW-ADP-019 path={missing} detected=[{detected}]: Missing legacy ownership evidence file; "
+                "inspect or remove the detected obsolete legacy artifacts before re-running install"
             ) from error
         except PermissionError as error:
             target_path = getattr(error, "filename", None) or "unknown"
