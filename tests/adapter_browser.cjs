@@ -95,7 +95,7 @@ async function test() {
     assert.ok(command === expectedCommand && command.includes(key), "clipboard must contain the complete returned command");
     // Parse the actual bootstrap URL, not a substring that also matches a
     // hostile origin. The test target is an exact immutable source commit.
-    const urlMatch = command.match(/opener\.open\(['"](https:[^'"\r\n]+)['"], timeout=30\)/);
+    const urlMatch = command.match(/-o "\$f" ['"]?(https:[^'"\s\r\n]+)['"]?/);
     assert.ok(urlMatch, "verified bootstrap download URL missing");
     const download = new URL(urlMatch[1]);
     assert.equal(download.origin, "https://raw.githubusercontent.com");
