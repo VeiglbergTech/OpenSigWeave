@@ -133,12 +133,10 @@ jobs:
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # Never intentionally overwrite a published version-specific tag.
+          # If a prior attempt failed before :$VERSION was assembled, retrying
+          # this unpublished per-arch staging tag is safe under serialized concurrency.
           if docker manifest inspect "$IMAGE_NAME:$VERSION" >/dev/null 2>&1; then
             echo "::error::Version tag already exists in GHCR; refusing to overwrite"
-            exit 1
-          fi
-          if docker manifest inspect "$IMAGE_NAME:$VERSION-$ARCH" >/dev/null 2>&1; then
-            echo "::error::Architecture tag $VERSION-$ARCH already exists in GHCR; refusing to overwrite"
             exit 1
           fi
           docker build --pull --platform "linux/$ARCH" \
@@ -303,12 +301,10 @@ jobs:
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # Never intentionally overwrite a published version-specific tag.
+          # If a prior attempt failed before :$VERSION was assembled, retrying
+          # this unpublished per-arch staging tag is safe under serialized concurrency.
           if docker manifest inspect "$IMAGE_NAME:$VERSION" >/dev/null 2>&1; then
             echo "::error::Version tag already exists in GHCR; refusing to overwrite"
-            exit 1
-          fi
-          if docker manifest inspect "$IMAGE_NAME:$VERSION-$ARCH" >/dev/null 2>&1; then
-            echo "::error::Architecture tag $VERSION-$ARCH already exists in GHCR; refusing to overwrite"
             exit 1
           fi
           docker build --pull --platform "linux/$ARCH" \

@@ -83,12 +83,3 @@ description = "False positive from negative ENGINE_API_KEY exposure assertion"
 commits = [
   "c0353f59340f226a4974cc46c0bfd9cef1698400",
 ]
-
-# Exact historical CI smoke-test commit (#49) passing a runtime-generated
-# secrets.token_urlsafe(48) expression to docker run -e ENGINE_API_KEY=...
-# No static credential is embedded; match only its introducing commit.
-[[allowlists]]
-description = "False positive from runtime secrets.token_urlsafe(48) in Docker smoke test"
-commits = [
-  "9455af218efceb1244d235992f88d2cfbba5238a",
-]
