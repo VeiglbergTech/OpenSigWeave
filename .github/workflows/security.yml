@@ -2,8 +2,7 @@ name: CI - Security Audits
 
 on:
   push:
-    branches-ignore:
-      - "dependabot/**"
+    branches: [dev, beta, main, 'feat/**', 'fix/**', 'refactor/**', 'test/**', 'experiment/**']
   pull_request:
     branches: [dev, beta, main]
   workflow_dispatch:
