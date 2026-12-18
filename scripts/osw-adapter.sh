@@ -239,10 +239,28 @@ def _group_all_trusted(gid, allowed_uids):
 
 
 def safe_root_group_directory(directory, info):
+    if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o002:
+        return False
+    # Reject extended/default POSIX ACLs, including unreadable ACL metadata.
+    # Linux mode bits alone cannot identify named ACL principals.
+    for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(directory, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno != errno.ENODATA:
+                return False
+        else:
+            return False
+    return root_group_only()
+
+
+def _trusted_mailcow_acl_directory(directory, info):
     import struct
     if info.st_uid != 0 or info.st_mode & 0o002:
         return False
     allowed_uids = _load_trusted_mailcow_uids(MAILCOW_ROOT)
+    if not allowed_uids:
+        return False
     if info.st_mode & 0o020 and not _group_all_trusted(info.st_gid, allowed_uids):
         return False
     for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
@@ -291,7 +309,8 @@ def trusted_directory(path):
                 if error.errno != errno.ENODATA:
                     has_acl = True
         if info.st_mode & 0o020 or has_acl:
-            require(directory in allowed and safe_root_group_directory(directory, info),
+            require(directory in allowed and (safe_root_group_directory(directory, info)
+                                              or _trusted_mailcow_acl_directory(directory, info)),
                     f"OSW-BST-002 path={directory}: Unsafe group write access or ACL "
                     "(run 'osw-adapter.sh authorize-mailcow-admin --admin-user <user>' if trusted)")
 
