@@ -2302,15 +2302,16 @@ def main(argv=None) -> int:
                 if not args.admin_user:
                     raise ValueError("--admin-user is required for authorize-mailcow-admin")
                 record = acl_trust.authorize_admin(root, args.admin_user)
-                print(json.dumps(record, sort_keys=True))
+                print(f"Authorized Mailcow ACL administrator (total={len(record['trusted_admins'])})")
             elif args.action == "revoke-mailcow-admin":
                 if not args.admin_user:
                     raise ValueError("--admin-user is required for revoke-mailcow-admin")
                 record = acl_trust.revoke_admin(root, args.admin_user)
-                print(json.dumps(record, sort_keys=True))
+                print(f"Revoked Mailcow ACL administrator (remaining={len(record['trusted_admins'])})")
             elif args.action == "list-mailcow-admins":
-                record = acl_trust.load_trust_record(root) or {"version": 1, "root": str(root), "trusted_admins": []}
-                print(json.dumps(record, sort_keys=True))
+                record = acl_trust.load_trust_record(root)
+                count = len(record["trusted_admins"]) if record else 0
+                print(f"Configured trusted Mailcow ACL administrators: {count}")
             elif args.action == "recover":
                 recover(root)
             elif args.action == "diff":
