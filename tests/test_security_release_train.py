@@ -947,8 +947,10 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         from scripts.security_release_train import main as train_main
 
         sec_yml = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
-        self.assertIn("actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", sec_yml)
-        self.assertIn("--state-file security-watch/pending-security-state.json", sec_yml)
+        # GitHub Actions Cache must NOT be treated as the authoritative CVE deadline store.
+        self.assertNotIn("actions/cache@", sec_yml)
+        self.assertIn("--github-state-repo", sec_yml)
+        self.assertIn("issues: write", sec_yml)
 
         rel_tags_py = (ROOT / "scripts" / "release_tags.py").read_text(encoding="utf-8")
         self.assertIn("verify_regular_release_preserves_security_fixes(", rel_tags_py)
@@ -1005,6 +1007,119 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                 res2["pending_security_state"]["architectures"]["amd64"]["batch_deadline_at"],
                 "2027-05-01T03:00:00Z",
             )
+
+    def test_durable_github_state_concurrency_dedup_and_state_loss_protection(self):
+        from scripts.security_release_train import (
+            merge_security_states,
+            parse_state_issue_body,
+            sync_durable_github_state,
+            update_pending_security_state,
+        )
+
+        # 1. State corruption / missing markers fail closed instead of resetting deadlines
+        with self.assertRaisesRegex(RuntimeSecurityError, "missing state markers"):
+            parse_state_issue_body("corrupted issue body without markers")
+        with self.assertRaisesRegex(RuntimeSecurityError, "Corrupted durable security state JSON"):
+            parse_state_issue_body("<!-- osw-security-state:BEGIN -->\n{bad json\n<!-- osw-security-state:END -->")
+
+        # 2. Concurrent executions merging monotonically never reset deadlines
+        run_a = update_pending_security_state(
+            None,
+            arch="amd64",
+            findings=[{
+                "id": "CVE-2027-7001",
+                "package": "openssl",
+                "severity": "HIGH",
+                "detection_timestamp": "2027-05-01T01:00:00Z",
+                "fix_available_timestamp": "2027-05-01T01:00:00Z",
+            }],
+            now_timestamp="2027-05-01T01:05:00Z",
+        )
+        run_b = update_pending_security_state(
+            None,
+            arch="amd64",
+            findings=[
+                {
+                    "id": "CVE-2027-7001",
+                    "package": "openssl",
+                    "severity": "HIGH",
+                    "detection_timestamp": "2027-05-01T02:00:00Z",
+                    "fix_available_timestamp": "2027-05-01T02:00:00Z",
+                },
+                {
+                    "id": "CVE-2027-7002",
+                    "package": "krb5",
+                    "severity": "MEDIUM",
+                    "detection_timestamp": "2027-05-01T02:00:00Z",
+                    "fix_available_timestamp": "2027-05-01T02:00:00Z",
+                },
+            ],
+            now_timestamp="2027-05-01T02:05:00Z",
+        )
+        merged = merge_security_states(run_a, run_b)
+        self.assertEqual(merged["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
+        self.assertEqual(merged["architectures"]["amd64"]["batched_cve_ids"], ["CVE-2027-7001", "CVE-2027-7002"])
+
+        # 3. Automatic preparation triggering + duplicate release prevention via mock GitHub API
+        store: dict[str, object] = {"state_issue": None, "prep_issues": [], "next_num": 100}
+
+        def fake_gh(method, path, *, token, payload=None):
+            if method == "GET" and "labels=security-release-state" in path:
+                return [store["state_issue"]] if store["state_issue"] else []
+            if method == "POST" and path.endswith("/issues"):
+                num = store["next_num"]
+                store["next_num"] = int(num) + 1
+                issue = {"number": num, "body": payload["body"], "labels": payload.get("labels", [])}
+                if "security-release-state" in issue["labels"]:
+                    store["state_issue"] = issue
+                else:
+                    store["prep_issues"].append(issue)
+                return issue
+            if method == "PATCH" and "/issues/" in path:
+                num = int(path.rsplit("/", 1)[1])
+                if store["state_issue"] and store["state_issue"]["number"] == num:
+                    store["state_issue"]["body"] = payload["body"]
+                    return store["state_issue"]
+                for p in store["prep_issues"]:
+                    if p["number"] == num:
+                        p["body"] = payload["body"]
+                        return p
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        plan = {"mode": "amd64_only", "architectures_to_rebuild": ["amd64"], "architectures_to_retain": ["arm64"]}
+        s1, prep1 = sync_durable_github_state(
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            incoming_state=run_a,
+            release_plan=plan,
+            github_request=fake_gh,
+        )
+        self.assertEqual(prep1["action"], "created_preparation_issue")
+        self.assertEqual(len(store["prep_issues"]), 1)
+
+        # Retry / second run with same batch MUST deduplicate and NOT create a second prep issue
+        s2, prep2 = sync_durable_github_state(
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            incoming_state=run_a,
+            release_plan=plan,
+            github_request=fake_gh,
+        )
+        self.assertEqual(prep2["action"], "deduplicated_existing")
+        self.assertEqual(len(store["prep_issues"]), 1)
+        self.assertEqual(s2["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
+
+        # Subsequent run with an additional batched CVE updates existing prep issue in-place
+        s3, prep3 = sync_durable_github_state(
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            incoming_state=run_b,
+            release_plan=plan,
+            github_request=fake_gh,
+        )
+        self.assertEqual(prep3["action"], "updated_preparation_issue")
+        self.assertEqual(len(store["prep_issues"]), 1)
+        self.assertEqual(s3["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
 
 
 if __name__ == "__main__":

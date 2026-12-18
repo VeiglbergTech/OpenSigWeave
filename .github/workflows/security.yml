@@ -390,6 +390,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -405,21 +408,20 @@ jobs:
         with:
           name: image-security-evidence-arm64-${{ github.sha }}
           path: watch-evidence/arm64
-      - name: Restore durable pending CVE deadline state
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: security-watch/pending-security-state.json
-          key: osw-security-watch-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            osw-security-watch-state-${{ github.ref_name }}-
-            osw-security-watch-state-
-      - name: Evaluate base-image digest drift and verified RPM status
+      - name: Evaluate base-image digest drift, persist durable CVE deadlines and trigger release preparation
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           flags=(--check-upstream)
           if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             flags+=(--require-upstream)
+          fi
+          # Persist durable CVE deadline state and trigger deduplicated preparation
+          # via GitHub Issues only on trusted non-PR runs (never on untrusted PRs).
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" && "${GITHUB_REPOSITORY}" == "VeiglbergTech/OpenSigWeave" ]]; then
+            flags+=(--github-state-repo "${GITHUB_REPOSITORY}")
           fi
           mkdir -p security-watch
           python3 scripts/security_release_train.py monitor \
