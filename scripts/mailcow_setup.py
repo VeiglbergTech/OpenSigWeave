@@ -55,6 +55,8 @@ PACKAGE_HELPER = "scripts/adapter_package.py"
 DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
 TRUST_HELPER = "scripts/adapter_trust.py"
 COMPOSE_SNAPSHOT_HELPER = "scripts/mailcow_compose_snapshot.py"
+ACL_TRUST_HELPER = "scripts/mailcow_acl_trust.py"
+RSPAMD_RUNTIME_HELPER = "scripts/mailcow_rspamd_runtime.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
 STORAGE_ROOT: Path | None = None
 STORAGE_IGNORE = b"# OpenSigWeave managed local data; never commit secrets or backups\n*\n"
@@ -375,7 +377,7 @@ def load_state() -> dict | None:
                              "update_backup_sha256", "activation_status", "installer_hash",
                              "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
                              "package_hash", "distribution_hash", "trust_hash", "protected_key_sha256",
-                             "compose_snapshot_hash"}
+                             "compose_snapshot_hash", "acl_trust_hash", "rspamd_runtime_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -394,7 +396,7 @@ def load_state() -> dict | None:
                    for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
                                 "manager_hash", "lifecycle_hash", "launcher_hash",
                                 "package_hash", "distribution_hash", "trust_hash",
-                                 "compose_snapshot_hash"))
+                                 "compose_snapshot_hash", "acl_trust_hash", "rspamd_runtime_hash"))
             or (any(name in value for name in ("package_hash", "distribution_hash", "trust_hash"))
                 and not all(name in value for name in ("package_hash", "distribution_hash", "trust_hash",
                                                        "manager_hash", "lifecycle_hash", "launcher_hash")))
@@ -715,6 +717,8 @@ def _manager_assets() -> tuple:
         (RUNTIME / "adapter_distribution.py", DISTRIBUTION_HELPER, "distribution_hash", 0o644),
         (RUNTIME / "adapter_trust.py", TRUST_HELPER, "trust_hash", 0o644),
         (RUNTIME / "mailcow_compose_snapshot.py", COMPOSE_SNAPSHOT_HELPER, "compose_snapshot_hash", 0o644),
+        (RUNTIME / "mailcow_acl_trust.py", ACL_TRUST_HELPER, "acl_trust_hash", 0o644),
+        (RUNTIME / "mailcow_rspamd_runtime.py", RSPAMD_RUNTIME_HELPER, "rspamd_runtime_hash", 0o644),
     )
 
 
@@ -730,6 +734,8 @@ def _verify_mount_helper(state: dict) -> None:
         ("distribution_hash", "adapter_distribution.py", "release distribution"),
         ("trust_hash", "adapter_trust.py", "publisher trust"),
         ("compose_snapshot_hash", "mailcow_compose_snapshot.py", "protected Compose helper"),
+        ("acl_trust_hash", "mailcow_acl_trust.py", "Mailcow ACL trust helper"),
+        ("rspamd_runtime_hash", "mailcow_rspamd_runtime.py", "protected Rspamd runtime helper"),
     ):
         if state.get(label):
             content = checked_regular(RUNTIME / name)
@@ -1170,7 +1176,8 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
         raise ValueError("A pinned 40-character release revision is required")
     files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER,
              LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER, PACKAGE_HELPER,
-             DISTRIBUTION_HELPER, TRUST_HELPER, COMPOSE_SNAPSHOT_HELPER)
+             DISTRIBUTION_HELPER, TRUST_HELPER, COMPOSE_SNAPSHOT_HELPER,
+             ACL_TRUST_HELPER, RSPAMD_RUNTIME_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -1621,6 +1628,8 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "distribution_hash": digest(values[DISTRIBUTION_HELPER]),
                 "trust_hash": digest(values[TRUST_HELPER]),
                 "compose_snapshot_hash": digest(values[COMPOSE_SNAPSHOT_HELPER]),
+                "acl_trust_hash": digest(values[ACL_TRUST_HELPER]),
+                "rspamd_runtime_hash": digest(values[RSPAMD_RUNTIME_HELPER]),
                 "launcher_hash": digest(launcher_bytes()),
                 "activation_status": "prepared",
             }
