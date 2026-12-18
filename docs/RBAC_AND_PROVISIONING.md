@@ -134,3 +134,15 @@ The initial installation after upgrade is **fail closed for outgoing mail
 signature provisioning**. Do not upgrade a productive mail-signature sender
 without preflight checks, backup/restore proof, allowlist configuration,
 mandatory-signature failover verification and acceptance testing.
+
+## Isolation of Web Interface browser-session policies
+
+Browser session duration is resolved only from the verified Web Interface login
+source and the immutable identity-provider ID. It is not a Provisioning
+setting, group assignment, profile lookup or email-domain-derived fallback.
+Local administrator and emergency access have a fixed one-hour policy without Remember me or editable settings. Policies
+for two different IdPs cannot extend or shorten each other's sessions.
+Disabling or deleting a provider invalidates its browser sessions without
+changing unrelated IdPs. Refer to
+[Browser sessions](OIDC_GROUPS_AND_BROWSER_SESSIONS.md) for precise
+post-authentication choice, revocation and migration semantics.

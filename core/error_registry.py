@@ -248,7 +248,7 @@ class ApiErrorReferenceMiddleware:
             return await self.app(scope, receive, send)
         path = scope["path"]
         api = path.startswith(("/api/", "/domains/"))
-        if not api and path not in {"/login", "/setup", "/logout"}:
+        if not api and path not in {"/login", "/setup", "/logout", "/login/stay-signed-in"} and not (path.startswith("/auth/") and path.endswith("/backchannel-logout")):
             return await self.app(scope, receive, send)
         started = False
 
