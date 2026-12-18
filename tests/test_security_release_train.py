@@ -941,6 +941,71 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             is_ancestor=lambda tag, _rev: tag == "2027.05-sec21",
         )
 
+    def test_durable_monitor_state_file_and_workflow_wiring(self):
+        from contextlib import redirect_stdout
+        import io
+        from scripts.security_release_train import main as train_main
+
+        sec_yml = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+        self.assertIn("actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", sec_yml)
+        self.assertIn("--state-file security-watch/pending-security-state.json", sec_yml)
+
+        rel_tags_py = (ROOT / "scripts" / "release_tags.py").read_text(encoding="utf-8")
+        self.assertIn("verify_regular_release_preserves_security_fixes(", rel_tags_py)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            amd64 = work / "amd64"
+            arm64 = work / "arm64"
+            _write_arch_evidence(amd64, krb5_version="1.22.4-1.1")
+            _write_arch_evidence(arm64, krb5_version="1.22.3-2.1")
+            trivy_path = amd64 / "trivy.json"
+            trivy = json.loads(trivy_path.read_text(encoding="utf-8"))
+            trivy["Results"][0]["Vulnerabilities"] = [
+                {"VulnerabilityID": "CVE-2027-9001", "PkgName": "openssl", "Severity": "HIGH"},
+            ]
+            trivy_path.write_text(json.dumps(trivy), encoding="utf-8")
+            state_file = work / "pending-security-state.json"
+
+            # First run records deadline at 01:00 + 2h = 03:00
+            out1 = io.StringIO()
+            with redirect_stdout(out1):
+                rc1 = train_main([
+                    "monitor",
+                    "--dockerfile", str(ROOT / "Dockerfile"),
+                    "--amd64-evidence", str(amd64),
+                    "--arm64-evidence", str(arm64),
+                    "--detection-timestamp", "2027-05-01T01:00:00Z",
+                    "--upstream-digest", PINNED_DIGEST,
+                    "--state-file", str(state_file),
+                ])
+            self.assertEqual(rc1, 0)
+            res1 = json.loads(out1.getvalue().splitlines()[-1])
+            self.assertTrue(res1["preparation_required"])
+            self.assertEqual(
+                res1["pending_security_state"]["architectures"]["amd64"]["batch_deadline_at"],
+                "2027-05-01T03:00:00Z",
+            )
+
+            # Second independent run 30 minutes later MUST preserve original 03:00 deadline
+            out2 = io.StringIO()
+            with redirect_stdout(out2):
+                rc2 = train_main([
+                    "monitor",
+                    "--dockerfile", str(ROOT / "Dockerfile"),
+                    "--amd64-evidence", str(amd64),
+                    "--arm64-evidence", str(arm64),
+                    "--detection-timestamp", "2027-05-01T01:30:00Z",
+                    "--upstream-digest", PINNED_DIGEST,
+                    "--state-file", str(state_file),
+                ])
+            self.assertEqual(rc2, 0)
+            res2 = json.loads(out2.getvalue().splitlines()[-1])
+            self.assertEqual(
+                res2["pending_security_state"]["architectures"]["amd64"]["batch_deadline_at"],
+                "2027-05-01T03:00:00Z",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # Security-only release train (Issue #82)
 
-**Status:** Implemented on development branch; **not yet promoted to `main` and not production-certified**. Live GitHub tagged execution on `main`, `ghcr-release` environment approval, and published GHCR multi-architecture image validation (#36) remain pending until the updated workflows are explicitly reviewed and promoted to `main`.
+**Status:** Implemented on development branch; **not yet promoted to `main` and not production-certified**. The Security Release Train will be introduced with the next regular stable release through normal `dev -> beta -> main` promotion (no isolated initial integration into `main` is required). Live GitHub tagged rehearsal and `ghcr-release` environment approval will take place during that next regular stable release.
 
 This procedure delivers reviewed security fixes to the stable release line **without promoting unrelated `dev` or `beta` features** and without altering protected-branch rules (`#34`) or weakening security gates (`#36`).
 

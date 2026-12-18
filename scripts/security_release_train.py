@@ -1103,6 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
     p_mon.add_argument("--upstream-digest")
     p_mon.add_argument("--check-upstream", action="store_true")
     p_mon.add_argument("--require-upstream", action="store_true")
+    p_mon.add_argument("--state-file", type=Path, help="Durable pending CVE deadline state JSON file")
     p_mon.add_argument("--output", type=Path)
     p_mon.add_argument("--summary", type=Path)
 
@@ -1165,6 +1166,40 @@ def main(argv: list[str] | None = None) -> int:
                 check_upstream=args.check_upstream,
                 require_upstream=args.require_upstream,
             )
+            if args.state_file is not None:
+                existing_state = (
+                    json.loads(args.state_file.read_text(encoding="utf-8"))
+                    if args.state_file.is_file()
+                    else None
+                )
+                state = existing_state
+                for arch_name in ("amd64", "arm64"):
+                    arch_findings = [
+                        {
+                            "id": item["id"],
+                            "package": item["package"],
+                            "severity": item["severity"],
+                            "detection_timestamp": result["detection_timestamp"],
+                            "fix_available_timestamp": (
+                                result["detection_timestamp"]
+                                if result["architecture_release_plan"]["per_architecture"][arch_name]["fix_available"]
+                                else None
+                            ),
+                        }
+                        for item in result["architectures"][arch_name]["high_critical_ids"]
+                    ]
+                    state = update_pending_security_state(
+                        state,
+                        arch=arch_name,
+                        findings=arch_findings,
+                        now_timestamp=str(result["detection_timestamp"]),
+                    )
+                _write_json(args.state_file, state)
+                result["pending_security_state"] = state
+                result["preparation_required"] = any(
+                    bool((state["architectures"].get(a) or {}).get("release_required"))
+                    for a in ("amd64", "arm64")
+                )
             _write_json(args.output, result)
             _append_summary(
                 args.summary,
@@ -1174,11 +1209,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"- Pinned base digest: `{result['pinned_base_digest']}`",
                     f"- Upstream base digest ({result['upstream_check_status']}): `{result['upstream_base_digest'] or 'unavailable'}`",
                     f"- Base digest drift detected: `{result['digest_drift_detected']}`",
+                    f"- Architecture release mode: `{result['architecture_release_plan']['mode']}`",
                     f"- AMD64 packages: `{json.dumps(result['verified_packages']['amd64'], sort_keys=True)}`",
                     f"- ARM64 packages: `{json.dumps(result['verified_packages']['arm64'], sort_keys=True)}`",
                     f"- HIGH/CRITICAL findings: amd64={result['architectures']['amd64']['high_critical_findings']}, "
                     f"arm64={result['architectures']['arm64']['high_critical_findings']}",
-                    f"- Action required: `{result['action_required']}`",
+                    f"- Action required: `{result['action_required']}` | Preparation required: `{result.get('preparation_required', False)}`",
                 ],
             )
             if result["digest_drift_detected"]:

@@ -405,6 +405,14 @@ jobs:
         with:
           name: image-security-evidence-arm64-${{ github.sha }}
           path: watch-evidence/arm64
+      - name: Restore durable pending CVE deadline state
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: security-watch/pending-security-state.json
+          key: osw-security-watch-state-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            osw-security-watch-state-${{ github.ref_name }}-
+            osw-security-watch-state-
       - name: Evaluate base-image digest drift and verified RPM status
         shell: bash
         run: |
@@ -418,6 +426,7 @@ jobs:
             --dockerfile Dockerfile \
             --amd64-evidence watch-evidence/amd64 \
             --arm64-evidence watch-evidence/arm64 \
+            --state-file security-watch/pending-security-state.json \
             "${flags[@]}" \
             --output security-watch/report.json \
             --summary "$GITHUB_STEP_SUMMARY"
