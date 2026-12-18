@@ -23,6 +23,21 @@ class ReleaseTargetTests(unittest.TestCase):
         with self.assertRaises(DeploymentError):
             latest_release(fetch=lambda: json.dumps(items[:1]).encode(), stable_only=True)
 
+    def test_stable_only_selects_security_patch_and_ignores_rehearsal(self):
+        items = [
+            {"tag_name": "2026.11", "published_at": "2026-11-25T01:00:00Z", "draft": False, "prerelease": False},
+            {"tag_name": "2026.11-sec1", "published_at": "2026-11-26T01:00:00Z", "draft": False, "prerelease": False},
+            {"tag_name": "2026.11-sec2-rehearsal1", "published_at": "2026-11-27T01:00:00Z", "draft": False, "prerelease": False},
+        ]
+        self.assertEqual(latest_release(fetch=lambda: json.dumps(items).encode(), stable_only=True), "2026.11-sec1")
+        dot_patch = [
+            {"tag_name": "2026.11", "published_at": "2026-11-25T01:00:00Z", "draft": False, "prerelease": False},
+            {"tag_name": "2026.11.1", "published_at": "2026-11-26T02:00:00Z", "draft": False, "prerelease": False},
+        ]
+        self.assertEqual(latest_release(fetch=lambda: json.dumps(dot_patch).encode(), stable_only=True), "2026.11.1")
+        with self.assertRaises(DeploymentError):
+            release_tag_sha("2026.11-sec1-rehearsal1")
+
     def test_no_release_fails_closed(self):
         with self.assertRaises(DeploymentError):
             latest_release(fetch=lambda: b"[]")

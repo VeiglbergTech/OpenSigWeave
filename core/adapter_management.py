@@ -158,94 +158,19 @@ def install_command(desired, manifest, key, *, action="install"):
     if (row["url"] != url or type(size) is not int or not 0 < size <= MAX_FILE
             or not re.fullmatch(r"[a-f0-9]{64}", sha)):
         raise ValueError("Invalid bootstrap integrity metadata")
-    # repr of validated scalar values is data, never caller-provided Python code.
-    # The key exists only in stdin and private process memory, not argv or env.
-    return "sudo -- /usr/bin/python3 -I - <<'OSW_INSTALL'\n" + f"""import errno, grp, hashlib, hmac, os, pwd, ssl, stat, subprocess, tempfile
-from pathlib import Path
-from urllib.request import build_opener, ProxyHandler, HTTPSHandler, HTTPRedirectHandler
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-def root_group_only():
-    # Root group is privileged; reject unknown NSS sources or non-root members.
-    try:
-        # Remote/non-enumerable NSS providers cannot establish membership here.
-        rules = {{}}
-        with open("/etc/nsswitch.conf", encoding="utf-8") as stream:
-            for line in stream:
-                name, sep, sources = line.split("#", 1)[0].partition(":")
-                if sep and name.strip() in ("passwd", "group", "initgroups"):
-                    rules[name.strip()] = sources.split()
-        if not all(rules.get(name) and all(source in ("files", "systemd")
-                   for source in rules[name]) for name in ("passwd", "group")):
-            return False
-        if "initgroups" in rules and not all(source in ("files", "systemd")
-                                            for source in rules["initgroups"]):
-            return False
-        group = grp.getgrgid(0)
-        if group.gr_name != "root" or any(member != "root" for member in group.gr_mem):
-            return False
-        if any(entry.gr_gid == 0 and any(member != "root" for member in entry.gr_mem)
-               for entry in grp.getgrall()):
-            return False
-        for user in pwd.getpwall():
-            if user.pw_uid != 0 and (user.pw_gid == 0 or 0 in os.getgrouplist(user.pw_name, user.pw_gid)):
-                return False
-        return pwd.getpwnam("root").pw_uid == 0
-    except (OSError, KeyError, ValueError, UnicodeError):
-        return False
-
-
-def safe_root_group_directory(directory, info):
-    if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o002:
-        return False
-    # Reject extended/default POSIX ACLs, including unreadable ACL metadata.
-    # Linux mode bits alone cannot identify named ACL principals.
-    for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
-        try:
-            os.getxattr(directory, attribute, follow_symlinks=False)
-        except OSError as error:
-            if error.errno != errno.ENODATA:
-                return False
-        else:
-            return False
-    return root_group_only()
-
-stage = "OSW-BST-001"
-try:
-    os.umask(0o077)
-    root = Path({root!r})
-    if os.geteuid() != 0:
-        raise ValueError()
-    stage = "OSW-BST-002"
-    for directory in reversed((root, *root.parents)):
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o002:
-            raise ValueError()
-        if info.st_mode & 0o020 and not safe_root_group_directory(directory, info):
-            raise ValueError()
-    stage = "OSW-BST-003"
-    opener = build_opener(ProxyHandler({{}}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")))
-    with opener.open({url!r}, timeout=30) as response:
-        if response.status != 200:
-            raise ValueError()
-        raw = response.read({size + 1})
-    stage = "OSW-BST-004"
-    if len(raw) != {size} or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), {sha!r}):
-        raise ValueError()
-    stage = "OSW-BST-005"
-    with tempfile.TemporaryDirectory(prefix=".osw-bootstrap-", dir=root) as directory:
-        script = Path(directory) / "osw-adapter.sh"
-        with script.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o700)
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        stage = "OSW-BST-006"
-        subprocess.run([str(script), {action!r}, "--root", str(root), "--engine-url", {endpoint!r},
-                        "--key-stdin", "--commit", {revision!r}, "--channel", {channel!r},
-                        "--engine-version", {version!r}, "--script-sha256", {sha!r}],
-                       input={key!r}.encode("ascii") + b"\\n", check=True)
-except (OSError, ValueError, subprocess.SubprocessError):
-    raise SystemExit("OpenSigWeave bootstrap refused or failed: " + stage + "; no success claimed.") from None
-""" + "OSW_INSTALL"
+    # Short verified command: downloads osw-adapter.sh into a root-only 0700
+    # temp dir, verifies exact SHA-256 before execution, passes the Engine key
+    # only via stdin (never argv/env), and delegates all ACL trust checks and
+    # lifecycle operations to osw-adapter.sh.
+    q = shlex.quote
+    body = "\n".join((
+        "umask 077",
+        'd=$(mktemp -d /tmp/.osw-adapter.XXXXXX)',
+        'trap \'rm -rf "$d"\' EXIT',
+        'f="$d/osw-adapter.sh"',
+        f'curl --proto =https --tlsv1.2 --fail --silent --show-error --max-redirs 0 --noproxy \'*\' --max-filesize {size} -o "$f" {q(url)} || {{ echo "OpenSigWeave install failed: OSW-BST-003" >&2; exit 1; }}',
+        f'printf \'%s  %s\\n\' {q(sha)} "$f" | sha256sum -c - >/dev/null || {{ echo "OpenSigWeave install failed: OSW-BST-004" >&2; exit 1; }}',
+        'chmod 700 "$f"',
+        f'exec "$f" {q(action)} --root {q(root)} --engine-url {q(endpoint)} --key-stdin --commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}',
+    ))
+    return f"sudo -- bash -ceu {q(body)} <<'OSW_KEY'\n{key}\nOSW_KEY"

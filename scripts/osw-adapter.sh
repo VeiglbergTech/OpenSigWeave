@@ -33,7 +33,7 @@ FILES = ("rspamd/opensigweave.lua", "rspamd/opensigweave_cid.lua",
          "rspamd/opensigweave_runtime.lua", SCRIPT)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
-VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
+VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?\Z")
 SUFFIX = "/api/v1/engine/signatures/"
 MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024
@@ -99,6 +99,145 @@ def root_group_only():
         return False
 
 
+ACL_TRUST_DIR = Path("/var/lib/opensigweave-adapter/private")
+ACL_TRUST_FILE = "trusted-mailcow-admins.json"
+_ACL_TAG_USER = 0x02
+_ACL_TAG_GROUP = 0x08
+_ACL_TAG_MASK = 0x10
+_ACL_WRITE = 0x02
+
+
+def _acl_trust_path():
+    return ACL_TRUST_DIR / ACL_TRUST_FILE
+
+
+def _ensure_private_trust_dir(create=False):
+    import struct as _struct  # noqa: F401
+    if create:
+        parent = ACL_TRUST_DIR.parent
+        if not os.path.lexists(parent):
+            parent.mkdir(mode=0o755, parents=True)
+        if not os.path.lexists(ACL_TRUST_DIR):
+            ACL_TRUST_DIR.mkdir(mode=0o700)
+    require(not os.path.islink(ACL_TRUST_DIR), "OSW-BST-002: Symlinked ACL trust store directory")
+    st = ACL_TRUST_DIR.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid == OWNER and not st.st_mode & 0o077,
+            "OSW-BST-002: ACL trust store directory must be root-owned mode 0700")
+
+
+def _load_trusted_mailcow_record(root):
+    path = _acl_trust_path()
+    if root is None or not os.path.lexists(path):
+        return None
+    _ensure_private_trust_dir()
+    require(not os.path.islink(path), "OSW-BST-002: Symlinked ACL trust store file")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+                and not info.st_mode & 0o077 and 0 < info.st_size <= MAX_JSON,
+                "OSW-BST-002: Unsafe ACL trust store file")
+        raw = stream.read(MAX_JSON + 1)
+    require(len(raw) == info.st_size, "OSW-BST-002: ACL trust store changed during read")
+    data = strict_json(raw.decode("utf-8"))
+    require(isinstance(data, dict) and set(data) == {"version", "root", "trusted_admins"}
+            and data["version"] == 1 and isinstance(data["root"], str)
+            and isinstance(data["trusted_admins"], list),
+            "OSW-BST-002: Invalid ACL trust store format")
+    if data["root"] != str(root):
+        return None
+    for item in data["trusted_admins"]:
+        require(isinstance(item, dict) and {"uid", "username", "authorized_at"} <= set(item)
+                and isinstance(item["uid"], int) and item["uid"] > 0
+                and isinstance(item["username"], str),
+                "OSW-BST-002: Invalid ACL trust store entry")
+        try:
+            acct = pwd.getpwuid(item["uid"])
+        except KeyError:
+            raise Refused(f"OSW-BST-002: Authorized Mailcow admin UID {item['uid']} no longer exists") from None
+        require(acct.pw_name == item["username"],
+                f"OSW-BST-002: Authorized Mailcow admin UID {item['uid']} username changed")
+    return data
+
+
+def _load_trusted_mailcow_uids(root):
+    record = _load_trusted_mailcow_record(root)
+    if not record:
+        return frozenset()
+    return frozenset(item["uid"] for item in record["trusted_admins"])
+
+
+def _write_trust_record(record):
+    payload = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    _ensure_private_trust_dir(create=True)
+    target = _acl_trust_path()
+    require(not os.path.islink(target), "OSW-BST-002: Symlinked ACL trust store file")
+    fd, tmp = tempfile.mkstemp(prefix=".osw-acl-trust-", dir=ACL_TRUST_DIR)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, target)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _authorize_mailcow_admin(root, identifier):
+    from datetime import datetime, timezone
+    try:
+        if isinstance(identifier, str) and identifier.isdigit():
+            acct = pwd.getpwuid(int(identifier))
+        else:
+            acct = pwd.getpwnam(str(identifier).strip())
+    except (KeyError, ValueError, OSError):
+        raise Refused(f"OSW-BST-002: Unknown local user identity: {identifier}") from None
+    require(acct.pw_uid > 0, "OSW-BST-002: root does not require ACL authorization")
+    _ensure_private_trust_dir(create=True)
+    record = _load_trusted_mailcow_record(root) or {"version": 1, "root": str(root), "trusted_admins": []}
+    by_uid = {item["uid"]: item for item in record["trusted_admins"]}
+    by_uid[acct.pw_uid] = {
+        "uid": acct.pw_uid,
+        "username": acct.pw_name,
+        "authorized_at": datetime.now(timezone.utc).isoformat(),
+    }
+    record["trusted_admins"] = sorted(by_uid.values(), key=lambda x: x["uid"])
+    _write_trust_record(record)
+    return len(record["trusted_admins"])
+
+
+def _revoke_mailcow_admin(root, identifier):
+    record = _load_trusted_mailcow_record(root)
+    require(record is not None, "OSW-BST-002: No trusted Mailcow administrators configured")
+    target_uid = int(identifier) if isinstance(identifier, str) and identifier.isdigit() else None
+    target_name = None if target_uid is not None else str(identifier).strip()
+    remaining = [
+        item for item in record["trusted_admins"]
+        if item["uid"] != target_uid and item["username"] != target_name
+    ]
+    require(len(remaining) < len(record["trusted_admins"]),
+            f"OSW-BST-002: Trusted Mailcow administrator not found: {identifier}")
+    record["trusted_admins"] = remaining
+    _write_trust_record(record)
+    return len(remaining)
+
+
+def _group_all_trusted(gid, allowed_uids):
+    if gid == 0 and root_group_only():
+        return True
+    if not allowed_uids:
+        return False
+    try:
+        group = grp.getgrgid(gid)
+        members = {u.pw_uid for u in pwd.getpwall() if u.pw_gid == gid}
+        for name in group.gr_mem:
+            members.add(pwd.getpwnam(name).pw_uid)
+    except (KeyError, OSError):
+        return False
+    return all(uid == 0 or uid in allowed_uids for uid in members)
+
+
 def safe_root_group_directory(directory, info):
     if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o002:
         return False
@@ -114,6 +253,42 @@ def safe_root_group_directory(directory, info):
             return False
     return root_group_only()
 
+
+def _trusted_mailcow_acl_directory(directory, info):
+    import struct
+    if info.st_uid != 0 or info.st_mode & 0o002:
+        return False
+    allowed_uids = _load_trusted_mailcow_uids(MAILCOW_ROOT)
+    if not allowed_uids:
+        return False
+    if info.st_mode & 0o020 and not _group_all_trusted(info.st_gid, allowed_uids):
+        return False
+    for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            raw = os.getxattr(directory, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno == errno.ENODATA:
+                continue
+            return False
+        if len(raw) < 4 or (len(raw) - 4) % 8 or struct.unpack_from("<I", raw)[0] != 2:
+            return False
+        entries = [struct.unpack_from("<HHI", raw, pos) for pos in range(4, len(raw), 8)]
+        masks = [perm for tag, perm, _ in entries if tag == _ACL_TAG_MASK]
+        if len(masks) > 1:
+            return False
+        mask = masks[0] if masks else 0x07
+        for tag, permissions, principal in entries:
+            eff = permissions & mask
+            if tag not in (_ACL_TAG_USER, _ACL_TAG_GROUP) or not (eff & _ACL_WRITE):
+                continue
+            if tag == _ACL_TAG_USER and (principal == 0 or principal in allowed_uids):
+                continue
+            if tag == _ACL_TAG_GROUP and _group_all_trusted(principal, allowed_uids):
+                continue
+            return False
+    return True
+
+
 def trusted_directory(path):
     require(path.is_absolute() and ".." not in path.parts, "Expected absolute normalized path")
     # Only existing Mailcow layout directories and their ancestors qualify.
@@ -124,10 +299,20 @@ def trusted_directory(path):
     for directory in reversed((path, *path.parents)):
         info = directory.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o002,
-                "OSW-BST-002: Unsafe directory ownership, permissions or symlink")
-        require(not info.st_mode & 0o020 or
-                (directory in allowed and safe_root_group_directory(directory, info)),
-                "OSW-BST-002: Unsafe group write access or ACL")
+                f"OSW-BST-002 path={directory}: Unsafe directory ownership, permissions or symlink")
+        has_acl = False
+        for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.getxattr(directory, attribute, follow_symlinks=False)
+                has_acl = True
+            except OSError as error:
+                if error.errno != errno.ENODATA:
+                    has_acl = True
+        if info.st_mode & 0o020 or has_acl:
+            require(directory in allowed and (safe_root_group_directory(directory, info)
+                                              or _trusted_mailcow_acl_directory(directory, info)),
+                    f"OSW-BST-002 path={directory}: Unsafe group write access or ACL "
+                    "(run 'osw-adapter.sh authorize-mailcow-admin --admin-user <user>' if trusted)")
 
 
 def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
@@ -1474,8 +1659,11 @@ def report_action(action, state, manifest, settings, credentials, policy=None, s
 
 def parse(argv):
     parser = argparse.ArgumentParser(prog="osw-adapter.sh", description="Engine-owned Mailcow adapter administration")
-    parser.add_argument("action", choices=("install", "update", "sync", "status", "verify", "rollback", "uninstall", "repair", "help"))
+    parser.add_argument("action", choices=("install", "update", "sync", "status", "verify", "rollback",
+                                           "recover", "uninstall", "repair", "authorize-mailcow-admin",
+                                           "revoke-mailcow-admin", "list-mailcow-admins", "help"))
     parser.add_argument("--root")
+    parser.add_argument("--admin-user", default="", help="Local Linux username or UID for ACL admin authorization")
     parser.add_argument("--engine-url")
     parser.add_argument("--key-stdin", action="store_true", help="Read Engine key from invoking stdin, never argv")
     parser.add_argument("--commit")
@@ -1485,6 +1673,8 @@ def parse(argv):
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
+    require(not args.admin_user or args.action in ("authorize-mailcow-admin", "revoke-mailcow-admin"),
+            "--admin-user is only valid for authorize-mailcow-admin or revoke-mailcow-admin")
     require(args.action in ("install", "repair") or not any((args.engine_url, args.key_stdin, args.commit, args.channel,
                                                  args.engine_version, args.script_sha256)), "Bootstrap options are install/repair-only")
     return parser, args
@@ -1500,6 +1690,23 @@ def main(script, argv):
     root = Path(args.root) if args.root else Path(os.path.abspath(script)).parent
     require(re.fullmatch(r"/[A-Za-z0-9_./-]+", str(root)) and root != Path("/") and not str(root).startswith("//"), "Invalid Mailcow root")
     MAILCOW_ROOT = root
+    if args.action == "authorize-mailcow-admin":
+        require(bool(args.admin_user), "--admin-user is required for authorize-mailcow-admin")
+        total = _authorize_mailcow_admin(root, args.admin_user)
+        print(f"Authorized Mailcow ACL administrator (total={total})")
+        return 0
+    if args.action == "revoke-mailcow-admin":
+        require(bool(args.admin_user), "--admin-user is required for revoke-mailcow-admin")
+        remaining = _revoke_mailcow_admin(root, args.admin_user)
+        print(f"Revoked Mailcow ACL administrator (remaining={remaining})")
+        return 0
+    if args.action == "list-mailcow-admins":
+        record = _load_trusted_mailcow_record(root)
+        count = len(record["trusted_admins"]) if record else 0
+        print(f"Configured trusted Mailcow ACL administrators: {count}")
+        return 0
+    if args.action == "recover":
+        args.action = "rollback"
     trusted_directory(root)
     trusted_directory(root / "data/conf")
     life = Lifecycle(root)

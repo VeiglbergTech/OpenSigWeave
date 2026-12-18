@@ -31,8 +31,8 @@ if __name__ == "__main__":
 VERSION = "0.1.0"
 CONFIG = Path("/etc/opensigweave-adapter/config.json")
 BACKUP_DIR = Path("/var/lib/opensigweave-adapter/private/backups")
-READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version"})
-ACTIONS = ("install", "update", "check", "status", "verify", "repair", "rollback",
+READ_ACTIONS = frozenset({"check", "status", "verify", "doctor", "version", "migration-check"})
+ACTIONS = ("install", "update", "check", "status", "verify", "migration-check", "migrate-key", "repair", "rollback",
            "backup", "uninstall", "sync", "doctor", "version", "recover",
            "trust-init", "trust-rotate")
 REVISION = re.compile(r"[a-f0-9]{40}\Z")
@@ -375,6 +375,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--failure-policy", choices=("enabled", "disabled"))
     p.add_argument("--adopt-unmanaged", action="store_true")
     p.add_argument("--switch-channel", action="store_true")
+    p.add_argument("--protected-engine-key", action="store_true",
+                   help="Fresh managed Mailcow install only: stage Engine key in a private read-only mount")
     p.add_argument("--confirm-unordered-revision", action="store_true",
                    help="Legacy only: explicitly accept an unordered local revision before publisher trust is configured")
     p.add_argument("--yes", action="store_true", help="Explicit noninteractive approval")
@@ -390,6 +392,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
     action = args.action
     if args.all and action != "uninstall":
         raise LifecycleError(Exit.INPUT, "ALL_REQUIRES_UNINSTALL")
+    if args.protected_engine_key and action != "install":
+        raise LifecycleError(Exit.INPUT, "PROTECTED_KEY_FRESH_INSTALL_ONLY")
     if args.report_status and action != "check":
         raise LifecycleError(Exit.INPUT, "STATUS_REPORT_REQUIRES_SIGNED_CHECK")
     if action in ("trust-init", "trust-rotate"):
@@ -446,6 +450,13 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         backend.uninstall_all(ctx)
         return _report(action, ctx, Discovery("absent"), removed_all=True)
     if action in READ_ACTIONS:
+        if action == "migration-check":
+            if state.state != "managed":
+                raise LifecycleError(Exit.CONFLICT, "PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED")
+            if not hasattr(backend, "plan_protected_key_migration"):
+                raise LifecycleError(Exit.UNAVAILABLE, "PROTECTED_KEY_MIGRATION_UNSUPPORTED")
+            result = backend.plan_protected_key_migration(ctx)
+            return _report(action, ctx, state, **result)
         if action == "check":
             if args.release_version or trusted:
                 try:
@@ -533,7 +544,8 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
         if not changing_channel:
             save_config(ctx)
         backend.apply(ctx, candidate, engine_url=args.engine_url, adopt=args.adopt_unmanaged,
-                      failure_policy=args.failure_policy)
+                      failure_policy=args.failure_policy,
+                      **({"protected_engine_key": True} if args.protected_engine_key else {}))
         final = backend.discover(ctx)
         if final.integrity != "verified":
             raise LifecycleError(Exit.RECOVERY if final.state == "interrupted" else Exit.FAILED,
@@ -549,6 +561,14 @@ def _execute(args, backends: dict[str, Adapter]) -> dict:
             # outage must not undo an otherwise successful installation.
             if hasattr(backend, "report_candidate") and not backend.report_candidate(ctx, package, exact=True):
                 print("Initial status unavailable. The policy timer will retry.", file=sys.stderr)
+    elif action == "migrate-key":
+        if state.state != "managed" or state.integrity != "verified":
+            raise LifecycleError(Exit.INTEGRITY, "VERIFIED_ACTIVE_INSTALLATION_REQUIRED")
+        if not hasattr(backend, "migrate_protected_key"):
+            raise LifecycleError(Exit.UNAVAILABLE, "PROTECTED_KEY_MIGRATION_UNSUPPORTED")
+        # No unattended cutover; requires an explicit operator approval.
+        _approve(args, action=action)
+        backend.migrate_protected_key(ctx)
     elif action == "repair":
         if state.state != "damaged" or not state.revision:
             raise LifecycleError(Exit.CONFLICT, "DAMAGED_MANAGED_INSTALLATION_REQUIRED")

@@ -2,9 +2,10 @@ local rspamd_logger = require "rspamd_logger"
 local rspamd_http = require "rspamd_http"
 local ucl = require "ucl"
 local rspamd_util = require "rspamd_util"
--- Mailcow mounts custom Lua files under /etc/rspamd/lua.
--- Extend module search path without replacing Rspamd's own library paths.
-package.path = package.path .. ";/etc/rspamd/lua/?.lua"
+-- Resolve OpenSigWeave sibling modules from the root-owned read-only runtime
+-- mount first so writable Mailcow directories cannot shadow OSW modules.
+-- Keep /etc/rspamd/lua as trailing fallback for existing installations.
+package.path = "/etc/opensigweave-runtime/?.lua;" .. package.path .. ";/etc/rspamd/lua/?.lua"
 local mime_rewriter = require "opensigweave_mime"
 local sogo_quote = (function()
 -- Locale-neutral recognition of SOGo forwarded headers and standard reply attribution.
@@ -219,6 +220,31 @@ if module_options.domain_policy_file ~= nil then
     end
 end
 local ENGINE_API_KEY = module_options.engine_api_key
+-- The alternative file source is fixed to an external read-only OSW mount.
+-- An arbitrary path or simultaneous inline key is never accepted.
+if module_options.engine_api_key_file ~= nil then
+    if ENGINE_API_KEY ~= nil
+        or module_options.engine_api_key_file ~= "/etc/opensigweave-key/engine.key"
+        or type(io) ~= "table" or type(io.open) ~= "function" then
+        rspamd_logger.errx(rspamd_config, "OpenSigWeave: invalid protected Engine key configuration")
+        return
+    end
+    local ok, key = pcall(function()
+        local handle = io.open(module_options.engine_api_key_file, "rb")
+        if not handle then return nil end
+        local data = handle:read(4098)
+        handle:close()
+        if type(data) ~= "string" then return nil end
+        if data:sub(-1) == "\n" then data = data:sub(1, -2) end
+        if #data < 32 or #data > 4096 or data:find("[^!-~]") then return nil end
+        return data
+    end)
+    if not ok or not key then
+        rspamd_logger.errx(rspamd_config, "OpenSigWeave: protected Engine key unavailable or invalid")
+        return
+    end
+    ENGINE_API_KEY = key
+end
 local API_URL_BASE = module_options.api_url
 local REQUEST_TIMEOUT = tonumber(module_options.timeout) or 5.0
 local INLINE_IMAGE_MODE = module_options.inline_images or "external"

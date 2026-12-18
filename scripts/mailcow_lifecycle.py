@@ -147,7 +147,7 @@ def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
 
     for root in roots:
         if os.path.lexists(root):
-            setup.mount._trusted_directory(root)
+            setup.mount._trusted_directory(root, mailcow_root=root)
             if any(p == root or p.is_relative_to(root) for p in mounted):
                 raise ValueError("Adapter storage contains a mounted filesystem")
             visit(root)
@@ -255,7 +255,15 @@ class MailcowLifecycle:
     def resolve_root(self, value: str) -> Path:
         try:
             return setup.mailcow_root(value)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except ValueError as exc:
+            reason = str(exc)
+            # Mailcow's ACL preflight has already sanitized the diagnostic.
+            # Preserve the exact rejecting path, not arbitrary exception text.
+            if reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200 and all(
+                    32 <= ord(ch) < 127 for ch in reason):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
+        except (OSError, subprocess.SubprocessError):
             raise LifecycleError(Exit.UNAVAILABLE, "MAILCOW_PROJECT_UNAVAILABLE") from None
 
     def default_root(self) -> str | None:
@@ -352,8 +360,21 @@ class MailcowLifecycle:
     def _probe(args: list[str], cwd: Path) -> str:
         # Fixed commands, no shell and no secret in arguments. Do not expose
         # command output or environment to status consumers.
+        if args[:2] == ["docker", "compose"] and len(args) > 2 and args[2] != "version":
+            if __package__:
+                from . import mailcow_compose_snapshot as snapshot
+            else:
+                import mailcow_compose_snapshot as snapshot
+            if snapshot.approved(cwd):
+                args = snapshot.command(cwd, args[2:])
+                environment = snapshot.environment()
+            else:
+                environment = None
+        else:
+            environment = None
         result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                                check=True, timeout=20)
+                                check=True, timeout=20,
+                                **({"env": environment} if environment is not None else {}))
         if len(result.stdout) > 16384:
             raise ValueError("oversized compatibility probe")
         return result.stdout.strip()
@@ -433,7 +454,8 @@ class MailcowLifecycle:
             raise LifecycleError(Exit.INTEGRITY, "MAILCOW_PREFLIGHT_FAILED") from None
 
     def apply(self, ctx: Context, candidate: Candidate, *, engine_url: str | None,
-              adopt: bool, failure_policy: str | None) -> None:
+              adopt: bool, failure_policy: str | None,
+              protected_engine_key: bool = False) -> None:
         self.verify_source(candidate)
         url = self._url(ctx, engine_url)
         if setup.load_state():
@@ -441,13 +463,46 @@ class MailcowLifecycle:
         try:
             setup.prepare(ctx.root, candidate.source, candidate.revision, url,
                           failure_policy, adopt_unmanaged=adopt,
-                          engine_key=self._provisioning_key)
+                          engine_key=self._provisioning_key,
+                          protected_engine_key=protected_engine_key)
             setup.activate(ctx.root)
-        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError) as exc:
+            # Preserve the ACL verifier's bounded path-specific diagnosis
+            # without exposing arbitrary subprocess output or secrets.
+            reason = str(exc)
+            if (reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200
+                    and all(32 <= ord(ch) < 127 for ch in reason)):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
             code = Exit.RECOVERY if os.path.lexists(setup.JOURNAL) else Exit.FAILED
             raise LifecycleError(code, "MAILCOW_APPLY_FAILED_CHECK_LOCAL_STATE") from None
         finally:
             self._provisioning_key = None
+
+    def plan_protected_key_migration(self, ctx: Context) -> dict:
+        try:
+            with _quiet():
+                return setup.plan_protected_key_migration(ctx.root)
+        except (OSError, ValueError, subprocess.SubprocessError, UnicodeError) as exc:
+            reason = str(exc)
+            # Do not expose arbitrary host paths or secret-bearing failures.
+            allowed = {
+                "PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED",
+                "PROTECTED_KEY_ALREADY_CONFIGURED",
+                "PROTECTED_KEY_MIGRATION_ACTIVE_EXTERNAL_MOUNT_REQUIRED",
+                "PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED",
+                "PROTECTED_KEY_MIGRATION_CONFIG_CHANGED",
+                "PROTECTED_KEY_MIGRATION_FOREIGN_KEY_PATH",
+                "PROTECTED_KEY_MIGRATION_PARENT_NOT_PRIVATE",
+            }
+            if reason in allowed:
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            if reason.startswith("OSW-BST-002 path=") and len(reason) <= 1200 and all(
+                    32 <= ord(ch) < 127 for ch in reason):
+                raise LifecycleError(Exit.INTEGRITY, reason) from None
+            raise LifecycleError(Exit.INTEGRITY, "PROTECTED_KEY_MIGRATION_PREFLIGHT_FAILED") from None
+
+    def migrate_protected_key(self, ctx: Context) -> None:
+        self._call(setup.migrate_protected_engine_key, ctx)
 
     def repair(self, ctx: Context, candidate: Candidate) -> None:
         """Restore only absent, hash-proven immutable files; never overwrite drift."""
