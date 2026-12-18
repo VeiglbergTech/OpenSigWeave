@@ -844,6 +844,14 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
             print(recovery_guidance(backup))
 
 
+def stable_tag_key(tag: str) -> tuple[int, int, int, int]:
+    """Numeric order for stable tags: YYYY.MM[.N][-secX] compared numerically."""
+    matched = re.fullmatch(r"(20\d\d)\.(0[1-9]|1[0-2])(?:\.([1-9]\d*))?(?:-sec([1-9]\d*))?", tag or "")
+    if matched is None:
+        raise DeploymentError("Invalid stable release tag", 4)
+    return int(matched[1]), int(matched[2]), int(matched[3] or 0), int(matched[4] or 0)
+
+
 def bundle_main(args) -> int:
     """Keep normal update.sh flags while refusing beta/source operations in bundle mode."""
     from release_bundle import read_manifest, release_commit_sha, fetch_verified_bundle
@@ -860,7 +868,7 @@ def bundle_main(args) -> int:
         print(f"OpenSigWeave release: {installed_tag} | channel: main | commit: {installed}")
         return 0
     release_tag = latest_release(stable_only=True)
-    if release_tag < installed_tag:
+    if stable_tag_key(release_tag) < stable_tag_key(installed_tag):
         raise DeploymentError("Refusing to downgrade the installed stable release", 4)
     remote = release_commit_sha(release_tag)
     if release_tag == installed_tag and remote != installed:

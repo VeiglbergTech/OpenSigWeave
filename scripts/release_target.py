@@ -16,7 +16,10 @@ except ModuleNotFoundError:  # imported as scripts.release_target by CI
 
 REPO = "VeiglbergTech/OpenSigWeave"
 URL = "https://api.github.com/repos/" + REPO + "/releases?per_page=100"
-TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])(?:-(?:alpha|beta)[1-9]\d*)?$|20\d\d\.(?:0[1-9]|1[0-2])-(?:alpha|beta)$")
+STABLE_TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?(?:-sec[1-9]\d*)?$")
+TAG = re.compile(
+    r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?(?:-sec[1-9]\d*|-(?:alpha|beta)(?:[1-9]\d*)?)?$"
+)
 
 
 def latest_release(*, fetch=None, stable_only: bool = False) -> str:
@@ -47,7 +50,7 @@ def latest_release(*, fetch=None, stable_only: bool = False) -> str:
             and TAG.fullmatch(row["tag_name"])
             and isinstance(row.get("published_at"), str)
             and (not stable_only or (row.get("prerelease") is False
-                                     and re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", row["tag_name"])))
+                                     and STABLE_TAG.fullmatch(row["tag_name"])))
         ]
         if not candidates:
             raise ValueError("No published main release found")

@@ -884,6 +884,15 @@ class UpdateTests(unittest.TestCase):
             {"status": "verified", "file_key": "real.age", "location_name": "local"}
         ))
 
+    def test_stable_tag_key_orders_security_and_patch_versions_numerically(self):
+        self.assertLess(update.stable_tag_key("2026.11"), update.stable_tag_key("2026.11-sec1"))
+        self.assertLess(update.stable_tag_key("2026.11-sec1"), update.stable_tag_key("2026.11-sec2"))
+        self.assertLess(update.stable_tag_key("2026.11-sec2"), update.stable_tag_key("2026.11-sec10"))
+        self.assertLess(update.stable_tag_key("2026.11.2"), update.stable_tag_key("2026.11.10"))
+        for bad in ("2026.11-sec0", "2026.11-beta", "2026.11-rehearsal1"):
+            with self.subTest(bad=bad), self.assertRaises(common.DeploymentError):
+                update.stable_tag_key(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

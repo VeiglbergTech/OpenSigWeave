@@ -180,6 +180,7 @@ The in-repository documentation remains the current reference while the separate
 | [Adapter architecture](docs/ADAPTERS.md) | Supported engine contract and adapter design |
 | [Backup and restore](docs/BACKUP_RESTORE_DESIGN.md) | Backup scope and recovery limits |
 | [Release and GHCR publishing](docs/RELEASE_PROCESS.md) | Alpha/beta/stable version tags, images and approval policy |
+| [Security-only release train](docs/SECURITY_RELEASE_TRAIN.md) | Stable CVE hotfixes (`YYYY.MM-secN`), dual-arch digest verification, rehearsal and rollback |
 
 ## Frequently asked questions about OpenSigWeave
 
@@ -213,7 +214,7 @@ The original project's **Rspamd signature injection engine** drew heavily on the
 
 ## Development, security and license
 
-The project uses exactly three Git branches: **`dev`** for development, **`beta`** for CI-verified code and **`main`** for explicitly approved releases. Release versions follow `YYYY.MM-alpha`, `YYYY.MM-alpha1`, `YYYY.MM-beta` and `YYYY.MM`. Moving GHCR image aliases are `alpha`, `beta` and `latest` (stable only). The image publishing CI never automatically approves `main`.
+The project uses three permanent Git branches: **`dev`** for development, **`beta`** for CI-verified code and **`main`** for explicitly approved releases (with short-lived `security/YYYY.MM-secN` security-patch PR branches cherry-picked cleanly from `dev` onto `main`). Release versions follow `YYYY.MM-alpha`, `YYYY.MM-alpha1`, `YYYY.MM-beta`, `YYYY.MM`, and security patches `YYYY.MM-sec1` / `YYYY.MM.1` (plus `-rehearsal1`). Moving GHCR image aliases are `alpha`, `beta`, `latest` (stable only), and `rehearsal`. The image publishing CI never automatically approves `main`.
 
 A separate, minimal main release installer format is under development. It
 removes the host Git requirement for **future releases with a verified release

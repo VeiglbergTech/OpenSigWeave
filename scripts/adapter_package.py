@@ -29,7 +29,7 @@ SCHEMA = 1
 SEMVER = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
-ENGINE = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
+ENGINE = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?\Z")
 CHANNELS = ("stable", "beta")
 MAX_MANIFEST = 64 * 1024
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -45,8 +45,11 @@ ASSETS = (
     "scripts/adapter_lock.py",
     "scripts/adapter_package.py",
     "scripts/adapter_trust.py",
+    "scripts/mailcow_acl_trust.py",
+    "scripts/mailcow_compose_snapshot.py",
     "scripts/mailcow_lifecycle.py",
     "scripts/mailcow_policy_mount.py",
+    "scripts/mailcow_rspamd_runtime.py",
     "scripts/mailcow_setup.py",
     "scripts/osw_adapter.py",
     "scripts/sync_domain_policy.py",

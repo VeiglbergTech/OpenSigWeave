@@ -54,6 +54,9 @@ LIFECYCLE_HELPER = "scripts/mailcow_lifecycle.py"
 PACKAGE_HELPER = "scripts/adapter_package.py"
 DISTRIBUTION_HELPER = "scripts/adapter_distribution.py"
 TRUST_HELPER = "scripts/adapter_trust.py"
+COMPOSE_SNAPSHOT_HELPER = "scripts/mailcow_compose_snapshot.py"
+ACL_TRUST_HELPER = "scripts/mailcow_acl_trust.py"
+RSPAMD_RUNTIME_HELPER = "scripts/mailcow_rspamd_runtime.py"
 LAUNCHER = Path("/usr/local/bin/osw-adapter")
 STORAGE_ROOT: Path | None = None
 STORAGE_IGNORE = b"# OpenSigWeave managed local data; never commit secrets or backups\n*\n"
@@ -76,6 +79,14 @@ def run(args: list[str], cwd: Path | None = None) -> None:
         options.update(adapter_lock.sync_subprocess_options())
     if QUIET_COMMANDS:
         options.update(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+    if len(args) >= 3 and args[:2] == ["docker", "compose"] and cwd is not None:
+        if __package__:
+            from . import mailcow_compose_snapshot as snapshot
+        else:
+            import mailcow_compose_snapshot as snapshot
+        if snapshot.approved(cwd):
+            args = snapshot.command(cwd, args[2:])
+            options["env"] = snapshot.environment()
     subprocess.run(args, cwd=cwd, check=True, **options)
 
 
@@ -221,15 +232,36 @@ def root_only() -> None:
 
 
 def mailcow_root(value: str) -> Path:
-    root = Path(value).resolve(strict=True)
-    if not (root / "docker-compose.yml").is_file() and not (root / "compose.yaml").is_file():
+    requested = Path(value)
+    if not requested.is_absolute() or ".." in requested.parts:
+        raise ValueError("Expected an absolute normalized Mailcow root")
+    # Reject replaced/symlinked ancestors before any root-run Docker Compose.
+    mount._trusted_directory(requested, mailcow_root=requested)
+    root = requested.resolve(strict=True)
+    if root != requested:
+        raise ValueError(f"OSW-BST-002 path={requested} reason=SYMLINKED_MAILCOW_ROOT")
+    compose = root / "docker-compose.yml"
+    if not compose.is_file() and (root / "compose.yaml").is_file():
+        compose = root / "compose.yaml"
+    if not compose.is_file():
         raise ValueError("Run this command from the Mailcow Docker Compose directory")
+    if mount._protected_regular(compose) is None:
+        raise ValueError("Missing protected Mailcow Compose file")
     rspamd = root / "data/conf/rspamd"
-    if not rspamd.is_dir():
-        raise ValueError("Mailcow Rspamd configuration directory was not found")
-    services = subprocess.run(["docker", "compose", "config", "--services"],
-                              cwd=root, capture_output=True, text=True, check=True)
-    if "rspamd-mailcow" not in services.stdout.splitlines():
+    mount._trusted_directory(rspamd, mailcow_root=root)
+    # This subprocess interprets root-run project configuration: never start
+    # it before verifying the containing directories and input file.
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    if snapshot.approved(root):
+        present = "rspamd-mailcow" in snapshot.read(root)["services"]
+    else:
+        services = subprocess.run(["docker", "compose", "config", "--services"],
+                                  cwd=root, capture_output=True, text=True, check=True)
+        present = "rspamd-mailcow" in services.stdout.splitlines()
+    if not present:
         raise ValueError("Current Compose project has no rspamd-mailcow service")
     return root
 
@@ -344,7 +376,8 @@ def load_state() -> dict | None:
                              "failure_policy", "adapter_settings", "legacy_backup_sha256",
                              "update_backup_sha256", "activation_status", "installer_hash",
                              "service_hash", "timer_hash", "mount_hash", "override_hash", "management_revision", "lock_hash", "manager_hash", "lifecycle_hash", "launcher_hash",
-                             "package_hash", "distribution_hash", "trust_hash"}
+                             "package_hash", "distribution_hash", "trust_hash", "protected_key_sha256",
+                             "compose_snapshot_hash", "acl_trust_hash", "rspamd_runtime_hash"}
             or not COMMIT.fullmatch(value["revision"])
             or not isinstance(value["sync_hash"], str)
             or not re.fullmatch(r"[a-f0-9]{64}", value["sync_hash"])
@@ -354,12 +387,16 @@ def load_state() -> dict | None:
                 r"[a-f0-9]{64}", str(value["legacy_backup_sha256"])))
             or ("update_backup_sha256" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["update_backup_sha256"])))
-            or ("installer_hash" in value and not re.fullmatch(
+            or ("protected_key_sha256" in value and not re.fullmatch(
+                 r"[a-f0-9]{64}", str(value["protected_key_sha256"])))
+             or ("protected_key_sha256" in value and "mount_hash" not in value)
+             or ("installer_hash" in value and not re.fullmatch(
                 r"[a-f0-9]{64}", str(value["installer_hash"])))
             or any(name in value and not re.fullmatch(r"[a-f0-9]{64}", str(value[name]))
                    for name in ("service_hash", "timer_hash", "mount_hash", "override_hash", "lock_hash",
                                 "manager_hash", "lifecycle_hash", "launcher_hash",
-                                "package_hash", "distribution_hash", "trust_hash"))
+                                "package_hash", "distribution_hash", "trust_hash",
+                                 "compose_snapshot_hash", "acl_trust_hash", "rspamd_runtime_hash"))
             or (any(name in value for name in ("package_hash", "distribution_hash", "trust_hash"))
                 and not all(name in value for name in ("package_hash", "distribution_hash", "trust_hash",
                                                        "manager_hash", "lifecycle_hash", "launcher_hash")))
@@ -517,9 +554,12 @@ def _restore_legacy(root: Path, payload: bytes, *, preserve_policy: bool = False
 
 
 def managed_block(url: str, secret: str, failure_policy: str = "enabled",
-                  adapter_settings: dict | None = None, *, external: bool = False) -> str:
+                  adapter_settings: dict | None = None, *, external: bool = False,
+                  key_from_mount: bool = False) -> str:
     if failure_policy not in ("enabled", "disabled"):
         raise ValueError("Failure Policy must be enabled or disabled")
+    if key_from_mount and not external:
+        raise ValueError("Protected Engine key requires the external policy mount")
     settings = adapter_settings or {"inline_images": "external",
                                    "max_response_size": 6291456, "timeout": 5.0}
     if not valid_adapter_settings(settings):
@@ -528,7 +568,8 @@ def managed_block(url: str, secret: str, failure_policy: str = "enabled",
     return (BEGIN + "\n"
             + "opensigweave {\n"
             + "  api_url = " + json.dumps(url) + ";\n"
-            + "  engine_api_key = " + json.dumps(secret) + ";\n"
+            + ("  engine_api_key_file = " + json.dumps(mount.KEY_TARGET + "/engine.key") + ";\n"
+               if key_from_mount else "  engine_api_key = " + json.dumps(secret) + ";\n")
             + "  failure_policy = " + json.dumps(failure_policy) + ";\n"
             + "  domain_policy_file = " + json.dumps(
                 mount.POLICY_TARGET + "/" + mount.POLICY_FILENAME if external
@@ -561,7 +602,9 @@ def split_config(existing: str, state: dict | None, key: str | None = None) -> t
         # Reconstruct the entire expected block from the root-only key and
         # saved endpoint. No password-derived hash or MAC is ever stored.
         if not hmac.compare_digest(old, managed_block(engine_url(state["engine_url"]), key, state.get("failure_policy", "enabled"),
-                                             state.get("adapter_settings"), external=bool(state.get("override_hash")))):
+                                             state.get("adapter_settings"),
+                                              external=bool(state.get("override_hash") or state.get("protected_key_sha256")),
+                                              key_from_mount=bool(state.get("protected_key_sha256")))):
             raise ValueError("Existing managed configuration was changed; refusing to overwrite")
         existing = head + tail
     if re.search(r"(?m)^\s*opensigweave\s*\{", existing):
@@ -591,6 +634,18 @@ def _key(*, create: bool = True) -> str:
     SECRET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic(SECRET, (value + "\n").encode(), 0o600)
     return value
+
+
+def _verify_protected_key(state: dict, key: str | None = None) -> None:
+    """Verify staged external Engine key against the protected local key."""
+    expected_sha = state.get("protected_key_sha256")
+    if not expected_sha:
+        return
+    mount.verify_staged_engine_key(expected_sha)
+    material = ((key if key is not None else _key(create=False)) + "\n").encode("ascii")
+    if not hmac.compare_digest(mount.key_digest(material), expected_sha):
+        raise ValueError("OSW-BST-002 path=" + str(mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME)
+                         + " reason=PROTECTED_KEY_MISMATCH")
 
 
 def _policy_path(root: Path, state: dict | None = None) -> Path:
@@ -661,6 +716,9 @@ def _manager_assets() -> tuple:
         (RUNTIME / "adapter_package.py", PACKAGE_HELPER, "package_hash", 0o644),
         (RUNTIME / "adapter_distribution.py", DISTRIBUTION_HELPER, "distribution_hash", 0o644),
         (RUNTIME / "adapter_trust.py", TRUST_HELPER, "trust_hash", 0o644),
+        (RUNTIME / "mailcow_compose_snapshot.py", COMPOSE_SNAPSHOT_HELPER, "compose_snapshot_hash", 0o644),
+        (RUNTIME / "mailcow_acl_trust.py", ACL_TRUST_HELPER, "acl_trust_hash", 0o644),
+        (RUNTIME / "mailcow_rspamd_runtime.py", RSPAMD_RUNTIME_HELPER, "rspamd_runtime_hash", 0o644),
     )
 
 
@@ -675,6 +733,9 @@ def _verify_mount_helper(state: dict) -> None:
         ("package_hash", "adapter_package.py", "signed package verifier"),
         ("distribution_hash", "adapter_distribution.py", "release distribution"),
         ("trust_hash", "adapter_trust.py", "publisher trust"),
+        ("compose_snapshot_hash", "mailcow_compose_snapshot.py", "protected Compose helper"),
+        ("acl_trust_hash", "mailcow_acl_trust.py", "Mailcow ACL trust helper"),
+        ("rspamd_runtime_hash", "mailcow_rspamd_runtime.py", "protected Rspamd runtime helper"),
     ):
         if state.get(label):
             content = checked_regular(RUNTIME / name)
@@ -684,6 +745,7 @@ def _verify_mount_helper(state: dict) -> None:
 
 
 def _check_mount_plan(root: Path, state: dict | None) -> None:
+    mount.KEY_MOUNT_ENABLED = bool(state and state.get("protected_key_sha256"))
     recorded = state.get("override_hash") if state else None
     mount.plan_override(root, recorded_sha=recorded)
     mount.verify_effective_config(mount.effective_config(root), required=bool(recorded))
@@ -726,6 +788,8 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
         "timer": TIMER,
         "update-backup": UPDATE_BACKUP,
         "external-policy": mount.POLICY_DIRECTORY / mount.POLICY_FILENAME,
+        **({"external-engine-key": mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME}
+           if mount.KEY_MOUNT_ENABLED else {}),
         "override": root / mount.OVERRIDE_NAME,
         "runtime:mount": RUNTIME / "mailcow_policy_mount.py",
         "runtime:lock": RUNTIME / "adapter_lock.py",
@@ -738,17 +802,34 @@ def _transaction_paths(root: Path) -> dict[str, Path]:
     }
 
 
-def _snapshot(root: Path) -> bytes:
+def _snapshot(root: Path, *, key_rollback_sha256: str | None = None,
+              key_migration: dict | None = None) -> bytes:
     entries = {}
     preserve_legacy = _legacy_policy_untrusted(root)
     for label, path in _transaction_paths(root).items():
         # The old Mailcow-owned file may be attacker-writable by its owner.
         # Never copy its bytes into trusted storage or replace its ownership.
-        contents = None if label == "policy" and preserve_legacy else checked_regular(path)
+        contents = (None if label == "policy" and preserve_legacy else
+                    mount._protected_regular(path, limit=4097) if label == "external-engine-key"
+                    else checked_regular(path))
         entries[label] = None if contents is None else base64.b64encode(contents).decode("ascii")
-    snapshot = {"version": 5 if STORAGE_ROOT is None else 6,
+    snapshot = {"version": 7 if mount.KEY_MOUNT_ENABLED else (5 if STORAGE_ROOT is None else 6),
                 "root": str(root), "files": entries,
                 "preserve_legacy_policy": preserve_legacy}
+    if mount.KEY_MOUNT_ENABLED:
+        snapshot["local_storage"] = STORAGE_ROOT is not None
+    if key_migration is not None:
+        if not mount.KEY_MOUNT_ENABLED or set(key_migration) != {"old_override_sha256", "new_override_sha256"}:
+            raise ValueError("Invalid protected-key migration journal metadata")
+        snapshot["protected_key_migration"] = key_migration
+    if mount.KEY_MOUNT_ENABLED:
+        digest_value = key_rollback_sha256
+        if digest_value is None:
+            current = load_state()
+            digest_value = current.get("protected_key_sha256") if current else None
+        if not isinstance(digest_value, str) or not re.fullmatch(r"[a-f0-9]{64}", digest_value):
+            raise ValueError("Missing tracked protected key recovery identity")
+        snapshot["key_rollback_sha256"] = digest_value
     if STORAGE_ROOT is not None:
         snapshot["rspamd_references"] = rspamd_references(root)
     return (json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -770,18 +851,40 @@ def _previous_revision(snapshot: bytes) -> bytes:
 def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (),
                       validate_only: bool = False) -> None:
     data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid or foreign Mailcow recovery snapshot")
+    version = data.get("version")
+    mount.KEY_MOUNT_ENABLED = version == 7
     paths = _transaction_paths(root)
-    if (not isinstance(data, dict) or data.get("version") not in (1, 2, 3, 4, 5, 6)
-            or (data["version"] == 6) != (STORAGE_ROOT is not None)):
+    if (version not in (1, 2, 3, 4, 5, 6, 7)
+            or (version == 6 and STORAGE_ROOT is None)
+            or (version == 7 and (type(data.get("local_storage")) is not bool
+                                   or data["local_storage"] != (STORAGE_ROOT is not None)))
+            or (version in (1, 2, 3, 4, 5) and STORAGE_ROOT is not None)):
         raise ValueError("Invalid or foreign Mailcow recovery snapshot")
     required = {"version", "root", "files"}
-    if data["version"] == 6:
+    if data["version"] == 7:
+        required.add("local_storage")
+    if data["version"] == 6 or (data["version"] == 7 and STORAGE_ROOT is not None):
         required.add("rspamd_references")
         refs = data.get("rspamd_references")
         if (not isinstance(refs, list) or not all(isinstance(item, str) for item in refs)
                 or len(set(refs)) != len(refs) or not set(refs) <= set(FILES.values())):
             raise ValueError("Invalid central Rspamd recovery references")
         rspamd_references(root)
+    migration = data.get("protected_key_migration")
+    if migration is not None:
+        if (version != 7 or not isinstance(migration, dict)
+                or set(migration) != {"old_override_sha256", "new_override_sha256"}
+                or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                       for value in migration.values())):
+            raise ValueError("Invalid protected-key migration checkpoint")
+        required.add("protected_key_migration")
+    if data["version"] == 7:
+        required.add("key_rollback_sha256")
+        if not isinstance(data.get("key_rollback_sha256"), str) or not re.fullmatch(
+                r"[a-f0-9]{64}", data["key_rollback_sha256"]):
+            raise ValueError("Invalid protected key recovery identity")
     if data["version"] < 5:
         for name in ("runtime:package", "runtime:distribution", "runtime:trust"):
             paths.pop(name)
@@ -814,17 +917,31 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         # Validate all target types before modifying any file.
         if label not in retain:
             _safe_parents(path)
-            current = checked_regular(path)
+            current = (mount._protected_regular(path, limit=4097)
+                       if label == "external-engine-key" else checked_regular(path))
+            if label == "external-engine-key" and current is not None:
+                expected_key = (data["key_rollback_sha256"] if encoded is None
+                                else digest(raw))
+                mount.verify_staged_engine_key(expected_key)
             if label == "launcher":
                 if any(value is not None and value != launcher_bytes() for value in (raw, current)):
                     raise ValueError("Foreign or changed adapter launcher; refusing recovery")
             if label == "override":
                 expected = mount.override_bytes()
-                if (raw is not None and raw != expected) or (current is not None and current != expected):
-                    raise ValueError("Foreign or changed Compose override; refusing recovery")
-                if STORAGE_ROOT is not None or raw is not None or current is not None:
-                    mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
-                                        allow_pending_reference=STORAGE_ROOT is not None)
+                if migration is not None:
+                    if (raw is None or digest(raw) != migration["old_override_sha256"]
+                            or digest(expected) != migration["new_override_sha256"]
+                            or current not in (raw, expected)):
+                        raise ValueError("Protected-key migration Compose override changed; refusing recovery")
+                    # The pathname is still independently protected; old/new
+                    # bytes are accepted only with the journaled digests.
+                    mount._trusted_directory(path.parent)
+                else:
+                    if (raw is not None and raw != expected) or (current is not None and current != expected):
+                        raise ValueError("Foreign or changed Compose override; refusing recovery")
+                    if STORAGE_ROOT is not None or raw is not None or current is not None:
+                        mount.plan_override(root, recorded_sha=digest(expected) if current is not None else None,
+                                            allow_pending_reference=STORAGE_ROOT is not None)
         records[label] = raw
     if validate_only:
         return
@@ -832,7 +949,24 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
         if label in retain:
             continue
         raw = records[label]
+        if label == "external-engine-key":
+            if raw is None:
+                if os.path.lexists(path):
+                    mount.discard_staged_engine_key(data["key_rollback_sha256"])
+            elif not os.path.lexists(path):
+                if not raw.endswith(b"\n"):
+                    raise ValueError("Invalid external Engine key recovery material")
+                created, created_sha = mount.stage_protected_engine_key(raw[:-1].decode("ascii"))
+                if not hmac.compare_digest(created_sha, digest(raw)):
+                    raise ValueError("Protected Engine key recovery integrity mismatch")
+            continue
         if label == "override":
+            if migration is not None:
+                if raw != checked_regular(path):
+                    destination = mount.OVERRIDE_SOURCE or path
+                    mount._trusted_directory(destination.parent)
+                    atomic(destination, raw, 0o644)
+                continue
             if STORAGE_ROOT is not None:
                 mount.restore_pending_override(root, raw)
                 continue
@@ -848,13 +982,22 @@ def _restore_snapshot(root: Path, payload: bytes, *, retain: tuple[str, ...] = (
                                       "update-backup"} else
                     0o755 if label in ("runtime:installer", "launcher") else 0o644)
             atomic(path, raw, mode)
-    if data["version"] == 6:
+    if data["version"] == 6 or (data["version"] == 7 and STORAGE_ROOT is not None):
         set_rspamd_references(root, data["rspamd_references"])
 
 
 def _require_no_pending_transaction() -> None:
     if checked_regular(JOURNAL) is not None:
         raise ValueError("Interrupted Mailcow transaction: run 'recover' and inspect status first")
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    if snapshot.has_pending():
+        raise ValueError(
+            "OSW-BST-002 code=OSW-SNP-002 reason=COMPOSE_SNAPSHOT_REPLACEMENT_PENDING: "
+            "run 'recover' or '--recover-replacement' first"
+        )
 
 
 def _timer_runtime() -> dict:
@@ -965,6 +1108,11 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
     # external snapshot across rollback, but restore it if it was removed
     # as part of an interrupted explicit uninstall/cross-layout rollback.
     retain = ("policy",)
+    migration = data.get("protected_key_migration")
+    if migration is not None:
+        # Keep the new key accessible until the previous running container
+        # and override have been restored. Do not remove it mid-recreate.
+        retain += ("external-engine-key",)
     if (data["files"].get("override") is not None
             and checked_regular(mount.POLICY_DIRECTORY / mount.POLICY_FILENAME) is not None):
         retain += ("external-policy",)
@@ -973,6 +1121,9 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
     if checked_regular(TIMER) is not None and data["files"]["timer"] is None:
         _disable_timer()
     _restore_snapshot(root, payload, retain=retain)
+    if migration is not None:
+        # The snapshot restores the previous inline-key installation.
+        mount.KEY_MOUNT_ENABLED = False
     if runtime["recreate"]:
         run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
              "rspamd-mailcow"], root)
@@ -983,12 +1134,28 @@ def _runtime_restore(root: Path, payload: bytes) -> None:
         else:
             _verify_no_active_mount(root)
     _restore_timer_runtime(runtime)
+    if migration is not None:
+        expected_sha = data["key_rollback_sha256"]
+        target = mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME
+        if os.path.lexists(target):
+            mount.discard_staged_engine_key(expected_sha)
 
 
 def recover(root: Path) -> None:
     """Explicit, operator-owned recovery after interruption; never implicit."""
+    if __package__:
+        from . import mailcow_compose_snapshot as snapshot
+    else:
+        import mailcow_compose_snapshot as snapshot
+    recovered_snapshot = False
+    if snapshot.has_pending():
+        snapshot.recover_replacement(root)
+        recovered_snapshot = True
     payload = checked_regular(JOURNAL)
     if payload is None:
+        if recovered_snapshot:
+            print("Recovered previous protected Compose snapshot; validate Rspamd and SMTP before acceptance")
+            return
         raise ValueError("No interrupted Mailcow transaction to recover")
     data = json.loads(payload)
     if "runtime_recovery" in data:
@@ -1009,7 +1176,8 @@ def _assert_source(source: Path, revision: str) -> dict[str, bytes]:
         raise ValueError("A pinned 40-character release revision is required")
     files = (*FILES, "scripts/sync_domain_policy.py", "scripts/mailcow_setup.py", MOUNT_HELPER,
              LOCK_HELPER, MANAGER_HELPER, LIFECYCLE_HELPER, PACKAGE_HELPER,
-             DISTRIBUTION_HELPER, TRUST_HELPER)
+             DISTRIBUTION_HELPER, TRUST_HELPER, COMPOSE_SNAPSHOT_HELPER,
+             ACL_TRUST_HELPER, RSPAMD_RUNTIME_HELPER)
     values = {}
     for name in files:
         payload = checked_regular(source / name)
@@ -1074,6 +1242,7 @@ def status(root: Path, *, allow_legacy_migration: bool = False) -> None:
     _require_legacy_backup(state)
     _verify_managed_units(state)
     _verify_mount_helper(state)
+    _verify_protected_key(state)
     if state.get("override_hash"):
         _check_mount_plan(root, state)
         if state.get("activation_status") == "configured-unverified":
@@ -1120,12 +1289,17 @@ def prepare(root: Path, source: Path, revision: str, url: str,
             system_senders: list[str] | None = None,
             max_message_size_mib: int | None = None,
             max_output_size_mib: int | None = None,
-            confirm_isolated_capacity_test: bool = False, *, engine_key: str | None = None) -> None:
+            confirm_isolated_capacity_test: bool = False, *, engine_key: str | None = None,
+            protected_engine_key: bool = False) -> None:
     _require_no_pending_transaction()
     values = _assert_source(source, revision)
     url = engine_url(url)
     policy_was_requested = failure_policy is not None
     previous = load_state()
+    if previous:
+        _verify_protected_key(previous)
+    if protected_engine_key and (previous is not None or adopt_unmanaged):
+        raise ValueError("Protected Engine key opt-in requires a fresh managed installation")
     if STORAGE_ROOT is not None:
         if adopt_unmanaged:
             raise ValueError("Manual adoption requires legacy layout until migration is supported")
@@ -1272,7 +1446,11 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         else:
             provision_key = True
     else:
-        key = _key(create=previous is None)
+        # Protected fresh installs must not create credentials before the
+        # durable transaction journal. Require signed provisioning or an
+        # existing protected key rather than falling back to interactive
+        # nontransactional secret creation.
+        key = _key(create=previous is None and not protected_engine_key)
     if len(key) < 32 or len(key) > 4096 or any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in key):
         raise ValueError("Invalid saved ENGINE_API_KEY")
     # Explicit adoption preserves the entire legacy configuration and module
@@ -1340,8 +1518,13 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         raise ValueError("Missing managed global adapter launcher")
     # Same-revision, intact and unchanged preparation is a true no-op:
     # no rewritten files, checkpoint, timer change or restart.
+    # Never write an inline secret even transiently on protected installs.
+    # An unactivated file-based adapter fails closed until its read-only bind
+    # mount is verified and the Rspamd container is recreated.
+    use_protected_key = bool(protected_engine_key or (previous and previous.get("protected_key_sha256")))
     block = managed_block(url, key, failure_policy, adapter_settings,
-                          external=bool(previous and previous.get("override_hash")))
+                          external=bool(use_protected_key or (previous and previous.get("override_hash"))),
+                          key_from_mount=use_protected_key)
     new_config = (rest + "\n\n" if rest else "") + block + "\n"
     if previous and previous["revision"] == revision and original_conf == new_config:
         print("Already prepared at the same revision; configuration left unchanged")
@@ -1357,11 +1540,17 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         runtime = _timer_runtime()
     else:
         runtime = None
+    if protected_engine_key:
+        mount.KEY_MOUNT_ENABLED = True
+        # Reject any existing cross-service/volume exposure of the future
+        # protected key parent BEFORE creating the credential.
+        mount.verify_effective_config(mount.effective_config(root), required=False)
     if provision_key:
         mount._trusted_directory(SECRET.parent.parent)
         SECRET.parent.mkdir(mode=0o700, exist_ok=True)
         mount._trusted_directory(SECRET.parent)
-    before = _snapshot(root)
+    protected_digest = mount.key_digest((key + "\n").encode("ascii")) if protected_engine_key else None
+    before = _snapshot(root, key_rollback_sha256=protected_digest)
     journal = _runtime_journal(before, runtime) if runtime is not None else before
     atomic(JOURNAL, journal, 0o600)
     try:
@@ -1371,6 +1560,10 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         if provision_key:
             mount._trusted_directory(SECRET.parent)
             mount._create_exclusive(SECRET, (key + "\n").encode(), mode=0o600)
+        if protected_engine_key:
+            staged, staged_sha = mount.stage_protected_engine_key(key)
+            if not hmac.compare_digest(staged_sha, protected_digest):
+                raise ValueError("Protected Engine key staged digest mismatch")
         if previous:
             checkpoint = _previous_revision(before)
             atomic(UPDATE_BACKUP, checkpoint, 0o600)
@@ -1434,14 +1627,20 @@ def prepare(root: Path, source: Path, revision: str, url: str,
                 "package_hash": digest(values[PACKAGE_HELPER]),
                 "distribution_hash": digest(values[DISTRIBUTION_HELPER]),
                 "trust_hash": digest(values[TRUST_HELPER]),
+                "compose_snapshot_hash": digest(values[COMPOSE_SNAPSHOT_HELPER]),
+                "acl_trust_hash": digest(values[ACL_TRUST_HELPER]),
+                "rspamd_runtime_hash": digest(values[RSPAMD_RUNTIME_HELPER]),
                 "launcher_hash": digest(launcher_bytes()),
                 "activation_status": "prepared",
             }
             if adapter_settings:
                 next_state["adapter_settings"] = adapter_settings
+            if protected_digest:
+                next_state["protected_key_sha256"] = protected_digest
             if previous:
                 next_state["update_backup_sha256"] = digest(checkpoint)
-                for label in ("service_hash", "timer_hash", "override_hash"):
+                for label in ("service_hash", "timer_hash", "override_hash",
+                              "protected_key_sha256"):
                     if label in previous:
                         next_state[label] = previous[label]
             if legacy:
@@ -1502,6 +1701,12 @@ def _verify_active_mount(root: Path, recorded_sha: str) -> None:
     run(["docker", "compose", "exec", "-T", "--user", "_rspamd", "rspamd-mailcow",
          "sh", "-c", 'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
          "osw-policy-check", target, mount.POLICY_TARGET], root)
+    if mount.KEY_MOUNT_ENABLED:
+        key_target = mount.KEY_TARGET + "/" + mount.PROTECTED_KEY_NAME
+        run(["docker", "compose", "exec", "-T", "--user", "_rspamd",
+             "rspamd-mailcow", "sh", "-c",
+             'test -r "$1" && test ! -w "$1" && test ! -w "$2"',
+             "osw-key-check", key_target, mount.KEY_TARGET], root)
     if STORAGE_ROOT is not None:
         if rspamd_references(root) != sorted(FILES.values()):
             raise ValueError("Missing Rspamd module reference")
@@ -1530,6 +1735,169 @@ def _require_equivalent_legacy_policy(root: Path) -> None:
         raise ValueError("Legacy policy is missing, invalid or differs from the active policy; refusing unsafe rollback")
 
 
+def plan_protected_key_migration(root: Path) -> dict:
+    """Read-only preflight for an already activated inline-key installation.
+
+    No key staging, Compose edits, daemon recreation or state changes occur.
+    A clean plan is NOT authorization to bypass the protected Compose boundary.
+    """
+    _require_no_pending_transaction()
+    state = load_state()
+    if not state or state.get("root") != str(root):
+        raise ValueError("PROTECTED_KEY_MIGRATION_MANAGED_INSTALL_REQUIRED")
+    if state.get("protected_key_sha256"):
+        raise ValueError("PROTECTED_KEY_ALREADY_CONFIGURED")
+    if not state.get("override_hash") or state.get("activation_status") != "configured-unverified":
+        raise ValueError("PROTECTED_KEY_MIGRATION_ACTIVE_EXTERNAL_MOUNT_REQUIRED")
+    # Verify the currently installed scripts, config, timer, policy and actual
+    # container before considering a future credential cutover.
+    status(root)
+    mount.KEY_MOUNT_ENABLED = False
+    old_override = mount.read_override(root)
+    if old_override != mount.override_bytes() or digest(old_override) != state["override_hash"]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED")
+    key = _key(create=False)
+    current = checked_regular(root / "data/conf/rspamd/rspamd.conf.local")
+    if current is None or not split_config(current.decode("utf-8"), state, key=key)[1]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+    # A migration cannot silently adopt a staged key or replace a foreign
+    # private directory or symlink. Existing host ancestors must be trusted.
+    target = mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME
+    if os.path.lexists(target) or os.path.lexists(mount.KEY_DIRECTORY):
+        raise ValueError("PROTECTED_KEY_MIGRATION_FOREIGN_KEY_PATH")
+    parent = mount.KEY_DIRECTORY.parent
+    if os.path.lexists(parent):
+        mount._trusted_directory(parent)
+        if stat.S_IMODE(parent.lstat().st_mode) & 0o077:
+            raise ValueError("PROTECTED_KEY_MIGRATION_PARENT_NOT_PRIVATE")
+    else:
+        mount._trusted_directory(parent.parent)
+    # Check that existing service/volume mount sources would not disclose the
+    # new key's parent. This does not open or trust unverified Compose inputs.
+    effective = mount.effective_config(root)
+    mount.verify_effective_config(effective)
+    mount.verify_future_key_parent_isolation(effective)
+    # Calculate deterministic, non-secret cutover artifacts now. A later
+    # transaction must revalidate the active state and these digests before
+    # publishing either artifact; a preflight result is not a stale approval.
+    mount.KEY_MOUNT_ENABLED = True
+    try:
+        candidate_override = mount.override_bytes()
+    finally:
+        mount.KEY_MOUNT_ENABLED = False
+    if candidate_override == old_override:
+        raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_NOT_CHANGED")
+    candidate_block = managed_block(
+        state["engine_url"], "", state.get("failure_policy", "enabled"),
+        state.get("adapter_settings"), external=True, key_from_mount=True)
+    if "  engine_api_key = " in candidate_block or key in candidate_block:
+        raise ValueError("PROTECTED_KEY_MIGRATION_INLINE_KEY_REJECTED")
+    return {
+        "candidate_override_sha256": digest(candidate_override),
+        "candidate_managed_block_sha256": digest(candidate_block.encode("utf-8")),
+        "current_override_sha256": state["override_hash"],
+        "eligible": True,
+        "mode": "read_only_preflight",
+        "installation_revision": state["revision"],
+        "current_policy_layout": "external",
+        "current_key_mode": "inline",
+        "target_key_mode": "read_only_mount",
+        "requires_protected_compose_cutover": True,
+        "requires_explicit_approval": True,
+        "changes_applied": False,
+    }
+
+
+def migrate_protected_engine_key(root: Path) -> None:
+    """Explicit, journaled cutover of an active managed inline-key installation.
+
+    Both Compose and the existing credential must already be in the trusted
+    boundary: migration does NOT relax the Mailcow ACL preflight.
+    """
+    plan = plan_protected_key_migration(root)
+    if not _systemd_available():
+        raise ValueError("PROTECTED_KEY_MIGRATION_SYSTEMD_REQUIRED")
+    state = load_state()
+    original_sha = plan["current_override_sha256"]
+    key = _key(create=False)
+    new_digest = mount.key_digest((key + "\n").encode("ascii"))
+    previous_override = mount.read_override(root)
+    previous_config_path = root / "data/conf/rspamd/rspamd.conf.local"
+    previous_config = checked_regular(previous_config_path).decode("utf-8")
+    _, old_block = split_config(previous_config, state, key=key)
+    if not old_block:
+        raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+    proposed_block = managed_block(
+        state["engine_url"], "", state.get("failure_policy", "enabled"),
+        state.get("adapter_settings"), external=True, key_from_mount=True)
+    if digest(proposed_block.encode("utf-8")) != plan["candidate_managed_block_sha256"]:
+        raise ValueError("PROTECTED_KEY_MIGRATION_PREVIEW_CHANGED")
+    new_config = previous_config.replace(old_block, proposed_block, 1)
+    old_project = mount.verify_effective_config(mount.effective_config(root))
+    mount.KEY_MOUNT_ENABLED = True
+    try:
+        proposed_override = mount.override_bytes()
+        if digest(proposed_override) != plan["candidate_override_sha256"]:
+            raise ValueError("PROTECTED_KEY_MIGRATION_PREVIEW_CHANGED")
+        metadata = {"old_override_sha256": original_sha,
+                    "new_override_sha256": digest(proposed_override)}
+        before = _snapshot(root, key_rollback_sha256=new_digest,
+                           key_migration=metadata)
+        runtime = _timer_runtime()
+        journal = _runtime_journal(before, runtime)
+        atomic(JOURNAL, journal, 0o600)
+        recreate_attempted = False
+        try:
+            staged, staged_sha = mount.stage_protected_engine_key(key)
+            if staged_sha != new_digest:
+                raise ValueError("PROTECTED_KEY_MIGRATION_STAGED_KEY_CHANGED")
+            _stop_policy_units()
+            mount.KEY_MOUNT_ENABLED = False
+            if (mount.read_override(root) != previous_override
+                    or digest(previous_override) != original_sha):
+                raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_CHANGED")
+            destination = mount.OVERRIDE_SOURCE or root / mount.OVERRIDE_NAME
+            mount._trusted_directory(destination.parent)
+            atomic(destination, proposed_override, 0o644)
+            mount.KEY_MOUNT_ENABLED = True
+            if mount.verify_effective_config(mount.effective_config(root)) != old_project:
+                raise ValueError("PROTECTED_KEY_MIGRATION_PROJECT_CHANGED")
+            if checked_regular(previous_config_path).decode("utf-8") != previous_config:
+                raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
+            atomic(previous_config_path, new_config.encode("utf-8"), 0o600)
+            # Journal the intent before the first potentially irreversible
+            # Docker recreation. An uncertain result requires explicit recover.
+            runtime["recreate"] = True
+            journal = _runtime_journal(before, runtime)
+            atomic(JOURNAL, journal, 0o600)
+            recreate_attempted = True
+            run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate",
+                 "rspamd-mailcow"], root)
+            _verify_active_mount(root, metadata["new_override_sha256"])
+            run(["docker", "compose", "exec", "-T", "rspamd-mailcow",
+                 "rspamadm", "configtest"], root)
+            run(["systemctl", "daemon-reload"])
+            run(["systemctl", "enable", "--now", TIMER.name])
+            state["protected_key_sha256"] = new_digest
+            state["override_hash"] = metadata["new_override_sha256"]
+            state["activation_status"] = "configured-unverified"
+            atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+        except Exception:
+            if recreate_attempted:
+                state["activation_status"] = "uncertain"
+                atomic(STATE, (json.dumps(state, sort_keys=True) + "\n").encode(), 0o600)
+            else:
+                _runtime_restore(root, journal)
+                JOURNAL.unlink()
+            raise
+        else:
+            JOURNAL.unlink()
+    finally:
+        current = load_state()
+        mount.KEY_MOUNT_ENABLED = bool(current and current.get("protected_key_sha256"))
+    print("Protected Engine key migration activated; SMTP delivery remains unverified.")
+
+
 def activate(root: Path) -> None:
     _require_no_pending_transaction()
     status(root, allow_legacy_migration=True)
@@ -1539,6 +1907,7 @@ def activate(root: Path) -> None:
     if not state.get("mount_hash"):
         raise ValueError("Prepare a verified mount-aware adapter release before activation")
     _check_mount_plan(root, state)
+    _verify_protected_key(state)
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", str(root)):
         raise ValueError("Mailcow directory contains unsupported systemd path characters")
     destination = mount.ensure_policy_directory()
@@ -1589,7 +1958,8 @@ def activate(root: Path) -> None:
         if not old:
             raise ValueError("Managed Rspamd block missing before activation")
         new = managed_block(state["engine_url"], _key(), state.get("failure_policy", "enabled"),
-                            state.get("adapter_settings"), external=True)
+                            state.get("adapter_settings"), external=True,
+                            key_from_mount=bool(state.get("protected_key_sha256")))
         if old != new:
             # Replace only the precise managed block, preserving all other bytes.
             atomic(path, original.replace(old, new, 1).encode(), 0o600)
@@ -1649,6 +2019,8 @@ def rollback_update(root: Path) -> None:
         raise ValueError("Checkpoint refers to a different Mailcow installation")
     external = bool(state.get("override_hash"))
     prior_external = bool(prior_state.get("override_hash"))
+    if state.get("protected_key_sha256") and not prior_state.get("protected_key_sha256"):
+        raise ValueError("PROTECTED_KEY_MIGRATION_OLD_RELEASE_NOT_COMPATIBLE")
     cross_layout = external and not prior_external
     if prior_external and not external:
         raise ValueError("Prior external mount is not currently managed; explicit migration required")
@@ -1878,8 +2250,12 @@ def _rollback_external(root: Path, state: dict, raw: str, old: str,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="OpenSigWeave Mailcow integration (run as root)")
     parser.add_argument("action", choices=("prepare", "activate", "status", "sync",
-                                           "rollback", "rollback-update", "recover", "diff"))
+                                           "rollback", "rollback-update", "recover", "diff",
+                                           "authorize-mailcow-admin", "revoke-mailcow-admin",
+                                           "list-mailcow-admins"))
     parser.add_argument("--mailcow-root", default=".")
+    parser.add_argument("--admin-user", default="",
+                        help="Local Linux username or UID for authorize-mailcow-admin / revoke-mailcow-admin")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
@@ -1902,8 +2278,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if __package__:
         from . import osw_adapter as manager
+        from . import mailcow_acl_trust as acl_trust
     else:
         import osw_adapter as manager
+        import mailcow_acl_trust as acl_trust
     try:
         root_only()
         with adapter_lock.hold():
@@ -1920,7 +2298,21 @@ def main(argv=None) -> int:
                 raise ValueError("Manager is bound to another mailserver")
             if args.channel and (args.action != "prepare" or (config and config["release_channel"] != args.channel)):
                 raise ValueError("Channel changes require explicit osw-adapter update approval")
-            if args.action == "recover":
+            if args.action == "authorize-mailcow-admin":
+                if not args.admin_user:
+                    raise ValueError("--admin-user is required for authorize-mailcow-admin")
+                record = acl_trust.authorize_admin(root, args.admin_user)
+                print(f"Authorized Mailcow ACL administrator (total={len(record['trusted_admins'])})")
+            elif args.action == "revoke-mailcow-admin":
+                if not args.admin_user:
+                    raise ValueError("--admin-user is required for revoke-mailcow-admin")
+                record = acl_trust.revoke_admin(root, args.admin_user)
+                print(f"Revoked Mailcow ACL administrator (remaining={len(record['trusted_admins'])})")
+            elif args.action == "list-mailcow-admins":
+                record = acl_trust.load_trust_record(root)
+                count = len(record["trusted_admins"]) if record else 0
+                print(f"Configured trusted Mailcow ACL administrators: {count}")
+            elif args.action == "recover":
                 recover(root)
             elif args.action == "diff":
                 if args.source is None:

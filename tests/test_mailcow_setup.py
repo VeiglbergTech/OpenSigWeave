@@ -8,6 +8,95 @@ from scripts import mailcow_setup as setup
 
 
 class MailcowSetupTests(unittest.TestCase):
+
+
+    def test_protected_key_config_never_inlines_secret(self):
+        secret = "a-provisioned-key-that-must-not-leak-123456"
+        block = setup.managed_block("https://engine.example.test/", secret,
+                                    external=True, key_from_mount=True)
+        self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', block)
+        self.assertNotIn(secret, block)
+        self.assertNotIn("  engine_api_key =", block)
+        with self.assertRaisesRegex(ValueError, "requires the external policy mount"):
+            setup.managed_block("https://engine.example.test/", secret,
+                                key_from_mount=True)
+
+    def test_rspamd_key_file_reader_is_pinned_to_a_single_mount_path(self):
+        lua = (Path(__file__).resolve().parents[1] / "rspamd/opensigweave.lua").read_text()
+        self.assertIn('module_options.engine_api_key_file ~= "/etc/opensigweave-key/engine.key"', lua)
+        self.assertIn("or type(io.open)", lua)
+        self.assertIn("protected Engine key unavailable or invalid", lua)
+
+    def test_protected_key_state_matches_verified_secret(self):
+        key = "a-provisioned-key-that-must-not-leak-123456"
+        digest = setup.mount.key_digest((key + "\n").encode())
+        state = {"protected_key_sha256": digest}
+        with patch.object(setup.mount, "verify_staged_engine_key",
+                          return_value=Path("/sealed/engine.key")) as verify:
+            setup._verify_protected_key(state, key)
+            verify.assert_called_once_with(digest)
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_MISMATCH"):
+                setup._verify_protected_key(state, "different-provisioned-key-1234567890")
+        with patch.object(setup.mount, "verify_staged_engine_key",
+                          side_effect=ValueError("OSW-BST-002 path=/sealed/engine.key reason=PROTECTED_KEY_INTEGRITY_FAILED")):
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_INTEGRITY_FAILED"):
+                setup._verify_protected_key(state, key)
+
+    def test_protected_key_managed_block_never_embeds_secret(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        block = setup.managed_block(url, "", "enabled", None, external=True, key_from_mount=True)
+        self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', block)
+        self.assertNotIn("  engine_api_key =", block)
+        self.assertEqual(
+            setup.digest(block.encode("utf-8")),
+            setup.digest(
+                setup.managed_block(url, "unused-secret-must-not-appear", "enabled", None,
+                                    external=True, key_from_mount=True).encode("utf-8")
+            ),
+        )
+
+    def test_protected_key_config_reconstruction_omits_inline_secret(self):
+        key = "a-provisioned-key-that-must-not-leak-123456"
+        state = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+                 "failure_policy": "enabled",
+                 "protected_key_sha256": setup.digest((key + "\n").encode()),
+                 "override_hash": "b" * 64}
+        block = setup.managed_block(state["engine_url"], key, external=True,
+                                    key_from_mount=True)
+        with patch.object(setup, "_key", return_value=key):
+            rest, old = setup.split_config("before\n" + block + "\nafter", state)
+        self.assertEqual(old, block)
+        self.assertNotIn(key, old)
+        self.assertIn("before", rest)
+        with patch.object(setup, "_key", return_value=key):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                setup.split_config("before\n" + block.replace("engine_api_key_file", "engine_api_key") + "\nafter", state)
+
+    def test_mailcow_root_blocks_untrusted_acl_before_docker(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "docker-compose.yml").write_text("services: {}")
+            (root / "data/conf/rspamd").mkdir(parents=True)
+            with patch.object(setup.mount, "_trusted_directory",
+                              side_effect=ValueError("OSW-BST-002 path=/opt/mailcow-dockerized reason=ACCESS_ACL_UID_1000_WRITABLE")), patch.object(
+                    setup.subprocess, "run") as docker:
+                with self.assertRaisesRegex(ValueError, "OSW-BST-002"):
+                    setup.mailcow_root(str(root))
+                docker.assert_not_called()
+
+    def test_mailcow_root_checks_project_file_before_docker(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "docker-compose.yml").write_text("services: {}")
+            (root / "data/conf/rspamd").mkdir(parents=True)
+            with patch.object(setup.mount, "_trusted_directory"), patch.object(
+                    setup.mount, "_protected_regular", side_effect=ValueError("unsafe compose")), patch.object(
+                    setup.subprocess, "run") as docker:
+                with self.assertRaisesRegex(ValueError, "unsafe compose"):
+                    setup.mailcow_root(str(root))
+                docker.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -23,7 +112,7 @@ class MailcowSetupTests(unittest.TestCase):
         (base / "bin").mkdir()
         self.source = base / "source"
         for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER):
+                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER):
             target = self.source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
@@ -31,7 +120,7 @@ class MailcowSetupTests(unittest.TestCase):
             "revision": "a" * 40,
             "files": {name: setup.digest((self.source / name).read_bytes())
                       for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)},
+                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER)},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
@@ -49,8 +138,10 @@ class MailcowSetupTests(unittest.TestCase):
             patch.object(setup, "sync_policy", side_effect=self._sync_fixture),
             patch.object(setup, "run"),
             patch.object(setup.mount, "POLICY_DIRECTORY", base / "external-policy"),
+            patch.object(setup.mount, "KEY_MOUNT_ENABLED", False),
             patch.object(setup.mount, "_trusted_directory"),
-            patch.object(setup.mount, "_protected_regular", side_effect=setup.checked_regular),
+            patch.object(setup.mount, "_protected_regular",
+                         side_effect=lambda path, **kwargs: setup.checked_regular(path)),
             patch.object(setup.mount, "effective_config", side_effect=self._effective_config),
             patch.object(setup.mount, "ensure_policy_directory", side_effect=self._ensure_policy_directory),
             patch.object(setup.mount, "verify_running"),
@@ -76,6 +167,9 @@ class MailcowSetupTests(unittest.TestCase):
         if (root / setup.mount.OVERRIDE_NAME).exists():
             volumes = [{"type": "bind", "source": str(setup.mount.POLICY_DIRECTORY),
                         "target": setup.mount.POLICY_TARGET, "read_only": True}]
+            if setup.mount.KEY_MOUNT_ENABLED:
+                volumes.append({"type": "bind", "source": str(setup.mount.KEY_DIRECTORY),
+                                "target": setup.mount.KEY_TARGET, "read_only": True})
         return {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": volumes}}}
 
     def _ensure_policy_directory(self):
@@ -87,12 +181,178 @@ class MailcowSetupTests(unittest.TestCase):
             (self.source / "rspamd/opensigweave.lua").write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER)
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER)
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
                               "files": {name: setup.digest((self.source / name).read_bytes())
                                         for name in files}}),
             encoding="utf-8")
+
+
+    def test_protected_fresh_install_stages_and_activates_separate_key_mount(self):
+        key = "k" * 40
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        private = Path(self.temp.name) / "key-parent"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True):
+            setup.prepare(self.root, self.source, "a" * 40, url,
+                          engine_key=key, protected_engine_key=True)
+            state = setup.load_state()
+            self.assertEqual(state["protected_key_sha256"], setup.mount.key_digest((key + "\n").encode()))
+            self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"',
+                          self.config_path.read_text())
+            self.assertNotIn("  engine_api_key =", self.config_path.read_text())
+            self.assertNotIn(key, self.config_path.read_text())
+            setup.activate(self.root)
+            conf = self.config_path.read_text()
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', conf)
+            self.assertNotIn("  engine_api_key =", conf)
+            self.assertNotIn(key, conf)
+            self.assertTrue(setup.load_state()["override_hash"])
+            self.assertTrue(setup.mount.KEY_MOUNT_ENABLED)
+            self.assertFalse(setup.JOURNAL.exists())
+
+    def test_protected_key_stage_is_rolled_back_if_prepare_fails(self):
+        key = "k" * 40
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        private = Path(self.temp.name) / "key-parent"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir(mode=0o755)
+        def fail_sync(*args, **kwargs):
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
+            raise RuntimeError("controlled sync failure")
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "sync_policy", side_effect=fail_sync):
+            with self.assertRaisesRegex(RuntimeError, "controlled"):
+                setup.prepare(self.root, self.source, "a" * 40, url,
+                              engine_key=key, protected_engine_key=True)
+            self.assertFalse((keydir / "engine.key").exists())
+            self.assertFalse(setup.SECRET.exists())
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertIsNone(setup.load_state())
+
+    def test_existing_inline_key_migration_cutover_and_repeated_preflight_refusal(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        original_state = setup.load_state()
+        original_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False, **_kw:
+                                 path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
+                setup, "_systemd_available", return_value=True):
+            setup.migrate_protected_engine_key(self.root)
+            state = setup.load_state()
+            self.assertNotEqual(state["override_hash"], original_state["override_hash"])
+            self.assertEqual(state["protected_key_sha256"], setup.mount.key_digest(("k" * 40 + "\n").encode()))
+            self.assertTrue(setup.mount.KEY_MOUNT_ENABLED)
+            self.assertNotEqual(setup.mount.read_override(self.root), original_override)
+            config = self.config_path.read_text()
+            self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', config)
+            self.assertNotIn("  engine_api_key =", config)
+            self.assertNotIn("k" * 40, config)
+            self.assertTrue((keydir / "engine.key").exists())
+            self.assertFalse(setup.JOURNAL.exists())
+            with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_ALREADY_CONFIGURED"):
+                setup.plan_protected_key_migration(self.root)
+
+    def test_existing_inline_key_migration_recovery_after_uncertain_recreate(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        old_state = setup.load_state()
+        old_conf = self.config_path.read_bytes()
+        old_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        def fail_recreate(args, cwd=None):
+            if args[:3] == ["docker", "compose", "up"]:
+                raise RuntimeError("controlled recreate failure")
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False, **_kw:
+                                 path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
+                setup, "_systemd_available", return_value=True):
+            with patch.object(setup, "run", side_effect=fail_recreate):
+                with self.assertRaisesRegex(RuntimeError, "controlled recreate failure"):
+                    setup.migrate_protected_engine_key(self.root)
+            self.assertTrue(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state()["activation_status"], "uncertain")
+            setup.recover(self.root)
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state(), old_state)
+            self.assertEqual(self.config_path.read_bytes(), old_conf)
+            self.assertEqual(setup.mount.read_override(self.root), old_override)
+            self.assertFalse((keydir / "engine.key").exists())
+
+    def test_existing_inline_key_migration_stage_failure_keeps_original_runtime(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        old_state = setup.load_state()
+        old_config = self.config_path.read_bytes()
+        old_override = setup.mount.read_override(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
+                setup, "_systemd_available", return_value=True), patch.object(
+                setup.mount, "stage_protected_engine_key",
+                side_effect=RuntimeError("controlled stage failure")):
+            with self.assertRaisesRegex(RuntimeError, "controlled stage failure"):
+                setup.migrate_protected_engine_key(self.root)
+            self.assertFalse(setup.JOURNAL.exists())
+            self.assertEqual(setup.load_state(), old_state)
+            self.assertEqual(self.config_path.read_bytes(), old_config)
+            self.assertEqual(setup.mount.read_override(self.root), old_override)
+            self.assertFalse(keydir.exists())
+
+    def test_existing_install_migration_preflight_only_reviews_existing_state(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        prior = {label: setup.checked_regular(path)
+                 for label, path in setup._transaction_paths(self.root).items()}
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir):
+            result = setup.plan_protected_key_migration(self.root)
+            self.assertTrue(result["eligible"])
+            self.assertFalse(result["changes_applied"])
+            self.assertTrue(result["requires_protected_compose_cutover"])
+            self.assertFalse(keydir.exists())
+        self.assertEqual(prior, {label: setup.checked_regular(path)
+                                 for label, path in setup._transaction_paths(self.root).items()})
+
+    def test_existing_install_migration_preflight_refuses_missing_or_foreign_key(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        setup.prepare(self.root, self.source, "a" * 40, url)
+        with self.assertRaisesRegex(ValueError, "ACTIVE_EXTERNAL_MOUNT_REQUIRED"):
+            setup.plan_protected_key_migration(self.root)
+        with patch.object(setup, "_systemd_available", return_value=True):
+            setup.activate(self.root)
+        private = Path(self.temp.name) / "migration-private"
+        private.mkdir(mode=0o700)
+        keydir = private / "keys"
+        keydir.mkdir()
+        with patch.object(setup.mount, "KEY_DIRECTORY", keydir):
+            with self.assertRaisesRegex(ValueError, "FOREIGN_KEY_PATH"):
+                setup.plan_protected_key_migration(self.root)
+        self.assertFalse((keydir / "engine.key").exists())
 
     def test_signed_key_is_written_only_inside_recoverable_transaction(self):
         url = "https://sig.example.test/api/v1/engine/signatures/"
