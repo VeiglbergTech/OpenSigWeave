@@ -1,4 +1,4 @@
-"""Prompt 03 migration regression: old group grants and session policy survive.
+"""Migration regression: old group grants and external session policy survive.
 
 Runs Alembic in a temporary SQLite installation; does not touch production.
 """
@@ -52,7 +52,11 @@ class AdditiveRoleMigrationTests(unittest.TestCase):
                 ).fetchall(), [("a" * 32, "provider-one", "Engineering", "administrator", 0)])
                 self.assertEqual(db.execute(
                     "SELECT duration_seconds,offer_remember_me FROM browser_session_settings"
-                ).fetchone(), (28800, 1))
+                ).fetchone(), (3600, 0))
+                self.assertEqual(db.execute(
+                    "SELECT duration_seconds,offer_remember_me,remember_duration_seconds "
+                    "FROM idp_browser_session_policies WHERE provider_id='provider-one'"
+                ).fetchone(), (28800, 1, 86400))
                 self.assertEqual(db.execute(
                     "SELECT count(*) FROM idp_provisioning_groups"
                 ).fetchone(), (0,))
@@ -70,7 +74,21 @@ class AdditiveRoleMigrationTests(unittest.TestCase):
                     )
                 db.commit()
 
-            # Downgrade must explicitly refuse to lose the new multi-role mapping.
+            # The fixed local policy differs from the seeded external policy;
+            # rollback must not silently collapse these into one global policy.
+            rejected = self._alembic(database_path, "downgrade", "0025_browser_sessions")
+            self.assertNotEqual(rejected.returncode, 0)
+            with sqlite3.connect(database_path) as db:
+                self.assertEqual(db.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                 ("0030_idp_browser_sessions",))
+                self.assertEqual(db.execute(
+                    "SELECT count(*) FROM oidc_group_role_mappings"
+                ).fetchone(), (2,))
+                # Explicit reconciliation allows testing the separate multi-role
+                # downgrade guard without bypassing the session-policy guard.
+                db.execute("UPDATE idp_browser_session_policies SET duration_seconds=3600, "
+                           "offer_remember_me=0 WHERE provider_id='provider-one'")
+                db.commit()
             rejected = self._alembic(database_path, "downgrade", "0025_browser_sessions")
             self.assertNotEqual(rejected.returncode, 0)
             with sqlite3.connect(database_path) as db:

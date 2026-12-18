@@ -203,26 +203,7 @@
     </table>
   </div>
 </section>
-    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
-      <div>
-        <h2 id="osw-session-title" class="text-xl font-semibold">Session management</h2>
-        <p class="mt-1 text-sm text-gray-400">Absolute browser-session lifetime. This is not an inactivity timeout. An OIDC token or identity provider may impose an earlier expiry.</p>
-      </div>
-      <label class="osw-idp-field" for="osw-session-duration">Session lifetime
-        <select id="osw-session-duration" class="osw-idp-input" x-model="sessionSettings.duration_seconds">
-          <template x-for="duration in sessionDurations" :key="duration.value">
-            <option :value="duration.value" x-text="duration.label"></option>
-          </template>
-        </select>
-      </label>
-      <label class="osw-idp-enabled" for="osw-session-remember">
-        <input id="osw-session-remember" type="checkbox" role="switch" x-model="sessionSettings.offer_remember_me" class="osw-switch">
-        Offer “Stay signed in” on the login page
-      </label>
-      <div class="flex justify-end">
-        <button type="button" @click="saveSessionSettings()" :disabled="sessionSaving" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="sessionSaving ? 'Saving…' : 'Save session settings'"></button>
-      </div>
-    </section>
+
   </div>
   <div class="osw-modal-root">
   <div class="osw-modal-placement">
@@ -242,6 +223,23 @@
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
         <p class="osw-idp-help">LDAP can also be assigned for directory provisioning. Existing Authentik providers retain their API settings.</p>
+         <section x-show="editorSection === 'web'" class="osw-idp-inline-section osw-card space-y-3" aria-label="Browser Session Settings">
+           <h3 class="font-semibold">Browser Session Settings</h3>
+           <p class="osw-idp-help">Provider-specific Web Interface sessions. Independent from User Provisioning.</p>
+           <label class="osw-idp-field">Standard session duration
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.duration_seconds" @change="updateProviderStandardDuration($event)">
+               <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+             </select>
+           </label>
+           <label class="osw-idp-enabled"><input type="checkbox" role="switch" class="osw-switch" x-model="form.browser_session_settings.offer_remember_me" @change="updateProviderRememberEnabled($event)" :disabled="providerRememberUnavailable()"> Enable Remember me</label>
+           <label class="osw-idp-field" x-show="form.browser_session_settings.offer_remember_me" x-cloak>Remember me session duration
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.remember_duration_seconds" :disabled="!form.browser_session_settings.offer_remember_me || providerRememberUnavailable()">
+               <template x-for="duration in providerRememberDurationOptions()" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+             </select>
+           </label>
+           <p x-show="providerRememberUnavailable()" class="osw-idp-help">Remember me is unavailable at the maximum standard duration.</p>
+           <p x-show="form.browser_session_settings.offer_remember_me && Number(form.browser_session_settings.remember_duration_seconds) <= Number(form.browser_session_settings.duration_seconds)" role="alert" class="text-sm text-red-400">Extended duration must exceed standard duration.</p>
+         </section>
   <div x-show="form.provider_type === 'oidc' || form.provider_type === 'authentik'" class="osw-idp-form-grid">
     <label class="osw-idp-field">Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="osw-idp-input"></label>
     <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>

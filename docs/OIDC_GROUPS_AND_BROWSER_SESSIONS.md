@@ -1,63 +1,170 @@
-# OIDC group mappings and browser sessions (Release 2 development)
+# Browser sessions and identity-provider Web Interface roles
 
-The Identity Providers administration tab contains **Group mappings** and **Session management**. All changes require an administrator and use existing same-origin CSRF protection. No mail adapter is involved.
+> Development implementation for Issue #56, PR #75. Neither automated tests
+> nor a successful PR merge replaces real Authentik browser acceptance.
 
-## OIDC groups
+## Scope and separation
 
-* Choose an existing OIDC login provider, create an exact (case-sensitive) group claim value, and map it to one of the roles returned by the backend. The currently supported roles are `signature_user` and `administrator`. A group is denied until an enabled mapping exists.
-* Edit, enable, disable or delete mappings in the Web UI. Every protected HTTP operation and the live WebSocket authorization guard rechecks current provider-scoped roles. A removed or downgraded mapping revokes access without relying on cached directory attributes.
-* Authentik installations that already have both an API URL and an API token may use the optional group picker. Suggestions come from a bounded HTTPS Authentik group-list call; **only a validated OIDC ID-token/userinfo claim** authorizes a login. The picker may not match customized claim mappings.
-* No API token is needed for normal OIDC group mapping. Other providers, or Authentik without configured API access, use the manual exact-value field.
-* Changing an identity provider's group mapping does not change the provider's source directory memberships; new membership changes are picked up when an identity is authenticated again. Disabling/deleting a mapping takes effect for current sessions on their next guarded request.
+OSW authenticates Web Interface users through a verified local administrator,
+LDAP / Active Directory, or OIDC (including Authentik). Group-to-role mappings
+and browser-session policies are scoped to the **actual authenticated provider
+ID**. The domain selects its allowed authentication provider, but never chooses
+a policy merely because a caller presents an email address. User Provisioning
+provider settings and provisioning group mappings do not control sessions or
+grant Web Interface roles.
 
-## Browser sessions
+Local login, including the independent emergency administrator, uses a fixed
+one-hour policy without Remember me. It has no Web Interface session settings.
+Legacy policy write endpoints are read-only (writes are denied).
+For OIDC and LDAP, use **Identity Providers → Web Interface → Edit Identity Provider
+→ Browser Session Settings**. No external global policy exists after migration.
+An administrator must be authorized to view or change these settings.
 
-The administrator configures **only** the absolute session lifetime and whether **Stay signed in** is offered. Available lifetimes: 15/30 minutes, 1/8/24 hours, 7/30 days. New and upgraded installations default to **1 hour** and the checkbox is initially disabled.
+## Two independent absolute durations
 
-* The same settings apply to local setup/admin, LDAP and OIDC logins. Session-only cookies omit `Max-Age`; opting in on the login page produces a persistent cookie with `Max-Age` no greater than the remaining absolute lifetime. Actual browser session-cookie deletion depends on browser session-restore behavior.
-* Cookies remain signed, `HttpOnly`, `SameSite=Lax`, and `Secure` with the default `SESSION_COOKIE_SECURE=true`. Deploy authenticated users only behind trustworthy HTTPS. Cookie contents are signed, **not encrypted**; never put passwords, API keys, OIDC access tokens or refresh tokens in the cookie.
-* Every new login is registered in the database with a random session identifier; only its SHA-256 digest is stored. Logout deletes its session row. A copied signed cookie cannot authorize after deletion. If storage is unavailable, authenticated operations fail closed; an unsuccessful revocation is reported rather than silently confirming logout.
-* Authorization expires at the earliest of: the immutable issuance-time ceiling, the **currently configured** administrator duration, the provider token/ID-token expiry for OIDC, or a server-side session revocation. No idle timeout and no implicit refresh. Increasing the configured duration cannot extend an already issued cookie. Reducing the duration cuts short existing new-style sessions immediately.
-* OIDC authorization carries the Stay signed in choice through signed transient state and validates the fresh callback. An existing Authentik SSO cookie might allow a **new** login flow without another password prompt, subject to the provider's own authentication policies; that is not an extension of the old OpenSigWeave session. OIDC Access/Refresh tokens are not stored in cookies or refreshed by OpenSigWeave.
-* Compatibility: old signed browser sessions are never extended beyond their previous one-hour absolute lifespan. Legacy cookies without issuance metadata keep their original one-hour signed-timestamp limit. Existing sessions are not upgraded into persistent logins.
-* Expired server-side session rows are pruned on subsequent successful logins. Operators may also prune `browser_sessions` entries with `expires_at` earlier than the current Unix timestamp.
+Each external provider policy contains **Standard session duration**, **Enable Remember me**,
+and **Remember me session duration**. The latter must be strictly greater than
+the standard duration whenever enabled. Supported values are 15 minutes,
+30 minutes, 1 hour, 8 hours, 1 day, 7 days and 30 days. The Web Interface filters out all extended choices that are not strictly longer than standard. At 30 days standard, Remember me is unavailable. When disabled, the extended duration is hidden, disabled and omitted from writes; the server rejects changes to its dormant value. Enabling or changing the standard duration while enabled selects the next valid duration if necessary.
 
-## Migration and validation
+- Both session types use persistent signed, HttpOnly, SameSite=Lax cookies;
+  HTTPS deployment uses Secure cookies. Browser restarts and subsequent
+  requests do not extend the fixed issue-time expiry.
+- When Remember me is enabled, successful authentication first redirects to
+  **Stay signed in?**. The page shows the provider's actual durations and
+  **Yes, stay signed in** / **No, continue normally** buttons. Choose Yes only
+  on a trusted device. When disabled, standard login bypasses the page.
+- Until a choice is confirmed, the browser holds no authorized OSW session.
+  A five-minute encrypted server-side pending-authentication record, random
+  browser-bound handle, separate CSRF token and one-time conditional database
+  consumption guard against replay and simultaneous completion.
+- The final session carries a random identifier. Only its SHA-256 digest,
+  provider binding, issue time, type and absolute expiry are stored in the
+  session registry. Logging out deletes the record; copied cookies are
+  rejected thereafter. A database outage fails closed.
+- Shortening a policy may immediately shorten already-issued sessions.
+  Extending settings never extends existing absolute expiry. Disabling
+  Remember me subjects existing remembered sessions to the standard limit
+  (and never grants extra time). Policy changes during the selection prompt
+  are evaluated again before finalizing.
+- Disabling or deleting a provider invalidates its active and pending
+  sessions; it never falls back to another provider's policy.
 
-Alembic revision `0025_browser_sessions` adds `browser_session_settings` and `browser_sessions` after `0024_oidc_group_roles`. No grant mappings are automatically seeded.
+## OIDC tokens are not OSW sessions
 
-Regression coverage: `tests/test_oidc_role_mapping.py`, `tests/test_browser_session_settings.py`, `tests/test_auth_browser_ui.py`, the existing authorization, browser, CSRF and runtime suites. Real Authentik login, browser shutdown behavior and cookie persistence across browser restarts still require an integration environment to confirm. Do not treat passing mocked OIDC tests as an end-to-end IdP acceptance result.
+At **authentication time**, Authlib validates the OIDC authorization flow and
+ID-token signature, issuer, audience, state, nonce and expiration using the
+provider discovery/configuration. Callback input and user groups are validated;
+expired access or ID tokens cannot initiate a new OSW session. An expired
+access token may not be reused to access an IdP API.
 
-No release is authorized by this development-only change.
+After successful authentication, the ordinary expiry of external access/ID
+tokens **does not** terminate the fixed OSW browser session. For example,
+a five-minute OIDC token may establish an eight-hour standard OSW session or
+24-hour remembered OSW session. These are three different stateful entities:
+
+| State | Owner | Controls |
+| --- | --- | --- |
+| OSW browser session | OSW database / signed browser cookie | Portal/API/WebSocket access, absolute OSW lifetime and local revocation |
+| OIDC access/ID token | External identity provider | One-time validated authentication proof and IdP API access |
+| IdP SSO session | External identity provider | Whether a *new* redirect flow prompts for credentials |
+
+OSW never places access tokens, refresh tokens, passwords or signing keys in
+browser cookies. Signed cookies are not encrypted; the short-lived pending
+record containing verified claims is encrypted at rest (AES-GCM).
+
+## Roles and revocation
+
+Five Web Interface roles are supported: Administrator,
+Signature administrator, Auditor, User, and Backup administrator.
+Explicit per-provider group mappings grant roles; no matching mapped
+roles means access denied. Multiple mapped roles are additive.
+Provisioning membership does not grant Web Interface access.
+
+Every protected HTTP request and the WebSocket guard checks the current
+OSW session, provider activation, domain assignment and provider-scoped role
+mappings. Mapping removal and provider disablement affect the next guarded
+operation (open sockets are periodically revalidated). Explicit OSW logout
+revokes its registry record server-side. The local emergency administrator
+never depends on an external IdP being online.
+
+**External account disablement, deletion, and remote group changes are not
+monitored continuously.** Without a trusted IdP back-channel logout or
+implemented revalidation feed, OSW learns these only during a subsequent
+OIDC/LDAP login or suitable identity revalidation. A prior Authentik SSO
+cookie might silently authenticate a *new* OSW session; that is not an
+extension of a revoked OSW session. Do not promise immediate external
+revocation without verified IdP signals.
+
+## Alembic migration and rollback
+
+Revision `0030_idp_browser_sessions` is additive and follows
+`0029_domain_image_mode`. It retains the old browser-session-settings
+singleton as the **local** policy and copies its previous duration and
+Remember-me availability into individually seeded policies for each existing
+IdP. A permitted longer duration is selected from the supported duration
+list; new IdPs start at one hour, with Remember me off and an eight-hour
+preconfigured extension. These are migration-compatible defaults rather
+than promised production durations.
+
+Existing issued session records are not extended. Old signed cookies retain
+their previous absolute ceiling; new sessions use provider-specific bounds.
+The migration preserves all historical Alembic scripts and unrelated
+provisioning tables. Before an upgrade, verify and back up the local recovery
+account and PostgreSQL. Re-running Alembic head must be idempotent.
+A downgrade is blocked if distinct provider policies cannot be represented
+by the historic global policy, if pending authentications exist or if
+extended issued sessions would be lost. Prefer a verified fresh-target restore
+for incompatible rollback. See [UPGRADE.md](UPGRADE.md).
+
+## Tests and operational diagnosis
+
+Run `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`,
+plus CI's existing JavaScript, PostgreSQL migration, Docker, browser and
+security suites. Regression coverage includes standard/extended cookie
+persistence, short OIDC token vs long OSW lifetime, policy shortening,
+invalid provider IDs, server-side revocation, pending CSRF/replay, and
+provider isolation. The code controls do not substitute for real Authentik
+sign-in, mobile/desktop browser restart, LDAP, role revocation or WebSocket
+checks on a configured environment.
+
+When an OSW session ends early, check its issued time, selected session type,
+current Web Interface provider policy, local registry row, local domain/mapping
+changes and IdP disablement. A routine external token expiry alone should
+not cause OSW logout. Do not log full cookies or decrypted identities.
+
+## Authentik setup
+
+Configure a confidential OAuth2/OIDC provider with exact redirect URI
+`https://<osw-host>/auth/<provider-id>`, trusted HTTPS discovery and scopes
+`openid email profile groups`. Configure a flat verified `groups` claim
+in Authentik and map exact, case-sensitive group values to OSW Web Interface
+roles. An Authentik API token is optional for *group suggestions* or profile
+provisioning, not a basis for browser authorization. First test local emergency
+access; then use an authorized, an unauthorized, and an admin OIDC account.
+Test provider disablement, sign-out and a five-minute token against longer OSW
+durations before approving any beta or main promotion.
 
 
-## Authentik setup and role assignment (operator procedure)
+### OIDC back-channel logout
 
-1. In authentik, create or select the **OAuth2/OIDC provider** associated with the OpenSigWeave application. Configure its exact allowed redirect URI as `https://<opensigweave-host>/auth/<provider-id>` (substitute the actual OpenSigWeave provider ID). Use HTTPS discovery, a confidential client ID/secret, the authorization-code flow and correctly trusted TLS.
-2. In authentik's provider **Advanced protocol settings / Scope mappings**, enable mappings that provide `openid`, `email` and `profile`. The built-in authentik `profile` mapping returns group names in `groups`; if customized, ensure the requested scopes actually emit a **flat array of strings** named `groups` in the verified UserInfo response. The default OpenSigWeave requested scope string is `openid email profile groups`, but a configured `OIDC_SCOPES` value overrides it. An unassigned or unrequested scope mapping will not produce the claim. Claims can also be added to the ID token by authentik's *Include claims in id_token* option; this is not a substitute for normal OIDC signature, issuer, audience and state verification.
-3. In OpenSigWeave **Identity Providers → Web Interface**, configure the Authentik/OIDC login and the domain's selected authentication provider. Test using the dedicated local emergency administrator before enabling broad access.
-4. Under **Identity Providers → Group mappings**, select this exact provider and enter a group string as received from the validated claim, respecting case and spaces. Choose `signature_user` for personal signatures or `administrator` for administration. Enable and save the mapping. Repeat only for explicitly authorized groups. If the optional Authentik API group picker is unavailable, enter the claim string manually; the API picker never grants permissions.
-5. Verify an authorized user, an administrator and a user with no matching group through separate login attempts. Check that the ordinary user cannot access admin HTTP endpoints or subscribe to privileged WebSocket data. A group mapped for a *different* OIDC provider must not grant access here.
+Where the provider supports signed OpenID Connect back-channel logout, configure
+`https://<osw-host>/auth/<provider-id>/backchannel-logout` as its back-channel
+logout URI. OSW validates the provider signature, issuer, audience, event,
+issuance time and replay identifier before revoking matching sessions and
+pending sign-ins. Correlation uses hashed subject/session identifiers scoped to
+the configured provider. Normal token expiration does not revoke OSW sessions.
+Existing sessions created before correlation was introduced require a fresh
+login to participate. Remote account disablement or group changes are not
+universally delivered by OIDC; configure the provider to send logout events
+where supported. Provider-specific delivery must be verified in live acceptance.
 
-**Deny-by-default migration impact:** No mappings are seeded by Alembic revision `0024_oidc_group_roles`. Existing OIDC administrators **lose access until the local administrator configures their mappings**; their old OIDC browser cookies are deliberately rejected. This does not reset or delete the independent local account. Do not add a blanket mapping for every authenticated user merely to make the upgrade appear seamless. Group precedence for multiple matching groups is `administrator` above `signature_user`. The identity-provider record and active domain assignment must both remain enabled.
+Pending authentication ciphertext is bound to its individual random ticket by authenticated encryption. Replacing a pending login invalidates the previous ticket; deployments upgrading during a pending login require a fresh sign-in. Parallel consumption is covered by a two-connection regression test. The effective expiry migration removes reduced sessions on downgrade instead of restoring their earlier ceiling.
 
-Authentik references: [OAuth2 provider](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/) and [OAuth2/OIDC scope property mappings](https://docs.goauthentik.io/add-secure-apps/providers/property-mappings/).
+### Additional acceptance coverage
 
-## Effective lifetime, revocation and failures
+The existing Chromium integration exercises both themes, the computed branding accent and keyboard activation of the post-authentication chooser. HTTP integration tests exercise standard-cookie restart, pending WebSocket rejection and revocation of an established WebSocket on its next inbound operation. The outbound stream also checks expiry and revocation on every event or its existing 20-second heartbeat. Pending confirmation and back-channel logout failures use the shared diagnostic registry; no raw credential, token or account identifier is included in diagnostic logs. Provider-side disablement/group changes without trusted logout delivery remain a live integration limitation, not an automatic extension or a claim of immediate revocation.
 
-The configured OpenSigWeave duration is an **absolute upper bound**, not an idle timeout. In practice the session terminates at the earliest applicable limit: original login issue time + originally selected duration; original login issue time + the current (possibly reduced) administrator duration; validated OIDC token/identity proof expiry; or deleted server-side session registry entry. The cookie may remain stored locally until its own expiry or browser shutdown, **even though the server already denies it**. Longer configured values do not guarantee equally long OIDC login: Authentik/OIDC commonly issues much shorter-lived identity tokens. No silent refresh occurs.
+Pending confirmation and final session creation share one transaction. Back-channel logout deletes pending records before issued records so a confirmation that wins the pending-row lock cannot escape the subsequent revocation. Failed confirmation requires fresh authentication. The regression covers both pending and issued records; actual IdP delivery remains a live acceptance requirement.
 
-"Stay signed in" only changes whether OpenSigWeave issues a persistent cookie, and only if the administrator offers the option and the user selects it. Without selection the cookie has no `Max-Age`, but some browsers restore session cookies after restart. An open Authentik SSO session can authenticate a **new** OIDC flow without asking for a password again; that does not restore an expired or revoked OpenSigWeave session. To require a fresh password, configure the corresponding Authentik authentication flow/policies; OpenSigWeave cannot promise a password prompt merely by clearing its own cookie.
-
-A mapping deletion, downgrade, provider disable or domain reassignment is checked on protected OpenSigWeave HTTP operations and the authenticated WebSocket, with existing WebSocket streams rechecked during their event loop (not continuously in real time). An Authentik-side group removal or provider-side account disable is **not polled between OIDC logins**. Its impact on an already authenticated session is bounded by the effective OpenSigWeave/identity-token expiry, which may exceed one hour if both are configured to allow it. Local PostgreSQL outages deny operations requiring server-side session/mapping validation; Authentik outages prevent new OIDC login but do not inherently revoke otherwise valid, previously issued sessions.
-
-## Safe Release 2 upgrade, backup and recovery
-
-1. **Before upgrade**, verify the independent local administrator can authenticate over trusted HTTPS. Record domain-to-provider assignments, prepare the required exact external group names, and create **and verify** a complete encrypted deployment backup. Follow [UPGRADE.md](UPGRADE.md) and [BACKUP_RESTORE_DESIGN.md](BACKUP_RESTORE_DESIGN.md); backup creation alone is not a restore drill.
-2. Apply the standard staged updater and Alembic upgrade to head. Re-running `alembic upgrade head` on an already current database must leave its revision unchanged. Revision `0024_oidc_group_roles` adds deny-by-default mappings; revision `0025_browser_sessions` adds `browser_session_settings` (default 3600 seconds, remember-me disabled) and `browser_sessions` (hashed revocation records). No administrator grant is created by these revisions.
-3. After upgrade, first authenticate **locally**, configure OIDC mappings and the two session settings, then validate OIDC user/admin access and explicit denials before allowing normal traffic. Check existing signatures, providers, domain links, machine API keys and backup operations.
-4. **Full PostgreSQL backups** preserve these three tables and the local admin record. A selective admin component export/import supports `oidc_role_mappings` but **does not** export/import `browser_session_settings` or `browser_sessions`. Treat a component ZIP as configuration exchange, not disaster recovery.
-5. Restore/rollback using the verified **fresh-target** recovery procedure if migrations are incompatible. Do not simply run an older image against a newer schema or assume `alembic downgrade` safely reverses all data changes. Retain the former installation untouched for investigation. After restoring an older DB snapshot, invalidate recovered `browser_sessions` records before reopening the service: restoring rows from before a logout could otherwise reinstate a still-unexpired session. Legacy signed cookies without server-side records also require consideration until their prior one-hour limit; a complete cookie-signing-key rotation is a separate, carefully planned operation, not an automatic migration step.
-6. Verify recovery with the local administrator before testing Authentik again. Document the rollback SHA, Alembic revision, restored data integrity and login/authorization results. Native HTTPS deployments must separately protect/restore their persisted TLS key volume as required by [UPGRADE.md](UPGRADE.md).
-
-**Acceptance evidence:** Automated unit/CI tests demonstrate the application's code paths only. A complete Authentik acceptance still requires live redirect and ID-token/UserInfo verification, HTTPS/TLS, actual group claim shape, provider/group revocation behavior, independent browser restarts, parallel devices, and a fresh-target recovery drill. No unattended promotion to stable is authorized here.
+Revision `0033_fixed_local_session` caps existing local sessions at one hour without increasing earlier ceilings, removes outstanding local pending choices and disables legacy local Remember me. Downgrade retains reduced ceilings.

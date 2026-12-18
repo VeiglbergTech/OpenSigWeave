@@ -125,7 +125,9 @@ def session_identity_is_active(user: Any, *, now: float | None = None) -> bool:
             return False
         if field == "issued_at" and value > instant + 60:
             return False
-        if field == "auth_expires_at" and value <= instant:
+        # Token expiry remains a ceiling for legacy cookies only. New OSW
+        # sessions bind to their own absolute server-side expiry and revocation.
+        if field == "auth_expires_at" and "session_type" not in user and value <= instant:
             return False
     issued = user.get("issued_at")
     explicit_expiry = user.get("session_expires_at")

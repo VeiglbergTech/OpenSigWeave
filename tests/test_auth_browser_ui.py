@@ -13,15 +13,21 @@ class AuthBrowserUITests(unittest.TestCase):
                       "Remote Group", "Local Role", "Only members of the configured groups",
                       'x-model="mapping.group_value"', 'x-model="mapping.role"',
                       'x-model="group.group_value"', "deleteEditorMapping(index)",
-                      "deleteEditorProvisioningGroup(index)", "Session management",
-                      "osw-session-duration", "osw-session-remember"):
+                      "deleteEditorProvisioningGroup(index)", "Browser Session Settings", "Standard session duration",
+                      "Remember me session duration", "providerRememberDurationOptions()"):
             self.assertIn(value, html)
+        self.assertNotIn('id="osw-session-title"', html)
+        self.assertNotIn('id="osw-session-duration"', html)
+        self.assertNotIn('id="osw-session-remember"', html)
+        self.assertNotIn('/api/admin/local-browser-session-settings', js)
+        self.assertIn('x-show="form.browser_session_settings.offer_remember_me" x-cloak', html)
+        self.assertIn(':disabled="!form.browser_session_settings.offer_remember_me || providerRememberUnavailable()"', html)
         self.assertNotIn('id="osw-mapping-provider"', html)
         self.assertNotIn('id="osw-provisioning-groups-title"', html)
         self.assertIn('x-data="identityProviderManager"', html)
         self.assertIn('portalTabData.register("identity-providers", this, "fetchAll")', js)
         for action in ("loadMappingRoles", "loadEditorGroups", "saveProvider",
-                       "syncEditorGroups", "loadSessionSettings", "saveSessionSettings",
+                       "syncEditorGroups", "updateProviderRememberEnabled", "updateProviderStandardDuration",
                        "addEditorMapping", "addEditorProvisioningGroup",
                        "validateEditorGroups", "loadGroupSuggestions"):
             self.assertIn(action, js)
@@ -39,14 +45,17 @@ class AuthBrowserUITests(unittest.TestCase):
         self.assertIn("{% if can_write_groups %}\n            <div class=\"osw-modal-root\">", html)
         self.assertIn("{% if can_write_rules %}\n            <div class=\"osw-modal-root\">", html)
 
-    def test_login_checkbox_is_controlled_by_administration(self):
+    def test_post_login_choice_is_separate_from_login_form(self):
         html = (ROOT / "templates/login.html").read_text(encoding="utf-8")
-        script = (ROOT / "static/js/login-preferences.js").read_text(encoding="utf-8")
-        self.assertIn('{% if offer_remember_me %}', html)
-        self.assertIn('name="remember_me"', html)
+        chooser = (ROOT / "templates/stay_signed_in.html").read_text(encoding="utf-8")
+        self.assertNotIn('name="remember_me"', html)
+        self.assertNotIn('id="remember-me"', html)
         self.assertIn('data-oidc-login', html)
-        self.assertIn("remember_me", script)
-        self.assertIn("change", script)
+        self.assertNotIn('login-preferences.js', html)
+        for text in ("Stay signed in?", "Only select Yes on a trusted device.",
+                     "Yes, stay signed in", "No, continue normally",
+                     'name="csrf_token"', 'name="selection"'):
+            self.assertIn(text, chooser)
 
     def test_supported_server_routes_and_policy_are_present(self):
         main = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -58,6 +67,8 @@ class AuthBrowserUITests(unittest.TestCase):
         self.assertIn("BrowserSessionMiddleware", main)
         self.assertIn("browser_session_record_valid", main)
         self.assertIn("revoke_browser_session", main)
+        self.assertIn('"/api/admin/local-browser-session-settings"', main)
+        self.assertIn('"/login/stay-signed-in", "/setup"', main)
 
 
 if __name__ == "__main__":

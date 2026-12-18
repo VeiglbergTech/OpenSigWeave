@@ -86,8 +86,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn('@app.get("/logout")', self.source)
         self.assertIn('fetch("/logout"', (ROOT / "static" / "js" / "logout.js").read_text(encoding="utf-8"))
 
-    def test_login_and_first_run_setup_enforce_script_csp(self):
-        self.assertIn('if request.url.path in {"/login", "/setup"}:', self.source)
+    def test_login_setup_and_pending_authentication_enforce_script_csp(self):
+        self.assertIn('if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:', self.source)
         self.assertIn('response.headers["Content-Security-Policy"]', self.source)
         self.assertIn('"default-src \'none\'; script-src \'self\'; script-src-attr \'none\'; "', self.source)
         self.assertIn('"form-action \'self\'; base-uri \'none\'; "', self.source)
@@ -331,16 +331,16 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('Alpine.data("previewModal", previewModal)', portal_js)
         self.assertIn('Alpine.data("domainSettingsModal", domainSettingsModal)', portal_js)
 
-    def test_login_setup_enforce_csp_while_interactive_portal_stays_report_only(self):
-        # Authentication and setup now use enforced CSP. The CKEditor/Alpine
+    def test_authentication_pages_enforce_csp_while_portal_stays_report_only(self):
+        # Login, post-authentication duration choice and setup use enforced CSP. The CKEditor/Alpine
         # portal still reports violations until its migration is complete.
         # Regression guards must not accidentally demand removal of the
-        # stronger headers on credential-handling pages.
+        # stronger headers on authentication and credential-handling pages.
         middleware = self.source.split(
             "class SecurityHeadersMiddleware(BaseHTTPMiddleware):", 1
         )[1].split("class CSRFProtectionMiddleware(BaseHTTPMiddleware):", 1)[0]
         portal_policy, protected_policy = middleware.split(
-            'if request.url.path in {"/login", "/setup"}:', 1
+            'if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:', 1
         )
         self.assertIn('"Content-Security-Policy-Report-Only"', portal_policy)
         self.assertNotIn('response.headers["Content-Security-Policy"]', portal_policy)
@@ -354,7 +354,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("'unsafe-inline'", portal_policy)
         self.assertNotIn("'unsafe-eval'", middleware)
         self.assertNotIn("script-src 'self' 'unsafe-inline'", middleware)
-        # Style exception is scoped to the enforced login/setup pages; no
+        # Style exception is scoped to all three enforced authentication pages; no
         # inline script exception is permitted for either policy.
         self.assertIn("style-src 'self' 'unsafe-inline'", protected_policy)
 
