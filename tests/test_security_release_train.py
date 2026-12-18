@@ -1066,6 +1066,13 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         def fake_gh(method, path, *, token, payload=None):
             if method == "GET" and "labels=security-release-state" in path:
                 return [store["state_issue"]] if store["state_issue"] else []
+            if method == "GET" and "/issues/" in path:
+                num = int(path.rsplit("/", 1)[1])
+                if store["state_issue"] and store["state_issue"]["number"] == num:
+                    return store["state_issue"]
+                for p in store["prep_issues"]:
+                    if p["number"] == num:
+                        return p
             if method == "POST" and path.endswith("/issues"):
                 num = store["next_num"]
                 store["next_num"] = int(num) + 1
@@ -1120,6 +1127,145 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         self.assertEqual(prep3["action"], "updated_preparation_issue")
         self.assertEqual(len(store["prep_issues"]), 1)
         self.assertEqual(s3["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
+
+    def test_deterministic_security_pr_manual_routing_and_occ_retry(self):
+        import base64
+        from scripts.security_release_train import (
+            classify_update_determinism,
+            prepare_deterministic_security_pr,
+            serialize_state_issue_body,
+            sync_durable_github_state,
+            update_pending_security_state,
+        )
+
+        new_digest = "sha256:" + "9" * 64
+        # 1. Deterministic base-image update vs non-deterministic application vulnerability routing
+        det = classify_update_determinism(
+            findings=[{"id": "CVE-2027-1001", "package": "openssl", "kind": "os_package"}],
+            pinned_base_digest=PINNED_DIGEST,
+            upstream_base_digest=new_digest,
+        )
+        self.assertTrue(det["auto_pr_eligible"])
+        self.assertFalse(det["requires_manual_review"])
+
+        manual = classify_update_determinism(
+            findings=[{"id": "CVE-2027-2002", "package": "opensigweave", "kind": "application"}],
+            pinned_base_digest=PINNED_DIGEST,
+            upstream_base_digest=new_digest,
+        )
+        self.assertFalse(manual["auto_pr_eligible"])
+        self.assertTrue(manual["requires_manual_review"])
+
+        # 2. Automated deterministic security branch + PR creation with deduplication
+        df_bytes = (ROOT / "Dockerfile").read_bytes()
+        gh_state: dict[str, object] = {"branches": [], "prs": [], "commits": []}
+
+        def fake_pr_gh(method, path, *, token, payload=None):
+            if method == "GET" and "/git/matching-refs/heads/security/2027.05.2-sec" in path:
+                return [{"ref": "refs/heads/security/2027.05.2-sec11"}]
+            if method == "GET" and "/pulls?state=open" in path:
+                return list(gh_state["prs"])
+            if method == "GET" and "/git/ref/heads/dev" in path:
+                return {"object": {"sha": "b" * 40}}
+            if method == "POST" and path.endswith("/git/refs"):
+                gh_state["branches"].append(payload["ref"])
+                return {"ref": payload["ref"]}
+            if method == "GET" and "/contents/Dockerfile" in path:
+                return {"sha": "c" * 40, "content": base64.b64encode(df_bytes).decode("ascii")}
+            if method == "PUT" and "/contents/Dockerfile" in path:
+                gh_state["commits"].append(payload["message"])
+                return {"commit": {"sha": "d" * 40}}
+            if method == "POST" and path.endswith("/pulls"):
+                pr = {"number": 500 + len(gh_state["prs"]), "head": {"ref": payload["head"]}, "body": payload["body"]}
+                gh_state["prs"].append(pr)
+                return pr
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        state: dict[str, object] = {}
+        plan = {"mode": "amd64_only", "architectures_to_rebuild": ["amd64"], "architectures_to_retain": ["arm64"]}
+        res1 = prepare_deterministic_security_pr(
+            state,
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            base_branch="dev",
+            base_version="2027.05.2",
+            pinned_base_digest=PINNED_DIGEST,
+            upstream_base_digest=new_digest,
+            release_plan=plan,
+            detection_timestamp="2027-05-01T01:00:00Z",
+            upstream_fix_timestamp="2027-05-01T01:05:00Z",
+            batch_key="amd64_only|amd64:CVE-2027-1001",
+            retain_arch_trailer="arm64=2027.05.2@sha256:" + "8" * 64,
+            github_request=fake_pr_gh,
+        )
+        self.assertEqual(res1["action"], "created_security_pr")
+        self.assertEqual(res1["branch"], "security/2027.05.2-sec12")
+        self.assertEqual(len(gh_state["branches"]), 1)
+        self.assertEqual(len(gh_state["prs"]), 1)
+        self.assertIn("Security-Retain-Arch: arm64=2027.05.2@sha256:", gh_state["commits"][0])
+
+        # Second invocation with same batch_key deduplicates without creating a second branch/PR
+        res2 = prepare_deterministic_security_pr(
+            state,
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            base_branch="dev",
+            base_version="2027.05.2",
+            pinned_base_digest=PINNED_DIGEST,
+            upstream_base_digest=new_digest,
+            release_plan=plan,
+            detection_timestamp="2027-05-01T01:30:00Z",
+            upstream_fix_timestamp="2027-05-01T01:05:00Z",
+            batch_key="amd64_only|amd64:CVE-2027-1001",
+            github_request=fake_pr_gh,
+        )
+        self.assertEqual(res2["action"], "deduplicated_existing_pr")
+        self.assertEqual(len(gh_state["branches"]), 1)
+        self.assertEqual(len(gh_state["prs"]), 1)
+
+        # 3. OCC concurrent-write conflict triggers re-merge and retry without losing deadlines
+        initial = update_pending_security_state(
+            None,
+            arch="amd64",
+            findings=[{
+                "id": "CVE-2027-8001",
+                "package": "openssl",
+                "severity": "HIGH",
+                "detection_timestamp": "2027-05-01T01:00:00Z",
+                "fix_available_timestamp": "2027-05-01T01:00:00Z",
+            }],
+            now_timestamp="2027-05-01T01:05:00Z",
+        )
+        initial["state_revision"] = 1
+        concurrent_body = serialize_state_issue_body({**initial, "state_revision": 99})
+        occ = {"issue_body": serialize_state_issue_body(initial), "patch_calls": 0}
+
+        def fake_occ_gh(method, path, *, token, payload=None):
+            if method == "GET" and "labels=security-release-state" in path:
+                return [{"number": 42, "body": occ["issue_body"]}]
+            if method == "POST" and path.endswith("/issues"):
+                return {"number": 43, "body": payload["body"]}
+            if method == "PATCH" and path.endswith("/issues/43"):
+                return {"number": 43, "body": payload["body"]}
+            if method == "PATCH" and path.endswith("/issues/42"):
+                occ["patch_calls"] += 1
+                # Simulate another runner overwriting issue #42 on the first PATCH!
+                occ["issue_body"] = concurrent_body if occ["patch_calls"] == 1 else payload["body"]
+                return {"number": 42, "body": occ["issue_body"]}
+            if method == "GET" and path.endswith("/issues/42"):
+                return {"number": 42, "body": occ["issue_body"]}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        synced, _prep = sync_durable_github_state(
+            repo="VeiglbergTech/OpenSigWeave",
+            token="test-token",
+            incoming_state=initial,
+            release_plan=plan,
+            github_request=fake_occ_gh,
+        )
+        self.assertEqual(occ["patch_calls"], 2)
+        self.assertGreater(int(synced["state_revision"]), 99)
+        self.assertEqual(synced["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
 
 
 if __name__ == "__main__":

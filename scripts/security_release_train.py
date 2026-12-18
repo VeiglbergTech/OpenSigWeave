@@ -1155,51 +1155,232 @@ def reconcile_security_preparation(
     }
 
 
+def classify_update_determinism(
+    *,
+    findings: list[dict[str, object]],
+    pinned_base_digest: str,
+    upstream_base_digest: str | None,
+) -> dict[str, object]:
+    """Separate deterministic base-image/dependency updates from non-deterministic application CVEs."""
+    deterministic_base = bool(
+        upstream_base_digest
+        and DIGEST_RE.fullmatch(upstream_base_digest)
+        and upstream_base_digest != pinned_base_digest
+    )
+    manual_app_findings: list[dict[str, object]] = []
+    deterministic_findings: list[dict[str, object]] = []
+    for item in findings:
+        kind = str(item.get("kind") or "os_package").strip().lower()
+        if kind in {"application", "app_code", "custom_code"}:
+            manual_app_findings.append(item)
+        else:
+            deterministic_findings.append(item)
+    return {
+        "deterministic_base_image_update": deterministic_base,
+        "deterministic_findings": deterministic_findings,
+        "manual_review_findings": manual_app_findings,
+        "requires_manual_review": bool(manual_app_findings),
+        "auto_pr_eligible": deterministic_base and not manual_app_findings,
+    }
+
+
+def prepare_deterministic_security_pr(
+    state: dict[str, object],
+    *,
+    repo: str,
+    token: str,
+    base_branch: str,
+    base_version: str,
+    pinned_base_digest: str,
+    upstream_base_digest: str,
+    release_plan: dict[str, object],
+    detection_timestamp: str,
+    upstream_fix_timestamp: str,
+    batch_key: str,
+    retain_arch_trailer: str | None = None,
+    github_request=_github_api_request,
+) -> dict[str, object]:
+    """Create a deduplicated security branch and PR for deterministic upstream base-image updates.
+
+    Automatically initiates required CI checks via the PR while preserving mandatory
+    human approvals and protected-branch rules (never pushes to main/beta or auto-merges).
+    """
+    if not DIGEST_RE.fullmatch(upstream_base_digest):
+        raise RuntimeSecurityError(f"Invalid upstream base digest for auto-PR: {upstream_base_digest!r}")
+    prepared_prs = dict(state.get("prepared_prs") or {})
+    if batch_key in prepared_prs:
+        return {
+            "action": "deduplicated_existing_pr",
+            "batch_key": batch_key,
+            **prepared_prs[batch_key],
+        }
+
+    # Compute next numeric security counter bound to base_version (never reset on month change).
+    existing_refs = github_request(
+        "GET",
+        f"/repos/{repo}/git/matching-refs/heads/security/{base_version}-sec",
+        token=token,
+    )
+    max_sec = 0
+    if isinstance(existing_refs, list):
+        for ref_obj in existing_refs:
+            ref_name = str((ref_obj or {}).get("ref") or "")
+            m = re.search(rf"/security/{re.escape(base_version)}-sec([1-9][0-9]*)$", ref_name)
+            if m:
+                max_sec = max(max_sec, int(m.group(1)))
+    branch_name = f"security/{base_version}-sec{max_sec + 1}"
+
+    # Check if an open PR already exists for this batch_key to prevent duplicates across races.
+    open_prs = github_request("GET", f"/repos/{repo}/pulls?state=open&base={base_branch}&per_page=30", token=token)
+    if isinstance(open_prs, list):
+        for pr in open_prs:
+            if isinstance(pr, dict) and batch_key in str(pr.get("body") or ""):
+                record = {"branch": (pr.get("head") or {}).get("ref"), "pr_number": pr.get("number")}
+                prepared_prs[batch_key] = record
+                state["prepared_prs"] = prepared_prs
+                return {"action": "deduplicated_existing_pr", "batch_key": batch_key, **record}
+
+    base_ref = github_request("GET", f"/repos/{repo}/git/ref/heads/{base_branch}", token=token)
+    assert isinstance(base_ref, dict)
+    base_sha = str((base_ref.get("object") or {}).get("sha") or "")
+    if not SHA40_RE.fullmatch(base_sha):
+        raise RuntimeSecurityError(f"Invalid base branch SHA for {base_branch}: {base_sha!r}")
+
+    # Create dedicated security branch.
+    github_request(
+        "POST",
+        f"/repos/{repo}/git/refs",
+        token=token,
+        payload={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+    )
+
+    # Fetch and deterministically update Dockerfile pinned digest.
+    import base64
+    df_meta = github_request("GET", f"/repos/{repo}/contents/Dockerfile?ref={branch_name}", token=token)
+    assert isinstance(df_meta, dict)
+    df_sha = str(df_meta.get("sha") or "")
+    df_text = base64.b64decode(str(df_meta.get("content") or "")).decode("utf-8")
+    updated_df = df_text.replace(pinned_base_digest, upstream_base_digest)
+    verify_dockerfile_pin_and_mirror_policy(updated_df)
+
+    trailers = [
+        f"Security-Detection-Timestamp: {detection_timestamp}",
+        f"Upstream-Fix-Timestamp: {upstream_fix_timestamp}",
+    ]
+    if retain_arch_trailer:
+        trailers.append(f"Security-Retain-Arch: {retain_arch_trailer}")
+    commit_msg = (
+        f"fix(security): update pinned Tumbleweed base digest ({branch_name})\n\n"
+        + "\n".join(trailers)
+    )
+    github_request(
+        "PUT",
+        f"/repos/{repo}/contents/Dockerfile",
+        token=token,
+        payload={
+            "message": commit_msg,
+            "content": base64.b64encode(updated_df.encode("utf-8")).decode("ascii"),
+            "sha": df_sha,
+            "branch": branch_name,
+        },
+    )
+
+    pr_body = (
+        f"## Automated Security Release Preparation PR (`{branch_name}`)\n\n"
+        f"- **Batch key:** `{batch_key}`\n"
+        f"- **Release mode:** `{release_plan.get('mode')}`\n"
+        f"- **Pinned base digest:** `{pinned_base_digest}` -> `{upstream_base_digest}`\n"
+        f"- **Architectures to rebuild:** `{release_plan.get('architectures_to_rebuild')}`\n"
+        f"- **Architectures to retain unchanged:** `{release_plan.get('architectures_to_retain')}`\n"
+        f"- **Detection UTC:** `{detection_timestamp}` | **Upstream fix UTC:** `{upstream_fix_timestamp}`\n\n"
+        "Required CI checks start automatically on this PR. Human maintainer review and approval "
+        "remain mandatory; branch protection and `ghcr-release` gates are never bypassed.\n"
+    )
+    pr = github_request(
+        "POST",
+        f"/repos/{repo}/pulls",
+        token=token,
+        payload={
+            "title": f"fix(security): {branch_name} upstream Tumbleweed base digest update",
+            "head": branch_name,
+            "base": base_branch,
+            "body": pr_body,
+        },
+    )
+    assert isinstance(pr, dict)
+    record = {"branch": branch_name, "pr_number": pr.get("number")}
+    prepared_prs[batch_key] = record
+    state["prepared_prs"] = prepared_prs
+    return {"action": "created_security_pr", "batch_key": batch_key, **record}
+
+
 def sync_durable_github_state(
     *,
     repo: str,
     token: str,
     incoming_state: dict[str, object],
     release_plan: dict[str, object],
+    max_retries: int = 4,
     github_request=_github_api_request,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """Load, monotonically merge, reconcile preparation, and persist durable state in GitHub Issues."""
-    issues = github_request(
-        "GET",
-        f"/repos/{repo}/issues?state=open&labels=security-release-state&per_page=5",
-        token=token,
-    )
-    assert isinstance(issues, list)
-    state_issue = issues[0] if issues else None
-    base_state = parse_state_issue_body(str(state_issue.get("body") or "")) if state_issue else None
-    merged = merge_security_states(base_state, incoming_state)
-    prep_result = reconcile_security_preparation(
-        merged,
-        release_plan=release_plan,
-        repo=repo,
-        token=token,
-        github_request=github_request,
-    )
-    body = serialize_state_issue_body(merged)
-    if state_issue:
-        github_request(
-            "PATCH",
-            f"/repos/{repo}/issues/{state_issue['number']}",
+    """Load, monotonically merge, reconcile preparation, and persist durable state with OCC retries.
+
+    After writing the state issue, re-reads it to verify the persisted state_revision matches
+    the written revision. If a concurrent workflow execution overwrote the issue in between,
+    re-merges monotonically and retries (up to max_retries), failing closed if exhausted.
+    """
+    for _attempt in range(max_retries):
+        issues = github_request(
+            "GET",
+            f"/repos/{repo}/issues?state=open&labels=security-release-state&per_page=5",
             token=token,
-            payload={"body": body},
         )
-    else:
-        github_request(
-            "POST",
-            f"/repos/{repo}/issues",
+        assert isinstance(issues, list)
+        state_issue = issues[0] if issues else None
+        base_state = parse_state_issue_body(str(state_issue.get("body") or "")) if state_issue else None
+        merged = merge_security_states(base_state, incoming_state)
+        expected_rev = int(merged["state_revision"])
+        prep_result = reconcile_security_preparation(
+            merged,
+            release_plan=release_plan,
+            repo=repo,
             token=token,
-            payload={
-                "title": "Security Release Train — Durable CVE Deadline State",
-                "body": body,
-                "labels": ["security-release-state"],
-            },
+            github_request=github_request,
         )
-    return merged, prep_result
+        body = serialize_state_issue_body(merged)
+        if state_issue:
+            issue_num = state_issue["number"]
+            github_request(
+                "PATCH",
+                f"/repos/{repo}/issues/{issue_num}",
+                token=token,
+                payload={"body": body},
+            )
+            # Read-after-write verification for optimistic concurrency control.
+            verified_issue = github_request(
+                "GET",
+                f"/repos/{repo}/issues/{issue_num}",
+                token=token,
+            )
+            assert isinstance(verified_issue, dict)
+            verified_state = parse_state_issue_body(str(verified_issue.get("body") or ""))
+            if int(verified_state.get("state_revision") or 0) == expected_rev:
+                return merged, prep_result
+            # Concurrent write detected: fold verified_state into incoming_state and retry.
+            incoming_state = merge_security_states(verified_state, merged)
+        else:
+            github_request(
+                "POST",
+                f"/repos/{repo}/issues",
+                token=token,
+                payload={
+                    "title": "Security Release Train — Durable CVE Deadline State",
+                    "body": body,
+                    "labels": ["security-release-state"],
+                },
+            )
+            return merged, prep_result
+    raise RuntimeSecurityError("Durable security state OCC retry limit exceeded due to concurrent writes")
 
 
 def assess_two_hour_target(
