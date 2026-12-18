@@ -12,9 +12,9 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Verified multi-architecture openSUSE manifest from experiment run 50012626190.
+# Verified multi-architecture openSUSE Tumbleweed manifest (linux/amd64 + linux/arm64).
 # Changes to this index require rebuilding and revalidating BOTH architectures.
-FROM registry.opensuse.org/opensuse/tumbleweed@sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7 AS osw-builder
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:f9341571aa75a2b17c285884b948f098f93308a0c66d36576cd077650325f6ae AS osw-builder
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
@@ -107,7 +107,7 @@ ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /app
 LABEL org.opencontainers.image.base.name="registry.opensuse.org/opensuse/tumbleweed" \
-      org.opencontainers.image.base.digest="sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7"
+      org.opencontainers.image.base.digest="sha256:f9341571aa75a2b17c285884b948f098f93308a0c66d36576cd077650325f6ae"
 USER 10001:10001
 EXPOSE 8085 8443
 # Preserve the existing migration integrity preflight, Alembic order and Uvicorn.
