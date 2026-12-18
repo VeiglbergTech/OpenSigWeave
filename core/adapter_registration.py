@@ -164,6 +164,7 @@ def redeem_registration_token(
             AdapterRegistrationTokenDB.expires_at > now,
         )
         .values(consumed_at=now)
+        .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
         raise RegistrationError("OSW-ADP-026", "Registration token was already consumed or expired", 409)
@@ -196,6 +197,7 @@ def redeem_registration_token(
                 AdapterCredentialDB.status == "active",
             )
             .values(status="revoked", revoked_at=now, revoked_reason="replaced")
+            .execution_options(synchronize_session=False)
         )
 
     db.flush()

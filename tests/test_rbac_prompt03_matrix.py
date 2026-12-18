@@ -400,8 +400,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
                 self.assertIn("no-store", response.headers["Cache-Control"])
                 command = response.json()["command"]
                 if action in ("install", "repair"):
-                    self.assertTrue(key in command, "complete key missing from copied command")
-                    self.assertIn("--key-stdin", command)
+                    self.assertNotIn(key, command, "global ENGINE_API_KEY must not be distributed in install command")
+                    self.assertIn("--registration-token-stdin", command)
+                    self.assertIn("<<'OSW_TOKEN'\noswreg_", command)
                     self.assertIn(manifest["files"][0]["sha256"], command)
                 else:
                     self.assertEqual(command, "sudo -- /opt/mailcow/osw-adapter.sh " +

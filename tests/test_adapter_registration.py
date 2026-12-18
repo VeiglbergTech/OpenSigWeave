@@ -188,14 +188,17 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             root = Path(tmp) / "mailcow-dockerized"
             conf = root / "data/conf/rspamd"
             conf.mkdir(parents=True)
-            os.chmod(root, 0o775)
             mod.OWNER = os.geteuid()
             mod.MAILCOW_ROOT = root
             real_lstat = Path.lstat
             tmp_path = Path(tmp)
+            mode_overrides = {root: 0o775}
 
             def fake_lstat(path_self):
                 st = real_lstat(path_self)
+                if path_self in mode_overrides:
+                    return os.stat_result((stat.S_IFDIR | mode_overrides[path_self], st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
                 if path_self != tmp_path and tmp_path not in path_self.parents:
                     return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
                                            mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
@@ -205,7 +208,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 # WAL-TEST-01 0775 Mailcow layout accepted without Linux admin allowlist
                 mod.trusted_directory(conf)
                 # World-writable Mailcow directory still rejected with OSW-BST-002
-                os.chmod(conf, 0o777)
+                mode_overrides[conf] = 0o777
                 with self.assertRaises(mod.Refused) as ctx:
                     mod.trusted_directory(conf)
                 self.assertIn("OSW-BST-002", str(ctx.exception))
