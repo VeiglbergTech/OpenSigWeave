@@ -203,6 +203,10 @@ class VersionTests(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-24.04", publish_amd64)
         self.assertIn("runs-on: ubuntu-24.04-arm", publish_arm64)
         for leg in (publish_amd64, publish_arm64):
+            self.assertIn("needs: verify", leg)
+            self.assertIn("environment: ghcr-release", leg)
+            self.assertIn('docker manifest inspect "$IMAGE_NAME:$VERSION"', leg)
+            self.assertNotIn('docker manifest inspect "$IMAGE_NAME:$VERSION-$ARCH"', leg)
             self.assertIn("manifest_digest: ${{ steps.push.outputs.manifest_digest }}", leg)
             self.assertIn("config_digest: ${{ steps.push.outputs.config_digest }}", leg)
             self.assertIn("scripts/verify_release_manifest.py verify-local-evidence", leg)
@@ -226,8 +230,12 @@ class VersionTests(unittest.TestCase):
 
         security_yml = (root / ".github/workflows/security.yml").read_text(encoding="utf-8")
         self.assertIn("cron: '*/30 * * * *'", security_yml)
+        self.assertIn("cancel-in-progress: true", security_yml)
         self.assertIn("tumbleweed-security-watch:", security_yml)
-        self.assertIn("scripts/security_release_train.py monitor", security_yml)
+        watch_job = security_yml.split("  tumbleweed-security-watch:\n", 1)[1]
+        self.assertIn("scripts/security_release_train.py monitor", watch_job)
+        for forbidden in ("packages: write", "contents: write", "docker push", "git tag"):
+            self.assertNotIn(forbidden, watch_job)
 
 
 if __name__ == "__main__":
