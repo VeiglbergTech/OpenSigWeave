@@ -87,16 +87,34 @@ To test the end-to-end release pipeline without impacting `:latest`:
 
 **Current rehearsal status:** Local Git propagation, context-bound patch-content parity, rollback compatibility, manifest digest verification, and tag gates pass in offline unit/integration tests (`tests/test_security_release_train.py`, `tests/test_verify_release_manifest.py`, `tests/test_verify_promotion.py`, `tests/test_release_tags.py`). A **live tagged rehearsal on `main` with `ghcr-release` environment approval has not yet executed** because `feat/82-security-release-train` is not yet promoted to `main`.
 
-## 5. Vendor security watch and two-hour target disclosure
+## 5. Architecture-independent releases, branch CI policy, and vendor watch
 
-- **30-minute monitoring (`.github/workflows/security.yml`):** Runs every 30 minutes (`cron: '*/30 * * * *'`) as well as on push, PR, and manual dispatch. Concurrency (`cancel-in-progress: true` per workflow and ref) prevents overlapping watch runs, and `tumbleweed-security-watch` is strictly read-only (`contents: read`), so it can never trigger overlapping or duplicate security releases. It runs whenever the run is not cancelled, including when `docker-image-audit` fails because of a new CVE. It downloads both `amd64` and `arm64` security evidence artifacts and runs `scripts/security_release_train.py monitor`. That check verifies the `Dockerfile` base-image digest pins and the official `download.opensuse.org` / `downloadcontent.opensuse.org` mirrors. It fails closed on missing `gpg-pubkey` RPM signatures, structurally incomplete evidence or asymmetric per-arch security fixes. It queries `registry.opensuse.org` for upstream `tumbleweed:latest` digest changes and records the UTC `detection_timestamp`. HIGH/CRITICAL findings and base-digest drift are written to the report, set `action_required: true` and raise GitHub `::warning::` annotations. The blocking release gates themselves are unchanged.
-- **Two-hour target reporting:** `scripts/security_release_train.py lead-time` records `detection_timestamp`, `upstream_fix_timestamp`, `ci_start_timestamp`, `ci_end_timestamp`, `publish_timestamp`, verified package versions, and exact registry digests. Optional commit trailers `Security-Detection-Timestamp:` and `Upstream-Fix-Timestamp:` on the tagged commit supply external timestamps for automated calculation. When they are omitted or `"unresolved"`, the report marks `status: blocked_external_dependency`, `meets_two_hour_target: false`, and `guarantee_claimed: false`. The record is produced after the verified alias update and is reporting-only: if the target is exceeded without a documented blocker, the job emits a warning instead of failing after publication, and the maintainer must record the blocker and owner.
+### Architecture-independent security releases
+
+- **No mandatory architecture parity:** Upstream security fix availability is evaluated independently for `amd64` and `arm64`. An available fix on one architecture is never blocked waiting for the other architecture.
+- **Partial rebuild & verified retention:**
+  - If a fix is available for only `amd64` (or only `arm64`), rebuild, scan, verify, and publish that architecture while retaining the previously published, verified immutable digest for the unchanged architecture.
+  - If fixes are available for both architectures, rebuild and verify both.
+  - Assemble the final multi-architecture OCI index from the newly verified architecture digest(s) and previously verified unchanged digest(s), preserving immutable release tags, provenance, digest verification, and safe retries.
+- **Explicit vulnerability disclosure:** Never describe a retained, unchanged architecture as patched while it still contains the vulnerability. Release manifests and release notes (`scripts/security_release_train.py`) record per-architecture patch status, patched CVEs, outstanding CVEs, image digests, and build timestamps. A subsequent security release updates the remaining architecture as soon as its upstream fix becomes available.
+- **Independent two-hour objective:** Each architecture retains the two-hour release objective independently from its own upstream fix availability timestamp.
+
+### Branch-specific CI security policy (`.github/workflows/security.yml`)
+
+- **Ordinary development branches (`feat/*`, `fix/*`, `refactor/*`, `test/*`, `experiment/*`):** Branch pushes skip CVE and dependency vulnerability scans (`pip-audit`, `npm audit`, Trivy `vuln`, `docker-image-audit`, and `tumbleweed-security-watch`) so existing upstream CVEs do not block ordinary feature work, while retaining unit/integration tests, Docker builds, Gitleaks, CodeQL, Bandit, and Trivy `misconfig,secret` checks.
+- **Pull requests targeting `dev` (and `beta`, `main`):** Execute the complete security scanning pipeline and enforce all existing vulnerability thresholds and merge protection; skipped development-branch CVE scans cannot bypass the PR security gate.
+- **`dev`, `beta`, and `main`:** Retain full CVE scanning and existing security gates, plus centralized upstream security monitoring every 30 minutes (`cron: '*/30 * * * *'`), avoiding duplicate monitoring across branches.
+
+### Vendor security watch and two-hour target disclosure
+
+- **30-minute monitoring (`.github/workflows/security.yml`):** Runs every 30 minutes (`cron: '*/30 * * * *'`) as well as on `dev`/`beta`/`main` pushes, PRs targeting `dev`/`beta`/`main`, and manual dispatch. Concurrency (`cancel-in-progress: true` per workflow and ref) prevents overlapping watch runs, and `tumbleweed-security-watch` is strictly read-only (`contents: read`). It downloads both `amd64` and `arm64` security evidence artifacts and runs `scripts/security_release_train.py monitor`, evaluating each architecture independently (`mode`: `both`, `amd64_only`, `arm64_only`, or `none`) while still failing closed on missing `gpg-pubkey` RPM signatures or structurally incomplete evidence.
+- **Two-hour target reporting:** `scripts/security_release_train.py lead-time` records `detection_timestamp`, `upstream_fix_timestamp`, `ci_start_timestamp`, `ci_end_timestamp`, `publish_timestamp`, verified package versions, and exact registry digests. Optional commit trailers `Security-Detection-Timestamp:` and `Upstream-Fix-Timestamp:` on the tagged commit supply external timestamps for automated calculation. When they are omitted or `"unresolved"`, the report marks `status: blocked_external_dependency`, `meets_two_hour_target: false`, and `guarantee_claimed: false`.
 
 ### Known limitations
 
 - No stable `YYYY.MM` base tag exists on `main` yet (only `2026.11-alpha`); a production `YYYY.MM-secN` release requires an approved stable `YYYY.MM` baseline on `main` first.
-- The blocking CI and release gates (`docker-image-audit` and `release.yml` `publish_amd64` / `publish_arm64`) keep the strict existing policy that rejects **all** HIGH/CRITICAL findings, including unfixed ones, without allowlists or relaxation; `tumbleweed-security-watch` still records and warns on those findings when `docker-image-audit` fails.
-- Human review of the `security/* -> main` PR remains mandatory even though `verify_promotion.py` now checks context-bound normalized patch content in addition to file sets.
+- Newly built architecture images in CI and `release.yml` continue to enforce strict Trivy/RPM security gates; reusing a previously published unchanged architecture image is permitted only when its upstream fix is unavailable and is never a general CVE bypass.
+- Human review of the `security/* -> main` PR remains mandatory even though `verify_promotion.py` checks context-bound normalized patch content in addition to file sets.
 
 ### Documented external dependencies and target blockers
 

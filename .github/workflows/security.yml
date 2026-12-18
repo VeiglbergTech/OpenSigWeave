@@ -2,7 +2,8 @@ name: CI - Security Audits
 
 on:
   push:
-    branches: [dev, beta, main]
+    branches-ignore:
+      - "dependabot/**"
   pull_request:
     branches: [dev, beta, main]
   workflow_dispatch:
@@ -30,6 +31,7 @@ jobs:
         with:
           python-version: '3.15'
       - name: Audit pinned Python dependencies
+        if: github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main'
         run: |
           python -m pip install --disable-pip-version-check pip-audit
           python -m pip_audit -r requirements.txt --strict
@@ -52,6 +54,7 @@ jobs:
 
   javascript-audit:
     name: Audit production CKEditor JavaScript dependency tree
+    if: github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -120,7 +123,7 @@ jobs:
           version: v0.77.0
           scan-type: fs
           scan-ref: .
-          scanners: vuln,misconfig,secret
+          scanners: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') && 'vuln,misconfig,secret' || 'misconfig,secret' }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
@@ -244,6 +247,7 @@ jobs:
 
   docker-image-audit:
     name: Scan built application Docker image (${{ matrix.arch }})
+    if: github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -384,7 +388,7 @@ jobs:
     name: Tumbleweed upstream digest and security watch
     needs: [docker-image-audit]
     # Report detection even on the day a CVE makes the image audit fail.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

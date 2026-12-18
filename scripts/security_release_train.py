@@ -520,20 +520,55 @@ def evaluate_upstream_watch(
 
     amd64_krb5_fixed = numeric_version(amd64_data["packages"]["krb5"]) >= (1, 22, 4)
     arm64_krb5_fixed = numeric_version(arm64_data["packages"]["krb5"]) >= (1, 22, 4)
-    if amd64_krb5_fixed != arm64_krb5_fixed:
-        raise RuntimeSecurityError(
-            "Asymmetric krb5 security fix availability across amd64 and arm64"
-        )
+    asymmetric_fix = amd64_krb5_fixed != arm64_krb5_fixed
+
+    arch_status: dict[str, dict[str, object]] = {}
+    rebuild_archs: list[str] = []
+    retain_archs: list[str] = []
+    for arch_name, arch_data, krb5_fixed in (
+        ("amd64", amd64_data, amd64_krb5_fixed),
+        ("arm64", arm64_data, arm64_krb5_fixed),
+    ):
+        outstanding = list(arch_data["high_critical_ids"])
+        if krb5_fixed:
+            rebuild_archs.append(arch_name)
+            patch_status = "patched"
+        else:
+            retain_archs.append(arch_name)
+            patch_status = "unpatched_upstream_unavailable"
+        arch_status[arch_name] = {
+            "krb5_fixed": krb5_fixed,
+            "fix_available": krb5_fixed,
+            "patch_status": patch_status,
+            "high_critical_findings": arch_data["high_critical_findings"],
+            "outstanding_cves": outstanding,
+        }
+
+    if rebuild_archs == ["amd64", "arm64"]:
+        release_mode = "both"
+    elif rebuild_archs == ["amd64"]:
+        release_mode = "amd64_only"
+    elif rebuild_archs == ["arm64"]:
+        release_mode = "arm64_only"
+    else:
+        release_mode = "none"
 
     digest_drift = bool(observed_upstream and observed_upstream != pinned_digest)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "detection_timestamp": detected_at,
         "base_image": pin_info["base_image"],
         "pinned_base_digest": pinned_digest,
         "upstream_base_digest": observed_upstream,
         "upstream_check_status": upstream_status,
         "digest_drift_detected": digest_drift,
+        "asymmetric_fix_availability": asymmetric_fix,
+        "architecture_release_plan": {
+            "mode": release_mode,
+            "architectures_to_rebuild": rebuild_archs,
+            "architectures_to_retain": retain_archs,
+            "per_architecture": arch_status,
+        },
         "architectures": {
             "amd64": amd64_data,
             "arm64": arm64_data,
@@ -542,10 +577,168 @@ def evaluate_upstream_watch(
             "amd64": amd64_data["packages"],
             "arm64": arm64_data["packages"],
         },
-        "action_required": digest_drift or bool(
+        "action_required": digest_drift or bool(rebuild_archs) or bool(
             amd64_data["high_critical_findings"] or arm64_data["high_critical_findings"]
         ),
     }
+
+
+def plan_architecture_security_release(
+    *,
+    version: str,
+    revision: str,
+    previous_release_tag: str,
+    architectures: dict[str, dict[str, object]],
+    index_digest: str | None = None,
+) -> dict[str, object]:
+    """Plan and validate an architecture-independent security release manifest and notes.
+
+    Each supported architecture (amd64, arm64) is evaluated independently:
+    - If ``fix_available`` is True: the architecture MUST be rebuilt, scanned with zero
+      fixable HIGH/CRITICAL CVEs, and assigned a newly verified immutable digest and
+      build timestamp.
+    - If ``fix_available`` is False: the previously published, verified immutable digest
+      is retained unchanged. It is NEVER described as patched, and its outstanding CVEs
+      are explicitly recorded.
+    - If neither architecture has a fix available, ``publishable`` is False and
+      ``mode`` is ``"none"``.
+    """
+    if not SHA40_RE.fullmatch(revision):
+        raise ValueError("Invalid revision SHA for security release manifest")
+    if index_digest is not None and not DIGEST_RE.fullmatch(index_digest):
+        raise ValueError(f"Invalid multi-architecture index digest: {index_digest!r}")
+
+    rebuilt: list[str] = []
+    retained: list[str] = []
+    manifest_archs: dict[str, dict[str, object]] = {}
+
+    for arch in ("amd64", "arm64"):
+        spec = architectures.get(arch)
+        if not isinstance(spec, dict):
+            raise ValueError(f"Missing architecture specification for {arch}")
+        fix_available = bool(spec.get("fix_available"))
+        digest = str(spec.get("image_digest") or "")
+        if not DIGEST_RE.fullmatch(digest):
+            raise ValueError(f"Missing or invalid immutable image_digest for {arch}: {digest!r}")
+        build_ts = _format_utc(_parse_utc_timestamp(str(spec.get("build_timestamp") or "")))
+        packages = spec.get("packages") or {}
+        if not isinstance(packages, dict):
+            raise ValueError(f"Invalid packages mapping for {arch}")
+        outstanding_cves = [str(c) for c in (spec.get("outstanding_cves") or []) if str(c).strip()]
+        patched_cves = [str(c) for c in (spec.get("patched_cves") or []) if str(c).strip()]
+        fixable_cves = [str(c) for c in (spec.get("fixable_high_critical_cves") or []) if str(c).strip()]
+
+        if fix_available:
+            if fixable_cves:
+                raise RuntimeSecurityError(
+                    f"Security gate blocked {arch}: fixable HIGH/CRITICAL CVEs remain ({', '.join(fixable_cves)})"
+                )
+            rebuilt.append(arch)
+            two_hour: dict[str, object] | None = None
+            det_ts = spec.get("detection_timestamp")
+            up_ts = spec.get("upstream_fix_timestamp")
+            pub_ts = spec.get("publish_timestamp") or build_ts
+            if det_ts and up_ts:
+                det_dt = _parse_utc_timestamp(str(det_ts))
+                up_dt = _parse_utc_timestamp(str(up_ts))
+                pub_dt = _parse_utc_timestamp(str(pub_ts))
+                lead_sec = int((pub_dt - max(det_dt, up_dt)).total_seconds())
+                two_hour = {
+                    "detection_timestamp": _format_utc(det_dt),
+                    "upstream_fix_timestamp": _format_utc(up_dt),
+                    "publish_timestamp": _format_utc(pub_dt),
+                    "lead_time_seconds": lead_sec,
+                    "target_seconds": MAX_TWO_HOUR_SECONDS,
+                    "meets_two_hour_target": 0 <= lead_sec <= MAX_TWO_HOUR_SECONDS,
+                }
+            manifest_archs[arch] = {
+                "action": "rebuilt",
+                "patch_status": "patched" if patched_cves else "rebuilt_verified",
+                "patched": bool(patched_cves),
+                "source_release_tag": version,
+                "image_digest": digest,
+                "build_timestamp": build_ts,
+                "packages": packages,
+                "patched_cves": sorted(set(patched_cves)),
+                "outstanding_cves": sorted(set(outstanding_cves)),
+                "two_hour_objective": two_hour,
+            }
+        else:
+            if patched_cves:
+                raise ValueError(
+                    f"Unpatched retained architecture {arch} cannot claim patched_cves: {patched_cves}"
+                )
+            retained.append(arch)
+            source_tag = str(spec.get("source_release_tag") or previous_release_tag)
+            manifest_archs[arch] = {
+                "action": "retained_unchanged",
+                "patch_status": "unpatched_upstream_unavailable" if outstanding_cves else "retained_unchanged",
+                "patched": False,
+                "source_release_tag": source_tag,
+                "image_digest": digest,
+                "build_timestamp": build_ts,
+                "packages": packages,
+                "patched_cves": [],
+                "outstanding_cves": sorted(set(outstanding_cves)),
+                "two_hour_objective": None,
+            }
+
+    if rebuilt == ["amd64", "arm64"]:
+        mode = "both"
+    elif rebuilt == ["amd64"]:
+        mode = "amd64_only"
+    elif rebuilt == ["arm64"]:
+        mode = "arm64_only"
+    else:
+        mode = "none"
+
+    manifest = {
+        "schema_version": 2,
+        "version": version,
+        "revision": revision,
+        "previous_release_tag": previous_release_tag,
+        "mode": mode,
+        "publishable": bool(rebuilt),
+        "rebuilt_architectures": rebuilt,
+        "retained_architectures": retained,
+        "index_digest": index_digest,
+        "architectures": manifest_archs,
+    }
+    manifest["release_notes"] = render_security_release_notes(manifest)
+    return manifest
+
+
+def render_security_release_notes(manifest: dict[str, object]) -> str:
+    """Render architecture-specific security release notes without misstating patch status."""
+    lines = [
+        f"## Security Release `{manifest['version']}`",
+        "",
+        f"- **Release mode:** `{manifest['mode']}`",
+        f"- **Source revision:** `{manifest['revision']}`",
+        f"- **Index digest:** `{manifest.get('index_digest') or 'pending'}`",
+        "",
+        "| Architecture | Action | Patch Status | Source Tag | Image Digest | Build Timestamp (UTC) | Patched CVEs | Outstanding CVEs |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    archs = manifest["architectures"]
+    assert isinstance(archs, dict)
+    for arch in ("amd64", "arm64"):
+        info = archs[arch]
+        patched = ", ".join(info["patched_cves"]) or "none"
+        outstanding = ", ".join(info["outstanding_cves"]) or "none"
+        lines.append(
+            f"| `{arch}` | `{info['action']}` | `{info['patch_status']}` | `{info['source_release_tag']}` "
+            f"| `{info['image_digest']}` | `{info['build_timestamp']}` | {patched} | {outstanding} |"
+        )
+    if manifest["retained_architectures"]:
+        retained_list = ", ".join(str(a) for a in manifest["retained_architectures"])
+        lines.extend([
+            "",
+            f"> **Notice:** Architecture(s) `{retained_list}` retained the previously published unchanged image "
+            "because an upstream security fix was not yet available. A subsequent security release will update "
+            "the remaining architecture as soon as its upstream fix becomes available.",
+        ])
+    return "\n".join(lines) + "\n"
 
 
 def assess_two_hour_target(
