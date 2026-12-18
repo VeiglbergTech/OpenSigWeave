@@ -42,12 +42,13 @@ DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 ALLOWED_MIRROR_HOSTS = frozenset({"download.opensuse.org", "downloadcontent.opensuse.org"})
 ALLOWED_REGISTRY_HOSTS = frozenset({"registry.opensuse.org", "auth.opensuse.org"})
-FORBIDDEN_SECURITY_PATCH_FILES = frozenset({"alembic.ini"})
+FORBIDDEN_SECURITY_PATCH_FILES = frozenset({"alembic.ini", "deploy/alembic.ini"})
 FORBIDDEN_SECURITY_PATCH_DIRS = ("migrations/", "experiments/")
-FORBIDDEN_SECURITY_PATCH_PREFIXES = ("migrations/", "alembic.ini", "experiments/")
+FORBIDDEN_SECURITY_PATCH_PREFIXES = ("migrations/", "alembic.ini", "deploy/alembic.ini", "experiments/")
 ALLOWED_SECURITY_PATCH_FILES = frozenset({
     "Dockerfile",
-    "requirements.txt",
+    "requirements.txt", "deploy/requirements.txt",
+    "deploy/.env.example", "deploy/legacy/install.sh", "deploy/legacy/update.sh",
     "compose.yaml",
     "compose.build.yaml",
     "compose.native-https.yaml",
@@ -1516,15 +1517,22 @@ def verify_rollback_compatibility(
     schema_diff = [
         line
         for line in _run_git(
-            repo_dir, "diff", "--name-only", f"{base_sha}..{target_sha}", "--", "migrations/", "alembic.ini"
+            repo_dir, "diff", "--name-only", f"{base_sha}..{target_sha}", "--", "migrations/", "alembic.ini", "deploy/alembic.ini"
         ).splitlines()
         if line.strip()
     ]
     if schema_diff:
         raise RuntimeError(f"Security release cannot alter schema migrations: {schema_diff}")
 
-    base_env = _env_keys(_run_git(repo_dir, "show", f"{base_sha}:.env.example"))
-    target_env = _env_keys(_run_git(repo_dir, "show", f"{target_sha}:.env.example"))
+    def revision_env(revision):
+        paths = _run_git(repo_dir, "ls-tree", "--name-only", "-r", revision,
+                         "--", ".env.example", "deploy/.env.example").splitlines()
+        if len(paths) != 1:
+            raise RuntimeError("Missing or ambiguous environment example")
+        return _env_keys(_run_git(repo_dir, "show", f"{revision}:{paths[0]}"))
+
+    base_env = revision_env(base_sha)
+    target_env = revision_env(target_sha)
     removed_keys = sorted(base_env - target_env)
     if removed_keys:
         raise RuntimeError(f"Security release removed configuration keys required for rollback: {removed_keys}")

@@ -1,5 +1,12 @@
 # OpenSigWeave — installation, updates and onboarding contract
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 > **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
 
 

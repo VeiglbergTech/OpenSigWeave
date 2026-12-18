@@ -1,5 +1,12 @@
 # Release 2 — native HTTPS installation (development; not production-approved)
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 > See [verified pre-documentation CI and remaining manual acceptance](RELEASE_2_DOCUMENTATION_STATUS.md) and [R2-26](RELEASE_2_ACCEPTANCE_MATRIX.md).
 
 **Status:** Implemented. All source CI and the disposable native HTTPS Docker TLS/redirect/restart test passed at the *pre-documentation* SHA `0f8bc29c928e83355436c8be3e5b8d5e769fc96f`. The final documentation commit still needs its own CI; the real host installation, migration and Release-2 acceptance are pending. This feature is **not part of the published 2026.11-alpha image**. Do not copy these settings into a deployed alpha installation.

@@ -89,6 +89,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             [],
             ["migrations/versions/0020_bad.py"],
             ["alembic.ini"],
+            ["deploy/alembic.ini"],
             ["experiments/runtime-os/Dockerfile"],
             ["../outside.py"],
             ["/etc/passwd"],

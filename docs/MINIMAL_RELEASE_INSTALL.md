@@ -147,12 +147,15 @@ if (not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
         or hashlib.sha256(content).hexdigest() != digest[7:]):
     raise SystemExit("Missing or incorrect published SHA-256 digest")
 allowed = {
-    "install.sh", "update.sh", "generate_config.sh", "compose.yaml",
+    "osw.sh", "install.sh", "update.sh", "generate_config.sh", "compose.yaml",
     "compose.native-https.yaml", ".env.example", "auth_config.py",
     "scripts/config_manager.py", "scripts/deploy_common.py",
     "scripts/install_manager.py", "scripts/native_ports.py",
     "scripts/update_manager.py", "scripts/release_target.py",
     "scripts/release_bundle.py", ".opensigweave-release.json",
+    "scripts/lifecycle_metadata.py", "scripts/lifecycle_compose.py",
+    "scripts/lifecycle_cleanup.py", "scripts/lifecycle_journal.py",
+    "scripts/lifecycle_legacy.py", "scripts/osw_lifecycle.py",
 }
 files = {}
 total = 0

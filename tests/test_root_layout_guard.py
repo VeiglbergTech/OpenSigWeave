@@ -1,8 +1,9 @@
-"""Regression coverage for the tracked-root guard before enforcing it in CI."""
+"""Regression coverage for the tracked-root guard in CI."""
 from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,25 @@ from scripts.check_root_layout import check_root_layout, tracked_root_files
 
 
 class TrackedRootLimitTests(unittest.TestCase):
+    def test_real_index_boundary(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            for i in range(11):
+                (root / str(i)).touch()
+            (root / ".hidden").touch()
+            (root / "nested").mkdir()
+            (root / "nested/file").touch()
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            self.assertTrue(check_root_layout(root)[0])
+            (root / "link").symlink_to("nested/file")
+            subprocess.run(["git", "add", "link"], cwd=root, check=True)
+            valid, files = check_root_layout(root)
+            self.assertFalse(valid)
+            self.assertEqual(len(files), 13)
+            self.assertIn(".hidden", files)
+            self.assertIn("link", files)
+
     @patch("scripts.check_root_layout.subprocess.run")
     def test_includes_hidden_files_and_symlinks_but_not_subdirectory_entries(self, run):
         run.return_value.stdout = b".gitignore\0README.md\0osw.sh\0link\0src/main.py\0docs/README.md\0"

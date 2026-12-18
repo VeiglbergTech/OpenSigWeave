@@ -41,7 +41,7 @@ Sources: [MIT krb5 1.22.4 release](https://www.mit.edu/~kerberos/krb5-latest/), 
 | --- | --- | --- |
 | Root Dockerfile | Python 3.15.2 on Debian Trixie with Sid package mixing | Replace with signed Tumbleweed image and native RPMs, pinned multi-arch digest; use independent builder/runtime stages; retain exact app startup order |
 | Frontend | Node/Alpine builder, pinned CKEditor assets | Keep unchanged |
-| Python | Pinned `requirements.txt`, `PYTHONPATH=/app:/app/src` | Install in isolated Python 3.15 venv, validate imports, no pip/compiler in runtime |
+| Python | Pinned `deploy/requirements.txt`, `PYTHONPATH=/app:/app/src` | Install in isolated Python 3.15 venv, validate imports, no pip/compiler in runtime |
 | Compose | Stable services `opensigweave`, `postgres`, named volumes, read-only root, dropped capabilities, no-new-privileges | Preserve unchanged; extend runtime verification, seccomp evidence |
 | Host lifecycle | Root `install.sh`, `update.sh`, `generate_config.sh` call managed Python scripts | Preserve host-side OS checks and recovery; audit published-image migration and rollback |
 | `osw.sh` | Not present on the inspected `dev` tree; host entrypoints use existing script names | Do not invent a replacement or silently change the installation contract |

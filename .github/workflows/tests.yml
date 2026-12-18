@@ -56,7 +56,9 @@ jobs:
         with:
           python-version: "3.15"
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
+      - name: Enforce tracked root file limit
+        run: python -m scripts.check_root_layout --max-files 12
       - name: Validate GitHub workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Compile Python sources
@@ -83,11 +85,11 @@ jobs:
           node tests/adapter_setup_ui_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
-          bash -n install.sh generate_config.sh update.sh
+          bash -n osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh
           python3 -m py_compile scripts/deploy_common.py scripts/config_manager.py scripts/install_manager.py scripts/update_manager.py
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck install.sh generate_config.sh update.sh scripts/osw-adapter.sh
+          shellcheck osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh scripts/osw-adapter.sh
       - name: Verify retired host backup stack is absent
         run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
@@ -142,11 +144,11 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password
-        run: alembic upgrade head
+        run: alembic -c deploy/alembic.ini upgrade head
       - name: Test SQLite schema migrations
         env:
           DATABASE_URL: sqlite:///./ci_test.db
-        run: alembic upgrade head
+        run: alembic -c deploy/alembic.ini upgrade head
       - name: Early auth, session and migration regression guard
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
@@ -221,7 +223,7 @@ jobs:
           python-version: "3.15"
       - name: Install application and Playwright test dependencies
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install -r deploy/requirements.txt
           npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
       - name: Install only Chromium headless shell on the runner
         run: npx playwright install --with-deps --only-shell chromium
@@ -488,7 +490,7 @@ jobs:
         with:
           python-version: "3.15"
       - name: Install application dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
       - name: Build source image and start disposable database
         run: |
           set -Eeuo pipefail
