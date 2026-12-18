@@ -15,7 +15,7 @@ updates:
           - "*"
 
   - package-ecosystem: pip
-    directory: /
+    directory: /deploy
     target-branch: dev
     schedule:
       interval: weekly

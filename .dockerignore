@@ -46,3 +46,6 @@ scripts/adapter_publisher.json
 core/adapter_bootstrap_settings.py
 scripts/adapter_bootstrap_command.py
 scripts/adapter_package.py
+
+# Generated Beta source manifest must not be copied into runtime image.
+.opensigweave-beta-build.json

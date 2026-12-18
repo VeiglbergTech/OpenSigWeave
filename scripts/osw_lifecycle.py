@@ -1,0 +1,639 @@
+"""Unified CLI transition layer for OpenSigWeave.
+
+Until channel migration and effective Compose pinning are verified, refuse
+operations whose outcome cannot satisfy the new contract. Never equate the
+checkout branch with verified installed channel metadata.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+try:
+    from scripts.lifecycle_metadata import MetadataError, read
+except ModuleNotFoundError:
+    from lifecycle_metadata import MetadataError, read
+
+ROOT = Path(__file__).resolve().parents[1]
+METADATA = ROOT / ".opensigweave" / "lifecycle.json"
+JOURNAL = ROOT / ".opensigweave" / "lifecycle-transaction.json"
+
+
+class LifecycleBlocked(Exception):
+    pass
+
+
+def _execute(script: str, *args: str) -> int:
+    """Delegate only to existing audited managers, preserving exit status."""
+    path = ROOT / "scripts" / script
+    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT, check=False).returncode
+
+
+def _args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="./osw.sh",
+        description="OpenSigWeave host lifecycle (verified release channels only)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    install = sub.add_parser("install", help="Install an approved Stable release or opt into Beta")
+    install.add_argument("--beta", action="store_true")
+    install.add_argument("--stable", action="store_true", help=argparse.SUPPRESS)
+    install.add_argument("--disposable-rehearsal", action="store_true")
+    update = sub.add_parser("update", help="Update the recorded channel")
+    channel = update.add_mutually_exclusive_group()
+    channel.add_argument("--beta", action="store_true")
+    channel.add_argument("--stable", action="store_true")
+    read_mode = update.add_mutually_exclusive_group()
+    read_mode.add_argument("--check", action="store_true")
+    read_mode.add_argument("--dry-run", action="store_true")
+    read_mode.add_argument("--prefetch", action="store_true")
+    read_mode.add_argument("--resume", action="store_true")
+    update.add_argument("--yes", action="store_true")
+    update.add_argument("--approve-breaking", action="store_true")
+    update.add_argument("--continue-without-backup", action="store_true")
+    update.add_argument("--skip-start", action="store_true")
+    update.add_argument("--cleanup-old-image", action="store_true",
+                        help="After successful verified cutover, explicitly request safe previous-image deletion")
+    repair = sub.add_parser("repair", help="Repair exact installed Beta image or verify interrupted repair")
+    repair.add_argument("--resume", action="store_true",
+                        help="Finish only an already healthy, previously interrupted exact-image repair")
+    repair.add_argument("--cleanup-old-image", action="store_true",
+                        help="After successful verified repair, explicitly request safe previous-image deletion")
+    return parser.parse_args(argv)
+
+
+def _verify_recorded_deployment(record: dict) -> None:
+    try:
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        from lifecycle_legacy import inspect_legacy
+    installed = inspect_legacy()
+    for field in ("channel", "version", "git_commit", "image_id",
+                  "database_schema_version", "effective_compose_sha256"):
+        if installed[field] != record[field]:
+            raise LifecycleBlocked(
+                "Persisted lifecycle identity differs from verified running "
+                "deployment; manual recovery is required"
+            )
+    if record.get("compose_project") and installed.get("compose_project") != record["compose_project"]:
+        raise LifecycleBlocked("Compose project identity changed; refusing lifecycle operations")
+
+
+def _adopt_verified_existing_installation(requested: str) -> None:
+    """Persist metadata for an existing healthy deployment, without changing it.
+
+    This path is intentionally not an installer. Unverified bare Git/main
+    checkouts must not be silently promoted to stable.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_metadata import atomic_write
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_legacy import inspect_legacy
+        from lifecycle_metadata import atomic_write
+    with host.exclusive_lock():
+        # Reject unreviewed host changes or unapproved origins.
+        host.pristine()
+        if METADATA.exists() or METADATA.is_symlink() or JOURNAL.exists() or JOURNAL.is_symlink():
+            raise LifecycleBlocked("Existing or interrupted lifecycle state requires review")
+        installed = inspect_legacy()
+        if installed["channel"] != requested:
+            raise LifecycleBlocked("Existing installation channel differs from the requested channel")
+        if requested == "stable":
+            if not host.bundle_mode():
+                raise LifecycleBlocked("Stable adoption requires an independently verified release bundle")
+            from scripts.release_bundle import read_manifest, release_commit_sha
+            from scripts.release_target import latest_release
+            manifest = read_manifest(ROOT)
+            # Do not mistake a prerelease or a mutable Git checkout for a
+            # published Stable installation. Publication evidence is external.
+            release = latest_release(stable_only=True)
+            if (manifest["tag"] != release or manifest["revision"] != installed["git_commit"]
+                    or release_commit_sha(release) != installed["git_commit"]):
+                raise LifecycleBlocked("Stable release bundle is not the latest approved published release")
+        atomic_write(METADATA, installed)
+
+
+def _install_verified_beta() -> None:
+    """Install exact authorized Beta source through the audited isolated installer.
+
+    --beta is explicit operator consent to an isolated fresh rehearsal. The
+    original installer retains its strict project and Docker host constraints.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy
+    if host.bundle_mode() or host.current_channel() != "beta":
+        raise LifecycleBlocked("Beta installation requires an official protected Beta source checkout")
+    host.pristine()
+    try:
+        from scripts.lifecycle_compose import VALUES as BETA_SELECTORS
+    except ModuleNotFoundError:
+        from lifecycle_compose import VALUES as BETA_SELECTORS
+    for name, value in BETA_SELECTORS.items():
+        if name in os.environ and os.environ[name] != value:
+            raise LifecycleBlocked("Conflicting host environment override for managed Beta: " + name)
+    revision = host.current_sha()
+    if host.remote_sha("beta") != revision:
+        raise LifecycleBlocked("Beta checkout must match the exact current approved Beta branch HEAD")
+    if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
+        raise LifecycleBlocked("Existing host configuration cannot be overwritten by fresh Beta install")
+    if not sys.stdin.isatty():
+        raise LifecycleBlocked(
+            "Native HTTPS installation requires an interactive console for explicit "
+            "trusted proxy and HTTP/HTTPS port configuration; never fall back to plaintext"
+        )
+    # Recovery state must be established before the installer creates any
+    # credentials, Compose project, named volume or migrated schema.
+    begin(JOURNAL, operation="install", target_channel="beta", target_commit=revision)
+    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
+    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
+    try:
+        result = _execute("install_manager.py", "--channel", "beta",
+                          "--disposable-rehearsal", "--native-https")
+    finally:
+        if previous is None:
+            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
+        else:
+            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    if result != 0:
+        raise LifecycleBlocked("Beta installer did not complete; recovery journal retained")
+    inspected = inspect_legacy()
+    if inspected["channel"] != "beta" or inspected["git_commit"] != revision:
+        raise LifecycleBlocked("Installed Beta image or revision does not match approved source")
+    inspected["last_successful_operation"] = "install"
+    # The fresh isolated installation has no previous deployment to back up.
+    # These final transitions occur only AFTER the underlying installer has
+    # completed its own migration, image, health and storage verifications.
+    order = ("preflight", "backup-verified", "artifact-verified", "migration",
+             "restart-verify", "commit-metadata")
+    for start, finish in zip(order, order[1:]):
+        advance(JOURNAL, expected_stage=start, next_stage=finish)
+    finalize(JOURNAL, METADATA, inspected)
+
+
+def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
+    """Commit a same-channel Beta update only after the legacy updater's own
+    backup, migration integrity, image identity, health and journal gates pass.
+
+    A failed or interrupted subprocess leaves our separate recovery blocker,
+    preventing a second attempt that could overwrite post-migration data.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_compose import assert_beta_pinned
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_compose import assert_beta_pinned
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy
+    if host.bundle_mode() or host.current_channel() != "beta":
+        raise LifecycleBlocked("Managed Beta updates require the authorized Beta source checkout")
+    if args.skip_start or args.resume:
+        raise LifecycleBlocked("Managed Beta updates require verified post-update health before committing metadata")
+    # Explicitly refuse insecure source selectors or environment overrides.
+    host.pristine()
+    assert_beta_pinned(host.parse_env(ROOT / ".env"))
+    if record.get("compose_project") is None:
+        raise LifecycleBlocked("Cannot update an installation without an immutable Compose project identity")
+    remote = host.remote_sha("beta")
+    if remote == record["git_commit"]:
+        # For an unchanged source, the existing updater can still validate a
+        # stale/replaced local image, but its decision remains health-gated.
+        pass
+    if not isinstance(remote, str) or not __import__("re").fullmatch(r"[a-f0-9]{40}", remote):
+        raise LifecycleBlocked("Beta target is not an exact Git commit")
+    options: list[str] = ["--beta"]
+    for enabled, flag in (
+        (args.yes, "--yes"),
+        (args.approve_breaking, "--approve-breaking"),
+        (args.continue_without_backup, "--continue-without-backup"),
+    ):
+        if enabled:
+            options.append(flag)
+    if args.continue_without_backup and not args.yes:
+        raise LifecycleBlocked("An explicit unbacked update requires --yes")
+    # Provenance and lifecycle transaction identity are durable before the
+    # audited updater may check out any source or touch persistent data.
+    begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
+    result = _execute("update_manager.py", *options)
+    if result != 0:
+        raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
+    inspected = inspect_legacy()
+    if (inspected["channel"] != "beta"
+            or inspected["git_commit"] != remote
+            or inspected.get("compose_project") != record["compose_project"]):
+        raise LifecycleBlocked("Updated Beta provenance differs from approved target")
+    inspected["last_successful_operation"] = "update"
+    # The legacy updater already verified backup policy, migration integrity,
+    # image and running container before returning a successful exit code.
+    stages = ("preflight", "backup-verified", "artifact-verified",
+              "migration", "restart-verify", "commit-metadata")
+    for previous, following in zip(stages, stages[1:]):
+        advance(JOURNAL, expected_stage=previous, next_stage=following)
+    finalize(JOURNAL, METADATA, inspected)
+    print(f"Verified managed Beta update complete: {remote}")
+    return 0
+
+
+def _repair_verified_beta(record: dict) -> int:
+    """Rebuild the exact installed Beta commit without cache, then recreate.
+
+    No Git checkout, application registry pull, database migration or
+    PostgreSQL recreation. A failed operation retains its recovery blocker.
+    """
+    import hashlib
+    import json
+    import re
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Beta repair requires the authorized local Beta checkout")
+        if record.get("channel") != "beta" or not record.get("compose_project"):
+            raise LifecycleBlocked("Repair requires persisted verified Beta and Compose project identity")
+        host.pristine()
+        if host.current_sha() != record["git_commit"]:
+            raise LifecycleBlocked("Source revision changed; repair must not update code")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked("Unresolved legacy update journal requires manual recovery")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Repair refuses external Docker/Compose environment overrides: " + key)
+        env = host.parse_env(ROOT / ".env")
+        host.validate_config(env)
+        assert_beta_pinned(env)
+        effective = host.compose("config", "--format", "json")
+        try:
+            config = json.loads(effective)
+            application = config["services"]["opensigweave"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise LifecycleBlocked("Unverifiable repair Compose configuration") from exc
+        if (config.get("name") != record["compose_project"]
+                or application.get("image") != BETA_IMAGE
+                or application.get("pull_policy") != "never"
+                or hashlib.sha256(effective.encode("utf-8")).hexdigest()
+                    != record["effective_compose_sha256"]):
+            raise LifecycleBlocked("Repair Compose identity or fingerprint differs from installed version")
+        image_id = host.docker("image", "inspect", "--format", "{{.Id}}", BETA_IMAGE).strip()
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) or image_id != record["image_id"]:
+            raise LifecycleBlocked("Exact installed Beta image ID is unavailable; refusing rebuild or pull")
+        revision = host.docker(
+            "image", "inspect", "--format",
+            '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+            BETA_IMAGE,
+        ).strip()
+        variables = host.docker(
+            "image", "inspect", "--format",
+            '{{range .Config.Env}}{{println .}}{{end}}', BETA_IMAGE,
+        ).splitlines()
+        from scripts.deploy_common import BETA_ENGINE_TAG
+        if (record["version"] != BETA_ENGINE_TAG or revision != record["git_commit"]
+                or "OSW_RELEASE_SHA=" + record["git_commit"] not in variables
+                or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in variables):
+            raise LifecycleBlocked("Installed local image lacks matching source and release provenance")
+        cid = host.compose("ps", "-q", "opensigweave").strip()
+        if cid:
+            if not re.fullmatch(r"[a-f0-9]{12,64}", cid):
+                raise LifecycleBlocked("Cannot identify the existing application container")
+            running_image = host.docker(
+                "container", "inspect", "--format", "{{.Image}}", cid,
+            ).strip()
+            if running_image != image_id:
+                raise LifecycleBlocked("Existing container uses a different image; refusing repair")
+        # From here onward, a power loss must require explicit recovery.
+        begin(JOURNAL, operation="repair", target_channel="beta",
+              target_commit=record["git_commit"])
+        previous_sha = os.environ.get("OSW_BUILD_REVISION")
+        previous_tag = os.environ.get("OSW_BUILD_TAG")
+        try:
+            # Build arguments change the rendered Compose fingerprint.
+            # Restore the installed configuration before recreation and inspection.
+            try:
+                os.environ["OSW_BUILD_REVISION"] = record["git_commit"]
+                os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG
+                # Rebuild from the exact installed checkout; --no-cache prevents
+                # stale layers being accepted as a successful repair. --pull only
+                # refreshes base build dependencies, never the OSW application.
+                host.compose("build", "--no-cache", "--pull", "opensigweave", timeout=3600)
+            finally:
+                if previous_sha is None:
+                    os.environ.pop("OSW_BUILD_REVISION", None)
+                else:
+                    os.environ["OSW_BUILD_REVISION"] = previous_sha
+                if previous_tag is None:
+                    os.environ.pop("OSW_BUILD_TAG", None)
+                else:
+                    os.environ["OSW_BUILD_TAG"] = previous_tag
+            rebuilt_id = host.docker(
+                "image", "inspect", "--format", "{{.Id}}", BETA_IMAGE,
+            ).strip()
+            rebuilt_revision = host.docker(
+                "image", "inspect", "--format",
+                '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+                BETA_IMAGE,
+            ).strip()
+            rebuilt_env = host.docker(
+                "image", "inspect", "--format",
+                '{{range .Config.Env}}{{println .}}{{end}}', BETA_IMAGE,
+            ).splitlines()
+            if (not re.fullmatch(r"sha256:[a-f0-9]{64}", rebuilt_id)
+                    or rebuilt_revision != record["git_commit"]
+                    or "OSW_RELEASE_SHA=" + record["git_commit"] not in rebuilt_env
+                    or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in rebuilt_env):
+                raise LifecycleBlocked("Fresh Beta rebuild has unverified installed commit or image identity")
+            # Image must be verified before touching the running container.
+            host.compose(
+                "up", "-d", "--no-build", "--pull", "never", "--no-deps",
+                "--force-recreate", "--wait", "--wait-timeout", "240",
+                "opensigweave", timeout=600,
+            )
+            host.healthcheck(env)
+            inspected = inspect_legacy()
+            for field in ("channel", "version", "git_commit", "database_schema_version",
+                          "effective_compose_sha256", "compose_project"):
+                if inspected.get(field) != record.get(field):
+                    raise LifecycleBlocked("Repaired deployment differs from previously verified state")
+            if inspected["image_id"] != rebuilt_id:
+                raise LifecycleBlocked("Running repaired Beta image differs from the verified rebuild")
+        except Exception as exc:
+            raise LifecycleBlocked(
+                "Exact-commit Beta rebuild/repair failed; recovery journal retained for manual inspection"
+            ) from exc
+        inspected["last_successful_operation"] = "repair"
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        for previous, following in zip(stages, stages[1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        finalize(JOURNAL, METADATA, inspected)
+        print("Verified exact-image Beta repair complete; database and source unchanged")
+        return 0
+
+
+def _resume_verified_beta_repair(record: dict) -> int:
+    """Finish an interrupted repair only when its target is already healthy.
+
+    This does NOT recreate services, download or build anything, or repeat
+    potentially unsafe migrations. Journal identity and live running image,
+    schema and effective Compose identity must all agree with last committed
+    deployment metadata before recovery state can be cleared.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import advance, finalize, read_transaction
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import advance, finalize, read_transaction
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None or transaction["operation"] != "repair"
+                or transaction["target_channel"] != "beta"
+                or transaction["target_commit"] != record["git_commit"]):
+            raise LifecycleBlocked("Recovery journal does not authorize an exact-image Beta repair resume")
+        if record["channel"] != "beta" or not record.get("compose_project"):
+            raise LifecycleBlocked("Verified Beta deployment identity is missing")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked("Unresolved legacy update journal forbids repair recovery")
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Recovery cannot verify Beta source channel")
+        host.pristine()
+        if host.current_sha() != record["git_commit"]:
+            raise LifecycleBlocked("Recovery source revision differs from installed metadata")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Recovery refuses Docker/Compose host overrides: " + key)
+        # inspect_legacy verifies Compose, image ID/provenance, PostgreSQL,
+        # Alembic and service health. No service is started as part of resume.
+        installed = inspect_legacy()
+        for key in ("channel", "version", "git_commit", "image_id", "database_schema_version",
+                    "effective_compose_sha256", "compose_project"):
+            if installed.get(key) != record.get(key):
+                raise LifecycleBlocked("Recovery target no longer matches verified installed deployment")
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        stage = transaction["stage"]
+        if stage not in stages:
+            raise LifecycleBlocked("Unrecognized repair recovery stage")
+        for previous, following in zip(stages[stages.index(stage):], stages[stages.index(stage) + 1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        installed["last_successful_operation"] = "repair"
+        finalize(JOURNAL, METADATA, installed)
+        print("Verified already healthy Beta repair and cleared recovery journal")
+        return 0
+
+
+def _resume_verified_beta_update(record: dict) -> int:
+    """Complete an interrupted outer Beta transaction only if the legacy
+    updater already finished and the exact target is running and healthy.
+
+    It must NEVER repeat a migration, fetch code, rebuild images or clear the
+    older update journal. A pending legacy journal requires its own separate
+    verified recovery procedure before this one can finish.
+    """
+    import re
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import advance, finalize, read_transaction
+        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import advance, finalize, read_transaction
+        from lifecycle_legacy import inspect_legacy, read_update_journal
+    with host.exclusive_lock():
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None or transaction["operation"] != "update"
+                or transaction["target_channel"] != "beta"
+                or record["channel"] != "beta"
+                or not record.get("compose_project")):
+            raise LifecycleBlocked("Recovery journal does not authorize Beta update completion")
+        target = transaction["target_commit"]
+        if not re.fullmatch(r"[a-f0-9]{40}", target):
+            raise LifecycleBlocked("Untrusted Beta recovery target")
+        if read_update_journal() is not None:
+            raise LifecycleBlocked(
+                "Legacy update journal still exists; verified migration recovery must finish first"
+            )
+        if host.bundle_mode() or host.current_channel() != "beta":
+            raise LifecycleBlocked("Cannot verify official Beta checkout for recovery")
+        host.pristine()
+        if host.current_sha() != target:
+            raise LifecycleBlocked("Actual source revision differs from pending target")
+        for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            if key in os.environ:
+                raise LifecycleBlocked("Beta update recovery refuses Docker/Compose host override: " + key)
+        # The independent observer checks a healthy running target, OCI
+        # provenance, matching Compose image, PostgreSQL and Alembic head.
+        actual = inspect_legacy()
+        if (actual["channel"] != "beta"
+                or actual["git_commit"] != target
+                or actual.get("compose_project") != record["compose_project"]):
+            raise LifecycleBlocked("Healthy recovered Beta target could not be verified")
+        # This recovery cannot prove that a new migration's retained data was
+        # correct unless the legacy updater has already completed and removed
+        # its journal. The live Alembic and storage checks remain mandatory.
+        stages = ("preflight", "backup-verified", "artifact-verified",
+                  "migration", "restart-verify", "commit-metadata")
+        stage = transaction["stage"]
+        if stage not in stages:
+            raise LifecycleBlocked("Invalid Beta update recovery stage")
+        for previous, following in zip(stages[stages.index(stage):], stages[stages.index(stage) + 1:]):
+            advance(JOURNAL, expected_stage=previous, next_stage=following)
+        actual["last_successful_operation"] = "update"
+        finalize(JOURNAL, METADATA, actual)
+        print("Verified already healthy Beta update and cleared outer recovery journal")
+        return 0
+
+
+def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
+    """Optional image cleanup cannot change the success of a committed operation."""
+    try:
+        try:
+            from scripts.lifecycle_cleanup import offer_cleanup
+        except ModuleNotFoundError:
+            from lifecycle_cleanup import offer_cleanup
+        installed = read(METADATA)
+        if installed is None:
+            print("[WARN] Old image retained: committed metadata missing", file=sys.stderr)
+            return
+        offer_cleanup(
+            previous, installed, metadata_path=METADATA, journal_path=JOURNAL,
+            explicit=explicit,
+        )
+    except Exception:
+        print("[WARN] Old image retained: post-deployment cleanup could not be verified",
+              file=sys.stderr)
+
+
+def dispatch(argv: list[str] | None = None) -> int:
+    args = _args(argv)
+    if JOURNAL.exists() or JOURNAL.is_symlink():
+        # Resume never deploys or migrates: it only validates an already
+        # healthy exact target before clearing a journal.
+        if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
+            if args.cleanup_old_image:
+                raise LifecycleBlocked("Cleanup cannot be combined with recovery resume")
+            record = read(METADATA)
+            if record is None:
+                raise LifecycleBlocked("Cannot resume without previous installed deployment identity")
+            if args.command == "repair":
+                return _resume_verified_beta_repair(record)
+            if (args.beta or args.stable or args.yes or args.approve_breaking
+                    or args.continue_without_backup or args.skip_start):
+                raise LifecycleBlocked("Update resume cannot include channel or deployment mutation flags")
+            return _resume_verified_beta_update(record)
+        raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
+    record = read(METADATA)
+    if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
+        raise LifecycleBlocked("No interrupted lifecycle transaction exists")
+    if args.command == "repair":
+        if record is None:
+            raise LifecycleBlocked("Repair requires a previously verified installed release")
+        if record["channel"] != "beta":
+            raise LifecycleBlocked("Stable repair requires verified immutable registry image provenance")
+        result = _repair_verified_beta(record)
+        if result == 0:
+            _offer_cleanup_after_cutover(record, explicit=args.cleanup_old_image)
+        return result
+    if args.command == "install":
+        if args.stable:
+            raise LifecycleBlocked("Use ./osw.sh install for Stable")
+        if record:
+            raise LifecycleBlocked("Existing installation detected; use update, not install")
+        if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
+            requested = "beta" if args.beta else "stable"
+            _adopt_verified_existing_installation(requested)
+            print(f"Verified existing {requested} installation; protected metadata recorded")
+            return 0
+        if args.beta:
+            _install_verified_beta()
+            print("Verified managed Beta installation completed with persistent local image identity")
+            return 0
+        if args.disposable_rehearsal:
+            raise LifecycleBlocked("Disposable rehearsal is only valid for Beta")
+        # Never pass a prerelease through legacy install_manager's broader release selector.
+        from scripts.release_target import latest_release
+        latest_release(stable_only=True)
+        raise LifecycleBlocked("Stable host install not enabled until verified Stable bundle and immutable image pinning are integrated")
+    if record is None:
+        raise LifecycleBlocked("Missing verified deployment metadata; legacy install migration requires explicit provenance inspection")
+    # Persisted values are advisory until the live runtime and the source
+    # manifest independently corroborate them. This is intentionally a
+    # read-only check before any update argument is passed downstream.
+    _verify_recorded_deployment(record)
+    target = "beta" if args.beta else "stable" if args.stable else record["channel"]
+    if target != record["channel"]:
+        raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
+    if args.check or args.dry_run or args.prefetch:
+        # Existing --check / --dry-run never deploy. --prefetch only fetches
+        # approved Git objects or verifies a signed-off release archive; it
+        # must not check out code or recreate containers. All are guarded by
+        # the currently verified persisted deployment identity.
+        # It is safe to delegate solely after verifying the installed source,
+        # Compose selection, runtime image and recorded metadata.
+        # Unbundled main checkouts have a legacy prerelease selector that
+        # cannot establish Stable eligibility, so refuse those.
+        try:
+            from scripts.deploy_common import bundle_mode
+        except ModuleNotFoundError:
+            from deploy_common import bundle_mode
+        if target == "stable" and not bundle_mode():
+            raise LifecycleBlocked("Stable update checks require a verified Stable release bundle")
+        # Do not silently downgrade safety when unrelated options are given.
+        if (args.resume or args.yes or args.approve_breaking
+                or args.continue_without_backup or args.skip_start
+                or args.cleanup_old_image):
+            raise LifecycleBlocked("Update planning cannot include deployment mutation flags")
+        plan_mode = "--check" if args.check else "--dry-run" if args.dry_run else "--prefetch"
+        return _execute(
+            "update_manager.py", plan_mode,
+            *(["--beta"] if target == "beta" else []),
+        )
+    if target == "beta":
+        result = _update_verified_beta(record, args)
+        if result == 0:
+            _offer_cleanup_after_cutover(record, explicit=args.cleanup_old_image)
+        return result
+    # Stable execution is still gated on immutable GHCR registry manifests
+    # and compatible Stable bundle release upgrades.
+    raise LifecycleBlocked("Stable deployment update requires verified registry digest and release compatibility")
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return dispatch(argv)
+    except (LifecycleBlocked, MetadataError) as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 4
+    except Exception as exc:
+        # Never print secret-bearing exceptions from subordinate tools.
+        print("[FAIL] Cannot verify release eligibility; no lifecycle operation performed", file=sys.stderr)
+        return 4
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

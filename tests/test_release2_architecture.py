@@ -28,7 +28,7 @@ class Release2ArchitectureTests(unittest.TestCase):
                       "prepare-full", "activate-full", "rollback-all"):
             with self.subTest(token=token):
                 self.assertNotIn(token, installer)
-        for path in ("compose.yaml", "compose.build.yaml", "install.sh", "update.sh"):
+        for path in ("compose.yaml", "compose.build.yaml", "osw.sh", "deploy/legacy/install.sh", "deploy/legacy/update.sh"):
             with self.subTest(path=path):
                 data = read(path)
                 self.assertNotIn("opensigweave_submission_gate", data)

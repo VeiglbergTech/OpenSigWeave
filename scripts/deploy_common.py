@@ -340,6 +340,7 @@ def verify_upgrade_storage_and_project(*, env: dict[str, str],
 def validate_config(env: dict[str, str]) -> None:
     import sys
     sys.path.insert(0, str(ROOT))
+    sys.path.insert(1, str(ROOT / "src"))
     from auth_config import is_valid_email, is_valid_password_hash
 
     required = ("POSTGRES_PASSWORD", "SECRET_KEY", "ENGINE_API_KEY", "APP_ALLOWED_HOSTS")

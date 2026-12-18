@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
+    "main", "database", "models", "auth_config",
     "admin_export", "admin_import",
     "backup_archive", "backup_cli",
     "backup_encryption", "backup_engine",
@@ -53,7 +54,7 @@ class SourceLayoutTests(unittest.TestCase):
     def test_docker_shell_and_workflow_import_paths(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("PYTHONPATH=/app:/app/src", dockerfile)
-        for file in ("install.sh", "update.sh", "generate_config.sh", "export_backup_key.sh"):
+        for file in ("osw.sh", "deploy/legacy/install.sh", "deploy/legacy/update.sh", "generate_config.sh", "scripts/export_backup_key.sh"):
             with self.subTest(shell=file):
                 text = (ROOT / file).read_text(encoding="utf-8")
                 self.assertIn('export PYTHONPATH="$ROOT:$ROOT/src', text)

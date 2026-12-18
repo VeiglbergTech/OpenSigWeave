@@ -108,8 +108,10 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                 git("reset", "--keep", target)
                 if current_sha() != target:
                     raise DeploymentError("Checkout did not reach the published release", 4)
-                os.execv(str(ROOT / "install.sh"),
-                         [str(ROOT / "install.sh"), *sys.argv[1:]])
+                installer = ROOT / "install.sh"
+                if installer.is_file():
+                    os.execv(str(installer), [str(installer), *sys.argv[1:]])
+                os.execv(sys.executable, [sys.executable, str(ROOT / "scripts/install_manager.py"), *sys.argv[1:]])
         if ENV.is_symlink():
             raise DeploymentError("Refusing symlinked .env", 4)
         if ENV.exists():
@@ -125,7 +127,7 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             if bundle_mode() and env.get("OSW_IMAGE_TAG") not in (None, "", release_tag):
                 raise DeploymentError(
                     "Existing image version differs from this installer bundle. "
-                    "Use ./update.sh with the installed version or review the recovery journal; "
+                    "Use ./osw.sh update with the installed version or review the recovery journal; "
                     "refusing to silently switch or downgrade.", 4
                 )
             migrate_config()
@@ -147,15 +149,19 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                     return
                 info("Existing services are healthy but image tag differs from the verified release; resuming")
         else:
-            if native_https is None:
-                if sys.stdin.isatty():
-                    choice = input("Web mode [native/proxy] [native]: ").strip().lower() or "native"
-                    if choice not in ("native", "proxy"):
-                        raise DeploymentError("Web mode must be native or proxy", 4)
-                    native_https = choice == "native"
-                else:
-                    native_https = False
-                    info("Non-interactive installation preserves the reverse-proxy mode; use an interactive console for native HTTPS")
+            # HTTPS is mandatory for every fresh host installation. The existing
+            # reverse-proxy-only path remains valid for already installed hosts,
+            # but cannot be selected when creating a new deployment.
+            if native_https is False:
+                raise DeploymentError(
+                    "Fresh installations require native HTTPS; proxy-only mode is unsupported", 4
+                )
+            native_https = True
+            if not sys.stdin.isatty():
+                raise DeploymentError(
+                    "Fresh native HTTPS requires an interactive console for trusted "
+                    "proxy IP/CIDR input and HTTP/HTTPS port confirmation", 4
+                )
             create_config(hostname=hostname, admin_email=admin_email,
                           allowed_hosts=allowed_hosts, trusted_proxy_cidrs=trusted_proxy_cidrs,
                           generate_admin_password=generate_admin_password,
@@ -165,6 +171,10 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             env = parse_env(ENV)
         if release_tag:
             pin_release_image_tag(release_tag)
+            env = parse_env(ENV)
+        if selected == "beta" and os.environ.get("OSW_MANAGED_LIFECYCLE") == "1":
+            from lifecycle_compose import pin_fresh_beta_env
+            pin_fresh_beta_env(ENV)
             env = parse_env(ENV)
         validate_config(env)
         os.chmod(ENV, 0o600)
@@ -238,7 +248,7 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                 print(f"Reverse-proxy upstream: http://{bind}:{port}")
         if env.get("LOCAL_ADMIN_BOOTSTRAP_HASH") and not env.get("LOCAL_ADMIN_PASSWORD_HASH"):
             print("First login: open /setup in your browser and use the one-time token in .admin-setup-token (chmod 600)")
-        print("Commands: ./generate_config.sh --check | ./update.sh --check | ./update.sh")
+        print("Commands: ./generate_config.sh --check | ./osw.sh update --check | ./osw.sh update")
         info("Backups are optional. Configure Backup Locations and Rules in the portal if required.")
 
 
@@ -251,9 +261,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-proxy-cidrs", help="Comma-separated trusted proxy IPs/CIDRs (empty by default)")
     parser.add_argument("--generate-admin-password", action="store_true",
                         help="Save a generated first-login password in a 0600 file")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--native-https", action="store_true", help="Interactive native HTTPS on first install")
-    mode.add_argument("--proxy-mode", action="store_true", help="Use existing external proxy deployment mode")
+    parser.add_argument("--native-https", action="store_true",
+                        help="Compatibility flag; native HTTPS is always enabled on fresh installs")
     parser.add_argument("--disposable-rehearsal", action="store_true",
                         help="Explicit, isolated beta first installation; not a stable release")
     args = parser.parse_args(argv)
@@ -263,12 +272,12 @@ def main(argv: list[str] | None = None) -> int:
                         trusted_proxy_cidrs=args.trusted_proxy_cidrs,
                         generate_admin_password=args.generate_admin_password,
                         disposable_rehearsal=args.disposable_rehearsal,
-                        native_https=True if args.native_https else False if args.proxy_mode else None)
+                        native_https=True if args.native_https else None)
         return 0
     except (DeploymentError, OSError, EOFError, KeyboardInterrupt, ValueError) as exc:
         code = exc.code if isinstance(exc, DeploymentError) else 4
         print(f"[FAIL] {exc}", file=sys.stderr)
-        print("Named data volumes were not removed. Resolve the issue and rerun ./install.sh.", file=sys.stderr)
+        print("Named data volumes were not removed. Resolve the issue and rerun ./osw.sh install.", file=sys.stderr)
         return code
 
 
