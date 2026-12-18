@@ -1,4 +1,4 @@
-# Unified host lifecycle candidate (Issue #49, PR #72)
+# Unified host lifecycle candidate (Issue #49, PR #97)
 
 > **Unreleased candidate; not an installation or production acceptance certificate.**
 > The published `2026.11-alpha` is a prerelease, **not Stable**. The official
@@ -109,8 +109,15 @@ cleanup remain gated. Cross-channel updates are explicitly refused. A PR
 checkout also cannot satisfy the protected Beta branch and exact revision
 checks required for a live managed Beta installation.
 
-Before sign-off, use approved artifacts in an isolated deployment and run
-Stable → Beta → Stable → Beta with persistent records and files. At each
+**Acceptance blocker:** no approved Stable release exists yet. The Releases API
+contains only `2026.11-alpha`, with no installer asset, and there is no approved
+Stable application image with independently verified immutable registry
+manifest digest. Do not simulate a successful Stable test or treat the Alpha
+image as Stable. Stable install, update, repair, and cross-channel migration
+must remain fail-closed until these real artifacts are published and verified.
+
+After publication, use those approved artifacts in an isolated deployment and
+run Stable → Beta → Stable → Beta with persistent records and files. At each
 transition compare the release digest, source, running image ID, database
 revision and data checksums. Interrupt migration and cutover, inspect the
 journal, resume only verified states and restore the encrypted backup on a
