@@ -71,7 +71,7 @@ def _verify_recorded_deployment(record: dict) -> None:
     except ModuleNotFoundError:
         from lifecycle_legacy import inspect_legacy
     installed = inspect_legacy()
-    for field in ("channel", "git_commit", "image_id",
+    for field in ("channel", "version", "git_commit", "image_id",
                   "database_schema_version", "effective_compose_sha256"):
         if installed[field] != record[field]:
             raise LifecycleBlocked(
@@ -309,7 +309,7 @@ def _repair_verified_beta(record: dict) -> int:
             '{{range .Config.Env}}{{println .}}{{end}}', BETA_IMAGE,
         ).splitlines()
         from scripts.deploy_common import BETA_ENGINE_TAG
-        if (revision != record["git_commit"]
+        if (record["version"] != BETA_ENGINE_TAG or revision != record["git_commit"]
                 or "OSW_RELEASE_SHA=" + record["git_commit"] not in variables
                 or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in variables):
             raise LifecycleBlocked("Installed local image lacks matching source and release provenance")
@@ -328,12 +328,24 @@ def _repair_verified_beta(record: dict) -> int:
         previous_sha = os.environ.get("OSW_BUILD_REVISION")
         previous_tag = os.environ.get("OSW_BUILD_TAG")
         try:
-            os.environ["OSW_BUILD_REVISION"] = record["git_commit"]
-            os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG
-            # Rebuild from the exact installed checkout; --no-cache prevents
-            # stale layers being accepted as a successful repair. --pull only
-            # refreshes base build dependencies, never the OSW application.
-            host.compose("build", "--no-cache", "--pull", "opensigweave", timeout=3600)
+            # Build arguments change the rendered Compose fingerprint.
+            # Restore the installed configuration before recreation and inspection.
+            try:
+                os.environ["OSW_BUILD_REVISION"] = record["git_commit"]
+                os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG
+                # Rebuild from the exact installed checkout; --no-cache prevents
+                # stale layers being accepted as a successful repair. --pull only
+                # refreshes base build dependencies, never the OSW application.
+                host.compose("build", "--no-cache", "--pull", "opensigweave", timeout=3600)
+            finally:
+                if previous_sha is None:
+                    os.environ.pop("OSW_BUILD_REVISION", None)
+                else:
+                    os.environ["OSW_BUILD_REVISION"] = previous_sha
+                if previous_tag is None:
+                    os.environ.pop("OSW_BUILD_TAG", None)
+                else:
+                    os.environ["OSW_BUILD_TAG"] = previous_tag
             rebuilt_id = host.docker(
                 "image", "inspect", "--format", "{{.Id}}", BETA_IMAGE,
             ).strip()
@@ -359,7 +371,7 @@ def _repair_verified_beta(record: dict) -> int:
             )
             host.healthcheck(env)
             inspected = inspect_legacy()
-            for field in ("channel", "git_commit", "database_schema_version",
+            for field in ("channel", "version", "git_commit", "database_schema_version",
                           "effective_compose_sha256", "compose_project"):
                 if inspected.get(field) != record.get(field):
                     raise LifecycleBlocked("Repaired deployment differs from previously verified state")
@@ -369,15 +381,6 @@ def _repair_verified_beta(record: dict) -> int:
             raise LifecycleBlocked(
                 "Exact-commit Beta rebuild/repair failed; recovery journal retained for manual inspection"
             ) from exc
-        finally:
-            if previous_sha is None:
-                os.environ.pop("OSW_BUILD_REVISION", None)
-            else:
-                os.environ["OSW_BUILD_REVISION"] = previous_sha
-            if previous_tag is None:
-                os.environ.pop("OSW_BUILD_TAG", None)
-            else:
-                os.environ["OSW_BUILD_TAG"] = previous_tag
         inspected["last_successful_operation"] = "repair"
         stages = ("preflight", "backup-verified", "artifact-verified",
                   "migration", "restart-verify", "commit-metadata")
@@ -426,7 +429,7 @@ def _resume_verified_beta_repair(record: dict) -> int:
         # inspect_legacy verifies Compose, image ID/provenance, PostgreSQL,
         # Alembic and service health. No service is started as part of resume.
         installed = inspect_legacy()
-        for key in ("channel", "git_commit", "image_id", "database_schema_version",
+        for key in ("channel", "version", "git_commit", "image_id", "database_schema_version",
                     "effective_compose_sha256", "compose_project"):
             if installed.get(key) != record.get(key):
                 raise LifecycleBlocked("Recovery target no longer matches verified installed deployment")

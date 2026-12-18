@@ -99,3 +99,21 @@ object is not proof of safe schema downgrades.
 **Native HTTPS default for the unified Beta installer:** A fresh `./osw.sh install --beta` passes `--native-https` to the existing installer, generates the persistent TLS volume, and requires an interactive console before writing a recovery journal. The existing installer then requests explicit HTTP/HTTPS port confirmation under that protected transaction, before creating configuration or starting containers; cancelling leaves a recovery blocker for review. There is no `--proxy-mode` on new installations. An unattended invocation without a TTY refuses to choose exposed HTTPS ports silently; this is not a fallback to insecure HTTP. The installer asks which immediate proxy IPs/CIDRs should be trusted (blank means none), validates them, and persists `TRUSTED_PROXY_CIDRS`. Existing installations are adopted without changing their TLS mode; any migration from an old proxy deployment requires separately reviewed backups and TLS cutover. Fresh Stable installation still requires an eligible published Stable release and compatible verified installer assets.
 
 **Trusted proxies:** The existing `config_manager.create_values` wizard asks `Trusted proxy IPs/CIDRs (comma-separated)` before bind and port selection. The entered addresses are validated, normalized, and stored as `TRUSTED_PROXY_CIDRS` in protected `.env`. Do not enter `0.0.0.0/0`, `::/0`, DNS names or the proxy's URL. Even when requests pass through a trusted proxy, the OpenSigWeave portal remains HTTPS-only.
+
+## Issue #49 acceptance status
+
+On 18 December 2026 the GitHub Releases API returned only the prerelease
+`2026.11-alpha`, with no installer assets. No approved Stable image and
+matching bundle could be selected. Stable install, update, repair and image
+cleanup remain gated. Cross-channel updates are explicitly refused. A PR
+checkout also cannot satisfy the protected Beta branch and exact revision
+checks required for a live managed Beta installation.
+
+Before sign-off, use approved artifacts in an isolated deployment and run
+Stable → Beta → Stable → Beta with persistent records and files. At each
+transition compare the release digest, source, running image ID, database
+revision and data checksums. Interrupt migration and cutover, inspect the
+journal, resume only verified states and restore the encrypted backup on a
+clean host. Check that repair keeps the installed version and that optional
+cleanup retains shared, active and other-channel images. A fresh install or
+a fixture test cannot establish this result.
