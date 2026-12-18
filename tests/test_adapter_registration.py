@@ -556,6 +556,40 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                     mod.regular(conf_local, allow_empty=True)
                 self.assertIn("OSW-BST-002", str(ctx2.exception))
 
+    def test_container_owned_rspamd_plugins_dir_accepted_and_osw_dir_strict(self):
+        """Reproduces WAL-TEST-01 data/conf/rspamd/plugins.d (uid=101, gid=102, mode=0755): accepted for _rspamd, rejected for non-worker or OSW dirs."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            plugins_d = root / "data/conf/rspamd/plugins.d"
+            plugins_d.mkdir(parents=True)
+            osw_dir = root / "data/conf/osw-adapter"
+            osw_dir.mkdir(parents=True)
+            mod.OWNER = 0
+            mod.MAILCOW_ROOT = root
+            mod.WORKER_UID = 101
+            real_lstat = Path.lstat
+            dir_uids = {plugins_d: 101, osw_dir: 101}
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                uid = dir_uids.get(path_self, 0)
+                return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                       uid, 102 if uid == 101 else 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+            with patch.object(Path, "lstat", fake_lstat):
+                # Container-owned plugins.d (uid=101 == WORKER_UID) is accepted
+                mod.trusted_directory(plugins_d)
+                # OSW-managed dir owned by uid=101 is STILL rejected with OSW-BST-002
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.trusted_directory(osw_dir)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+                # plugins.d owned by unprivileged non-worker uid=1000 is rejected
+                dir_uids[plugins_d] = 1000
+                with self.assertRaises(mod.Refused) as ctx2:
+                    mod.trusted_directory(plugins_d)
+                self.assertIn("OSW-BST-002", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -115,18 +115,53 @@ def safe_root_group_directory(directory, info):
     return root_group_only()
 
 
+WORKER_UID = None
+
+
+def _is_mailcow_rspamd_dir(directory):
+    if MAILCOW_ROOT is None:
+        return False
+    rspamd = MAILCOW_ROOT / "data/conf/rspamd"
+    return directory in (
+        rspamd,
+        rspamd / "plugins.d",
+        rspamd / "lua",
+        rspamd / "local.d",
+        rspamd / "override.d",
+        rspamd / "custom",
+    )
+
+
+def _dir_owner_allowed(directory, uid):
+    if uid == OWNER:
+        return True
+    if _is_mailcow_rspamd_dir(directory):
+        if WORKER_UID is not None:
+            return uid == WORKER_UID
+        return 0 <= uid < 1000
+    return False
+
+
 def trusted_directory(path):
     require(path.is_absolute() and ".." not in path.parts, "Expected absolute normalized path")
-    # Existing Mailcow layout directories and their ancestors (such as /opt or
-    # /opt/mailcow-dockerized on WAL-TEST-01) may carry administrator POSIX ACLs
-    # or group-write bits without being modified by OpenSigWeave. Managed secret
-    # stores and all other directories stay strictly root-only without ACLs.
+    # Existing Mailcow layout directories and their ancestors (such as /opt,
+    # /opt/mailcow-dockerized, and container-owned data/conf/rspamd/plugins.d
+    # on WAL-TEST-01) may carry administrator POSIX ACLs or group-write bits
+    # without being modified by OpenSigWeave. OSW-managed directories
+    # (data/conf/osw-adapter, .osw-stage-*, /var/lib/opensigweave-adapter/private)
+    # stay strictly root-only without ACLs.
     allowed = () if MAILCOW_ROOT is None else (
         MAILCOW_ROOT, *MAILCOW_ROOT.parents, MAILCOW_ROOT / "data",
-        MAILCOW_ROOT / "data/conf", MAILCOW_ROOT / "data/conf/rspamd")
+        MAILCOW_ROOT / "data/conf", MAILCOW_ROOT / "data/conf/rspamd",
+        MAILCOW_ROOT / "data/conf/rspamd/plugins.d",
+        MAILCOW_ROOT / "data/conf/rspamd/lua",
+        MAILCOW_ROOT / "data/conf/rspamd/local.d",
+        MAILCOW_ROOT / "data/conf/rspamd/override.d",
+        MAILCOW_ROOT / "data/conf/rspamd/custom",
+    )
     for directory in reversed((path, *path.parents)):
         info = directory.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o002,
+        require(stat.S_ISDIR(info.st_mode) and _dir_owner_allowed(directory, info.st_uid) and not info.st_mode & 0o002,
                 f"OSW-BST-002 path={directory}: Unsafe directory ownership, permissions or symlink")
         if directory in allowed:
             continue
@@ -143,9 +178,6 @@ def trusted_directory(path):
                     f"OSW-BST-002 path={directory}: Unsafe group write access or ACL on managed directory")
 
 
-WORKER_UID = None
-
-
 def _is_mailcow_host_file(path):
     if MAILCOW_ROOT is None:
         return False
@@ -154,7 +186,7 @@ def _is_mailcow_host_file(path):
         MAILCOW_ROOT / "mailcow.conf",
         MAILCOW_ROOT / "docker-compose.override.yml",
         MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local",
-    )
+    ) or _is_mailcow_rspamd_dir(path.parent)
 
 
 def _is_rspamd_local_conf(path):
@@ -164,11 +196,11 @@ def _is_rspamd_local_conf(path):
 def _owner_allowed(path, uid):
     if uid == OWNER:
         return True
-    if _is_rspamd_local_conf(path):
+    if _is_rspamd_local_conf(path) or _is_mailcow_rspamd_dir(path.parent):
         if WORKER_UID is not None:
             return uid == WORKER_UID
         # Before worker_identity() runs (early legacy_present check), allow
-        # container system UIDs (<1000) for rspamd.conf.local only.
+        # container system UIDs (<1000) for Mailcow Rspamd files only.
         return 0 <= uid < 1000
     return False
 
