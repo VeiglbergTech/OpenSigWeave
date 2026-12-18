@@ -38,6 +38,7 @@ class CleanupEligibilityTests(unittest.TestCase):
         self.assertIsNone(cleanup.eligibility(old, current))
         for changed in (
             {"channel": "stable"},
+            {"version": "2026.11-beta"},
             {"image_id": old["image_id"]},
             {"compose_project": "foreign"},
             {"database_schema_version": "0023"},

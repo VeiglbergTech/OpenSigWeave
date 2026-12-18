@@ -43,7 +43,11 @@ class LegacyInspectionTests(unittest.TestCase):
         mocks["parse_env"].return_value = {"OSW_IMAGE_TAG": "2026.12"}
         mocks["compose"].side_effect = lambda *a: (compose("opensigweave-beta:local", "never")
                                                     if a[:1] == ("config",) else CID)
-        mocks["docker"].side_effect = lambda *a: (IMAGE if any(".Id" in str(x) or ".Image" in str(x) for x in a) else SHA)
+        def inspect(*args):
+            if "Config.Env" in str(args):
+                return f"OSW_RELEASE_SHA={SHA}\nOSW_RELEASE_TAG=2026.12-beta"
+            return IMAGE if ".Id" in str(args) or ".Image" in str(args) else SHA
+        mocks["docker"].side_effect = inspect
         mocks["check_migration"].return_value = "abc123"
         self.journal = patch.object(legacy, "read_update_journal", return_value=None)
         self.journal.start()
@@ -55,6 +59,12 @@ class LegacyInspectionTests(unittest.TestCase):
         self.assertEqual(data["image_id"], IMAGE)
         self.assertEqual(data["compose_project"], "osw-existing")
         self.assertEqual(data["database_schema_version"], "abc123")
+
+    def test_beta_wrong_image_version_rejected_even_with_matching_revision(self):
+        inspect = self.m["docker"].side_effect
+        self.m["docker"].side_effect = lambda *args: inspect(*args).replace("2026.12-beta", "2026.11-beta")
+        with self.assertRaises(MetadataError):
+            legacy.inspect_legacy()
 
     def test_old_beta_unpinned_configuration_is_rejected(self):
         self.m["compose"].side_effect = lambda *a: (compose("ghcr.io/veiglbergtech/opensigweave:alpha")
