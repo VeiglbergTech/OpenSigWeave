@@ -50,10 +50,10 @@ class AdapterManagementTests(unittest.TestCase):
     def test_verified_bootstrap_passes_secret_only_via_stdin(self):
         command = install_command(self.desired, self.target, self.key)
         self.assertTrue(command.startswith("sudo -- bash -ceu "))
-        self.assertTrue(command.endswith(f"<<'OSW_KEY'\n{self.key}\nOSW_KEY"))
-        cmd_head = command.split("<<'OSW_KEY'\n", 1)[0]
+        self.assertTrue(command.endswith(f"<<'OSW_TOKEN'\n{self.key}\nOSW_TOKEN"))
+        cmd_head = command.split("<<'OSW_TOKEN'\n", 1)[0]
         self.assertNotIn(self.key, cmd_head)
-        self.assertIn("--key-stdin", cmd_head)
+        self.assertIn("--registration-token-stdin", cmd_head)
         self.assertIn(self.target["files"][0]["sha256"], cmd_head)
         self.assertIn("--max-redirs 0", cmd_head)
         self.assertIn("--noproxy", cmd_head)
@@ -77,7 +77,7 @@ class AdapterManagementTests(unittest.TestCase):
             self.assertEqual(HostSettings(root=value).root, "/opt/mailcow")
         self.assertEqual(HostSettings().root, "/opt/mailcow")
         command = install_command(self.desired, self.target, self.key, action="repair")
-        cmd_head = command.split("<<'OSW_KEY'\n", 1)[0]
+        cmd_head = command.split("<<'OSW_TOKEN'\n", 1)[0]
         self.assertIn('exec "$f" repair ', cmd_head)
         self.assertIn(self.target["files"][0]["sha256"], cmd_head)
         allowed, _ = command_options(self.desired, self.target, {"update_status": "local_review_required"}, key_available=True)
@@ -100,12 +100,12 @@ class AdapterManagementTests(unittest.TestCase):
     def test_bootstrap_directory_policy_matches_host_manager(self):
         shell = (Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh").read_text()
         shell = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
-        names = {"root_group_only", "safe_root_group_directory", "_trusted_mailcow_acl_directory"}
+        names = {"root_group_only", "safe_root_group_directory", "exchange_registration_token", "revoke_remote_credential"}
         manager = {node.name: node for node in ast.parse(shell).body
                    if isinstance(node, ast.FunctionDef) and node.name in names}
         self.assertEqual(set(manager), names)
         self.assertIn("OSW-BST-002", shell)
-        self.assertIn("authorize-mailcow-admin", shell)
+        self.assertNotIn("authorize-mailcow-admin", shell)
         # Execute isolated policy function from osw-adapter.sh.
         import errno
         import stat

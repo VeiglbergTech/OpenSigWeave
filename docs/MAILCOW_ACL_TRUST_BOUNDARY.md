@@ -238,31 +238,24 @@ read-only at `/etc/opensigweave-runtime`) with a root-only SHA-256 manifest at
     Mailcow Rspamd process into a separately approved isolated milter/proxy
     service.
 
-## Explicit trusted Mailcow ACL administrator authorization
+## One-time adapter registration and per-adapter credentials
 
-For hosts where a trusted local Mailcow administrator legitimately holds POSIX
-ACL write permissions on `/opt/mailcow-dockerized` (such as the reproduced
-`0775` + named-user `rwx` + default ACL layout), `osw-adapter.sh` (the single
-public adapter CLI entry point, backed by the same root-only trust store as
-`scripts/mailcow_acl_trust.py`) manages explicit opt-in authorizations under
-`/var/lib/opensigweave-adapter/private/trusted-mailcow-admins.json` (`0600`):
+To eliminate global `ENGINE_API_KEY` distribution and remove the need for host-level Linux administrator ACL allowlists (`authorize-mailcow-admin`), OpenSigWeave uses a short-lived, single-use registration flow:
 
-- **Authorize once:** `sudo ./osw-adapter.sh authorize-mailcow-admin --root /opt/mailcow-dockerized --admin-user <username>`
-- **Inspect:** `sudo ./osw-adapter.sh list-mailcow-admins --root /opt/mailcow-dockerized`
-- **Revoke:** `sudo ./osw-adapter.sh revoke-mailcow-admin --root /opt/mailcow-dockerized --admin-user <username>`
-- **Recover / Rollback:** `sudo ./osw-adapter.sh recover --root /opt/mailcow-dockerized` (or `rollback`)
+1. An authorized OpenSigWeave administrator generates a short installation command via `POST /api/admin/mail-adapter-command`.
+2. The Engine issues a 10-minute, single-use registration token (`oswreg_...`) bound to the derived `adapter_id`, `adapter_type`, `target_root`, and `config_revision`, stored only as a salted PBKDF2-HMAC-SHA256 digest.
+3. The generated command downloads `osw-adapter.sh` over HTTPS, verifies its exact SHA-256 digest, and passes the registration token exclusively via stdin (`--registration-token-stdin <<'OSW_TOKEN'`, never in URLs, argv, environment variables, or logs).
+4. `osw-adapter.sh` redeems the token atomically at `POST /api/v1/adapter/register` for a dedicated, narrowly scoped adapter credential (`oswadp_...`) bound to that adapter's identity and `target_root`.
+5. The adapter secret is persisted atomically in root-only `0600` host storage under `/var/lib/opensigweave-adapter/private/` (outside ACL-writable Mailcow directories), with any inherited ACLs stripped.
+6. Ordinary Mailcow layout directories (such as `/opt/mailcow-dockerized` on WAL-TEST-01 with `0775` and named-user POSIX ACLs) are accepted without modifying Mailcow ownership, permissions, or ACLs, while world-writable directories, symlinks, non-root ownership, and unsafe OSW-owned secret directories remain strictly rejected (`OSW-BST-002`).
 
-Security invariants:
-- No automatic authorization, no blanket ACL bypass, and no hardcoded usernames.
-- Authorized UIDs are bound to their exact local username and re-verified on every
-  operation; newly added ACL users, unknown UIDs, or new members of writable
-  groups immediately trigger `OSW-BST-002` with path, resolved identity,
-  effective permission (`rwx`), reason, and safe remediation action.
-- Authorization applies **only** to Mailcow paths; OSW's own directories under
-  `/var/lib/opensigweave-adapter/` remain strictly root-only.
-- Existing Mailcow permissions, owners, and ACLs are never modified.
-- Authorizing a Mailcow administrator is an explicit trust decision, not
-  same-process isolation from that administrator.
+Administrative lifecycle and uninstallation:
+- **View credential status:** `GET /api/admin/mail-adapter-credentials` (metadata only; secret values are never returned).
+- **Replace credentials:** `POST /api/admin/mail-adapter-credentials/{credential_id}/replace` issues a one-time replacement token that atomically revokes the previous credential upon activation.
+- **Revoke credentials:** `POST /api/admin/mail-adapter-credentials/{credential_id}/revoke`.
+- **Uninstall (`osw-adapter.sh uninstall`):** removes active integration while preserving reinstall-compatible configuration.
+- **Full removal (`osw-adapter.sh uninstall --all`):** attempts narrowly scoped self-revocation (`POST /api/v1/adapter/revoke`), removes local integration and protected host secret files even if the Engine is unreachable, and emits `OSW-ADP-028` with the `adapter_id` if remote revocation could not be confirmed.
+- **Legacy migration:** Existing installations using `ENGINE_API_KEY` remain backward-compatible until re-registered via a freshly generated installation command; administrators should rotate `ENGINE_API_KEY` once all legacy adapters have migrated.
 
 ## Implementation stages and acceptance
 

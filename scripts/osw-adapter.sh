@@ -291,8 +291,10 @@ def _trusted_mailcow_acl_directory(directory, info):
 
 def trusted_directory(path):
     require(path.is_absolute() and ".." not in path.parts, "Expected absolute normalized path")
-    # Only existing Mailcow layout directories and their ancestors qualify.
-    # Managed stores, migration recovery and all other directories stay strict.
+    # Existing Mailcow layout directories and their ancestors (such as /opt or
+    # /opt/mailcow-dockerized on WAL-TEST-01) may carry administrator POSIX ACLs
+    # or group-write bits without being modified by OpenSigWeave. Managed secret
+    # stores and all other directories stay strictly root-only without ACLs.
     allowed = () if MAILCOW_ROOT is None else (
         MAILCOW_ROOT, *MAILCOW_ROOT.parents, MAILCOW_ROOT / "data",
         MAILCOW_ROOT / "data/conf", MAILCOW_ROOT / "data/conf/rspamd")
@@ -300,6 +302,8 @@ def trusted_directory(path):
         info = directory.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o002,
                 f"OSW-BST-002 path={directory}: Unsafe directory ownership, permissions or symlink")
+        if directory in allowed:
+            continue
         has_acl = False
         for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
             try:
@@ -309,10 +313,8 @@ def trusted_directory(path):
                 if error.errno != errno.ENODATA:
                     has_acl = True
         if info.st_mode & 0o020 or has_acl:
-            require(directory in allowed and (safe_root_group_directory(directory, info)
-                                              or _trusted_mailcow_acl_directory(directory, info)),
-                    f"OSW-BST-002 path={directory}: Unsafe group write access or ACL "
-                    "(run 'osw-adapter.sh authorize-mailcow-admin --admin-user <user>' if trusted)")
+            require(safe_root_group_directory(directory, info),
+                    f"OSW-BST-002 path={directory}: Unsafe group write access or ACL on managed directory")
 
 
 def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
@@ -1609,20 +1611,146 @@ class LegacyMigration:
         print("Verified legacy migration completed; SMTP unverified")
 
 
+PROTECTED_SECRET_DIR = Path("/var/lib/opensigweave-adapter/private")
+
+
+def _protected_secret_path(adapter_id):
+    require(bool(re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", adapter_id or "")), "Invalid adapter identity")
+    return PROTECTED_SECRET_DIR / f"adapter-secret-{adapter_id}.key"
+
+
+def _ensure_protected_secret_dir():
+    PROTECTED_SECRET_DIR.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    PROTECTED_SECRET_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(PROTECTED_SECRET_DIR, 0o700)
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.removexattr(PROTECTED_SECRET_DIR, attr, follow_symlinks=False)
+        except OSError:
+            pass
+    info = PROTECTED_SECRET_DIR.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not (info.st_mode & 0o077),
+            "OSW-BST-002: Unsafe protected secret storage directory")
+
+
+def persist_protected_secret(adapter_id, raw_secret):
+    """Store adapter secret atomically in root-only 0600 host storage outside Mailcow."""
+    _ensure_protected_secret_dir()
+    target = _protected_secret_path(adapter_id)
+    tmp = PROTECTED_SECRET_DIR / f".tmp-secret-{os.getpid()}-{adapter_id}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (raw_secret + "\n").encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.removexattr(tmp, attr, follow_symlinks=False)
+        except OSError:
+            pass
+    os.replace(tmp, target)
+    return target
+
+
+def remove_protected_secret(adapter_id):
+    """Remove protected host secret file if present."""
+    if not adapter_id or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", adapter_id):
+        return
+    target = PROTECTED_SECRET_DIR / f"adapter-secret-{adapter_id}.key"
+    try:
+        os.unlink(target)
+    except FileNotFoundError:
+        pass
+
+
+def exchange_registration_token(engine_url, raw_token, root):
+    """Exchange a one-time registration token over HTTPS for dedicated adapter credentials."""
+    from urllib.error import HTTPError, URLError
+    payload = canonical({
+        "token": raw_token,
+        "target_root": str(root),
+        "adapter_type": "mailcow_rspamd",
+    })
+    request = Request(
+        endpoint(engine_url) + "/api/v1/adapter/register",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept-Encoding": "identity"},
+    )
+    try:
+        with build_opener(
+            ProxyHandler({}),
+            NoRedirect(),
+            HTTPSHandler(context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")),
+        ).open(request, timeout=15) as response:
+            raw = response.read(8193)
+            require(response.status == 200 and len(raw) <= 8192, "OSW-ADP-025: Adapter registration failed")
+            data = strict_json(raw)
+    except HTTPError as exc:
+        if exc.code in (409, 410):
+            raise Refused("OSW-ADP-026: Registration token expired or already used; generate a new install command") from None
+        raise Refused(f"OSW-ADP-025: Adapter registration rejected (HTTP {exc.code})") from None
+    except (URLError, OSError, ssl.SSLError):
+        raise Refused("OSW-ADP-025: Unable to reach OpenSigWeave Engine for adapter registration") from None
+    adapter_id = data.get("adapter_id", "")
+    credential_id = data.get("credential_id", "")
+    adapter_credential = data.get("adapter_credential", "")
+    require(
+        isinstance(adapter_id, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", adapter_id))
+        and isinstance(adapter_credential, str) and bool(re.fullmatch(r"[!-~]{32,4096}", adapter_credential)),
+        "OSW-ADP-025: Engine returned invalid adapter credential payload",
+    )
+    return {
+        "engine_url": engine_url,
+        "key": adapter_credential,
+        "adapter_id": adapter_id,
+        "credential_id": credential_id,
+    }
+
+
+def revoke_remote_credential(engine_url, key):
+    """Attempt narrowly scoped self-revocation on the Engine during uninstall --all."""
+    from urllib.error import HTTPError, URLError
+    request = Request(
+        endpoint(engine_url) + "/api/v1/adapter/revoke",
+        data=b"{}",
+        method="POST",
+        headers={"X-Engine-Key": key, "Content-Type": "application/json", "Accept-Encoding": "identity"},
+    )
+    try:
+        with build_opener(
+            ProxyHandler({}),
+            NoRedirect(),
+            HTTPSHandler(context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")),
+        ).open(request, timeout=10) as response:
+            raw = response.read(4097)
+            return response.status == 200 and len(raw) <= 4096 and strict_json(raw).get("revoked") is True
+    except (HTTPError, URLError, OSError, ssl.SSLError, ValueError, TypeError, Refused):
+        return False
+
+
 def bootstrap_credentials(script, args, credentials=None):
-    require(args.action in ("install", "repair") and args.engine_url and args.key_stdin and args.commit and args.channel
-            and args.engine_version and args.script_sha256, "Use the complete Engine-generated bootstrap command")
+    require(args.action in ("install", "repair") and args.engine_url
+            and (args.registration_token_stdin or args.key_stdin)
+            and args.commit and args.channel and args.engine_version and args.script_sha256,
+            "Use the complete Engine-generated bootstrap command")
     require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(regular(Path(os.path.abspath(script)))),
             args.script_sha256), "Bootstrap script SHA-256 mismatch")
     endpoint(args.engine_url)
     with os.fdopen(3, "rb", closefd=False) as input_stream:
         require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
-        key = input_stream.read(4097).rstrip(b"\n")
-    require(re.fullmatch(rb"[!-~]{32,4096}", key), "Invalid Engine key")
-    requested = {"engine_url": args.engine_url, "key": key.decode("ascii")}
+        raw_secret = input_stream.read(4097).rstrip(b"\n")
+    require(re.fullmatch(rb"[!-~]{32,4096}", raw_secret), "Invalid bootstrap credential or registration token")
+    secret_text = raw_secret.decode("ascii")
+    if args.registration_token_stdin:
+        requested = exchange_registration_token(args.engine_url, secret_text, MAILCOW_ROOT)
+        persist_protected_secret(requested["adapter_id"], requested["key"])
+        return requested
+    requested = {"engine_url": args.engine_url, "key": secret_text}
     require(credentials is None or requested == credentials, "Credential or Engine replacement requires migration review")
-    credentials = requested
-    return credentials
+    return requested
 
 
 def post_report(engine, key, payload):
@@ -1660,12 +1788,12 @@ def report_action(action, state, manifest, settings, credentials, policy=None, s
 def parse(argv):
     parser = argparse.ArgumentParser(prog="osw-adapter.sh", description="Engine-owned Mailcow adapter administration")
     parser.add_argument("action", choices=("install", "update", "sync", "status", "verify", "rollback",
-                                           "recover", "uninstall", "repair", "authorize-mailcow-admin",
-                                           "revoke-mailcow-admin", "list-mailcow-admins", "help"))
+                                           "recover", "uninstall", "repair", "help"))
     parser.add_argument("--root")
-    parser.add_argument("--admin-user", default="", help="Local Linux username or UID for ACL admin authorization")
     parser.add_argument("--engine-url")
-    parser.add_argument("--key-stdin", action="store_true", help="Read Engine key from invoking stdin, never argv")
+    parser.add_argument("--registration-token-stdin", action="store_true",
+                        help="Read one-time Engine registration token from invoking stdin, never argv")
+    parser.add_argument("--key-stdin", action="store_true", help="Read Engine credential from invoking stdin, never argv")
     parser.add_argument("--commit")
     parser.add_argument("--channel", choices=("beta", "stable"))
     parser.add_argument("--engine-version")
@@ -1673,10 +1801,12 @@ def parse(argv):
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
-    require(not args.admin_user or args.action in ("authorize-mailcow-admin", "revoke-mailcow-admin"),
-            "--admin-user is only valid for authorize-mailcow-admin or revoke-mailcow-admin")
-    require(args.action in ("install", "repair") or not any((args.engine_url, args.key_stdin, args.commit, args.channel,
-                                                 args.engine_version, args.script_sha256)), "Bootstrap options are install/repair-only")
+    require(not (args.registration_token_stdin and args.key_stdin),
+            "Specify either --registration-token-stdin or --key-stdin, not both")
+    require(args.action in ("install", "repair") or not any((args.engine_url, args.registration_token_stdin,
+                                                             args.key_stdin, args.commit, args.channel,
+                                                             args.engine_version, args.script_sha256)),
+            "Bootstrap options are install/repair-only")
     return parser, args
 
 
@@ -1690,21 +1820,6 @@ def main(script, argv):
     root = Path(args.root) if args.root else Path(os.path.abspath(script)).parent
     require(re.fullmatch(r"/[A-Za-z0-9_./-]+", str(root)) and root != Path("/") and not str(root).startswith("//"), "Invalid Mailcow root")
     MAILCOW_ROOT = root
-    if args.action == "authorize-mailcow-admin":
-        require(bool(args.admin_user), "--admin-user is required for authorize-mailcow-admin")
-        total = _authorize_mailcow_admin(root, args.admin_user)
-        print(f"Authorized Mailcow ACL administrator (total={total})")
-        return 0
-    if args.action == "revoke-mailcow-admin":
-        require(bool(args.admin_user), "--admin-user is required for revoke-mailcow-admin")
-        remaining = _revoke_mailcow_admin(root, args.admin_user)
-        print(f"Revoked Mailcow ACL administrator (remaining={remaining})")
-        return 0
-    if args.action == "list-mailcow-admins":
-        record = _load_trusted_mailcow_record(root)
-        count = len(record["trusted_admins"]) if record else 0
-        print(f"Configured trusted Mailcow ACL administrators: {count}")
-        return 0
     if args.action == "recover":
         args.action = "rollback"
     trusted_directory(root)
@@ -1843,11 +1958,24 @@ def main(script, argv):
             life.transaction(changes, active, False, active)
             report_action("uninstall", inactive, manifest, settings, credentials)
             if args.all:
+                adapter_id = credentials.get("adapter_id") or state.get("installation_id") or "unknown"
+                remote_revoked = revoke_remote_credential(credentials["engine_url"], credentials["key"])
                 # Remove the worker cache only after the live mount is gone.
-                # Keep the root script and credentials if cleanup is refused.
+                # Always remove local credentials and protected host secret even if Engine is unreachable.
                 life.clear_runtime()
                 life.transaction({name: None for name in life.paths if name not in ("reference", "override")}, False, False, False)
+                remove_protected_secret(credentials.get("adapter_id"))
                 life.remove_empty_directories()
+                if remote_revoked:
+                    print(f"Adapter integration removed and remote credential revoked (adapter_id={adapter_id}); SMTP unverified")
+                else:
+                    print(
+                        f"OSW-ADP-028: Adapter integration and local credentials removed, but remote credential revocation "
+                        f"could not be confirmed (adapter_id={adapter_id}). Revoke this adapter manually in the OpenSigWeave admin interface.",
+                        file=sys.stderr,
+                    )
+                    print("Adapter integration removed locally; remote revocation outstanding; SMTP unverified")
+                return 0
             print("Adapter integration removed; SMTP unverified")
             return 0
         if args.action == "rollback":
@@ -1898,7 +2026,7 @@ def main(script, argv):
         require(args.action in ("install", "update", "repair"), "Unsupported lifecycle action")
         if args.action == "update":
             require(active, "Install the adapter before updating")
-        bootstrap = any((args.engine_url, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
+        bootstrap = any((args.engine_url, args.registration_token_stdin, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
         if bootstrap or credentials is None:
             credentials = bootstrap_credentials(script, args, credentials)
         engine, key = credentials["engine_url"], credentials["key"]
