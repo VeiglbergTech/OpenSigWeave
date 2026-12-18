@@ -438,6 +438,53 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 # Mailcow root ACL must remain completely untouched
                 self.assertTrue(len(os.getxattr(root, "system.posix_acl_access", follow_symlinks=False)) > 0)
 
+    def test_regular_accepts_mailcow_host_files_with_acl_mask_and_rejects_osw_managed_group_write(self):
+        """Mailcow host files with 0664/ACL-mask pass regular(); OSW-managed files with 0664 or any 0666 file fail with OSW-BST-002 + path."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            (root / "data/conf/osw-adapter").mkdir(parents=True)
+            compose = root / "docker-compose.yml"
+            compose.write_bytes(b"services: {}\n")
+            osw_script = root / "osw-adapter.sh"
+            osw_script.write_bytes(b"#!/bin/sh\n")
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            real_fstat = os.fstat
+            tmp_path = Path(tmp)
+            file_modes = {compose: 0o664, osw_script: 0o664}
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self != tmp_path and tmp_path not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            def fake_fstat(fd):
+                st = real_fstat(fd)
+                for target, mode in file_modes.items():
+                    if st.st_ino == real_lstat(target).st_ino:
+                        return os.stat_result((stat.S_IFREG | mode, st.st_ino, st.st_dev, 1,
+                                               mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat), patch("os.fstat", fake_fstat):
+                # Mailcow host file with 0664 (POSIX ACL mask) is accepted
+                self.assertEqual(mod.regular(compose), b"services: {}\n")
+                # OSW-managed file with 0664 is rejected with OSW-BST-002 and affected path
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.regular(osw_script)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+                self.assertIn(str(osw_script), str(ctx.exception))
+                # World-writable Mailcow file (0666) is still rejected
+                file_modes[compose] = 0o666
+                with self.assertRaises(mod.Refused) as ctx2:
+                    mod.regular(compose)
+                self.assertIn("OSW-BST-002", str(ctx2.exception))
+                self.assertIn("World-writable", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

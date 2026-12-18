@@ -143,15 +143,34 @@ def trusted_directory(path):
                     f"OSW-BST-002 path={directory}: Unsafe group write access or ACL on managed directory")
 
 
+def _is_mailcow_host_file(path):
+    if MAILCOW_ROOT is None:
+        return False
+    return path in (
+        MAILCOW_ROOT / "docker-compose.yml",
+        MAILCOW_ROOT / "mailcow.conf",
+        MAILCOW_ROOT / "docker-compose.override.yml",
+        MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local",
+    )
+
+
 def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
     trusted_directory(path.parent)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
-                and not info.st_mode & (0o077 if private else 0o022)
-                and (0 if allow_empty else 1) <= info.st_size <= limit, "Unsafe managed file")
+        require(stat.S_ISREG(info.st_mode), f"OSW-BST-002 path={path}: Expected regular file")
+        require(info.st_uid == OWNER, f"OSW-BST-002 path={path}: Unexpected file owner")
+        require(info.st_nlink == 1, f"OSW-BST-002 path={path}: Unexpected hardlink count")
+        require(not (info.st_mode & 0o002), f"OSW-BST-002 path={path}: World-writable file")
+        if private:
+            require(not (info.st_mode & 0o077), f"OSW-BST-002 path={path}: Private file has group or world permissions")
+        elif info.st_mode & 0o020:
+            require(_is_mailcow_host_file(path),
+                    f"OSW-BST-002 path={path}: Unsafe group write permission or ACL on managed file")
+        require((0 if allow_empty else 1) <= info.st_size <= limit,
+                f"OSW-BST-002 path={path}: File size outside allowed bounds")
         data = stream.read(limit + 1)
-    require(len(data) == info.st_size, "Managed file changed during read")
+    require(len(data) == info.st_size, f"OSW-BST-002 path={path}: Managed file changed during read")
     return data
 
 
@@ -333,6 +352,11 @@ def atomic(path, data, mode=0o600):
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".osw-write-", delete=False) as stream:
             temporary = Path(stream.name)
             try:
+                if not _is_mailcow_host_file(path):
+                    try:
+                        os.removexattr(temporary, "system.posix_acl_access", follow_symlinks=False)
+                    except OSError:
+                        pass
                 os.fchmod(stream.fileno(), mode)
                 stream.write(data)
                 stream.flush()
