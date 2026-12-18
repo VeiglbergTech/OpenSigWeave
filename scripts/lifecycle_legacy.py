@@ -84,10 +84,16 @@ def inspect_legacy(root: Path | None = None) -> dict:
                             '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
                             configured_image).strip()
         selected_id = host.docker("image", "inspect", "--format", "{{.Id}}", configured_image).strip()
-        if label != revision or selected_id != image_id:
+        variables = host.docker(
+            "image", "inspect", "--format",
+            '{{range .Config.Env}}{{println .}}{{end}}', image_id,
+        ).splitlines()
+        if (label != revision or selected_id != image_id
+                or "OSW_RELEASE_SHA=" + revision not in variables
+                or "OSW_RELEASE_TAG=" + host.BETA_ENGINE_TAG not in variables):
             raise MetadataError("Beta image provenance differs from installed source/container")
         channel = "beta"
-        version = "2026.12-beta"
+        version = host.BETA_ENGINE_TAG
     schema = host.check_migration()
     return {
         "schema": 1,

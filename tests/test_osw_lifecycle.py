@@ -513,7 +513,12 @@ class LifecycleCliTests(unittest.TestCase):
             if args[0] == "config":
                 return effective
             if args[0] == "build":
+                self.assertEqual(os.environ["OSW_BUILD_REVISION"], record["git_commit"])
+                self.assertEqual(os.environ["OSW_BUILD_TAG"], record["version"])
                 rebuilt["done"] = True
+            if args[0] == "up":
+                self.assertNotIn("OSW_BUILD_REVISION", os.environ)
+                self.assertNotIn("OSW_BUILD_TAG", os.environ)
             return ""
         inspected = {**record, "image_id": new_id}
         with patch.dict("os.environ", {}, clear=True), patch(
@@ -535,8 +540,13 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_journal.finalize") as finalize:
             lock.return_value.__enter__ = lambda *a: None
             lock.return_value.__exit__ = lambda *a: None
+            with self.assertRaises(cli.LifecycleBlocked):
+                cli._repair_verified_beta({**record, "version": "2026.11-beta"})
+            self.assertFalse(rebuilt["done"])
+            finalize.assert_not_called()
             self.assertEqual(cli._repair_verified_beta(record), 0)
             self.assertTrue(rebuilt["done"])
+            self.assertEqual(finalize.call_args.args[2]["version"], record["version"])
             self.assertEqual(finalize.call_args.args[2]["image_id"], new_id)
             self.assertEqual(finalize.call_args.args[2]["git_commit"], record["git_commit"])
 
