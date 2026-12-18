@@ -1564,15 +1564,16 @@ def revoke_remote_credential(engine_url, key):
 
 
 def verified_bootstrap_script(script_path):
-    """Read the downloaded bootstrap script safely, supporting standard 1777 /tmp + private 0700 temp dir."""
+    """Read the downloaded bootstrap script safely, supporting standard 1777 temp root + private 0700 temp dir."""
     script_path = Path(os.path.abspath(str(script_path)))
     parent = script_path.parent
-    if parent.parent == Path("/tmp") and parent.name.startswith(".osw-adapter."):
-        trusted_directory(Path("/"))
-        tmp_info = Path("/tmp").lstat()
+    tmp_root = Path(os.path.abspath(tempfile.gettempdir()))
+    if parent.parent == tmp_root and parent.name.startswith(".osw-adapter."):
+        trusted_directory(tmp_root.parent)
+        tmp_info = tmp_root.lstat()
         require(stat.S_ISDIR(tmp_info.st_mode) and tmp_info.st_uid == OWNER
                 and bool(tmp_info.st_mode & stat.S_ISVTX),
-                "OSW-BST-002 path=/tmp: Unsafe temporary directory ownership, sticky bit or symlink")
+                f"OSW-BST-002 path={tmp_root}: Unsafe temporary directory ownership, sticky bit or symlink")
         dir_info = parent.lstat()
         require(stat.S_ISDIR(dir_info.st_mode) and dir_info.st_uid == OWNER
                 and (dir_info.st_mode & 0o777) == 0o700,
