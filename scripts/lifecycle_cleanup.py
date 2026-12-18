@@ -64,6 +64,8 @@ def eligibility(previous: dict, installed: dict) -> str | None:
     # misleading Stable cleanup support until a published Stable exists.
     if previous["channel"] == "stable":
         return "Stable image cleanup requires independently verified digest recovery support"
+    if any(record.get("version") != host.BETA_ENGINE_TAG for record in (previous, installed)):
+        return "Unverified Beta release version; retain the recovery image"
     return None
 
 
@@ -103,7 +105,7 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
         persisted = read_metadata(metadata_path)
         if persisted is None:
             raise CleanupRefused("Installed lifecycle metadata missing")
-        for field in ("channel", "git_commit", "image_id", "database_schema_version",
+        for field in ("channel", "version", "git_commit", "image_id", "database_schema_version",
                       "filesystem_layout_version", "effective_compose_sha256", "compose_project"):
             if persisted.get(field) != installed.get(field):
                 raise CleanupRefused("Installed lifecycle identity changed after successful update")
