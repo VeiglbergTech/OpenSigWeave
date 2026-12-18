@@ -16,9 +16,9 @@ except ModuleNotFoundError:  # imported as scripts.release_target by CI
 
 REPO = "VeiglbergTech/OpenSigWeave"
 URL = "https://api.github.com/repos/" + REPO + "/releases?per_page=100"
-STABLE_TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*|-sec[1-9]\d*)?$")
+STABLE_TAG = re.compile(r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?(?:-sec[1-9]\d*)?$")
 TAG = re.compile(
-    r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*|-sec[1-9]\d*|-(?:alpha|beta)(?:[1-9]\d*)?)?$"
+    r"20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?(?:-sec[1-9]\d*|-(?:alpha|beta)(?:[1-9]\d*)?)?$"
 )
 
 

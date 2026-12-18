@@ -811,6 +811,136 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         self.assertIn("codeql:", workflow)
         self.assertIn("'misconfig,secret'", workflow)
 
+    def test_severity_targets_active_exploitation_and_persistent_batching(self):
+        from scripts.security_release_train import (
+            classify_severity_target,
+            update_pending_security_state,
+        )
+
+        self.assertEqual(classify_severity_target("CRITICAL")["max_seconds"], 7200)
+        self.assertEqual(classify_severity_target("HIGH")["max_seconds"], 7200)
+        med = classify_severity_target("MEDIUM")
+        self.assertEqual((med["aim_seconds"], med["max_seconds"]), (86400, 172800))
+        low = classify_severity_target("LOW")
+        self.assertEqual(low["policy"], "next_regular_release")
+        self.assertIsNone(low["max_seconds"])
+        # Active exploitation overrides severity to 2h regardless of CVSS
+        self.assertEqual(classify_severity_target("LOW", actively_exploited=True)["max_seconds"], 7200)
+        self.assertEqual(classify_severity_target("MEDIUM", actively_exploited=True)["max_seconds"], 7200)
+
+        # Low-only finding defers to next regular release
+        state0 = update_pending_security_state(
+            None,
+            arch="amd64",
+            findings=[{
+                "id": "CVE-2027-0001",
+                "package": "zlib",
+                "severity": "LOW",
+                "detection_timestamp": "2027-05-01T00:00:00Z",
+                "fix_available_timestamp": "2027-05-01T00:30:00Z",
+            }],
+            now_timestamp="2027-05-01T01:00:00Z",
+        )
+        self.assertFalse(state0["architectures"]["amd64"]["release_required"])
+        self.assertEqual(state0["architectures"]["amd64"]["deferred_to_next_regular_release"], ["CVE-2027-0001"])
+
+        # Medium finding arrives: 48h deadline; LOW is automatically batched into it
+        state1 = update_pending_security_state(
+            state0,
+            arch="amd64",
+            findings=[{
+                "id": "CVE-2027-0002",
+                "package": "openssl",
+                "severity": "MEDIUM",
+                "detection_timestamp": "2027-05-01T02:00:00Z",
+                "fix_available_timestamp": "2027-05-01T02:00:00Z",
+            }],
+            now_timestamp="2027-05-01T02:05:00Z",
+        )
+        amd64_s1 = state1["architectures"]["amd64"]
+        self.assertTrue(amd64_s1["release_required"])
+        self.assertEqual(amd64_s1["batch_deadline_at"], "2027-05-03T02:00:00Z")
+        self.assertEqual(amd64_s1["batched_cve_ids"], ["CVE-2027-0001", "CVE-2027-0002"])
+
+        # Retry/new finding later MUST NOT reset existing deadline; HIGH tightens batch deadline
+        state2 = update_pending_security_state(
+            state1,
+            arch="amd64",
+            findings=[
+                {
+                    "id": "CVE-2027-0002",
+                    "package": "openssl",
+                    "severity": "MEDIUM",
+                    "detection_timestamp": "2027-05-01T10:00:00Z",
+                    "fix_available_timestamp": "2027-05-01T10:00:00Z",
+                },
+                {
+                    "id": "CVE-2027-0003",
+                    "package": "krb5",
+                    "severity": "HIGH",
+                    "detection_timestamp": "2027-05-01T10:00:00Z",
+                    "fix_available_timestamp": "2027-05-01T10:00:00Z",
+                },
+            ],
+            now_timestamp="2027-05-01T10:05:00Z",
+        )
+        amd64_s2 = state2["architectures"]["amd64"]
+        # Existing MEDIUM deadline was NOT reset to 2027-05-03T10:00:00Z
+        self.assertEqual(amd64_s2["pending"]["CVE-2027-0002::openssl"]["deadline_at"], "2027-05-03T02:00:00Z")
+        # Batch deadline tightened to earliest (HIGH: 10:00 + 2h = 12:00)
+        self.assertEqual(amd64_s2["batch_deadline_at"], "2027-05-01T12:00:00Z")
+        self.assertEqual(amd64_s2["batched_cve_ids"], ["CVE-2027-0001", "CVE-2027-0002", "CVE-2027-0003"])
+
+    def test_release_workflow_integrates_arch_independent_publication(self):
+        release_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("rebuild_amd64: ${{ steps.arch_plan.outputs.rebuild_amd64 }}", release_yml)
+        self.assertIn("rebuild_arm64: ${{ steps.arch_plan.outputs.rebuild_arm64 }}", release_yml)
+        self.assertIn("needs.verify.outputs.rebuild_amd64 == 'true'", release_yml)
+        self.assertIn("needs.verify.outputs.rebuild_arm64 == 'true'", release_yml)
+        self.assertIn("Security-Retain-Arch:", release_yml)
+        self.assertIn("scripts/security_release_train.py plan-release", release_yml)
+
+    def test_version_naming_convention_and_security_fix_preservation(self):
+        from scripts.release_tags import (
+            classify_release_tag,
+            verify_regular_release_preserves_security_fixes,
+            version_sort_key,
+        )
+        from scripts.update_manager import stable_tag_key
+
+        sec_minor = classify_release_tag("2027.05.2-sec11")
+        self.assertTrue(sec_minor["is_security_patch"])
+        self.assertEqual(sec_minor["base_stable_tag"], "2027.05.2")
+        self.assertEqual(sec_minor["alias"], "latest")
+
+        sec_base = classify_release_tag("2027.05-sec21")
+        self.assertTrue(sec_base["is_security_patch"])
+        self.assertEqual(sec_base["base_stable_tag"], "2027.05")
+
+        regular_minor = classify_release_tag("2027.05.2")
+        self.assertFalse(regular_minor["is_security_patch"])
+        self.assertEqual(regular_minor["base_stable_tag"], "2027.05.2")
+
+        # Numeric comparison across all components
+        ordered = ["2027.05", "2027.05-sec2", "2027.05-sec11", "2027.05-sec21", "2027.05.2", "2027.05.2-sec11"]
+        self.assertEqual(sorted(reversed(ordered), key=version_sort_key), ordered)
+        self.assertEqual(sorted(reversed(ordered), key=stable_tag_key), ordered)
+
+        # Prevent new regular release from losing previously published security fixes
+        with self.assertRaisesRegex(RuntimeError, "does not include previously published security release 2027.05-sec21"):
+            verify_regular_release_preserves_security_fixes(
+                "2027.06",
+                "a" * 40,
+                ["2027.05", "2027.05-sec2", "2027.05-sec21"],
+                is_ancestor=lambda _tag, _rev: False,
+            )
+        verify_regular_release_preserves_security_fixes(
+            "2027.06",
+            "a" * 40,
+            ["2027.05", "2027.05-sec21"],
+            is_ancestor=lambda tag, _rev: tag == "2027.05-sec21",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

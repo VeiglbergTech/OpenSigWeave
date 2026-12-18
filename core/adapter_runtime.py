@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 HEX32 = r"^[a-f0-9]{32}$"
 HEX64 = r"^[a-f0-9]{64}$"
 COMMIT = r"^[a-f0-9]{40}$"
-ENGINE = r"^20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*|\.[1-9][0-9]*)?$"
+ENGINE = r"^20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?$"
 RSPAMD = r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$"
 CLOCK_SKEW_MS = 300_000
 MANAGED_MAX_INPUT_MIB = 100

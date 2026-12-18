@@ -45,14 +45,15 @@ Use the security-only release train only for reviewed fixes targeting:
    - Changed paths exclude `migrations/`, `alembic.ini`, and `experiments/`.
    - PR merge preview tree matches the verified `security/*` tree.
 
-### Security and rehearsal tag semantics
+### Version naming (`YYYY.MM[.N][-secX]`) and rehearsal tag semantics
 
 | Git tag | Moving GHCR alias | Purpose |
 | --- | --- | --- |
-| `YYYY.MM-sec1`, `YYYY.MM.1` | `:latest` | Immutable security-only stable release; retains `:latest` without overwriting `:YYYY.MM` |
-| `YYYY.MM-sec1-rehearsal1`, `YYYY.MM.1-rehearsal1`, `YYYY.MM-rehearsal1` | `:rehearsal` | Disposable tagged rehearsal with `ghcr-release` approval; never moves `:latest`, `:beta`, or `:alpha`; ignored by `release_target` and `release_bundle` |
+| `YYYY.MM`, `YYYY.MM.N` | `:latest` | Regular immutable stable release (e.g., `2027.05`, `2027.05.2`). Only a new regular release resets the `-secX` counter, and it must preserve all previously published security fixes. |
+| `YYYY.MM-secX`, `YYYY.MM.N-secX` | `:latest` | Immutable security-only release bound to the latest regular release (e.g., `2027.05-sec21`, `2027.05.2-sec11`). Calendar month changes do not reset `-secX`; all numeric components compare numerically. |
+| `YYYY.MM[.N][-secX]-rehearsalM` | `:rehearsal` | Disposable tagged rehearsal with `ghcr-release` approval; never moves `:latest`, `:beta`, or `:alpha`; ignored by `release_target` and `release_bundle` |
 
-Before building, `scripts/release_tags.py` verifies `YYYY.MM-secN` / `YYYY.MM.N` descends from `YYYY.MM` (and is not the same unpatched commit) and checks `scripts/security_release_train.py rollback-check`.
+Before building, `scripts/release_tags.py` verifies `YYYY.MM[.N]-secX` descends from its base regular release `YYYY.MM[.N]` (and is not the same unpatched commit), ensures new regular releases do not lose previously published security fixes, and checks `scripts/security_release_train.py rollback-check`.
 
 ## 3. Native dual-architecture build, exact digest verification, and atomic alias updates
 
@@ -96,8 +97,13 @@ To test the end-to-end release pipeline without impacting `:latest`:
   - If a fix is available for only `amd64` (or only `arm64`), rebuild, scan, verify, and publish that architecture while retaining the previously published, verified immutable digest for the unchanged architecture.
   - If fixes are available for both architectures, rebuild and verify both.
   - Assemble the final multi-architecture OCI index from the newly verified architecture digest(s) and previously verified unchanged digest(s), preserving immutable release tags, provenance, digest verification, and safe retries.
-- **Explicit vulnerability disclosure:** Never describe a retained, unchanged architecture as patched while it still contains the vulnerability. Release manifests and release notes (`scripts/security_release_train.py`) record per-architecture patch status, patched CVEs, outstanding CVEs, image digests, and build timestamps. A subsequent security release updates the remaining architecture as soon as its upstream fix becomes available.
-- **Independent two-hour objective:** Each architecture retains the two-hour release objective independently from its own upstream fix availability timestamp.
+- **Explicit vulnerability disclosure:** Never describe a retained, unchanged architecture as patched while it still contains the vulnerability. Release manifests and release notes (`scripts/security_release_train.py plan-release`, invoked by `.github/workflows/release.yml`) record per-architecture patch status, patched CVEs, outstanding CVEs, image digests, and build timestamps. A subsequent security release updates the remaining architecture as soon as its upstream fix becomes available.
+- **Severity-based release targets & persistent deadlines (supersedes blanket two-hour target):**
+  - **Critical (CVSS 9.0–10.0) / High (CVSS 7.0–8.9):** within **2 hours** (independent per architecture).
+  - **Medium (CVSS 4.0–6.9):** aim for **24 hours**, no later than **48 hours**.
+  - **Low (CVSS 0.1–3.9):** next regular release, or bundled into an earlier security release.
+  - **Actively exploited vulnerabilities:** **2-hour** target regardless of CVSS score.
+  - **Persistent deadlines & automatic batching:** Detection and verified applicable fix availability are tracked separately per architecture; the release clock starts once both are met. Pending state persists across workflow runs and retries (`update_pending_security_state`). New findings never reset or extend existing deadlines, and all available verified fixes are automatically batched under the earliest pending deadline.
 
 ### Branch-specific CI security policy (`.github/workflows/security.yml`)
 

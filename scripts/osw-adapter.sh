@@ -33,7 +33,7 @@ FILES = ("rspamd/opensigweave.lua", "rspamd/opensigweave_cid.lua",
          "rspamd/opensigweave_runtime.lua", SCRIPT)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
-VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*|\.[1-9][0-9]*)?\Z")
+VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?\Z")
 SUFFIX = "/api/v1/engine/signatures/"
 MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024

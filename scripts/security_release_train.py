@@ -35,7 +35,7 @@ from scripts.check_tumbleweed_security import (
 )
 
 SECURITY_BRANCH_RE = re.compile(
-    r"^security/(20\d\d\.(?:0[1-9]|1[0-2]))(?:-sec([1-9]\d*)|\.([1-9]\d*))$"
+    r"^security/(20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?)-sec([1-9]\d*)$"
 )
 CHERRY_PICK_RE = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
 DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
@@ -76,6 +76,15 @@ ALLOWED_SECURITY_PATCH_DIRS = (
 )
 ALLOWED_SECURITY_PATCH_PREFIXES = tuple(sorted(ALLOWED_SECURITY_PATCH_FILES)) + ALLOWED_SECURITY_PATCH_DIRS
 MAX_TWO_HOUR_SECONDS = 7200
+MEDIUM_AIM_SECONDS = 24 * 3600
+MEDIUM_MAX_SECONDS = 48 * 3600
+
+SEVERITY_TARGETS: dict[str, dict[str, int | str | None]] = {
+    "CRITICAL": {"aim_seconds": MAX_TWO_HOUR_SECONDS, "max_seconds": MAX_TWO_HOUR_SECONDS, "policy": "within_2h"},
+    "HIGH": {"aim_seconds": MAX_TWO_HOUR_SECONDS, "max_seconds": MAX_TWO_HOUR_SECONDS, "policy": "within_2h"},
+    "MEDIUM": {"aim_seconds": MEDIUM_AIM_SECONDS, "max_seconds": MEDIUM_MAX_SECONDS, "policy": "24h_to_48h"},
+    "LOW": {"aim_seconds": None, "max_seconds": None, "policy": "next_regular_release"},
+}
 
 
 def validate_security_patch_paths(changed_paths: list[str]) -> None:
@@ -741,6 +750,171 @@ def render_security_release_notes(manifest: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def classify_severity_target(
+    severity: str,
+    *,
+    actively_exploited: bool = False,
+) -> dict[str, int | str | bool | None]:
+    """Return publication target window for a CVE severity and exploitation status.
+
+    - CRITICAL / HIGH: 2 hours (7200s)
+    - MEDIUM: aim 24 hours (86400s), no later than 48 hours (172800s)
+    - LOW: next regular release (or bundle into an earlier security release)
+    - actively_exploited=True: 2 hours (7200s) regardless of CVSS/severity
+    """
+    normalized = str(severity or "").strip().upper()
+    if normalized not in SEVERITY_TARGETS:
+        raise ValueError(f"Unsupported vulnerability severity: {severity!r}")
+    if actively_exploited:
+        return {
+            "severity": normalized,
+            "actively_exploited": True,
+            "aim_seconds": MAX_TWO_HOUR_SECONDS,
+            "max_seconds": MAX_TWO_HOUR_SECONDS,
+            "policy": "within_2h_actively_exploited",
+        }
+    target = SEVERITY_TARGETS[normalized]
+    return {
+        "severity": normalized,
+        "actively_exploited": False,
+        "aim_seconds": target["aim_seconds"],
+        "max_seconds": target["max_seconds"],
+        "policy": target["policy"],
+    }
+
+
+def update_pending_security_state(
+    existing_state: dict[str, object] | None,
+    *,
+    arch: str,
+    findings: list[dict[str, object]],
+    now_timestamp: str,
+) -> dict[str, object]:
+    """Persist per-architecture pending security findings and deadlines across runs/retries.
+
+    Invariants:
+    - Detection and verified fix availability are tracked separately; the release clock
+      starts at max(detection_timestamp, fix_available_timestamp) independently per arch.
+    - Existing findings NEVER have their first_eligible_at or deadline_at reset or extended
+      when new findings arrive or workflow runs retry.
+    - If an existing finding becomes actively_exploited or increases in severity, its
+      deadline can only tighten (min of existing and new deadline).
+    - All available verified fixes for an architecture are automatically batched into a
+      single pending release whose batch_deadline_at is the earliest deadline among all
+      batched findings, so newer findings never delay an older fix beyond its deadline.
+    - LOW findings are bundled if an earlier security release is already pending; otherwise
+      they are deferred to the next regular release.
+    """
+    if arch not in {"amd64", "arm64"}:
+        raise ValueError(f"Unsupported architecture: {arch!r}")
+    now_dt = _parse_utc_timestamp(now_timestamp)
+    state: dict[str, object] = (
+        json.loads(json.dumps(existing_state))
+        if isinstance(existing_state, dict)
+        else {"schema_version": 1, "architectures": {}}
+    )
+    archs = state.setdefault("architectures", {})
+    assert isinstance(archs, dict)
+    arch_state = archs.setdefault(arch, {"pending": {}, "batch_deadline_at": None, "release_required": False})
+    assert isinstance(arch_state, dict)
+    pending: dict[str, dict[str, object]] = dict(arch_state.get("pending") or {})
+
+    for item in findings:
+        cve_id = str(item.get("id") or "").strip()
+        package = str(item.get("package") or "").strip()
+        if not cve_id or not package:
+            raise ValueError("Each finding must declare non-empty 'id' and 'package'")
+        key = f"{cve_id}::{package}"
+        target = classify_severity_target(
+            str(item.get("severity") or ""),
+            actively_exploited=bool(item.get("actively_exploited", False)),
+        )
+        det_dt = _parse_utc_timestamp(str(item.get("detection_timestamp") or now_timestamp))
+        fix_raw = item.get("fix_available_timestamp")
+        fix_dt = _parse_utc_timestamp(str(fix_raw)) if fix_raw else None
+
+        clock_start_dt = max(det_dt, fix_dt) if fix_dt is not None else None
+        new_aim_dt = (
+            clock_start_dt + timedelta(seconds=int(target["aim_seconds"]))
+            if clock_start_dt is not None and target["aim_seconds"] is not None
+            else None
+        )
+        new_max_dt = (
+            clock_start_dt + timedelta(seconds=int(target["max_seconds"]))
+            if clock_start_dt is not None and target["max_seconds"] is not None
+            else None
+        )
+
+        prev = pending.get(key)
+        if prev is not None:
+            # Never reset or extend an existing deadline or first_eligible_at.
+            prev_clock = _parse_utc_timestamp(str(prev["clock_start_at"])) if prev.get("clock_start_at") else None
+            effective_clock = prev_clock if prev_clock is not None else clock_start_dt
+
+            prev_aim = _parse_utc_timestamp(str(prev["aim_deadline_at"])) if prev.get("aim_deadline_at") else None
+            if prev_aim is not None and new_aim_dt is not None:
+                effective_aim = min(prev_aim, new_aim_dt)
+            else:
+                effective_aim = prev_aim or new_aim_dt
+
+            prev_max = _parse_utc_timestamp(str(prev["deadline_at"])) if prev.get("deadline_at") else None
+            if prev_max is not None and new_max_dt is not None:
+                effective_max = min(prev_max, new_max_dt)
+            else:
+                effective_max = prev_max or new_max_dt
+
+            actively_exploited = bool(prev.get("actively_exploited")) or bool(target["actively_exploited"])
+            prev_det = _parse_utc_timestamp(str(prev["detection_timestamp"]))
+            effective_det = min(prev_det, det_dt)
+        else:
+            effective_clock = clock_start_dt
+            effective_aim = new_aim_dt
+            effective_max = new_max_dt
+            actively_exploited = bool(target["actively_exploited"])
+            effective_det = det_dt
+
+        pending[key] = {
+            "id": cve_id,
+            "package": package,
+            "severity": target["severity"],
+            "actively_exploited": actively_exploited,
+            "policy": target["policy"],
+            "detection_timestamp": _format_utc(effective_det),
+            "fix_available_timestamp": _format_utc(fix_dt) if fix_dt is not None else None,
+            "clock_start_at": _format_utc(effective_clock) if effective_clock is not None else None,
+            "aim_deadline_at": _format_utc(effective_aim) if effective_aim is not None else None,
+            "deadline_at": _format_utc(effective_max) if effective_max is not None else None,
+            "deadline_missed": bool(effective_max is not None and now_dt > effective_max),
+        }
+
+    # Automatic batching: collect all findings with verified fixes available.
+    fix_ready = [entry for entry in pending.values() if entry.get("fix_available_timestamp") is not None]
+    deadlines = [
+        _parse_utc_timestamp(str(entry["deadline_at"]))
+        for entry in fix_ready
+        if entry.get("deadline_at") is not None
+    ]
+    earliest_deadline = min(deadlines) if deadlines else None
+    has_security_release_trigger = bool(deadlines)
+    batched_ids = sorted(entry["id"] for entry in fix_ready) if has_security_release_trigger else []
+    deferred_low_ids = (
+        sorted(entry["id"] for entry in fix_ready if entry["severity"] == "LOW" and not entry["actively_exploited"])
+        if not has_security_release_trigger
+        else []
+    )
+    archs[arch] = {
+        "updated_at": _format_utc(now_dt),
+        "pending": pending,
+        "release_required": has_security_release_trigger,
+        "batch_deadline_at": _format_utc(earliest_deadline) if earliest_deadline is not None else None,
+        "batch_deadline_missed": bool(earliest_deadline is not None and now_dt > earliest_deadline),
+        "batched_cve_ids": batched_ids,
+        "deferred_to_next_regular_release": deferred_low_ids,
+        "guarantee_claimed": False,
+    }
+    return state
+
+
 def assess_two_hour_target(
     *,
     version: str,
@@ -970,6 +1144,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="Fail unless beta already contains every cherry-picked fix")
     p_prop.add_argument("--output", type=Path)
 
+    p_plan = subparsers.add_parser("plan-release", help="Generate architecture-independent security release manifest and notes")
+    p_plan.add_argument("--version", required=True)
+    p_plan.add_argument("--revision", required=True)
+    p_plan.add_argument("--previous-release-tag", required=True)
+    p_plan.add_argument("--index-digest")
+    p_plan.add_argument("--architectures-json", required=True)
+    p_plan.add_argument("--output", type=Path)
+    p_plan.add_argument("--summary", type=Path)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "monitor":
@@ -1062,6 +1245,16 @@ def main(argv: list[str] | None = None) -> int:
                 target_supports_pq=not args.target_lacks_pq,
             )
             _write_json(args.output, result)
+        elif args.command == "plan-release":
+            result = plan_architecture_security_release(
+                version=args.version,
+                revision=args.revision,
+                previous_release_tag=args.previous_release_tag,
+                architectures=json.loads(args.architectures_json),
+                index_digest=args.index_digest,
+            )
+            _write_json(args.output, result)
+            _append_summary(args.summary, [str(result["release_notes"])])
         else:
             result = verify_local_git_propagation(
                 args.repo_dir,
