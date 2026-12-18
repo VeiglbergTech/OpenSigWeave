@@ -389,7 +389,7 @@ def stage_protected_engine_key(secret: str) -> tuple[Path, str]:
     # Container workers can read 0644 from the bind mount, but unprivileged
     # host users cannot traverse its independently private parent (0700).
     _create_exclusive(target, data, mode=0o644)
-    return target, _sha(data)
+    return target, key_digest(data)
 
 
 def verify_staged_engine_key(expected_sha: str) -> Path:
@@ -407,7 +407,7 @@ def verify_staged_engine_key(expected_sha: str) -> Path:
     _trusted_directory(KEY_DIRECTORY)
     path = KEY_DIRECTORY / PROTECTED_KEY_NAME
     content = _protected_regular(path, limit=4097)
-    if content is None or not hmac.compare_digest(_sha(content), expected_sha):
+    if content is None or not hmac.compare_digest(key_digest(content), expected_sha):
         raise ValueError(f"OSW-BST-002 path={path} reason=PROTECTED_KEY_INTEGRITY_FAILED")
     if (len(content) < 33 or len(content) > 4097 or not content.endswith(b"\n")
             or any(byte < 33 or byte > 126 for byte in content[:-1])):
@@ -429,7 +429,7 @@ def discard_staged_engine_key(expected_sha: str) -> None:
         actual = os.fstat(verified)
         if (checked.st_dev, checked.st_ino) != (actual.st_dev, actual.st_ino):
             raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_CHANGED")
-        if _sha(os.read(verified, 4098)) != expected_sha:
+        if not hmac.compare_digest(key_digest(os.read(verified, 4098)), expected_sha):
             raise ValueError(f"OSW-BST-002 path={target} reason=PROTECTED_KEY_CHANGED")
     finally:
         os.close(verified)
@@ -458,6 +458,14 @@ def override_bytes() -> bytes:
     config = {"services": {SERVICE: {"volumes": volumes}}}
     return ("# OpenSigWeave managed external policy bind mount\n"
             + json.dumps(config, indent=2, sort_keys=True) + "\n").encode()
+
+
+_KEY_INTEGRITY_SALT = b"opensigweave-engine-key-integrity-v1"
+
+
+def key_digest(data: bytes) -> str:
+    """Domain-separated PBKDF2-HMAC-SHA256 digest for staged Engine API key integrity."""
+    return hashlib.pbkdf2_hmac("sha256", data, _KEY_INTEGRITY_SALT, 200_000).hex()
 
 
 def _sha(data: bytes) -> str:

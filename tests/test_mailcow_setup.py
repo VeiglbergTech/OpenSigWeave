@@ -188,7 +188,7 @@ class MailcowSetupTests(unittest.TestCase):
             setup.prepare(self.root, self.source, "a" * 40, url,
                           engine_key=key, protected_engine_key=True)
             state = setup.load_state()
-            self.assertEqual(state["protected_key_sha256"], setup.digest((key + "\n").encode()))
+            self.assertEqual(state["protected_key_sha256"], setup.mount.key_digest((key + "\n").encode()))
             self.assertEqual((keydir / "engine.key").read_text(), key + "\n")
             self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"',
                           self.config_path.read_text())
@@ -241,7 +241,7 @@ class MailcowSetupTests(unittest.TestCase):
             setup.migrate_protected_engine_key(self.root)
             state = setup.load_state()
             self.assertNotEqual(state["override_hash"], original_state["override_hash"])
-            self.assertEqual(state["protected_key_sha256"], setup.digest(("k" * 40 + "\n").encode()))
+            self.assertEqual(state["protected_key_sha256"], setup.mount.key_digest(("k" * 40 + "\n").encode()))
             self.assertTrue(setup.mount.KEY_MOUNT_ENABLED)
             self.assertNotEqual(setup.mount.read_override(self.root), original_override)
             config = self.config_path.read_text()

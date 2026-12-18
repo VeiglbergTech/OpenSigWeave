@@ -311,7 +311,7 @@ class PolicyMountTests(unittest.TestCase):
                 parent.chmod(0o700)
                 path, sha = mount.stage_protected_engine_key(key)
                 self.assertEqual(path, policy / "engine.key")
-                self.assertEqual(mount._sha((key + "\n").encode()), sha)
+                self.assertEqual(mount.key_digest((key + "\n").encode()), sha)
                 self.assertEqual(path.read_bytes(), (key + "\n").encode())
                 self.assertEqual(path.stat().st_mode & 0o777, 0o644)
                 with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_ALREADY_EXISTS"):

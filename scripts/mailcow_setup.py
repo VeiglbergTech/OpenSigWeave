@@ -643,7 +643,7 @@ def _verify_protected_key(state: dict, key: str | None = None) -> None:
         return
     mount.verify_staged_engine_key(expected_sha)
     material = ((key if key is not None else _key(create=False)) + "\n").encode("ascii")
-    if not hmac.compare_digest(digest(material), expected_sha):
+    if not hmac.compare_digest(mount.key_digest(material), expected_sha):
         raise ValueError("OSW-BST-002 path=" + str(mount.KEY_DIRECTORY / mount.PROTECTED_KEY_NAME)
                          + " reason=PROTECTED_KEY_MISMATCH")
 
@@ -1549,7 +1549,7 @@ def prepare(root: Path, source: Path, revision: str, url: str,
         mount._trusted_directory(SECRET.parent.parent)
         SECRET.parent.mkdir(mode=0o700, exist_ok=True)
         mount._trusted_directory(SECRET.parent)
-    protected_digest = digest((key + "\n").encode("ascii")) if protected_engine_key else None
+    protected_digest = mount.key_digest((key + "\n").encode("ascii")) if protected_engine_key else None
     before = _snapshot(root, key_rollback_sha256=protected_digest)
     journal = _runtime_journal(before, runtime) if runtime is not None else before
     atomic(JOURNAL, journal, 0o600)
@@ -1820,7 +1820,7 @@ def migrate_protected_engine_key(root: Path) -> None:
     state = load_state()
     original_sha = plan["current_override_sha256"]
     key = _key(create=False)
-    new_digest = digest((key + "\n").encode("ascii"))
+    new_digest = mount.key_digest((key + "\n").encode("ascii"))
     previous_override = mount.read_override(root)
     previous_config_path = root / "data/conf/rspamd/rspamd.conf.local"
     previous_config = checked_regular(previous_config_path).decode("utf-8")
