@@ -1269,8 +1269,8 @@ class LegacyMigration:
             targets = {name: p[name] for name in ("service", "timer")}
             if os.path.lexists(p["launcher"]):
                 targets["launcher"] = p["launcher"]
-            if os.path.lexists(p["override"]):
-                targets["override"] = p["override"]
+            # Shared docker-compose.override.yml is never subject to historical
+            # whole-file checksum validation or legacy removal/archival.
             module_paths = {name: p["module" + str(i)] for i, name in enumerate(LEGACY_MODULES)}
             roots = {name: p[name] for name in global_names if os.path.lexists(p[name])}
             fixed = {p["global_data"] / "private/installed-release.json", p["etc_manager"] / "trust/publisher.json",
@@ -1389,7 +1389,8 @@ class LegacyMigration:
         entries = {name: legacy_snapshot(path, allowed) for name, path in roots.items()}
         if os.path.lexists(p["old_policy_dir"]):
             entries["old_policy_dir"] = legacy_snapshot(p["old_policy_dir"], lambda path, directory: directory and path == p["old_policy_dir"])
-        for name in ("launcher", "service", "timer", "enabled", "override", *("module" + str(i) for i in range(len(LEGACY_MODULES)))):
+        entry_names = ("launcher", "service", "timer", "enabled", *(("override",) if local else ()), *("module" + str(i) for i in range(len(LEGACY_MODULES))))
+        for name in entry_names:
             if os.path.lexists(p[name]):
                 entries[name] = legacy_snapshot(p[name])
         # Verify live and effective state before any change, and record the

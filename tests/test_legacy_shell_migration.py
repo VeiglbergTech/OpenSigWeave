@@ -196,3 +196,16 @@ class LegacyMigrationTests(unittest.TestCase):
         self.f.install()
         self.assertIn(b'max_message_size_mib = 100;', self.life.read("ucl"))
         self.assertIn(b'max_output_size_mib = 125;', self.life.read("ucl"))
+
+    def test_global_migration_allows_customized_compose_override_checksum_drift(self):
+        self.populate(local=False)
+        override = self.f.root / "docker-compose.override.yml"
+        # Simulate administrator customization so checksum differs from legacy override_hash
+        override.write_text(override.read_text() + "# custom mailcow override comment\n")
+        credentials = {"engine_url": self.f.engine, "key": self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        # Shared override must not be archived/removed as a legacy file
+        self.assertNotIn("override", record["entries"])
+        self.f.install()
+        self.assertTrue(self.life.state()["active"])
+
