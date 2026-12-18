@@ -49,23 +49,24 @@ class AdapterManagementTests(unittest.TestCase):
 
     def test_verified_bootstrap_passes_secret_only_via_stdin(self):
         command = install_command(self.desired, self.target, self.key)
-        self.assertTrue(command.startswith("sudo -- /usr/bin/python3 -I - <<'OSW_INSTALL'\n"))
-        self.assertTrue(command.endswith("\nOSW_INSTALL"))
-        source = command.split("\n", 1)[1].rsplit("\nOSW_INSTALL", 1)[0]
-        code = ast.parse(source)
-        invocation = next(n for n in ast.walk(code) if isinstance(n, ast.Call) and
-                          isinstance(n.func, ast.Attribute) and n.func.attr == "run")
-        self.assertNotIn(self.key, ast.unparse(invocation.args[0]))
-        self.assertIn("--key-stdin", ast.unparse(invocation.args[0]))
-        self.assertEqual(ast.literal_eval(next(k.value for k in invocation.keywords if k.arg == "input").left.func.value), self.key)
-        self.assertIn(self.target["files"][0]["sha256"], command)
-        self.assertIn("NoRedirect", source)
-        self.assertIn("ProxyHandler({})", source)
-        self.assertIn("/opt/mailcow", source)
-        self.assertIn(self.target["source_commit"], source)
-        self.assertIn("https://engine.example.test/api/v1/engine/signatures/", source)
-        self.assertIn("subprocess.run", source)
-        self.assertLess(source.index("compare_digest"), source.index("subprocess.run"))
+        self.assertTrue(command.startswith("sudo -- bash -ceu "))
+        self.assertTrue(command.endswith(f"<<'OSW_KEY'\n{self.key}\nOSW_KEY"))
+        cmd_head = command.split("<<'OSW_KEY'\n", 1)[0]
+        self.assertNotIn(self.key, cmd_head)
+        self.assertIn("--key-stdin", cmd_head)
+        self.assertIn(self.target["files"][0]["sha256"], cmd_head)
+        self.assertIn("--max-redirs 0", cmd_head)
+        self.assertIn("--noproxy", cmd_head)
+        self.assertIn("--proto =https --tlsv1.2", cmd_head)
+        self.assertIn("/opt/mailcow", cmd_head)
+        self.assertIn(self.target["source_commit"], cmd_head)
+        self.assertIn("https://engine.example.test/api/v1/engine/signatures/", cmd_head)
+        self.assertLess(cmd_head.index("sha256sum -c"), cmd_head.index('exec "$f"'))
+        self.assertIn("OSW-BST-003", cmd_head)
+        self.assertIn("OSW-BST-004", cmd_head)
+        # No large embedded Python bootstrap
+        self.assertNotIn("OSW_INSTALL", command)
+        self.assertNotIn("/usr/bin/python3", command)
         for bad in (dict(self.target, installable=False), dict(self.target, source_commit="dev"),
                     dict(self.target, files=[dict(self.target["files"][0], url="https://foreign.example/script")])):
             with self.assertRaises(ValueError):
@@ -76,11 +77,9 @@ class AdapterManagementTests(unittest.TestCase):
             self.assertEqual(HostSettings(root=value).root, "/opt/mailcow")
         self.assertEqual(HostSettings().root, "/opt/mailcow")
         command = install_command(self.desired, self.target, self.key, action="repair")
-        source = command.split("\n", 1)[1].rsplit("\nOSW_INSTALL", 1)[0]
-        invocation = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and
-                          isinstance(n.func, ast.Attribute) and n.func.attr == "run")
-        self.assertEqual(ast.literal_eval(invocation.args[0].elts[1]), "repair")
-        self.assertIn(self.target["files"][0]["sha256"], command)
+        cmd_head = command.split("<<'OSW_KEY'\n", 1)[0]
+        self.assertIn('exec "$f" repair ', cmd_head)
+        self.assertIn(self.target["files"][0]["sha256"], cmd_head)
         allowed, _ = command_options(self.desired, self.target, {"update_status": "local_review_required"}, key_available=True)
         self.assertTrue(allowed["repair"])
         self.assertFalse(allowed["install"])
@@ -99,26 +98,20 @@ class AdapterManagementTests(unittest.TestCase):
             CommandRequest(action="install; reboot", config_revision="a"*64)
 
     def test_bootstrap_directory_policy_matches_host_manager(self):
-        command = install_command(self.desired, self.target, self.key)
-        source = command.split("\n", 1)[1].rsplit("\nOSW_INSTALL", 1)[0]
         shell = (Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh").read_text()
         shell = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
-        names = {"root_group_only", "safe_root_group_directory"}
-        def functions(text):
-            return {node.name: node for node in ast.parse(text).body
-                    if isinstance(node, ast.FunctionDef) and node.name in names}
-        bootstrap, manager = functions(source), functions(shell)
-        self.assertEqual(set(bootstrap), names)
-        for name in names:
-            self.assertEqual(ast.dump(bootstrap[name]), ast.dump(manager[name]))
-        for code in ("001", "002", "003", "004", "005", "006"):
-            self.assertIn("OSW-BST-" + code, source)
-        # Execute only isolated policy functions, never the generated bootstrap.
+        names = {"root_group_only", "safe_root_group_directory", "_trusted_mailcow_acl_directory"}
+        manager = {node.name: node for node in ast.parse(shell).body
+                   if isinstance(node, ast.FunctionDef) and node.name in names}
+        self.assertEqual(set(manager), names)
+        self.assertIn("OSW-BST-002", shell)
+        self.assertIn("authorize-mailcow-admin", shell)
+        # Execute isolated policy function from osw-adapter.sh.
         import errno
         import stat
         from unittest.mock import Mock
         namespace = {"os": Mock(), "errno": errno, "root_group_only": lambda: True}
-        node = ast.Module(body=[bootstrap["safe_root_group_directory"]], type_ignores=[])
+        node = ast.Module(body=[manager["safe_root_group_directory"]], type_ignores=[])
         exec(compile(node, "<directory-policy>", "exec"), namespace)
         check = namespace["safe_root_group_directory"]
         namespace["os"].getxattr.side_effect = OSError(errno.ENODATA, "no ACL")
