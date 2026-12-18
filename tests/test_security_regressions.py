@@ -9,7 +9,7 @@ import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MAIN = ROOT / "main.py"
+MAIN = ROOT / "src/main.py"
 
 
 class SecurityRegressionTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("?search={email}", provider_source)
 
     def test_database_configuration_is_separate_and_url_driven(self):
-        database_source = (ROOT / "database.py").read_text(encoding="utf-8")
+        database_source = (ROOT / "src/database.py").read_text(encoding="utf-8")
         self.assertIn('os.environ.get("DATABASE_URL"', database_source)
         self.assertIn("pool_pre_ping=True", database_source)
         self.assertIn('DATABASE_URL.startswith("sqlite")', database_source)
@@ -156,8 +156,8 @@ class SecurityRegressionTests(unittest.TestCase):
             '@app.delete("/api/admin/schedules/{schedule_id}")',
         ):
             self.assertIn(route, self.source)
-        self.assertIn("class BrandingSettingsDB", (ROOT / "models.py").read_text(encoding="utf-8"))
-        self.assertIn("class SignatureScheduleDB", (ROOT / "models.py").read_text(encoding="utf-8"))
+        self.assertIn("class BrandingSettingsDB", (ROOT / "src/models.py").read_text(encoding="utf-8"))
+        self.assertIn("class SignatureScheduleDB", (ROOT / "src/models.py").read_text(encoding="utf-8"))
 
     def test_release_branding_asset_is_packaged_and_upload_budget_is_bounded(self):
         # Three optional 12 MiB images require a larger but bounded base64 request.
@@ -195,7 +195,7 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_hybrid_storage_uses_immutable_files_and_metadata(self):
         storage = (ROOT / "src" / "signature_storage.py").read_text(encoding="utf-8")
-        models = (ROOT / "models.py").read_text(encoding="utf-8")
+        models = (ROOT / "src/models.py").read_text(encoding="utf-8")
         self.assertIn("os.link(temp_path", storage)
         self.assertIn("hmac.compare_digest", storage)
         self.assertIn("hashlib.sha256", storage)
@@ -205,8 +205,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertTrue((ROOT / "migrations" / "versions" / "0002_signature_assets.py").exists())
 
     def test_postgresql_is_recommended_and_placeholder_password_is_rejected(self):
-        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        database_source = (ROOT / "database.py").read_text(encoding="utf-8")
+        env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
+        database_source = (ROOT / "src/database.py").read_text(encoding="utf-8")
         self.assertIn('DATABASE_URL="postgresql+psycopg://', env_example)
         self.assertIn('postgres_password.lower().startswith(("replace_", "changeme"))', database_source)
         self.assertIn("make_url(DATABASE_URL).password != postgres_password", database_source)
@@ -376,7 +376,7 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_loopback_bind_default_documents_explicit_firewall_boundary(self):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
         config = (ROOT / "scripts" / "config_manager.py").read_text(encoding="utf-8")

@@ -4,6 +4,13 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](docs/UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 **Runtime migration (unreleased):** [Issue #79 migration status and evidence](docs/TUMBLEWEED_RUNTIME_MIGRATION.md). The development application-container image is being migrated from Debian to openSUSE Tumbleweed; **Debian and Ubuntu Docker hosts remain supported**. No released image, Alpine edition, production rollout or update is authorized by this draft migration. Published images retain their documented runtime until a verified release is approved.
 
 **Source layout:** Most internal Python helper modules now live under [`src/`](src/) while retaining their original import names. For local tests use `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. The Docker image, GitHub Actions and root shell entrypoints set the corresponding paths automatically. See [source layout](docs/SOURCE_LAYOUT.md).

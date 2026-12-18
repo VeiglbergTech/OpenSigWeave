@@ -25,9 +25,9 @@ MANIFEST = ".opensigweave-beta-build.json"
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 ROOT_FILES = frozenset({
-    ".dockerignore", ".env.example", "Dockerfile", "LICENSE",
-    "requirements.txt", "alembic.ini",
-    "main.py", "models.py", "database.py", "auth_config.py",
+    ".dockerignore", "deploy/.env.example", "Dockerfile", "LICENSE",
+    "deploy/requirements.txt", "deploy/alembic.ini",
+    "src/main.py", "src/models.py", "src/database.py", "src/auth_config.py",
 })
 DIRECTORIES = frozenset({
     "adapters", "branding", "core", "identity", "migrations", "rspamd",
@@ -236,6 +236,12 @@ def verify_and_stage(archive_path: Path, digest: str, revision: str, destination
         for name in sorted(hashes):
             dest = staging / name
             dest.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
+            # The private staging root stays 0700. Docker copies child modes,
+            # including intermediate directories created under a host umask.
+            for directory in dest.parents:
+                if directory == staging:
+                    break
+                directory.chmod(0o755)
             with dest.open("xb") as stream:
                 stream.write(entries[name])
             dest.chmod(0o755 if name == "scripts/osw-adapter.sh" else 0o644)

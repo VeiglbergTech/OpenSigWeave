@@ -9,7 +9,7 @@ This procedure delivers reviewed security fixes to the stable release line **wit
 Use the security-only release train only for reviewed fixes targeting:
 
 - OpenSUSE Tumbleweed base-image digest updates or signed vendor RPM security fixes (`Dockerfile`).
-- Pinned Python dependency security updates (`requirements.txt`).
+- Pinned Python dependency security updates (`deploy/requirements.txt`).
 - Narrow, reviewed application or adapter security patches.
 
 **Mandatory exclusions:**
