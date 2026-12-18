@@ -1197,16 +1197,24 @@ def prepare_deterministic_security_pr(
     detection_timestamp: str,
     upstream_fix_timestamp: str,
     batch_key: str,
+    dev_source_sha: str | None = None,
     retain_arch_trailer: str | None = None,
     github_request=_github_api_request,
 ) -> dict[str, object]:
     """Create a deduplicated security branch and PR for deterministic upstream base-image updates.
 
-    Automatically initiates required CI checks via the PR while preserving mandatory
-    human approvals and protected-branch rules (never pushes to main/beta or auto-merges).
+    Automatically initiates required CI checks via the PR (when called with a GitHub App
+    installation token) while preserving mandatory human approvals and protected-branch rules.
+    When targeting ``main``, requires ``dev_source_sha`` and emits the
+    ``(cherry picked from commit <dev_source_sha>)`` trailer required by ``verify_promotion.py``.
     """
     if not DIGEST_RE.fullmatch(upstream_base_digest):
         raise RuntimeSecurityError(f"Invalid upstream base digest for auto-PR: {upstream_base_digest!r}")
+    if base_branch == "main":
+        if not dev_source_sha or not SHA40_RE.fullmatch(dev_source_sha):
+            raise RuntimeSecurityError(
+                "Security PR targeting main requires a verified 40-char dev_source_sha for cherry-pick provenance"
+            )
     prepared_prs = dict(state.get("prepared_prs") or {})
     if batch_key in prepared_prs:
         return {
@@ -1269,6 +1277,8 @@ def prepare_deterministic_security_pr(
     ]
     if retain_arch_trailer:
         trailers.append(f"Security-Retain-Arch: {retain_arch_trailer}")
+    if dev_source_sha:
+        trailers.append(f"(cherry picked from commit {dev_source_sha})")
     commit_msg = (
         f"fix(security): update pinned Tumbleweed base digest ({branch_name})\n\n"
         + "\n".join(trailers)

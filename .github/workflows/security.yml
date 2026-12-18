@@ -390,6 +390,9 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: osw-security-release-state-writer
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write

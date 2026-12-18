@@ -951,6 +951,8 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         self.assertNotIn("actions/cache@", sec_yml)
         self.assertIn("--github-state-repo", sec_yml)
         self.assertIn("issues: write", sec_yml)
+        self.assertIn("group: osw-security-release-state-writer", sec_yml)
+        self.assertIn("cancel-in-progress: false", sec_yml)
 
         rel_tags_py = (ROOT / "scripts" / "release_tags.py").read_text(encoding="utf-8")
         self.assertIn("verify_regular_release_preserves_security_fixes(", rel_tags_py)
@@ -1266,6 +1268,23 @@ class SecurityReleaseTrainTests(unittest.TestCase):
         self.assertEqual(occ["patch_calls"], 2)
         self.assertGreater(int(synced["state_revision"]), 99)
         self.assertEqual(synced["architectures"]["amd64"]["batch_deadline_at"], "2027-05-01T03:00:00Z")
+
+        # 4. Targeting main requires verified dev_source_sha for cherry-pick provenance
+        with self.assertRaisesRegex(RuntimeSecurityError, "requires a verified 40-char dev_source_sha"):
+            prepare_deterministic_security_pr(
+                {},
+                repo="VeiglbergTech/OpenSigWeave",
+                token="test-token",
+                base_branch="main",
+                base_version="2027.05.2",
+                pinned_base_digest=PINNED_DIGEST,
+                upstream_base_digest=new_digest,
+                release_plan=plan,
+                detection_timestamp="2027-05-01T01:00:00Z",
+                upstream_fix_timestamp="2027-05-01T01:05:00Z",
+                batch_key="amd64_only|amd64:CVE-2027-1001",
+                github_request=fake_pr_gh,
+            )
 
 
 if __name__ == "__main__":
