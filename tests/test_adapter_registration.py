@@ -397,6 +397,47 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                     mod.verified_bootstrap_script(script_file)
                 self.assertIn("OSW-BST-002", str(ctx.exception))
 
+    def test_staging_directory_strips_inherited_mailcow_default_acls(self):
+        """Reproduces WAL-TEST-01 .osw-stage-* creation under a default-ACL Mailcow root."""
+        import shutil
+        import subprocess
+        if not shutil.which("setfacl"):
+            self.skipTest("setfacl not installed")
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            root.mkdir(parents=True)
+            res = subprocess.run(
+                ["setfacl", "-m", "u:nobody:rwx", "-m", "d:u:nobody:rwx", str(root)],
+                capture_output=True, text=True,
+            )
+            if res.returncode != 0:
+                self.skipTest(f"Filesystem does not support POSIX ACLs: {res.stderr.strip()}")
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            tmp_path = Path(tmp)
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self != tmp_path and tmp_path not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat):
+                with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
+                    stage = Path(temporary)
+                    mod.harden_osw_directory(stage, 0o700)
+                    # Staging dir must pass trusted_directory() with no inherited ACLs
+                    mod.trusted_directory(stage)
+                    self.assertEqual(stat.S_IMODE(stage.lstat().st_mode), 0o700)
+                    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+                        with self.assertRaises(OSError):
+                            os.getxattr(stage, attr, follow_symlinks=False)
+                # Mailcow root ACL must remain completely untouched
+                self.assertTrue(len(os.getxattr(root, "system.posix_acl_access", follow_symlinks=False)) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -233,6 +233,7 @@ def download(manifest, directory):
                 "Adapter file size or SHA-256 mismatch")
         target = directory / row["path"]
         target.parent.mkdir(mode=0o700, exist_ok=True)
+        harden_osw_directory(target.parent, 0o700)
         trusted_directory(target.parent)
         with target.open("xb") as stream:
             stream.write(data)
@@ -354,16 +355,21 @@ def sync_directory(path):
         os.close(fd)
 
 
+def harden_osw_directory(path, mode=0o700):
+    """Strip inherited POSIX ACLs and enforce restrictive permissions on an OSW-owned directory."""
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.removexattr(path, attr, follow_symlinks=False)
+        except OSError:
+            pass
+    os.chmod(path, mode)
+
+
 def ensure_directory(path):
     if not os.path.lexists(path):
         ensure_directory(path.parent)
         path.mkdir(mode=0o700)
-        for attr in ("system.posix_acl_access", "system.posix_acl_default"):
-            try:
-                os.removexattr(path, attr, follow_symlinks=False)
-            except OSError:
-                pass
-        os.chmod(path, 0o700)
+        harden_osw_directory(path, 0o700)
         fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
@@ -640,6 +646,7 @@ class Lifecycle:
         parent.chmod(0o755)
         if not os.path.lexists(self.runtime_cache):
             self.runtime_cache.mkdir(mode=0o700)
+            harden_osw_directory(self.runtime_cache, 0o700)
             os.chown(self.runtime_cache, self.worker["worker_uid"], self.worker["worker_gid"])
             fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -963,6 +970,7 @@ def legacy_lock():
     for directory in reversed(path.parents):
         if directory == path.parent and not os.path.lexists(directory):
             directory.mkdir(mode=0o700, exist_ok=True)
+            harden_osw_directory(directory, 0o700)
         info = directory.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and
                 (not info.st_mode & 0o022 or (directory == Path("/run/lock") and info.st_mode & stat.S_ISVTX)) and
@@ -1302,6 +1310,7 @@ class LegacyMigration:
         import base64
         require(not os.path.lexists(self.directory), "Interrupted migration; run rollback before changes")
         self.directory.mkdir(mode=0o700)
+        harden_osw_directory(self.directory, 0o700)
         sync_directory(self.directory.parent)
         atomic(self.directory / ".gitignore", b"# Private OpenSigWeave migration recovery data\n*\n")
         atomic(self.journal, canonical(record))
@@ -1739,6 +1748,7 @@ def main(script, argv):
             desired, policy = fetch_settings(root, engine, key)
             with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
                 directory = Path(temporary)
+                harden_osw_directory(directory, 0o700)
                 download(target, directory)
                 check_generation(directory, target)
                 files = {path: regular(directory / path) for path in FILES}
@@ -1915,6 +1925,7 @@ def main(script, argv):
         else:
             with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
                 directory = Path(temporary)
+                harden_osw_directory(directory, 0o700)
                 download(target, directory)
                 check_generation(directory, target)
                 files = {path: regular(directory / path) for path in FILES}
