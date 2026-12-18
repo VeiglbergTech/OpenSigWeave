@@ -26,7 +26,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertNotIn("cdn.jsdelivr.net",source)
 
     def test_private_api_and_protected_cache_policy(self):
-        source=(ROOT/"main.py").read_text()
+        source=(ROOT/"src/main.py").read_text()
         self.assertIn('request.query_params.get("v") == static_asset_revision()',source)
         self.assertIn('response.headers["Cache-Control"] = "no-store, private"',source)
         self.assertIn('GZipMiddleware, minimum_size=1024',source)

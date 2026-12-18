@@ -40,7 +40,7 @@ class MigrationIntegrityFixtureTests(unittest.TestCase):
 
     def migrate(self, revision: str) -> None:
         process = subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"),
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"),
              "upgrade", revision],
             cwd=ROOT, env=self.environment, text=True, capture_output=True,
             check=False, timeout=120,

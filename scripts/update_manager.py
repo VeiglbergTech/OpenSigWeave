@@ -25,7 +25,8 @@ CRITICAL_PATHS = (
     "migrations/", "adapters/", "rspamd/", "core/engine_contract.py",
     "core/engine_service.py", "core/migration_integrity.py",
     "scripts/migration_integrity.py", "main.py", "models.py", "database.py", "alembic.ini",
-    "compose.yaml", "Dockerfile", ".env.example", "backup_",
+    "compose.yaml", "Dockerfile", ".env.example", "backup_", "src/main.py", "src/database.py", "src/models.py",
+    "src/auth_config.py", "deploy/",
 )
 UPDATE_JOURNAL = ROOT / (".opensigweave" if bundle_mode() else ".git") / "opensigweave-update-state.json"
 
@@ -79,7 +80,7 @@ def ensure_no_incomplete_update() -> None:
     stage = record["stage"]
     guidance = (
         "Only an evidenced migration-complete/restart-verify state may be "
-        "continued with ./update.sh --resume; otherwise inspect and restore "
+        "continued with ./osw.sh update --resume; otherwise inspect and restore "
         "to a fresh isolated Compose project."
     )
     raise DeploymentError(
@@ -209,7 +210,7 @@ def resume_verified_update() -> None:
             label = docker(
                 "image", "inspect", "--format",
                 '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-                BETA_LOCAL_IMAGE,
+                beta_local_image(),
             ).strip()
             if label != record["target"]:
                 raise DeploymentError("Unreleased image revision differs from recovery target", 8)
@@ -463,7 +464,7 @@ def show_plan(channel: str, installed: str, remote: str, critical: list[str] | N
     info("A newer or different remote commit exists")
     if critical is None:
         warn("Target not fetched locally. Breaking changes and release notes cannot yet be assessed.")
-        print("Run ./update.sh --prefetch, then --dry-run to review the full diff.")
+        print("Run ./osw.sh update --prefetch, then --dry-run to review the full diff.")
         return
     print("Changes:\n" + (git("log", "--format=%h %s", "-n", "12", f"{installed}..{remote}") or "(none)"))
     if critical:
@@ -478,6 +479,21 @@ def show_plan(channel: str, installed: str, remote: str, critical: list[str] | N
 BETA_LOCAL_IMAGE = "opensigweave-source-test:local"
 
 
+def beta_local_image() -> str:
+    """Return exact persisted image for managed Beta or the legacy test image."""
+    if ENV.is_symlink():
+        raise DeploymentError("Untrusted Beta configuration symlink", 4)
+    if not ENV.exists():
+        return BETA_LOCAL_IMAGE
+    env = parse_env(ENV)
+    selector_keys = ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY")
+    if any(key in env for key in selector_keys):
+        from lifecycle_compose import assert_beta_pinned, BETA_IMAGE
+        assert_beta_pinned(env)
+        return BETA_IMAGE
+    return BETA_LOCAL_IMAGE
+
+
 def beta_image_current(revision: str) -> bool:
     """Verify both the locally built commit and the actually running image.
 
@@ -488,14 +504,14 @@ def beta_image_current(revision: str) -> bool:
         label = docker(
             "image", "inspect", "--format",
             '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-            BETA_LOCAL_IMAGE,
+            beta_local_image(),
         )
         identity = docker("image", "inspect", "--format",
-                          '{{range .Config.Env}}{{println .}}{{end}}', BETA_LOCAL_IMAGE).splitlines()
+                          '{{range .Config.Env}}{{println .}}{{end}}', beta_local_image()).splitlines()
         if (label.strip() != revision or "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG not in identity
                 or "OSW_RELEASE_SHA=" + revision not in identity):
             return False
-        image_id = docker("image", "inspect", "--format", "{{.Id}}", BETA_LOCAL_IMAGE).strip()
+        image_id = docker("image", "inspect", "--format", "{{.Id}}", beta_local_image()).strip()
         container_id = compose("ps", "-q", "opensigweave").strip()
         if not image_id or not container_id:
             return False
@@ -652,7 +668,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                     built_revision = docker(
                         "image", "inspect", "--format",
                         '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-                        BETA_LOCAL_IMAGE,
+                        beta_local_image(),
                     ).strip()
                     if built_revision != fetched:
                         raise DeploymentError(
@@ -699,7 +715,7 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                              migration_integrity=evidence, config_sha256=_env_sha256())
         if skip_start:
             warn("Schema migration verified; application deliberately remains stopped (--skip-start).")
-            info("Recovery journal retained. Start and verify the target using ./update.sh --resume.")
+            info("Recovery journal retained. Start and verify the target using ./osw.sh update --resume.")
             print(f"Commit: {current_sha()}\n{recovery_guidance(backup)}")
             return
         try:
@@ -827,7 +843,7 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
             )
             if skip_start:
                 warn("Release schema migration verified; application remains stopped (--skip-start).")
-                info("Recovery journal retained. Start and verify using ./update.sh --resume.")
+                info("Recovery journal retained. Start and verify using ./osw.sh update --resume.")
                 return
             try:
                 compose("up", "-d", "--no-deps", "--force-recreate", "--wait",
@@ -892,7 +908,7 @@ def bundle_main(args) -> int:
                 staging, manifest = fetch_verified_bundle(release_tag, Path(work))
                 if manifest["revision"] != remote:
                     raise DeploymentError("Release tag changed during prefetch", 4)
-                ok("Release downloaded and verified. Apply with ./update.sh; the asset is verified again.")
+                ok("Release downloaded and verified. Apply with ./osw.sh update; the asset is verified again.")
             return 0
     apply_bundle_update(remote, release_tag, yes=args.yes, skip_start=args.skip_start,
                         continue_without_backup=args.continue_without_backup)
@@ -952,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
             except DeploymentError as exc:
                 raise DeploymentError(
                     "Cannot verify local target ancestry and compatibility; "
-                    "run ./update.sh --prefetch before --dry-run. "
+                    "run ./osw.sh update --prefetch before --dry-run. "
                     + str(exc), 4
                 ) from exc
             show_plan(channel, installed, remote, critical)

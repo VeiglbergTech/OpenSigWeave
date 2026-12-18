@@ -179,6 +179,7 @@ class ConfigTests(unittest.TestCase):
         ), patch.object(cfg, "create_config") as create:
             self.assertEqual(cfg.main(["--generate-admin-password"]), 0)
             self.assertNotIn("bind_address", create.call_args.kwargs)
+            self.assertIs(create.call_args.kwargs["native_https"], True)
         with self.assertRaises(SystemExit) as exited:
             cfg.main(["--bind-address", "127.0.0.1"])
         self.assertEqual(exited.exception.code, 2)
@@ -433,6 +434,39 @@ class InstallTests(unittest.TestCase):
             probe.connect_ex.assert_called_once_with(("192.0.2.22", 8085))
             probe.bind.assert_not_called()
 
+    def test_fresh_installer_rejects_proxy_mode_option(self):
+        with self.assertRaises(SystemExit) as caught:
+            install.main(["--proxy-mode"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_fresh_installer_requires_https_and_prompts_from_existing_wizard(self):
+        class ConfigReached(Exception):
+            pass
+
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(True)), patch.object(
+                install, "create_config", side_effect=ConfigReached) as create:
+            with self.assertRaises(ConfigReached):
+                install.perform_install("dev")
+            self.assertTrue(create.call_args.kwargs["native_https"])
+            self.assertIsNone(create.call_args.kwargs["trusted_proxy_cidrs"])
+
+    def test_fresh_noninteractive_installer_never_falls_back_to_plaintext(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(False)), patch.object(
+                install, "create_config") as create, self.assertRaisesRegex(
+                    common.DeploymentError, "interactive console"):
+            install.perform_install("dev")
+        create.assert_not_called()
+
     def test_installer_uses_interactive_config_without_bind_flag(self):
         with patch.object(install, "perform_install") as perform:
             self.assertEqual(install.main([]), 0)
@@ -611,12 +645,15 @@ class BetaImageAndMigrationTests(unittest.TestCase):
                 return revision if "Config.Labels" in args[3] else "sha256:expected"
             return "sha256:expected"
         with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
              patch.object(update, "compose", return_value="container-id"):
             self.assertTrue(update.beta_image_current(revision))
         with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
              patch.object(update, "compose", return_value=""):
             self.assertFalse(update.beta_image_current(revision))
-        with patch.object(update, "docker", return_value="old-commit"):
+        with patch.object(update, "docker", return_value="old-commit"), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE):
             self.assertFalse(update.beta_image_current(revision))
 
     def test_integrity_parser_rejects_missing_ambiguous_and_invalid_records(self):
@@ -667,10 +704,48 @@ class BetaImageAndMigrationTests(unittest.TestCase):
         with self.assertRaises(common.DeploymentError):
             update.parse_alembic_revision("0019_previous\n0020_system_setup (head)\n")
 
+    def test_persistent_beta_image_selection_has_safe_legacy_defaults(self):
+        base = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
+        self.assertIn("OSW_IMAGE_REF:-ghcr.io/veiglbergtech/opensigweave:", base)
+        self.assertIn("OSW_PULL_POLICY:-missing", base)
+        self.assertIn("OSW_LOCAL_IMAGE:-opensigweave-source-test:local", overlay)
+
     def test_overlay_does_not_auto_build_on_migration_run(self):
         overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
         self.assertIn("pull_policy: never", overlay)
         self.assertIn("org.opencontainers.image.revision:", overlay)
+
+
+class BetaLocalImageSelectionTests(unittest.TestCase):
+    def test_managed_beta_resolves_persisted_image_without_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text(
+                'OSW_IMAGE_REF="opensigweave-beta:local"\n'
+                'OSW_LOCAL_IMAGE="opensigweave-beta:local"\n'
+                'OSW_PULL_POLICY="never"\n',
+                encoding="utf-8",
+            )
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path):
+                self.assertEqual(update.beta_local_image(), "opensigweave-beta:local")
+
+    def test_legacy_beta_keeps_previous_local_image(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text('APP_PORT="8085"\n', encoding="utf-8")
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path):
+                self.assertEqual(update.beta_local_image(), update.BETA_LOCAL_IMAGE)
+
+    def test_incomplete_managed_beta_configuration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\n', encoding="utf-8")
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path), self.assertRaisesRegex(__import__("scripts.lifecycle_compose", fromlist=["DeploymentError"]).DeploymentError, "Managed Beta requires persistent local Compose image selection"):
+                update.beta_local_image()
 
 
 class UpdateTests(unittest.TestCase):

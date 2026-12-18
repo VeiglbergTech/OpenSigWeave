@@ -1,0 +1,110 @@
+"""Read-only admission checks for legacy host deployments.
+
+This module deliberately does not infer a release channel from a checkout name
+alone. A recovered channel must agree with the verified source, running image,
+effective Compose configuration and resolved Alembic revision. No state is
+written during inspection.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+try:
+    from scripts import deploy_common as host
+    from scripts.lifecycle_metadata import MetadataError
+except ImportError:
+    import deploy_common as host
+    from lifecycle_metadata import MetadataError
+
+IMAGE_RE = re.compile(r"sha256:[a-f0-9]{64}")
+
+
+def read_update_journal() -> dict | None:
+    """Conservatively block any pre-existing legacy update/recovery state.
+
+    The legacy updater verifies the actual journal contents when resumed; an
+    adoption probe must not read or reinterpret its recovery assertions.
+    """
+    base = host.ROOT / (".opensigweave" if host.bundle_mode() else ".git")
+    journal = base / "opensigweave-update-state.json"
+    if journal.exists() or journal.is_symlink():
+        return {"pending": True}
+    return None
+
+
+def inspect_legacy(root: Path | None = None) -> dict:
+    root = root or host.ROOT
+    if read_update_journal() is not None:
+        raise MetadataError("Existing update recovery journal must be resolved first")
+    source_channel = host.current_channel()
+    if source_channel not in ("main", "beta"):
+        raise MetadataError("Cannot infer an installed Stable/Beta channel from development source")
+    revision = host.current_sha()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise MetadataError("Untrusted installed revision")
+    env = host.parse_env(root / ".env")
+    host.validate_config(env)
+    host.healthcheck(env)
+    effective = host.compose("config", "--format", "json")
+    try:
+        composed = json.loads(effective)
+        application = composed["services"]["opensigweave"]
+        configured_image = application["image"]
+        project_name = composed["name"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise MetadataError("Cannot parse effective Compose application identity") from exc
+    if not isinstance(project_name, str) or not project_name:
+        raise MetadataError("Missing Compose project identity")
+    cid = host.compose("ps", "-q", "opensigweave").strip()
+    if not re.fullmatch(r"[a-f0-9]{12,64}", cid):
+        raise MetadataError("No verifiable running application container")
+    image_id = host.docker("container", "inspect", "--format", "{{.Image}}", cid).strip()
+    if not IMAGE_RE.fullmatch(image_id):
+        raise MetadataError("Invalid running image identity")
+    if source_channel == "main":
+        # A legacy alpha image/alias is NOT a Stable release.
+        from scripts.release_target import TAG
+        version = env.get("OSW_IMAGE_TAG", "")
+        if not re.fullmatch(r"20\d\d\.(?:0[1-9]|1[0-2])", version):
+            raise MetadataError("Legacy installation has no approved Stable version")
+        if configured_image != f"{host.GHCR_REPO}:{version}":
+            raise MetadataError("Compose does not reference the verified Stable release")
+        host.verify_release_image(env, revision)
+        host.verify_running_release_container(env)
+        channel = "stable"
+    else:
+        # Legacy beta builds used opensigweave-source-test:local, but a
+        # channel migration must not certify them as pinned Beta deployments.
+        if configured_image != "opensigweave-beta:local" or application.get("pull_policy") != "never":
+            raise MetadataError("Legacy Beta Compose requires verified persistent image pin migration")
+        label = host.docker("image", "inspect", "--format",
+                            '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+                            configured_image).strip()
+        selected_id = host.docker("image", "inspect", "--format", "{{.Id}}", configured_image).strip()
+        variables = host.docker(
+            "image", "inspect", "--format",
+            '{{range .Config.Env}}{{println .}}{{end}}', image_id,
+        ).splitlines()
+        if (label != revision or selected_id != image_id
+                or "OSW_RELEASE_SHA=" + revision not in variables
+                or "OSW_RELEASE_TAG=" + host.BETA_ENGINE_TAG not in variables):
+            raise MetadataError("Beta image provenance differs from installed source/container")
+        channel = "beta"
+        version = host.BETA_ENGINE_TAG
+    schema = host.check_migration()
+    return {
+        "schema": 1,
+        "channel": channel,
+        "version": version,
+        "git_commit": revision,
+        "image_id": image_id,
+        "registry_digest": None,
+        "database_schema_version": schema,
+        "filesystem_layout_version": "1",
+        "effective_compose_sha256": hashlib.sha256(effective.encode("utf-8")).hexdigest(),
+        "last_successful_operation": "legacy-inspection",
+        "compose_project": project_name,
+    }
