@@ -19,7 +19,7 @@ from itsdangerous import BadSignature
 from starlette.middleware.sessions import SessionMiddleware
 
 from core.access_control import SESSION_TTL_SECONDS, session_identity_is_active
-from models import BrowserSessionSettingsDB, BrowserSessionDB, IdPBrowserSessionPolicyDB, IdentityProviderDB
+from models import BrowserSessionDB, IdPBrowserSessionPolicyDB, IdentityProviderDB
 
 SESSION_DURATIONS = (900, 1800, 3600, 28800, 86400, 604800, 2592000)
 MAX_SESSION_SECONDS = max(SESSION_DURATIONS)
@@ -35,16 +35,8 @@ def _valid_settings(duration, offered, remembered):
 
 
 def read_browser_settings(db) -> dict:
-    """Local administrator policy; legacy global settings remain upgrade-compatible."""
-    row = db.get(BrowserSessionSettingsDB, 1) if hasattr(db, "get") else None
-    if row is None:
-        return _valid_settings(SESSION_TTL_SECONDS, False, 28800)
-    duration = row.duration_seconds if row.duration_seconds in SESSION_DURATIONS else SESSION_TTL_SECONDS
-    remembered = getattr(row, "remember_duration_seconds", None)
-    if remembered not in SESSION_DURATIONS:
-        remembered = next((v for v in SESSION_DURATIONS if v > duration), duration)
-    offered = row.offer_remember_me is True and remembered > duration
-    return _valid_settings(duration, offered, remembered)
+    """Fixed emergency administrator policy; legacy table cannot override it."""
+    return _valid_settings(3600, False, 28800)
 
 
 def read_provider_session_policy(db, source: str, provider_id: str | None = None) -> dict:

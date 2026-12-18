@@ -13,18 +13,19 @@ a policy merely because a caller presents an email address. User Provisioning
 provider settings and provisioning group mappings do not control sessions or
 grant Web Interface roles.
 
-Local login, including the independent emergency administrator, uses its own
-policy under **Identity Providers → Local authentication — Browser Session Settings**.
+Local login, including the independent emergency administrator, uses a fixed
+one-hour policy without Remember me. It has no Web Interface session settings.
+Legacy policy write endpoints are read-only (writes are denied).
 For OIDC and LDAP, use **Identity Providers → Web Interface → Edit Identity Provider
 → Browser Session Settings**. No external global policy exists after migration.
 An administrator must be authorized to view or change these settings.
 
 ## Two independent absolute durations
 
-Each policy contains **Standard session duration**, **Enable Remember me**,
+Each external provider policy contains **Standard session duration**, **Enable Remember me**,
 and **Remember me session duration**. The latter must be strictly greater than
 the standard duration whenever enabled. Supported values are 15 minutes,
-30 minutes, 1 hour, 8 hours, 1 day, 7 days and 30 days.
+30 minutes, 1 hour, 8 hours, 1 day, 7 days and 30 days. The Web Interface filters out all extended choices that are not strictly longer than standard. At 30 days standard, Remember me is unavailable. When disabled, the extended duration is hidden, disabled and omitted from writes; the server rejects changes to its dormant value. Enabling or changing the standard duration while enabled selects the next valid duration if necessary.
 
 - Both session types use persistent signed, HttpOnly, SameSite=Lax cookies;
   HTTPS deployment uses Secure cookies. Browser restarts and subsequent
@@ -165,3 +166,5 @@ Pending authentication ciphertext is bound to its individual random ticket by au
 The existing Chromium integration exercises both themes, the computed branding accent and keyboard activation of the post-authentication chooser. HTTP integration tests exercise standard-cookie restart, pending WebSocket rejection and revocation of an established WebSocket on its next inbound operation. The outbound stream also checks expiry and revocation on every event or its existing 20-second heartbeat. Pending confirmation and back-channel logout failures use the shared diagnostic registry; no raw credential, token or account identifier is included in diagnostic logs. Provider-side disablement/group changes without trusted logout delivery remain a live integration limitation, not an automatic extension or a claim of immediate revocation.
 
 Pending confirmation and final session creation share one transaction. Back-channel logout deletes pending records before issued records so a confirmation that wins the pending-row lock cannot escape the subsequent revocation. Failed confirmation requires fresh authentication. The regression covers both pending and issued records; actual IdP delivery remains a live acceptance requirement.
+
+Revision `0033_fixed_local_session` caps existing local sessions at one hour without increasing earlier ceilings, removes outstanding local pending choices and disables legacy local Remember me. Downgrade retains reduced ceilings.

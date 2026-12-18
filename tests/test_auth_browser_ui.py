@@ -14,15 +14,20 @@ class AuthBrowserUITests(unittest.TestCase):
                       'x-model="mapping.group_value"', 'x-model="mapping.role"',
                       'x-model="group.group_value"', "deleteEditorMapping(index)",
                       "deleteEditorProvisioningGroup(index)", "Browser Session Settings", "Standard session duration",
-                      "Remember me session duration", "osw-session-duration",
-                      "osw-session-remember"):
+                      "Remember me session duration", "providerRememberDurationOptions()"):
             self.assertIn(value, html)
+        self.assertNotIn('id="osw-session-title"', html)
+        self.assertNotIn('id="osw-session-duration"', html)
+        self.assertNotIn('id="osw-session-remember"', html)
+        self.assertNotIn('/api/admin/local-browser-session-settings', js)
+        self.assertIn('x-show="form.browser_session_settings.offer_remember_me" x-cloak', html)
+        self.assertIn(':disabled="!form.browser_session_settings.offer_remember_me || providerRememberUnavailable()"', html)
         self.assertNotIn('id="osw-mapping-provider"', html)
         self.assertNotIn('id="osw-provisioning-groups-title"', html)
         self.assertIn('x-data="identityProviderManager"', html)
         self.assertIn('portalTabData.register("identity-providers", this, "fetchAll")', js)
         for action in ("loadMappingRoles", "loadEditorGroups", "saveProvider",
-                       "syncEditorGroups", "loadSessionSettings", "saveSessionSettings",
+                       "syncEditorGroups", "updateProviderRememberEnabled", "updateProviderStandardDuration",
                        "addEditorMapping", "addEditorProvisioningGroup",
                        "validateEditorGroups", "loadGroupSuggestions"):
             self.assertIn(action, js)

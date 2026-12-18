@@ -898,7 +898,6 @@ function identityProviderManager() { return {
     storedMappings: [], storedProvisioningGroups: [],
     editorLoading: false, editorError: '', editorGeneration: 0, editorRowSequence: 0,
     groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
-    sessionSettings: {duration_seconds:3600, offer_remember_me:false, remember_duration_seconds:28800}, sessionSaving: false,
     sessionDurations: [
         {value:900,label:'15 minutes'}, {value:1800,label:'30 minutes'},
         {value:3600,label:'1 hour'}, {value:28800,label:'8 hours'},
@@ -977,42 +976,42 @@ function identityProviderManager() { return {
             return false;
         }
         this.providers = await response.json();
-        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles()]);
+        await this.loadMappingRoles();
         return true;
     },
-    async loadSessionSettings() {
-        const response=await fetch('/api/admin/local-browser-session-settings');
-        if (response.ok) this.sessionSettings=await response.json();
-        else notify(oswResponseError(response), 'error');
+    rememberDurationOptions(policy) {
+        return this.sessionDurations.filter(v => v.value > Number(policy.duration_seconds));
     },
-    async saveSessionSettings() {
-        if (this.sessionSaving) return;
-        this.sessionSaving=true;
-        try {
-            const values=this.validSessionPolicy(this.sessionSettings);
-            if (!values) throw new Error('Remember me duration must exceed standard duration.');
-            const response=await fetch('/api/admin/local-browser-session-settings', {
-                method:'PUT', headers:{'Content-Type':'application/json'},
-                body:JSON.stringify(values)
-            });
-            if (!response.ok) throw oswHttpError(response);
-            this.sessionSettings=await response.json();
-            notify('Browser session settings saved.');
-        } catch (_error) {
-            notify(oswCaughtError(_error), 'error');
-            await this.loadSessionSettings();
-        } finally { this.sessionSaving=false; }
+    providerRememberDurationOptions() { return this.rememberDurationOptions(this.form.browser_session_settings); },
+    providerRememberUnavailable() { return this.providerRememberDurationOptions().length === 0; },
+    normalizeRememberDuration(policy) {
+        const options = this.rememberDurationOptions(policy);
+        if (!options.length) {
+            policy.offer_remember_me = false;
+        } else if (policy.offer_remember_me && !options.some(v => v.value === Number(policy.remember_duration_seconds))) {
+            policy.remember_duration_seconds = options[0].value;
+        }
+    },
+    updateProviderStandardDuration(event) {
+        const policy = this.form.browser_session_settings;
+        policy.duration_seconds = Number(event.target.value);
+        this.normalizeRememberDuration(policy);
+    },
+    updateProviderRememberEnabled(event) {
+        const policy = this.form.browser_session_settings;
+        policy.offer_remember_me = Boolean(event.target.checked);
+        this.normalizeRememberDuration(policy);
     },
     validSessionPolicy(policy) {
         const values={
             duration_seconds:Number(policy.duration_seconds),
-            offer_remember_me:!!policy.offer_remember_me,
-            remember_duration_seconds:Number(policy.remember_duration_seconds)
+            offer_remember_me:!!policy.offer_remember_me
         };
-        if (!this.sessionDurations.some(v=>v.value===values.duration_seconds) ||
-            !this.sessionDurations.some(v=>v.value===values.remember_duration_seconds) ||
-            (values.offer_remember_me && values.remember_duration_seconds<=values.duration_seconds))
-            return null;
+        if (!this.sessionDurations.some(v=>v.value===values.duration_seconds)) return null;
+        if (values.offer_remember_me) {
+            values.remember_duration_seconds = Number(policy.remember_duration_seconds);
+            if (!this.rememberDurationOptions(policy).some(v=>v.value===values.remember_duration_seconds)) return null;
+        }
         return values;
     },
     mappingRoleLabel(role) {
@@ -1229,6 +1228,7 @@ function identityProviderManager() { return {
             provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings,
             browser_session_settings:{duration_seconds:3600,offer_remember_me:false,remember_duration_seconds:28800,
                 ...(provider.browser_session_settings || {})}};
+        if (section === 'web') this.normalizeRememberDuration(this.form.browser_session_settings);
         this.editorSection=section;
         this.resetEditorGroups();
         this.editing=true;

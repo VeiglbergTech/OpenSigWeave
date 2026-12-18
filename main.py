@@ -55,7 +55,7 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import (IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB, IdPBrowserSessionPolicyDB, BrowserSessionDB, PendingBrowserAuthenticationDB)
+from models import (IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, IdPBrowserSessionPolicyDB, BrowserSessionDB, PendingBrowserAuthenticationDB)
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
 from fastapi.exceptions import RequestValidationError
 from core import adapter_setup_errors as setup_errors
@@ -2277,24 +2277,8 @@ def get_browser_session_settings(request: Request, db: Session = Depends(get_db)
 def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
                                  db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
-    row = db.query(BrowserSessionSettingsDB).filter(
-        BrowserSessionSettingsDB.id == 1).with_for_update().one_or_none()
-    if row is None:
-        row = BrowserSessionSettingsDB(id=1)
-        db.add(row)
-    extended = _compatible_remember_duration(
-        payload.duration_seconds, payload.remember_duration_seconds,
-        row.remember_duration_seconds)
-    if payload.offer_remember_me and extended <= payload.duration_seconds:
-        raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
-    row.duration_seconds = payload.duration_seconds
-    row.offer_remember_me = payload.offer_remember_me
-    row.remember_duration_seconds = extended
-    constrain_issued_sessions(db, "local", None, payload.duration_seconds,
-                              payload.offer_remember_me, extended)
-    db.commit()
-    return read_browser_settings(db)
-
+    # Retain the legacy route and RBAC/CSRF checks, but accept no writes.
+    raise HTTPException(status_code=403, detail="Local administrator session policy is fixed")
 
 @app.get("/api/admin/oidc-group-suggestions")
 async def oidc_group_suggestions(request: Request, provider_id: str,
@@ -2728,9 +2712,17 @@ def _write_provider_browser_policy(db: Session, provider_id: str,
     if policy is not None:
         row.duration_seconds = policy.duration_seconds
         row.offer_remember_me = policy.offer_remember_me
-        extended = _compatible_remember_duration(
-            policy.duration_seconds, policy.remember_duration_seconds,
-            row.remember_duration_seconds)
+        if not policy.offer_remember_me:
+            # Disabled means the dormant value cannot be written. The UI omits
+            # it entirely; legacy clients may echo the unchanged stored value.
+            if (policy.remember_duration_seconds is not None
+                    and policy.remember_duration_seconds != row.remember_duration_seconds):
+                raise HTTPException(status_code=422, detail="Remember me duration is read-only when disabled")
+            extended = row.remember_duration_seconds
+        else:
+            extended = _compatible_remember_duration(
+                policy.duration_seconds, policy.remember_duration_seconds,
+                row.remember_duration_seconds)
         if policy.offer_remember_me and extended <= policy.duration_seconds:
             raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
         row.remember_duration_seconds = extended

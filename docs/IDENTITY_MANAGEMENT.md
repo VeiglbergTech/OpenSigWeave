@@ -148,10 +148,10 @@ Provider-specific Standard session duration / Enable Remember me /
 Remember me session duration controls belong to **Web Interface → Edit Provider**.
 They are backed by `idp_browser_session_policies`, not the filesystem
 provisioning configuration. The local emergency administrator uses the
-independent local policy. Both resulting cookies persist across browser restarts,
+fixed one-hour policy without Remember me or editable session settings. Resulting cookies persist across browser restarts,
 until their immutable expiry or earlier revocation/policy reduction.
 
-After a verified OIDC/LDAP/local login, a five-minute, single-use encrypted
+After a verified OIDC/LDAP login, a five-minute, single-use encrypted
 pending authentication presents a duration-selection page only if that IdP
 offers Remember me. OIDC token expiry at sign-in remains validated; routine
 subsequent token expiry is independent of the OSW session. See
