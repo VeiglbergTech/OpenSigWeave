@@ -154,5 +154,79 @@ class PolicyMountTests(unittest.TestCase):
             self.assertEqual(foreign.read_bytes(), mount.override_bytes())
 
 
+    def test_posix_acl_detects_effective_named_writers(self):
+        import struct
+        from unittest.mock import patch
+        def acl(*entries):
+            return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+        user = (mount._ACL_TAG_USER, 0o7, 1001)
+        mask_write = (mount._ACL_TAG_MASK, 0o7, 0)
+        mask_read = (mount._ACL_TAG_MASK, 0o5, 0)
+        path = Path("/opt/mailcow-dockerized/data/conf/rspamd")
+        with patch.object(mount.os, "getxattr", return_value=acl(user, mask_write)):
+            with self.assertRaisesRegex(ValueError, "UID 1001"):
+                mount._check_acl_boundary(path, directory=False)
+        with patch.object(mount.os, "getxattr", return_value=acl(user, mask_read)):
+            mount._check_acl_boundary(path, directory=False)
+
+    def test_default_acl_rejected_without_modifying_mailcow(self):
+        import struct
+        from unittest.mock import patch
+        path = Path("/opt/mailcow-dockerized/data/conf/rspamd")
+        def acl(*entries):
+            return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+        named = acl((mount._ACL_TAG_USER, 0o7, 1001),
+                    (mount._ACL_TAG_MASK, 0o7, 0))
+        def getxattr(_path, attr, **kwargs):
+            if attr.endswith("_default"):
+                return named
+            raise OSError(__import__("errno").ENODATA, "no ACL")
+        with patch.object(mount.os, "getxattr", side_effect=getxattr):
+            with self.assertRaisesRegex(ValueError, "inherited default ACL.*UID 1001"):
+                mount._check_acl_boundary(path)
+
+    def test_acl_missing_invalid_or_unreadable_is_handled_fail_closed(self):
+        import errno
+        from unittest.mock import patch
+        path = Path("/opt/mailcow-dockerized/data/conf/rspamd")
+        with patch.object(mount.os, "getxattr", side_effect=OSError(errno.ENODATA, "none")):
+            mount._check_acl_boundary(path)
+        with patch.object(mount.os, "getxattr", return_value=b"malformed"):
+            with self.assertRaisesRegex(ValueError, "Invalid POSIX ACL"):
+                mount._check_acl_boundary(path)
+        with patch.object(mount.os, "getxattr", side_effect=OSError(errno.EACCES, "denied")):
+            with self.assertRaisesRegex(ValueError, "Unable to inspect POSIX ACL"):
+                mount._check_acl_boundary(path)
+
+    def test_acl_group_and_other_writers_are_not_trusted_automatically(self):
+        import struct
+        from unittest.mock import patch
+        path = Path("/opt/mailcow-dockerized")
+        def raw(tag, perms, identity=0):
+            return struct.pack("<I", 2) + struct.pack("<HHI", tag, perms, identity)
+        for tag, principal in ((mount._ACL_TAG_GROUP_OBJ, "owning group"),
+                               (mount._ACL_TAG_GROUP, "named GID 1002"),
+                               (mount._ACL_TAG_OTHER, "other users")):
+            with self.subTest(tag=tag), patch.object(mount.os, "getxattr",
+                                                 return_value=raw(tag, 0o7, 1002)):
+                with self.assertRaisesRegex(ValueError, principal):
+                    mount._check_acl_boundary(path, directory=False)
+
+    def test_symlink_and_untrusted_mode_remain_refused(self):
+        import stat
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "actual").mkdir()
+            (root / "alias").symlink_to(root / "actual")
+            with patch.object(mount.os, "geteuid", return_value=0):
+                with self.assertRaises(ValueError):
+                    mount._trusted_directory(root / "alias")
+            # The normal root requirement and writability checks remain mandatory.
+            with patch.object(mount.os, "geteuid", return_value=1000):
+                with self.assertRaisesRegex(ValueError, "require root"):
+                    mount._trusted_directory(root)
+
+
 if __name__ == "__main__":
     unittest.main()
