@@ -242,13 +242,15 @@ read-only at `/etc/opensigweave-runtime`) with a root-only SHA-256 manifest at
 
 For hosts where a trusted local Mailcow administrator legitimately holds POSIX
 ACL write permissions on `/opt/mailcow-dockerized` (such as the reproduced
-`0775` + named-user `rwx` + default ACL layout), `scripts/mailcow_acl_trust.py`
-provides an explicit, root-controlled opt-in trust store under
+`0775` + named-user `rwx` + default ACL layout), `osw-adapter.sh` (the single
+public adapter CLI entry point, backed by the same root-only trust store as
+`scripts/mailcow_acl_trust.py`) manages explicit opt-in authorizations under
 `/var/lib/opensigweave-adapter/private/trusted-mailcow-admins.json` (`0600`):
 
-- **Authorize once:** `mailcow_setup.py authorize-mailcow-admin --mailcow-root /opt/mailcow-dockerized --admin-user <username>`
-- **Inspect:** `mailcow_setup.py list-mailcow-admins --mailcow-root /opt/mailcow-dockerized`
-- **Revoke:** `mailcow_setup.py revoke-mailcow-admin --mailcow-root /opt/mailcow-dockerized --admin-user <username>`
+- **Authorize once:** `sudo ./osw-adapter.sh authorize-mailcow-admin --root /opt/mailcow-dockerized --admin-user <username>`
+- **Inspect:** `sudo ./osw-adapter.sh list-mailcow-admins --root /opt/mailcow-dockerized`
+- **Revoke:** `sudo ./osw-adapter.sh revoke-mailcow-admin --root /opt/mailcow-dockerized --admin-user <username>`
+- **Recover / Rollback:** `sudo ./osw-adapter.sh recover --root /opt/mailcow-dockerized` (or `rollback`)
 
 Security invariants:
 - No automatic authorization, no blanket ACL bypass, and no hardcoded usernames.
