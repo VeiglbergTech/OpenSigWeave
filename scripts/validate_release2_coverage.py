@@ -99,7 +99,7 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
     )
     if any(value not in tests_yaml for value in required_commands):
         raise ValueError("CI test pyramid has missing critical executable stages")
-    if tests_yaml.count("run: alembic upgrade head") < 2:
+    if tests_yaml.count("run: alembic -c deploy/alembic.ini upgrade head") < 2:
         raise ValueError("Both PostgreSQL and SQLite migration checks are required")
     if not (root / "tests/test_release2_authorization.py").is_file():
         raise ValueError("Release-2 authorization regression module is missing")
