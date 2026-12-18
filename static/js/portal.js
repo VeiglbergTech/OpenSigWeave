@@ -3775,6 +3775,83 @@ function systemStatusManager() {
                 }
             }
         },
+        adapterCredentials: [],
+        loadingAdapterCredentials: false,
+        async loadAdapterCredentials() {
+            this.loadingAdapterCredentials = true;
+            try {
+                const response = await fetch("/api/admin/mail-adapter-credentials", {
+                    method: "GET", credentials: "same-origin", cache: "no-store"
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !Array.isArray(data.credentials)) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    return;
+                }
+                this.adapterCredentials = data.credentials;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-NET-001";
+            } finally {
+                this.loadingAdapterCredentials = false;
+            }
+        },
+        async revokeAdapterCredential(credentialId) {
+            if (!credentialId || this.copyingCommand) return false;
+            this.copyingCommand = true;
+            try {
+                const response = await fetch(`/api/admin/mail-adapter-credentials/${encodeURIComponent(credentialId)}/revoke`, {
+                    method: "POST", credentials: "same-origin", cache: "no-store"
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
+                this.adapterSettingsError = "";
+                notify("Adapter credential revoked.");
+                void this.loadAdapterCredentials();
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-NET-001";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            } finally {
+                this.copyingCommand = false;
+            }
+        },
+        async replaceAdapterCredential(credentialId) {
+            if (!credentialId || this.copyingCommand || this.adapterSettingsDirty) return false;
+            this.copyingCommand = true;
+            try {
+                const response = await fetch(`/api/admin/mail-adapter-credentials/${encodeURIComponent(credentialId)}/replace`, {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        action: "repair",
+                        config_revision: this.desiredConfigRevision,
+                        source_commit: this.target.source_commit || null,
+                        content_sha256: this.target.content_sha256 || null
+                    })
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || typeof data.command !== "string" || !data.command) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
+                await navigator.clipboard.writeText(data.command);
+                this.adapterSettingsError = "";
+                notify("Replacement command copied. Run it on the Mailcow host to activate the new credential.");
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-ADP-007";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            } finally {
+                this.copyingCommand = false;
+            }
+        },
         refresh() {
             this.error = "";
             this.loading = portalRealtime.refreshStatus();
