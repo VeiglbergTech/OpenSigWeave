@@ -11,6 +11,7 @@ from scripts.check_tumbleweed_security import RuntimeSecurityError
 from scripts.security_release_train import (
     assess_two_hour_target,
     evaluate_upstream_watch,
+    plan_architecture_security_release,
     validate_security_patch_paths,
     verify_dockerfile_pin_and_mirror_policy,
     verify_local_git_propagation,
@@ -18,7 +19,9 @@ from scripts.security_release_train import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_DIGEST = "sha256:0892fa3e7b6d12f1d9ac0331083c2f4a8723ec69dc64620e95b14c83cc8577b7"
+PINNED_DIGEST = verify_dockerfile_pin_and_mirror_policy(
+    (ROOT / "Dockerfile").read_text(encoding="utf-8")
+)["pinned_base_digest"]
 
 
 def _write_arch_evidence(
@@ -154,13 +157,17 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                 )
 
             _write_arch_evidence(arm64, krb5_version="1.22.4-1.1", include_gpg=True)
-            with self.assertRaisesRegex(RuntimeSecurityError, "Asymmetric krb5"):
-                evaluate_upstream_watch(
-                    dockerfile_path=dockerfile,
-                    amd64_evidence=amd64,
-                    arm64_evidence=arm64,
-                    upstream_digest=PINNED_DIGEST,
-                )
+            asymmetric = evaluate_upstream_watch(
+                dockerfile_path=dockerfile,
+                amd64_evidence=amd64,
+                arm64_evidence=arm64,
+                upstream_digest=PINNED_DIGEST,
+            )
+            self.assertTrue(asymmetric["asymmetric_fix_availability"])
+            self.assertEqual(asymmetric["architecture_release_plan"]["mode"], "arm64_only")
+            self.assertEqual(asymmetric["architecture_release_plan"]["architectures_to_rebuild"], ["arm64"])
+            self.assertEqual(asymmetric["architecture_release_plan"]["architectures_to_retain"], ["amd64"])
+            self.assertTrue(asymmetric["action_required"])
 
     def test_exact_file_names_do_not_match_by_prefix(self):
         for bad in (["Dockerfile.bad"], ["main.py.bak"], ["requirements.txt.orig"], ["alembic.ini.bak"]):
@@ -610,6 +617,199 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             with self.subTest(linked_file=linked_file):
                 text = (ROOT / linked_file).read_text(encoding="utf-8")
                 self.assertIn("SECURITY_RELEASE_TRAIN.md", text)
+
+    def test_architecture_independent_security_release_modes_and_subsequent_completion(self):
+        rev = "a" * 40
+        amd64_prev = "sha256:" + "1" * 64
+        arm64_prev = "sha256:" + "2" * 64
+        amd64_new = "sha256:" + "3" * 64
+        arm64_new = "sha256:" + "4" * 64
+        idx_sec1 = "sha256:" + "5" * 64
+        idx_sec2 = "sha256:" + "6" * 64
+
+        # 1. AMD64-only fix available: rebuild AMD64, retain ARM64 unchanged
+        amd64_only = plan_architecture_security_release(
+            version="2026.12-sec1",
+            revision=rev,
+            previous_release_tag="2026.12",
+            index_digest=idx_sec1,
+            architectures={
+                "amd64": {
+                    "fix_available": True,
+                    "image_digest": amd64_new,
+                    "build_timestamp": "2026-12-18T05:30:00Z",
+                    "detection_timestamp": "2026-12-18T05:00:00Z",
+                    "upstream_fix_timestamp": "2026-12-18T05:05:00Z",
+                    "publish_timestamp": "2026-12-18T05:45:00Z",
+                    "packages": {"krb5": "1.22.4-1.1"},
+                    "patched_cves": ["CVE-2026-137717"],
+                    "outstanding_cves": [],
+                },
+                "arm64": {
+                    "fix_available": False,
+                    "image_digest": arm64_prev,
+                    "build_timestamp": "2026-12-01T10:00:00Z",
+                    "source_release_tag": "2026.12",
+                    "packages": {"krb5": "1.22.3-2.1"},
+                    "outstanding_cves": ["CVE-2026-137717"],
+                },
+            },
+        )
+        self.assertEqual(amd64_only["mode"], "amd64_only")
+        self.assertTrue(amd64_only["publishable"])
+        self.assertEqual(amd64_only["rebuilt_architectures"], ["amd64"])
+        self.assertEqual(amd64_only["retained_architectures"], ["arm64"])
+        self.assertTrue(amd64_only["architectures"]["amd64"]["patched"])
+        self.assertTrue(amd64_only["architectures"]["amd64"]["two_hour_objective"]["meets_two_hour_target"])
+        self.assertFalse(amd64_only["architectures"]["arm64"]["patched"])
+        self.assertEqual(amd64_only["architectures"]["arm64"]["patch_status"], "unpatched_upstream_unavailable")
+        self.assertEqual(amd64_only["architectures"]["arm64"]["outstanding_cves"], ["CVE-2026-137717"])
+        self.assertIn("unpatched_upstream_unavailable", amd64_only["release_notes"])
+        self.assertIn("retained the previously published unchanged image", amd64_only["release_notes"])
+
+        # 2. Subsequent completion release: ARM64 fix arrives, AMD64 retained from 2026.12-sec1
+        arm64_only = plan_architecture_security_release(
+            version="2026.12-sec2",
+            revision=rev,
+            previous_release_tag="2026.12-sec1",
+            index_digest=idx_sec2,
+            architectures={
+                "amd64": {
+                    "fix_available": False,
+                    "image_digest": amd64_new,
+                    "build_timestamp": "2026-12-18T05:30:00Z",
+                    "source_release_tag": "2026.12-sec1",
+                    "packages": {"krb5": "1.22.4-1.1"},
+                    "outstanding_cves": [],
+                },
+                "arm64": {
+                    "fix_available": True,
+                    "image_digest": arm64_new,
+                    "build_timestamp": "2026-12-18T07:20:00Z",
+                    "detection_timestamp": "2026-12-18T07:00:00Z",
+                    "upstream_fix_timestamp": "2026-12-18T07:00:00Z",
+                    "publish_timestamp": "2026-12-18T07:35:00Z",
+                    "packages": {"krb5": "1.22.4-1.1"},
+                    "patched_cves": ["CVE-2026-137717"],
+                    "outstanding_cves": [],
+                },
+            },
+        )
+        self.assertEqual(arm64_only["mode"], "arm64_only")
+        self.assertTrue(arm64_only["publishable"])
+        self.assertEqual(arm64_only["rebuilt_architectures"], ["arm64"])
+        self.assertEqual(arm64_only["retained_architectures"], ["amd64"])
+        self.assertEqual(arm64_only["architectures"]["amd64"]["source_release_tag"], "2026.12-sec1")
+        self.assertTrue(arm64_only["architectures"]["arm64"]["patched"])
+        self.assertTrue(arm64_only["architectures"]["arm64"]["two_hour_objective"]["meets_two_hour_target"])
+
+        # 3. Dual-architecture fix available: rebuild both
+        both = plan_architecture_security_release(
+            version="2026.12-sec3",
+            revision=rev,
+            previous_release_tag="2026.12",
+            architectures={
+                "amd64": {
+                    "fix_available": True,
+                    "image_digest": amd64_new,
+                    "build_timestamp": "2026-12-18T05:30:00Z",
+                    "packages": {"krb5": "1.22.4-1.1"},
+                    "patched_cves": ["CVE-2026-137717"],
+                },
+                "arm64": {
+                    "fix_available": True,
+                    "image_digest": arm64_new,
+                    "build_timestamp": "2026-12-18T05:31:00Z",
+                    "packages": {"krb5": "1.22.4-1.1"},
+                    "patched_cves": ["CVE-2026-137717"],
+                },
+            },
+        )
+        self.assertEqual(both["mode"], "both")
+        self.assertTrue(both["publishable"])
+        self.assertEqual(both["retained_architectures"], [])
+
+        # 4. Neither architecture has a fix available
+        unavailable = plan_architecture_security_release(
+            version="2026.12-sec4",
+            revision=rev,
+            previous_release_tag="2026.12",
+            architectures={
+                "amd64": {
+                    "fix_available": False,
+                    "image_digest": amd64_prev,
+                    "build_timestamp": "2026-12-01T10:00:00Z",
+                    "outstanding_cves": ["CVE-2026-137717"],
+                },
+                "arm64": {
+                    "fix_available": False,
+                    "image_digest": arm64_prev,
+                    "build_timestamp": "2026-12-01T10:00:00Z",
+                    "outstanding_cves": ["CVE-2026-137717"],
+                },
+            },
+        )
+        self.assertEqual(unavailable["mode"], "none")
+        self.assertFalse(unavailable["publishable"])
+
+        # 5. Security gate blocks fixable HIGH/CRITICAL CVEs on rebuilt arch
+        with self.assertRaisesRegex(RuntimeSecurityError, "Security gate blocked amd64"):
+            plan_architecture_security_release(
+                version="2026.12-sec5",
+                revision=rev,
+                previous_release_tag="2026.12",
+                architectures={
+                    "amd64": {
+                        "fix_available": True,
+                        "image_digest": amd64_new,
+                        "build_timestamp": "2026-12-18T05:30:00Z",
+                        "fixable_high_critical_cves": ["CVE-2026-9999"],
+                    },
+                    "arm64": {
+                        "fix_available": False,
+                        "image_digest": arm64_prev,
+                        "build_timestamp": "2026-12-01T10:00:00Z",
+                    },
+                },
+            )
+
+        # 6. Retained unpatched architecture cannot claim patched_cves
+        with self.assertRaisesRegex(ValueError, "cannot claim patched_cves"):
+            plan_architecture_security_release(
+                version="2026.12-sec6",
+                revision=rev,
+                previous_release_tag="2026.12",
+                architectures={
+                    "amd64": {
+                        "fix_available": True,
+                        "image_digest": amd64_new,
+                        "build_timestamp": "2026-12-18T05:30:00Z",
+                    },
+                    "arm64": {
+                        "fix_available": False,
+                        "image_digest": arm64_prev,
+                        "build_timestamp": "2026-12-01T10:00:00Z",
+                        "patched_cves": ["CVE-2026-137717"],
+                    },
+                },
+            )
+
+    def test_branch_specific_ci_security_policy(self):
+        workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+        gate_expr = (
+            "github.event_name != 'push' || github.ref == 'refs/heads/dev' "
+            "|| github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main'"
+        )
+        # Full CVE scans are gated on PRs targeting dev/beta/main, protected branch pushes,
+        # schedule, and workflow_dispatch, so ordinary dev-branch pushes skip CVE scans
+        # while PRs targeting dev always execute the complete security gate.
+        self.assertGreaterEqual(workflow.count(gate_expr), 5)
+        self.assertIn("pull_request:\n    branches: [dev, beta, main]", workflow)
+        self.assertIn("cron: '*/30 * * * *'", workflow)
+        # Non-CVE scanners (Gitleaks, CodeQL, Bandit, Trivy misconfig/secret) remain active.
+        self.assertIn("secret-history:", workflow)
+        self.assertIn("codeql:", workflow)
+        self.assertIn("'misconfig,secret'", workflow)
 
 
 if __name__ == "__main__":
