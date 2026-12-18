@@ -234,6 +234,23 @@ def main() -> int:
         if tag_revision != revision:
             raise RuntimeError("Release tag does not resolve to trusted main checkout")
         verify_security_tag_ancestry(version, revision)
+        if not info["is_prerelease"] and not info["is_rehearsal"] and not info["is_security_patch"]:
+            existing_tags = [
+                line.strip()
+                for line in subprocess.check_output(
+                    ["git", "tag", "--list"], text=True, timeout=15
+                ).splitlines()
+                if line.strip()
+            ]
+            verify_regular_release_preserves_security_fixes(
+                version,
+                revision,
+                existing_tags,
+                is_ancestor=lambda sec_tag, rev: subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", f"refs/tags/{sec_tag}^{{}}", rev],
+                    capture_output=True, text=True, check=False, timeout=15,
+                ).returncode == 0,
+            )
         wait_for_main_gates(token, revision)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(
