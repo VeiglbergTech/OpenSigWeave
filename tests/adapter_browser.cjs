@@ -86,13 +86,14 @@ async function test() {
     assert.equal(response.status(),200,"install command endpoint must succeed");
     assert.ok((await response.allHeaders())["cache-control"].includes("no-store"));
     const expectedCommand = (await response.json()).command;
-    assert.ok(typeof expectedCommand === "string" && expectedCommand.includes(key),
-      "install API must return the complete fixture key");
-    assert.ok(expectedCommand.includes("--key-stdin"));
+    assert.ok(typeof expectedCommand === "string" && !expectedCommand.includes(key),
+      "install API must never distribute the global ENGINE_API_KEY");
+    assert.ok(expectedCommand.includes("--registration-token-stdin") && expectedCommand.includes("<<'OSW_TOKEN'\noswreg_"),
+      "install API must return a one-time registration token via stdin");
     // Wait for this exact response, not an arbitrary previous clipboard value.
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedCommand);
     const command = await page.evaluate(() => navigator.clipboard.readText());
-    assert.ok(command === expectedCommand && command.includes(key), "clipboard must contain the complete returned command");
+    assert.ok(command === expectedCommand && command.includes("oswreg_"), "clipboard must contain the complete returned command");
     // Parse the actual bootstrap URL, not a substring that also matches a
     // hostile origin. The test target is an exact immutable source commit.
     const urlMatch = command.match(/-o "\$f" ['"]?(https:[^'"\s\r\n]+)['"]?/);

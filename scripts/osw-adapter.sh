@@ -532,6 +532,12 @@ def ensure_directory(path):
     if not os.path.lexists(path):
         ensure_directory(path.parent)
         path.mkdir(mode=0o700)
+        for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.removexattr(path, attr, follow_symlinks=False)
+            except OSError:
+                pass
+        os.chmod(path, 0o700)
         fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
