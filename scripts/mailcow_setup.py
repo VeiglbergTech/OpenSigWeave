@@ -1788,7 +1788,7 @@ def plan_protected_key_migration(root: Path) -> dict:
     if candidate_override == old_override:
         raise ValueError("PROTECTED_KEY_MIGRATION_OVERRIDE_NOT_CHANGED")
     candidate_block = managed_block(
-        state["engine_url"], key, state.get("failure_policy", "enabled"),
+        state["engine_url"], "", state.get("failure_policy", "enabled"),
         state.get("adapter_settings"), external=True, key_from_mount=True)
     if "  engine_api_key = " in candidate_block or key in candidate_block:
         raise ValueError("PROTECTED_KEY_MIGRATION_INLINE_KEY_REJECTED")
@@ -1828,7 +1828,7 @@ def migrate_protected_engine_key(root: Path) -> None:
     if not old_block:
         raise ValueError("PROTECTED_KEY_MIGRATION_CONFIG_CHANGED")
     proposed_block = managed_block(
-        state["engine_url"], key, state.get("failure_policy", "enabled"),
+        state["engine_url"], "", state.get("failure_policy", "enabled"),
         state.get("adapter_settings"), external=True, key_from_mount=True)
     if digest(proposed_block.encode("utf-8")) != plan["candidate_managed_block_sha256"]:
         raise ValueError("PROTECTED_KEY_MIGRATION_PREVIEW_CHANGED")
