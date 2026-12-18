@@ -42,6 +42,19 @@ class MailcowSetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PROTECTED_KEY_INTEGRITY_FAILED"):
                 setup._verify_protected_key(state, key)
 
+    def test_protected_key_managed_block_never_embeds_secret(self):
+        url = "https://sig.example.test/api/v1/engine/signatures/"
+        block = setup.managed_block(url, "", "enabled", None, external=True, key_from_mount=True)
+        self.assertIn('engine_api_key_file = "/etc/opensigweave-key/engine.key"', block)
+        self.assertNotIn("  engine_api_key =", block)
+        self.assertEqual(
+            setup.digest(block.encode("utf-8")),
+            setup.digest(
+                setup.managed_block(url, "unused-secret-must-not-appear", "enabled", None,
+                                    external=True, key_from_mount=True).encode("utf-8")
+            ),
+        )
+
     def test_protected_key_config_reconstruction_omits_inline_secret(self):
         key = "a-provisioned-key-that-must-not-leak-123456"
         state = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/",
