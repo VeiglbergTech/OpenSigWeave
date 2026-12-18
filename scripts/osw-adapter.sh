@@ -1298,7 +1298,7 @@ class LegacyMigration:
                 "Legacy systemd units differ from the managed format; no automatic removal")
         # Prove full storage ownership (including only recognized old cache
         # names). No wildcard deletion of an arbitrary directory.
-        fixed.update({state_path, key_path, config, status_id, policy, checkpoint, *(runtime / n for n in LEGACY_RUNTIME)})
+        fixed.update({state_path, key_path, config, status_id, policy, checkpoint, legacy_backup_path, *(runtime / n for n in LEGACY_RUNTIME)})
         allowed_dirs = {backup, releases, runtime / "__pycache__", *roots.values()}
         for item in fixed | allowed_dirs:
             allowed_dirs.update(d for d in item.parents if any(d == r or r in d.parents for r in roots.values()))
@@ -1469,8 +1469,20 @@ class LegacyMigration:
         import secrets
         try:
             record, baseline = self.audit(credentials, target, desired)
+        except FileNotFoundError as error:
+            missing = getattr(error, "filename", None) or "unknown"
+            raise Refused(
+                f"OSW-ADP-019 path={missing}: Missing legacy ownership evidence file; "
+                "inspect legacy state or remove obsolete legacy artifacts before re-running install"
+            ) from error
+        except PermissionError as error:
+            target_path = getattr(error, "filename", None) or "unknown"
+            raise Refused(f"OSW-BST-002 path={target_path}: Unreadable legacy ownership evidence") from error
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            raise Refused("Incomplete or unreadable legacy ownership evidence; run the previous manager verify and review its local state") from error
+            raise Refused(
+                f"OSW-ADP-019: Incomplete or unreadable legacy ownership evidence ({type(error).__name__}); "
+                "inspect legacy state before re-running install"
+            ) from error
         require(policy["generated_at"] > record["policy_generated_at"] or
                 (policy["generated_at"] == record["policy_generated_at"] and policy["policy_version"] == record["policy_version"]),
                 "Engine policy is older than or conflicts with the active legacy snapshot; retry after verifying Engine time")
