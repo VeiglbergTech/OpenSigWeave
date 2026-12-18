@@ -1312,7 +1312,7 @@ class LegacyMigration:
         require(set(state.get("files", {})) <= set(LEGACY_MODULES), "Unknown legacy module inventory")
         def checked_hash(path, expected):
             require(isinstance(expected, str) and HEX.fullmatch(expected) and hmac.compare_digest(sha(regular(path, LIMIT_JOURNAL)), expected),
-                    f"OSW-ADP-019 path={path}: Legacy managed file modified or hash mismatch; inspect before migration")
+                    f"OSW-ADP-019 path={path}: Legacy managed file missing or modified (hash mismatch); inspect before migration")
         for name, field in LEGACY_RUNTIME.items():
             if os.path.lexists(runtime / name):
                 checked_hash(runtime / name, state.get(field))
