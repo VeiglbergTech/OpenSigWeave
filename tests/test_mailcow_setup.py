@@ -29,7 +29,7 @@ class MailcowSetupTests(unittest.TestCase):
 
     def test_protected_key_state_matches_verified_secret(self):
         key = "a-provisioned-key-that-must-not-leak-123456"
-        digest = setup.digest((key + "\n").encode())
+        digest = setup.mount.key_digest((key + "\n").encode())
         state = {"protected_key_sha256": digest}
         with patch.object(setup.mount, "verify_staged_engine_key",
                           return_value=Path("/sealed/engine.key")) as verify:
