@@ -272,7 +272,17 @@ def check_generation(directory, manifest):
 def legacy_present(root, store, managed=False):
     locations = legacy_locations(root)
     candidates = tuple(locations[name] for name in ("launcher", "etc_manager", "etc_mailcow", "global_runtime",
-                         "global_releases", "global_data", "service", "timer", "enabled"))
+                         "global_releases", "service", "timer", "enabled"))
+    # /var/lib/opensigweave-adapter/private is also used for protected host
+    # adapter secret storage; check genuine legacy artifacts under global_data
+    # rather than treating the directory's mere existence as a legacy install.
+    global_data = locations["global_data"]
+    candidates += (
+        global_data / "policy",
+        global_data / "private/installed-release.json",
+        global_data / "private/status-installation-id",
+        global_data / "private/backups",
+    )
     candidates += (store / "private", store / "runtime", store / "trust")
     rspamd = root / "data/conf/rspamd"
     candidates += tuple(rspamd / ("plugins.d" if name.endswith("/opensigweave.lua") else "lua") / Path(name).name

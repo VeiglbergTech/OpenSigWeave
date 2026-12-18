@@ -485,6 +485,33 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 self.assertIn("OSW-BST-002", str(ctx2.exception))
                 self.assertIn("World-writable", str(ctx2.exception))
 
+    def test_protected_secret_dir_not_misclassified_as_legacy_installation(self):
+        """Existence of /var/lib/opensigweave-adapter/private alone must not trigger legacy migration."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            (root / "data/conf/rspamd").mkdir(parents=True)
+            global_data = Path(tmp) / "var-lib-opensigweave-adapter"
+            (global_data / "private").mkdir(parents=True, mode=0o700)
+            (global_data / "private/adapter-secret-mailcow-1234567890abcdef.key").write_text("placeholder\n")
+            fake_locs = {
+                "launcher": Path(tmp) / "nonexistent-launcher",
+                "etc_manager": Path(tmp) / "nonexistent-etc-manager",
+                "etc_mailcow": Path(tmp) / "nonexistent-etc-mailcow",
+                "global_runtime": Path(tmp) / "nonexistent-runtime",
+                "global_releases": Path(tmp) / "nonexistent-releases",
+                "global_data": global_data,
+                "service": Path(tmp) / "nonexistent-service",
+                "timer": Path(tmp) / "nonexistent-timer",
+                "enabled": Path(tmp) / "nonexistent-enabled",
+            }
+            with patch.object(mod, "legacy_locations", return_value=fake_locs):
+                # Protected secret dir alone is NOT a legacy installation
+                self.assertFalse(mod.legacy_present(root, root / "data/conf/osw-adapter", managed=True))
+                # Genuine legacy artifact under global_data IS still detected
+                (global_data / "private/installed-release.json").write_text("{}\n")
+                self.assertTrue(mod.legacy_present(root, root / "data/conf/osw-adapter", managed=True))
+
 
 if __name__ == "__main__":
     unittest.main()
