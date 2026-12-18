@@ -183,6 +183,67 @@ class MailcowAclTrustTests(unittest.TestCase):
         self.assertEqual(set(pkg.ASSETS), expected)
         self.assertEqual(list(pkg.ASSETS), sorted(pkg.ASSETS))
 
+    def test_real_linux_posix_acl_xattr_end_to_end(self):
+        """Exercise real kernel system.posix_acl_access/default xattrs on disk."""
+        self._patch_trust_io()
+        # Full minimal valid Linux POSIX ACL v2: USER_OBJ, USER(admin), GROUP_OBJ, MASK, OTHER
+        uid = self.admin.pw_uid
+        acl_access = _pack_acl(
+            (0x01, 0x07, 0xFFFFFFFF),  # ACL_USER_OBJ: rwx
+            (mount._ACL_TAG_USER, 0x07, uid),  # ACL_USER: rwx
+            (0x04, 0x07, 0xFFFFFFFF),  # ACL_GROUP_OBJ: rwx
+            (mount._ACL_TAG_MASK, 0x07, 0xFFFFFFFF),  # ACL_MASK: rwx
+            (0x20, 0x05, 0xFFFFFFFF),  # ACL_OTHER: r-x
+        )
+        try:
+            os.setxattr(self.root, "system.posix_acl_access", acl_access)
+            os.setxattr(self.root, "system.posix_acl_default", acl_access)
+        except OSError as exc:
+            self.skipTest(f"Filesystem does not allow POSIX ACL xattr write: {exc}")
+
+        before_access = os.getxattr(self.root, "system.posix_acl_access")
+        before_default = os.getxattr(self.root, "system.posix_acl_default")
+
+        with patch.object(mount, "_root_docker_socket_group", return_value=None):
+            # 1. Unauthorized WAL-TEST-01 layout rejected from real kernel xattr
+            detail = mount._acl_writer_detail(self.root, allowed_uids=frozenset())
+            self.assertIsNotNone(detail)
+            self.assertEqual(detail[0], f"ACCESS_ACL_UID_{uid}_WRITABLE")
+            self.assertIn("perm=rwx", detail[1])
+
+            # 2. Explicit authorization allows it
+            trust.authorize_admin(self.root, self.admin.pw_name)
+            allowed = trust.load_trusted_uids(self.root)
+            self.assertIsNone(mount._acl_writer(self.root, allowed_uids=allowed))
+
+            # 3. Permission drift: another user added to real ACL -> immediately rejected
+            if self.other is not None:
+                drifted = _pack_acl(
+                    (0x01, 0x07, 0xFFFFFFFF),
+                    (mount._ACL_TAG_USER, 0x07, uid),
+                    (mount._ACL_TAG_USER, 0x06, self.other.pw_uid),
+                    (0x04, 0x07, 0xFFFFFFFF),
+                    (mount._ACL_TAG_MASK, 0x07, 0xFFFFFFFF),
+                    (0x20, 0x05, 0xFFFFFFFF),
+                )
+                os.setxattr(self.root, "system.posix_acl_access", drifted)
+                self.assertEqual(
+                    mount._acl_writer(self.root, allowed_uids=allowed),
+                    f"ACCESS_ACL_UID_{self.other.pw_uid}_WRITABLE",
+                )
+                os.setxattr(self.root, "system.posix_acl_access", acl_access)
+
+            # 4. Revocation immediately rejects again
+            trust.revoke_admin(self.root, self.admin.pw_name)
+            self.assertEqual(
+                mount._acl_writer(self.root, allowed_uids=trust.load_trusted_uids(self.root)),
+                f"ACCESS_ACL_UID_{uid}_WRITABLE",
+            )
+
+        # 5. Mailcow ACL xattrs were never modified by OpenSigWeave
+        self.assertEqual(os.getxattr(self.root, "system.posix_acl_access"), before_access)
+        self.assertEqual(os.getxattr(self.root, "system.posix_acl_default"), before_default)
+
 
 if __name__ == "__main__":
     unittest.main()
