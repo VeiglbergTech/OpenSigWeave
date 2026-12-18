@@ -235,7 +235,7 @@ class MailcowSetupTests(unittest.TestCase):
         private.mkdir(mode=0o700)
         keydir = private / "keys"
         with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
-                setup.mount, "_trusted_directory", side_effect=lambda path, create=False:
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False, **_kw:
                                  path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
                 setup, "_systemd_available", return_value=True):
             setup.migrate_protected_engine_key(self.root)
@@ -268,7 +268,7 @@ class MailcowSetupTests(unittest.TestCase):
             if args[:3] == ["docker", "compose", "up"]:
                 raise RuntimeError("controlled recreate failure")
         with patch.object(setup.mount, "KEY_DIRECTORY", keydir), patch.object(
-                setup.mount, "_trusted_directory", side_effect=lambda path, create=False:
+                setup.mount, "_trusted_directory", side_effect=lambda path, create=False, **_kw:
                                  path.mkdir(parents=True, exist_ok=True) if create else None), patch.object(
                 setup, "_systemd_available", return_value=True):
             with patch.object(setup, "run", side_effect=fail_recreate):
