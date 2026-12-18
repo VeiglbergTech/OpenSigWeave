@@ -284,6 +284,85 @@ class AdapterHostLifecycleTests(unittest.TestCase):
         # Unreachable Engine returns False safely without raising
         self.assertFalse(mod.revoke_remote_credential("https://127.0.0.1:1/api/v1/engine/signatures/", "oswadp_" + "a" * 80))
 
+    def test_ordinary_directory_replacement_by_non_root_rejected(self):
+        """Even without symlinks, replacing data/conf/osw-adapter with a non-root dir triggers OSW-BST-002."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            osw_dir = root / "data/conf/osw-adapter"
+            osw_dir.mkdir(parents=True)
+            mod.OWNER = 0  # root
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            tmp_path = Path(tmp)
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self == osw_dir:
+                    # Ordinary directory (not symlink) created by unprivileged UID 1000
+                    return os.stat_result((stat.S_IFDIR | 0o700, st.st_ino, st.st_dev, st.st_nlink,
+                                           1000, 1000, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                       0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+            with patch.object(Path, "lstat", fake_lstat):
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.trusted_directory(osw_dir)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+
+    def test_unattended_restart_persistence_of_protected_secret(self):
+        """Protected host secret persists across process reloads without re-registration."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_dir = Path(tmp) / "private"
+            mod.PROTECTED_SECRET_DIR = secret_dir
+            mod.OWNER = os.geteuid()
+            adapter_id = "mailcow-abcdef0123456789"
+            test_cred = "oswadp_" + "0" * 16 + "_" + "b" * 64
+            target = mod.persist_protected_secret(adapter_id, test_cred)
+            # Simulate fresh process / container restart reading persisted secret
+            mod2 = _load_shell_module()
+            mod2.PROTECTED_SECRET_DIR = secret_dir
+            mod2.OWNER = os.geteuid()
+            self.assertEqual(mod2._protected_secret_path(adapter_id), target)
+            self.assertEqual(target.read_text(encoding="ascii").strip(), test_cred)
+
+    def test_ordinary_repair_reuses_existing_credentials_without_replacement(self):
+        """Ordinary repair with existing credentials does not call exchange_registration_token."""
+        import types
+        mod = _load_shell_module()
+        existing = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/", "key": "oswadp_" + "0" * 16 + "_" + "c" * 64, "adapter_id": "mailcow-1111111111111111"}
+        args = types.SimpleNamespace(
+            action="repair",
+            engine_url="https://engine.example.test/api/v1/engine/signatures/",
+            registration_token_stdin=True,
+            key_stdin=False,
+            replace_credential=False,
+            commit="a" * 40,
+            channel="beta",
+            engine_version="2026.05-beta1",
+            script_sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "osw-adapter.sh"
+            fake_script.write_bytes(b"#!/bin/sh\n")
+            args.script_sha256 = mod.sha(b"#!/bin/sh\n")
+            r_fd, w_fd = os.pipe()
+            os.write(w_fd, ("oswreg_" + "0" * 16 + "_" + "d" * 48 + "\n").encode("ascii"))
+            os.close(w_fd)
+            try:
+                with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                     patch.object(mod, "exchange_registration_token", side_effect=AssertionError("must not replace on ordinary repair")), \
+                     patch("os.fdopen", return_value=os.fdopen(r_fd, "rb")), \
+                     patch("os.isatty", return_value=False):
+                    result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
+                self.assertEqual(result, existing)
+            finally:
+                try:
+                    os.close(r_fd)
+                except OSError:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()

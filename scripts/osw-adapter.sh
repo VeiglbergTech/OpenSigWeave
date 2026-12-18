@@ -1751,6 +1751,8 @@ def bootstrap_credentials(script, args, credentials=None):
     require(re.fullmatch(rb"[!-~]{32,4096}", raw_secret), "Invalid bootstrap credential or registration token")
     secret_text = raw_secret.decode("ascii")
     if args.registration_token_stdin:
+        if args.action == "repair" and credentials is not None and not getattr(args, "replace_credential", False):
+            return credentials
         requested = exchange_registration_token(args.engine_url, secret_text, MAILCOW_ROOT)
         persist_protected_secret(requested["adapter_id"], requested["key"])
         return requested

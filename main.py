@@ -3177,6 +3177,20 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
                 raise ValueError("Engine target changed")
             adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
             actor = (request.session.get("user") or {}).get("email") or "admin"
+            replaces_id = None
+            if payload.action == "repair":
+                from models import AdapterCredentialDB
+                existing_cred = (
+                    db.query(AdapterCredentialDB)
+                    .filter(
+                        AdapterCredentialDB.adapter_id == adapter_id,
+                        AdapterCredentialDB.status == "active",
+                    )
+                    .order_by(AdapterCredentialDB.created_at.desc())
+                    .first()
+                )
+                if existing_cred is not None:
+                    replaces_id = existing_cred.id
             token_row, raw_token = issue_registration_token(
                 db,
                 adapter_id=adapter_id,
@@ -3185,6 +3199,7 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
                 target_root=settings.root,
                 config_revision=payload.config_revision,
                 created_by=actor,
+                replaces_credential_id=replaces_id,
             )
             db.commit()
             command = install_command(desired, manifest, raw_token, action=payload.action)

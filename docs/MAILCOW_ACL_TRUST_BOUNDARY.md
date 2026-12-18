@@ -256,6 +256,7 @@ Administrative lifecycle and uninstallation:
 - **Uninstall (`osw-adapter.sh uninstall`):** removes active integration while preserving reinstall-compatible configuration.
 - **Full removal (`osw-adapter.sh uninstall --all`):** attempts narrowly scoped self-revocation (`POST /api/v1/adapter/revoke`), removes local integration and protected host secret files even if the Engine is unreachable, and emits `OSW-ADP-028` with the `adapter_id` if remote revocation could not be confirmed.
 - **Legacy migration:** Existing installations using `ENGINE_API_KEY` remain backward-compatible until re-registered via a freshly generated installation command; administrators should rotate `ENGINE_API_KEY` once all legacy adapters have migrated.
+- **Accepted Rspamd trust boundary (Option C):** OpenSigWeave retains the existing single-container Mailcow Rspamd architecture without an additional proxy, sidecar, or Milter. Because `rspamd-mailcow` executes Lua modules in a single process, arbitrary Lua execution within `rspamd-mailcow` (e.g., by a writer with write access to `data/conf/rspamd`) can expose **that adapter's** dedicated credential. Per-adapter credentials still prevent exposure of the global `ENGINE_API_KEY`, block cross-adapter and administrative API access, and can be individually revoked or replaced at any time.
 
 ## Implementation stages and acceptance
 
