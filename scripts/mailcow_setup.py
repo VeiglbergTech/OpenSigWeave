@@ -236,7 +236,7 @@ def mailcow_root(value: str) -> Path:
     if not requested.is_absolute() or ".." in requested.parts:
         raise ValueError("Expected an absolute normalized Mailcow root")
     # Reject replaced/symlinked ancestors before any root-run Docker Compose.
-    mount._trusted_directory(requested)
+    mount._trusted_directory(requested, mailcow_root=requested)
     root = requested.resolve(strict=True)
     if root != requested:
         raise ValueError(f"OSW-BST-002 path={requested} reason=SYMLINKED_MAILCOW_ROOT")
@@ -248,7 +248,7 @@ def mailcow_root(value: str) -> Path:
     if mount._protected_regular(compose) is None:
         raise ValueError("Missing protected Mailcow Compose file")
     rspamd = root / "data/conf/rspamd"
-    mount._trusted_directory(rspamd)
+    mount._trusted_directory(rspamd, mailcow_root=root)
     # This subprocess interprets root-run project configuration: never start
     # it before verifying the containing directories and input file.
     if __package__:

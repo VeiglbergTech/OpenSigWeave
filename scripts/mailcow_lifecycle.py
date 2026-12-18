@@ -147,7 +147,7 @@ def _uninstall_inventory(ctx: Context) -> tuple[list[Path], list[Path]]:
 
     for root in roots:
         if os.path.lexists(root):
-            setup.mount._trusted_directory(root)
+            setup.mount._trusted_directory(root, mailcow_root=root)
             if any(p == root or p.is_relative_to(root) for p in mounted):
                 raise ValueError("Adapter storage contains a mounted filesystem")
             visit(root)

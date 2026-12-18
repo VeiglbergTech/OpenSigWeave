@@ -471,7 +471,7 @@ def plan_override(root: Path, *, recorded_sha: str | None = None,
     A foreign override (even identical bytes) cannot be silently adopted.
     A noncanonical layout requires a separately tested composition mechanism.
     """
-    _trusted_directory(root)
+    _trusted_directory(root, mailcow_root=root)
     bases = [name for name in BASE_NAMES if os.path.lexists(root / name)]
     if bases != ["docker-compose.yml"]:
         raise ValueError("Unsupported or ambiguous Mailcow Compose base layout")
