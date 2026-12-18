@@ -145,34 +145,77 @@ def _root_equivalent_acl_uid(uid: int) -> bool:
         return False
 
 
-def _acl_writer(path: Path) -> str | None:
+def _format_acl_perm(bits: int) -> str:
+    return (
+        ("r" if bits & 0x04 else "-")
+        + ("w" if bits & 0x02 else "-")
+        + ("x" if bits & 0x01 else "-")
+    )
+
+
+def _group_all_trusted(gid: int, allowed_uids: frozenset[int]) -> bool:
+    if (gid == 0 and _root_group_private()) or gid == _root_docker_socket_group():
+        return True
+    if not allowed_uids:
+        return False
+    if __package__:
+        from . import mailcow_acl_trust as acl_trust
+    else:
+        import mailcow_acl_trust as acl_trust
+    members = acl_trust.group_member_uids(gid)
+    if members is None:
+        return False
+    return all(u == 0 or u in allowed_uids or _root_equivalent_acl_uid(u) for u in members)
+
+
+def _resolve_principal_label(tag: int, principal: int) -> str:
+    try:
+        if tag == _ACL_TAG_USER:
+            return f"{pwd.getpwuid(principal).pw_name}(uid={principal})"
+        return f"{grp.getgrgid(principal).gr_name}(gid={principal})"
+    except (KeyError, OSError):
+        kind = "uid" if tag == _ACL_TAG_USER else "gid"
+        return f"unknown({kind}={principal})"
+
+
+def _acl_writer_detail(path: Path, *, allowed_uids: frozenset[int] = frozenset()) -> tuple[str, str] | None:
+    """Return (reason_token, extra_diagnostic) for the first unauthorized ACL writer, or None."""
     for kind in ("system.posix_acl_access", "system.posix_acl_default"):
         entries = _acl_entries(path, kind)
         mask_values = [perm for tag, perm, _ in entries if tag == _ACL_TAG_MASK]
         if len(mask_values) > 1:
-            return "INVALID_ACL_MASK"
+            return ("INVALID_ACL_MASK", "")
         mask = mask_values[0] if mask_values else 0x07
         for tag, permissions, principal in entries:
-            if tag not in (_ACL_TAG_USER, _ACL_TAG_GROUP) or not permissions & mask & _ACL_WRITE:
+            eff = permissions & mask
+            if tag not in (_ACL_TAG_USER, _ACL_TAG_GROUP) or not eff & _ACL_WRITE:
                 continue
-            if tag == _ACL_TAG_USER and _root_equivalent_acl_uid(principal):
+            if tag == _ACL_TAG_USER and (principal in allowed_uids or _root_equivalent_acl_uid(principal)):
                 continue
-            if tag == _ACL_TAG_GROUP and principal == 0 and _root_group_private():
-                continue
-            if tag == _ACL_TAG_GROUP and principal == _root_docker_socket_group():
+            if tag == _ACL_TAG_GROUP and _group_all_trusted(principal, allowed_uids):
                 continue
             label = "DEFAULT_ACL" if kind.endswith("_default") else "ACCESS_ACL"
             identity = "UID" if tag == _ACL_TAG_USER else "GID"
-            return f"{label}_{identity}_{principal}_WRITABLE"
+            reason = f"{label}_{identity}_{principal}_WRITABLE"
+            who = _resolve_principal_label(tag, principal)
+            perm = _format_acl_perm(eff)
+            action = "fix-permissions" if who.startswith("unknown(") else "authorize-mailcow-admin"
+            return (reason, f" principal={who} perm={perm} action={action}")
     return None
 
 
-def _trusted_directory(path: Path, *, create: bool = False) -> None:
+def _acl_writer(path: Path, *, allowed_uids: frozenset[int] = frozenset()) -> str | None:
+    detail = _acl_writer_detail(path, allowed_uids=allowed_uids)
+    return detail[0] if detail is not None else None
+
+
+def _trusted_directory(path: Path, *, create: bool = False, mailcow_root: Path | None = None) -> None:
     """Reject symlinked, non-root-owned or writable ancestors before use."""
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("Expected an absolute normalized directory")
     if os.geteuid() != 0:
         raise ValueError("External policy store operations require root")
+    mailcow_allowed: frozenset[int] | None = None
     current = Path(path.anchor)
     for name in path.parts[1:]:
         current = current / name
@@ -191,13 +234,23 @@ def _trusted_directory(path: Path, *, create: bool = False) -> None:
             raise ValueError(f"OSW-BST-002 path={current} reason=NOT_ROOT_OWNED_DIRECTORY")
         if meta.st_mode & 0o002:
             raise ValueError(f"OSW-BST-002 path={current} reason=WORLD_WRITABLE")
-        if meta.st_mode & 0o020 and not (
-                (meta.st_gid == 0 and _root_group_private())
-                or meta.st_gid == _root_docker_socket_group()):
+        in_mailcow = mailcow_root is not None and (current == mailcow_root or mailcow_root in current.parents)
+        if in_mailcow:
+            if mailcow_allowed is None:
+                if __package__:
+                    from . import mailcow_acl_trust as acl_trust
+                else:
+                    import mailcow_acl_trust as acl_trust
+                mailcow_allowed = acl_trust.load_trusted_uids(mailcow_root)
+            allowed_uids = mailcow_allowed
+        else:
+            allowed_uids = frozenset()
+        if meta.st_mode & 0o020 and not _group_all_trusted(meta.st_gid, allowed_uids):
             raise ValueError(f"OSW-BST-002 path={current} reason=UNTRUSTED_GROUP_WRITABLE_GID_{meta.st_gid}")
-        writer = _acl_writer(current)
-        if writer:
-            raise ValueError(f"OSW-BST-002 path={current} reason={writer}")
+        detail = _acl_writer_detail(current, allowed_uids=allowed_uids)
+        if detail:
+            reason, extra = detail
+            raise ValueError(f"OSW-BST-002 path={current} reason={reason}{extra}")
 
 
 def _open_regular_no_symlink_ancestors(path: Path) -> int:

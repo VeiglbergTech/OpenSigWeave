@@ -2241,8 +2241,12 @@ def _rollback_external(root: Path, state: dict, raw: str, old: str,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="OpenSigWeave Mailcow integration (run as root)")
     parser.add_argument("action", choices=("prepare", "activate", "status", "sync",
-                                           "rollback", "rollback-update", "recover", "diff"))
+                                           "rollback", "rollback-update", "recover", "diff",
+                                           "authorize-mailcow-admin", "revoke-mailcow-admin",
+                                           "list-mailcow-admins"))
     parser.add_argument("--mailcow-root", default=".")
+    parser.add_argument("--admin-user", default="",
+                        help="Local Linux username or UID for authorize-mailcow-admin / revoke-mailcow-admin")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision", default="")
     parser.add_argument("--engine-url", default="")
@@ -2265,8 +2269,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if __package__:
         from . import osw_adapter as manager
+        from . import mailcow_acl_trust as acl_trust
     else:
         import osw_adapter as manager
+        import mailcow_acl_trust as acl_trust
     try:
         root_only()
         with adapter_lock.hold():
@@ -2283,7 +2289,20 @@ def main(argv=None) -> int:
                 raise ValueError("Manager is bound to another mailserver")
             if args.channel and (args.action != "prepare" or (config and config["release_channel"] != args.channel)):
                 raise ValueError("Channel changes require explicit osw-adapter update approval")
-            if args.action == "recover":
+            if args.action == "authorize-mailcow-admin":
+                if not args.admin_user:
+                    raise ValueError("--admin-user is required for authorize-mailcow-admin")
+                record = acl_trust.authorize_admin(root, args.admin_user)
+                print(json.dumps(record, sort_keys=True))
+            elif args.action == "revoke-mailcow-admin":
+                if not args.admin_user:
+                    raise ValueError("--admin-user is required for revoke-mailcow-admin")
+                record = acl_trust.revoke_admin(root, args.admin_user)
+                print(json.dumps(record, sort_keys=True))
+            elif args.action == "list-mailcow-admins":
+                record = acl_trust.load_trust_record(root) or {"version": 1, "root": str(root), "trusted_admins": []}
+                print(json.dumps(record, sort_keys=True))
+            elif args.action == "recover":
                 recover(root)
             elif args.action == "diff":
                 if args.source is None:
