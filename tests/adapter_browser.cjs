@@ -111,7 +111,7 @@ async function test() {
     const repaired = await repairResponse;
     assert.equal(repaired.status(),200);
     const repairCommand = (await repaired.json()).command;
-    assert.ok(repairCommand.includes(key) && repairCommand.includes("--key-stdin"));
+    assert.ok(!repairCommand.includes(key) && repairCommand.includes("--registration-token-stdin") && repairCommand.includes("<<'OSW_TOKEN'\noswreg_"));
     assert.equal(repaired.request().postDataJSON().action,"repair");
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, repairCommand);
     await root.fill("/opt/unsaved");

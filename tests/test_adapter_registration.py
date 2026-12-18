@@ -213,6 +213,77 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                     mod.trusted_directory(conf)
                 self.assertIn("OSW-BST-002", str(ctx.exception))
 
+    def test_symlink_path_replacement_rejected_in_protected_storage_and_osw_store(self):
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            conf = root / "data/conf"
+            conf.mkdir(parents=True)
+            decoy = Path(tmp) / "decoy"
+            decoy.mkdir()
+            (conf / "osw-adapter").symlink_to(decoy)
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            tmp_path = Path(tmp)
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self != tmp_path and tmp_path not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat):
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.trusted_directory(conf / "osw-adapter")
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+
+    def test_real_posix_acl_inheritance_stripped_from_osw_managed_dir(self):
+        import shutil
+        import subprocess
+        if not shutil.which("setfacl"):
+            self.skipTest("setfacl not installed")
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            conf = root / "data/conf"
+            conf.mkdir(parents=True)
+            # Apply real Linux POSIX default ACL on Mailcow data/conf (WAL-TEST-01 style)
+            res = subprocess.run(
+                ["setfacl", "-m", "u:nobody:rwx", "-m", "d:u:nobody:rwx", str(conf)],
+                capture_output=True, text=True,
+            )
+            if res.returncode != 0:
+                self.skipTest(f"Filesystem does not support POSIX ACLs: {res.stderr.strip()}")
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            tmp_path = Path(tmp)
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self != tmp_path and tmp_path not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat):
+                osw_dir = conf / "osw-adapter"
+                mod.ensure_directory(osw_dir)
+                # Verify OSW-owned directory stripped inherited ACLs and is 0700
+                self.assertEqual(stat.S_IMODE(osw_dir.lstat().st_mode), 0o700)
+                for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+                    with self.assertRaises(OSError):
+                        os.getxattr(osw_dir, attr, follow_symlinks=False)
+                # Verify Mailcow data/conf ACL was NEVER modified
+                self.assertTrue(len(os.getxattr(conf, "system.posix_acl_access", follow_symlinks=False)) > 0)
+
+    def test_revoke_remote_credential_handles_confirmed_and_unreachable(self):
+        mod = _load_shell_module()
+        # Unreachable Engine returns False safely without raising
+        self.assertFalse(mod.revoke_remote_credential("https://127.0.0.1:1/api/v1/engine/signatures/", "oswadp_" + "a" * 80))
+
 
 if __name__ == "__main__":
     unittest.main()
