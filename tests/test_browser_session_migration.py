@@ -16,7 +16,7 @@ class BrowserSessionMigrationTests(unittest.TestCase):
             env = dict(os.environ, DATABASE_URL="sqlite:///" + str(path))
             def migrate(action, revision):
                 run = subprocess.run([sys.executable,"-m","alembic","-c",
-                                      str(ROOT / "alembic.ini"),action,revision],
+                                      str(ROOT / "deploy/alembic.ini"),action,revision],
                                      cwd=ROOT,env=env,capture_output=True,text=True)
                 self.assertEqual(run.returncode,0,run.stdout + run.stderr)
             migrate("upgrade","0030_idp_browser_sessions")

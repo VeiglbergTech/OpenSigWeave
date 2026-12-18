@@ -108,8 +108,10 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                 git("reset", "--keep", target)
                 if current_sha() != target:
                     raise DeploymentError("Checkout did not reach the published release", 4)
-                os.execv(str(ROOT / "install.sh"),
-                         [str(ROOT / "install.sh"), *sys.argv[1:]])
+                installer = ROOT / "install.sh"
+                if installer.is_file():
+                    os.execv(str(installer), [str(installer), *sys.argv[1:]])
+                os.execv(sys.executable, [sys.executable, str(ROOT / "scripts/install_manager.py"), *sys.argv[1:]])
         if ENV.is_symlink():
             raise DeploymentError("Refusing symlinked .env", 4)
         if ENV.exists():
@@ -125,7 +127,7 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             if bundle_mode() and env.get("OSW_IMAGE_TAG") not in (None, "", release_tag):
                 raise DeploymentError(
                     "Existing image version differs from this installer bundle. "
-                    "Use ./update.sh with the installed version or review the recovery journal; "
+                    "Use ./osw.sh update with the installed version or review the recovery journal; "
                     "refusing to silently switch or downgrade.", 4
                 )
             migrate_config()
@@ -246,7 +248,7 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
                 print(f"Reverse-proxy upstream: http://{bind}:{port}")
         if env.get("LOCAL_ADMIN_BOOTSTRAP_HASH") and not env.get("LOCAL_ADMIN_PASSWORD_HASH"):
             print("First login: open /setup in your browser and use the one-time token in .admin-setup-token (chmod 600)")
-        print("Commands: ./generate_config.sh --check | ./update.sh --check | ./update.sh")
+        print("Commands: ./generate_config.sh --check | ./osw.sh update --check | ./osw.sh update")
         info("Backups are optional. Configure Backup Locations and Rules in the portal if required.")
 
 
@@ -275,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     except (DeploymentError, OSError, EOFError, KeyboardInterrupt, ValueError) as exc:
         code = exc.code if isinstance(exc, DeploymentError) else 4
         print(f"[FAIL] {exc}", file=sys.stderr)
-        print("Named data volumes were not removed. Resolve the issue and rerun ./install.sh.", file=sys.stderr)
+        print("Named data volumes were not removed. Resolve the issue and rerun ./osw.sh install.", file=sys.stderr)
         return code
 
 
