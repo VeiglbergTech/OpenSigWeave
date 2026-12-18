@@ -1,0 +1,215 @@
+"""Regression tests for one-time adapter registration, per-adapter credentials, and simplified lifecycle."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from database import Base
+    from core import adapter_registration as reg
+    HAS_SQLALCHEMY = True
+except ImportError:
+    HAS_SQLALCHEMY = False
+
+
+def _load_shell_module():
+    import types
+    script = Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh"
+    body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+    mod = types.ModuleType("osw_adapter_shell_reg_test")
+    exec(compile(body, str(script), "exec"), mod.__dict__)
+    return mod
+
+
+@unittest.skipUnless(HAS_SQLALCHEMY, "SQLAlchemy not installed in local environment")
+class AdapterRegistrationEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine)
+        self.db = self.Session()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def test_issue_redeem_single_use_and_replay_rejected(self):
+        adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
+        token_row, raw_token = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_id,
+            adapter_type="mailcow_rspamd",
+            action="install",
+            target_root="/opt/mailcow-dockerized",
+            config_revision="a" * 64,
+            created_by="admin@example.test",
+        )
+        self.db.commit()
+        self.assertTrue(raw_token.startswith("oswreg_"))
+        self.assertNotIn(raw_token, token_row.token_hash)
+
+        cred, raw_secret = reg.redeem_registration_token(
+            self.db,
+            raw_token,
+            target_root="/opt/mailcow-dockerized",
+            adapter_type="mailcow_rspamd",
+        )
+        self.db.commit()
+        self.assertTrue(raw_secret.startswith("oswadp_"))
+        self.assertEqual(cred.adapter_id, adapter_id)
+        self.assertEqual(cred.status, "active")
+
+        # Replay must be rejected with OSW-ADP-026
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.redeem_registration_token(
+                self.db,
+                raw_token,
+                target_root="/opt/mailcow-dockerized",
+                adapter_type="mailcow_rspamd",
+            )
+        self.assertEqual(ctx.exception.code, "OSW-ADP-026")
+
+    def test_expired_token_rejected(self):
+        adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
+        token_row, raw_token = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_id,
+            adapter_type="mailcow_rspamd",
+            action="install",
+            target_root="/opt/mailcow-dockerized",
+            config_revision="b" * 64,
+        )
+        token_row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        self.db.commit()
+
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.redeem_registration_token(self.db, raw_token, target_root="/opt/mailcow-dockerized")
+        self.assertEqual(ctx.exception.code, "OSW-ADP-026")
+
+    def test_target_root_binding_and_cross_adapter_rejection(self):
+        adapter_a = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-a")
+        adapter_b = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-b")
+        _, token_a = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_a,
+            adapter_type="mailcow_rspamd",
+            action="install",
+            target_root="/opt/mailcow-a",
+            config_revision="c" * 64,
+        )
+        self.db.commit()
+
+        # Wrong target_root rejected
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.redeem_registration_token(self.db, token_a, target_root="/opt/mailcow-b")
+        self.assertEqual(ctx.exception.code, "OSW-ADP-025")
+
+        # Valid redemption for adapter_a
+        cred_a, secret_a = reg.redeem_registration_token(self.db, token_a, target_root="/opt/mailcow-a")
+        self.db.commit()
+
+        # Credential works for adapter_a with allowed scope
+        self.assertIsNotNone(reg.verify_adapter_credential(self.db, secret_a, required_scope="adapter:policy", adapter_id=adapter_a))
+        # Cross-adapter access rejected
+        self.assertIsNone(reg.verify_adapter_credential(self.db, secret_a, required_scope="adapter:policy", adapter_id=adapter_b))
+        # Admin scope rejected
+        self.assertIsNone(reg.verify_adapter_credential(self.db, secret_a, required_scope="admin:write", adapter_id=adapter_a))
+
+    def test_credential_replacement_and_self_revocation_and_no_secret_exposure(self):
+        adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
+        _, t1 = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_id,
+            adapter_type="mailcow_rspamd",
+            action="install",
+            target_root="/opt/mailcow-dockerized",
+            config_revision="d" * 64,
+        )
+        c1, s1 = reg.redeem_registration_token(self.db, t1)
+        self.db.commit()
+
+        # Replace c1 with c2
+        _, t2 = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_id,
+            adapter_type="mailcow_rspamd",
+            action="replace",
+            target_root="/opt/mailcow-dockerized",
+            config_revision="d" * 64,
+            replaces_credential_id=c1.id,
+        )
+        c2, s2 = reg.redeem_registration_token(self.db, t2)
+        self.db.commit()
+
+        # Old credential c1 is now revoked, c2 is active
+        self.assertIsNone(reg.verify_adapter_credential(self.db, s1, required_scope="adapter:status"))
+        self.assertIsNotNone(reg.verify_adapter_credential(self.db, s2, required_scope="adapter:status"))
+
+        # List metadata never exposes secrets
+        listed = reg.list_adapter_credentials(self.db, adapter_id=adapter_id)
+        self.assertEqual(len(listed), 2)
+        serialized = str(listed)
+        self.assertNotIn(s1, serialized)
+        self.assertNotIn(s2, serialized)
+        self.assertNotIn("secret_hash", serialized)
+
+        # Self-revocation revokes c2
+        revoked = reg.self_revoke_adapter_credential(self.db, s2)
+        self.db.commit()
+        self.assertIsNotNone(revoked)
+        self.assertEqual(revoked.status, "revoked")
+        self.assertIsNone(reg.verify_adapter_credential(self.db, s2, required_scope="adapter:status"))
+
+
+class AdapterHostLifecycleTests(unittest.TestCase):
+    def test_protected_secret_storage_permissions_and_cleanup(self):
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_dir = Path(tmp) / "private"
+            mod.PROTECTED_SECRET_DIR = secret_dir
+            mod.OWNER = os.geteuid()
+            target = mod.persist_protected_secret("mailcow-1234567890abcdef", "oswadp_0123456789abcdef_" + "a" * 64)
+            self.assertTrue(target.exists())
+            self.assertEqual(stat.S_IMODE(secret_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            mod.remove_protected_secret("mailcow-1234567890abcdef")
+            self.assertFalse(target.exists())
+
+    def test_wal_test_01_mailcow_layout_accepted_without_acl_allowlist_but_world_writable_rejected(self):
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            conf = root / "data/conf/rspamd"
+            conf.mkdir(parents=True)
+            os.chmod(root, 0o775)
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            real_lstat = Path.lstat
+            tmp_path = Path(tmp)
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self != tmp_path and tmp_path not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat):
+                # WAL-TEST-01 0775 Mailcow layout accepted without Linux admin allowlist
+                mod.trusted_directory(conf)
+                # World-writable Mailcow directory still rejected with OSW-BST-002
+                os.chmod(conf, 0o777)
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.trusted_directory(conf)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

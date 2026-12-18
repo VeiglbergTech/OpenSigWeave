@@ -415,3 +415,45 @@ class IdPProvisioningGroupDB(Base):
     __table_args__ = (
         UniqueConstraint("provider_id", "group_value", name="uq_idp_provisioning_provider_group"),
     )
+
+
+class AdapterRegistrationTokenDB(Base):
+    """Short-lived, single-use registration token for adapter enrollment."""
+    __tablename__ = "adapter_registration_tokens"
+    id = Column(String(32), primary_key=True)
+    token_prefix = Column(String(16), nullable=False, index=True)
+    token_salt = Column(String(32), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    adapter_id = Column(String(64), nullable=False, index=True)
+    adapter_type = Column(String(32), nullable=False, default="mailcow_rspamd")
+    action = Column(String(16), nullable=False, default="install")
+    target_root = Column(String(512), nullable=False)
+    config_revision = Column(String(64), nullable=False)
+    replaces_credential_id = Column(String(32), nullable=True)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AdapterCredentialDB(Base):
+    """Dedicated, narrowly scoped credential bound to a single adapter identity."""
+    __tablename__ = "adapter_credentials"
+    id = Column(String(32), primary_key=True)
+    adapter_id = Column(String(64), nullable=False, index=True)
+    adapter_type = Column(String(32), nullable=False, default="mailcow_rspamd")
+    target_root = Column(String(512), nullable=False)
+    secret_prefix = Column(String(16), nullable=False, index=True)
+    secret_salt = Column(String(32), nullable=False)
+    secret_hash = Column(String(64), nullable=False)
+    status = Column(String(24), nullable=False, default="active")
+    scopes = Column(String(255), nullable=False,
+                    default="adapter:status,adapter:policy,adapter:signatures,adapter:config,adapter:manifest,adapter:compatibility,adapter:self_revoke")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_reason = Column(String(120), nullable=True)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'revoked')", name="ck_adapter_credential_status"),
+    )
+

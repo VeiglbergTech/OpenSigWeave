@@ -1890,10 +1890,111 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         for item in domains
     ]
 
+def _authorize_adapter_request(
+    db: Session,
+    x_engine_key: Optional[str],
+    *,
+    required_scope: str,
+    adapter_id: Optional[str] = None,
+):
+    """Authenticate an adapter via per-adapter credential (preferred) or legacy ENGINE_API_KEY."""
+    from core.adapter_registration import verify_adapter_credential
+    cred = verify_adapter_credential(
+        db,
+        x_engine_key,
+        required_scope=required_scope,
+        adapter_id=adapter_id,
+    )
+    if cred is not None:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+        return "adapter", cred
+    if ENGINE_API_KEY and hmac.compare_digest(
+        (x_engine_key or "").encode("utf-8"),
+        ENGINE_API_KEY.encode("utf-8"),
+    ):
+        return "legacy", None
+    return None, None
+
+
+class AdapterRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(min_length=32, max_length=256)
+    target_root: Optional[str] = Field(default=None, max_length=512)
+    adapter_type: str = Field(default="mailcow_rspamd", max_length=32)
+
+
+@app.post("/api/v1/adapter/register")
+def register_adapter(
+    payload: AdapterRegisterRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Atomically redeem a short-lived single-use registration token for dedicated adapter credentials."""
+    from core.adapter_registration import RegistrationError, redeem_registration_token
+    response.headers["Cache-Control"] = "no-store, private"
+    try:
+        cred, raw_secret = redeem_registration_token(
+            db,
+            payload.token,
+            target_root=payload.target_root,
+            adapter_type=payload.adapter_type,
+        )
+        db.commit()
+    except RegistrationError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.message,
+            headers=diagnostic_headers(exc.code),
+        ) from None
+    return {
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+        "adapter_credential": raw_secret,
+        "adapter_type": cred.adapter_type,
+        "target_root": cred.target_root,
+    }
+
+
+@app.post("/api/v1/adapter/revoke")
+def self_revoke_adapter(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Allow an adapter to revoke only its own dedicated credential during uninstall --all."""
+    from core.adapter_registration import self_revoke_adapter_credential
+    response.headers["Cache-Control"] = "no-store, private"
+    cred = self_revoke_adapter_credential(db, x_engine_key)
+    if cred is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or already revoked adapter credential",
+            headers=diagnostic_headers("OSW-ADP-027"),
+        )
+    db.commit()
+    return {
+        "revoked": True,
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+    }
+
+
 @app.get("/api/v1/engine/compatibility")
-def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_compatibility(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Minimal authenticated release facts for adapter compatibility checks."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:compatibility", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     tag, revision, _ = engine_identity()
     if not tag:
@@ -1904,10 +2005,17 @@ def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str]
 
 
 @app.get("/api/v1/engine/adapter-manifest")
-def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_manifest(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Authenticated source inventory; staged, not an installation authorization."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:manifest", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.adapter_build_manifest import load_build_manifest
     try:
@@ -1929,11 +2037,17 @@ def _desired_mailcow_config(row):
 
 
 @app.get("/api/v1/engine/adapter-config")
-def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Header(None),
-                          db: Session = Depends(get_db)):
+def engine_adapter_config(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Read desired configuration only; never return the shared API key."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:config", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     try:
         config = _desired_mailcow_config(db.get(SystemSetupDB, 1))
@@ -1944,11 +2058,18 @@ def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Head
 
 
 @app.post("/api/v1/engine/adapter-status")
-async def report_adapter_status(request: Request, response: Response,
-                                x_engine_key: Optional[str] = Header(None),
-                                db: Session = Depends(get_db)):
+async def report_adapter_status(
+    request: Request,
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Bounded self-report only; never execute host actions or grant mailflow proof."""
-    if not ENGINE_API_KEY or not hmac.compare_digest((x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, cred = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:status", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     # Authenticate before parsing and never echo invalid report values.
     try:
@@ -1967,6 +2088,8 @@ async def report_adapter_status(request: Request, response: Response,
             raise HTTPException(status_code=409, detail="Mailcow adapter not configured", headers=diagnostic_headers("OSW-ADP-012"))
         try:
             settings = host_settings(row.adapter_bootstrap)
+            if cred is not None and cred.target_root != settings.root:
+                raise ValueError("Adapter credential target root mismatch")
             now = datetime.now(timezone.utc).timestamp()
             if isinstance(report, RuntimeReport):
                 record, status = receive_runtime(row.adapter_status_report, report,
@@ -1992,11 +2115,14 @@ def download_domain_failure_policy(
     request: Request,
     response: Response,
     x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
     db: Session = Depends(get_db),
 ):
     """Authenticated, no-store snapshot for mailserver-local fail-open exemptions."""
-    authorized_adapter = bool(ENGINE_API_KEY) and hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY)
-    if not authorized_adapter and not is_admin_user(request):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:policy", adapter_id=x_adapter_id
+    )
+    if not auth_kind and not is_admin_user(request):
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.domain_failure_policy import build_snapshot
     response.headers["Cache-Control"] = "no-store, private"
@@ -3045,16 +3171,129 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
     try:
         if payload.action in ("install", "repair"):
             from core.adapter_build_manifest import load_build_manifest
+            from core.adapter_registration import derive_adapter_id, issue_registration_token
             manifest = load_build_manifest()
             if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
                 raise ValueError("Engine target changed")
-            command = install_command(desired, manifest, ENGINE_API_KEY, action=payload.action)
+            adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+            actor = (request.session.get("user") or {}).get("email") or "admin"
+            token_row, raw_token = issue_registration_token(
+                db,
+                adapter_id=adapter_id,
+                adapter_type="mailcow_rspamd",
+                action=payload.action,
+                target_root=settings.root,
+                config_revision=payload.config_revision,
+                created_by=actor,
+            )
+            db.commit()
+            command = install_command(desired, manifest, raw_token, action=payload.action)
+            response.headers["Cache-Control"] = "no-store, private"
+            return {
+                "command": command,
+                "adapter_id": adapter_id,
+                "token_expires_at": token_row.expires_at.isoformat(),
+            }
         else:
             command = local_command(settings.root, payload.action)
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        db.rollback()
         return setup_errors.error("command_integrity", "Could not verify the current command. Review the Engine target.", 409)
     response.headers["Cache-Control"] = "no-store, private"
     return {"command": command}
+
+
+@app.get("/api/admin/mail-adapter-credentials")
+def list_mail_adapter_credentials(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """View adapter identity and credential status; never return secret values."""
+    if not is_admin_user(request):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    from core.adapter_registration import list_adapter_credentials
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"credentials": list_adapter_credentials(db)}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/revoke")
+def revoke_mail_adapter_credential(
+    credential_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Administratively revoke a specific adapter credential."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    from core.adapter_registration import revoke_adapter_credential
+    revoked_count = revoke_adapter_credential(db, credential_id=credential_id, reason="admin_revoked")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"revoked": revoked_count > 0, "credential_id": credential_id}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/replace")
+def replace_mail_adapter_credential(
+    credential_id: str,
+    payload: CommandRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Issue a one-time replacement registration token; invalidates previous credential upon activation."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    row = db.get(SystemSetupDB, 1)
+    settings, selection, report, desired, valid = _adapter_state(row)
+    if not valid or not desired or payload.config_revision != desired["config_revision"]:
+        return setup_errors.error("configuration_changed", "Reload and review the saved configuration before replacing credentials.", 409)
+    from models import AdapterCredentialDB
+    existing = db.get(AdapterCredentialDB, credential_id)
+    if existing is None or existing.status != "active":
+        return setup_errors.error("credential_unavailable", "Active adapter credential not found.", 404)
+    try:
+        from core.adapter_build_manifest import load_build_manifest
+        from core.adapter_registration import issue_registration_token
+        manifest = load_build_manifest()
+        actor = (request.session.get("user") or {}).get("email") or "admin"
+        token_row, raw_token = issue_registration_token(
+            db,
+            adapter_id=existing.adapter_id,
+            adapter_type=existing.adapter_type,
+            action="replace",
+            target_root=existing.target_root,
+            config_revision=payload.config_revision,
+            created_by=actor,
+            replaces_credential_id=existing.id,
+        )
+        db.commit()
+        command = install_command(desired, manifest, raw_token, action="repair")
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        db.rollback()
+        return setup_errors.error("command_integrity", "Could not generate credential replacement command.", 409)
+    response.headers["Cache-Control"] = "no-store, private"
+    return {
+        "command": command,
+        "adapter_id": existing.adapter_id,
+        "replaces_credential_id": existing.id,
+        "token_expires_at": token_row.expires_at.isoformat(),
+    }
 
 
 @app.post("/api/admin/mail-adapter-check")
@@ -4895,7 +5134,10 @@ async def get_engine_signature(
 ):
     """HTTP transport wrapper; all selection and rendering lives in the service."""
     response.headers["Cache-Control"] = "no-store, private"
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:signatures"
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized Engine Request", headers=diagnostic_headers("OSW-ENG-001"))
 
     try:

@@ -267,8 +267,10 @@ class ShellLifecycleTests(unittest.TestCase):
 
     def test_shell_help_and_inventory_agree(self):
         result = subprocess.run(["bash", str(SCRIPT), "help"], capture_output=True, text=True, check=True)
-        for cmd in ("uninstall", "authorize-mailcow-admin", "revoke-mailcow-admin", "list-mailcow-admins", "recover"):
+        for cmd in ("uninstall", "recover", "--registration-token-stdin"):
             self.assertIn(cmd, result.stdout)
+        for removed in ("authorize-mailcow-admin", "revoke-mailcow-admin", "list-mailcow-admins"):
+            self.assertNotIn(removed, result.stdout)
         self.assertEqual(tuple(adapter_manifest.FILES), self.s.FILES)
 
     def test_install_update_same_content_sync_rollback_uninstall(self):

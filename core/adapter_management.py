@@ -133,8 +133,8 @@ def local_command(root, action):
     return command + (" uninstall --all" if action == "uninstall-all" else " " + action)
 
 
-def install_command(desired, manifest, key, *, action="install"):
-    """Render a root-only, exact-source install or repair bootstrap."""
+def install_command(desired, manifest, registration_token, *, action="install"):
+    """Render a root-only, exact-source install or repair bootstrap with a one-time registration token."""
     if action not in ("install", "repair"):
         raise ValueError("Invalid bootstrap action")
     settings = desired["settings"]
@@ -150,8 +150,8 @@ def install_command(desired, manifest, key, *, action="install"):
     if (manifest.get("installable") is not True or manifest.get("repository") != REPOSITORY
             or not COMMIT.fullmatch(revision) or not VERSION.fullmatch(version)
             or channel != ("beta" if "-beta" in version else "stable")
-            or not re.fullmatch(r"[!-~]{32,4096}", key)):
-        raise ValueError("Unapproved installation target or unavailable key")
+            or not re.fullmatch(r"[!-~]{32,4096}", registration_token)):
+        raise ValueError("Unapproved installation target or unavailable registration token")
     row = next(item for item in manifest["files"] if item["path"] == SCRIPT)
     url = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{SCRIPT}"
     size, sha = row["size"], row["sha256"]
@@ -159,9 +159,9 @@ def install_command(desired, manifest, key, *, action="install"):
             or not re.fullmatch(r"[a-f0-9]{64}", sha)):
         raise ValueError("Invalid bootstrap integrity metadata")
     # Short verified command: downloads osw-adapter.sh into a root-only 0700
-    # temp dir, verifies exact SHA-256 before execution, passes the Engine key
-    # only via stdin (never argv/env), and delegates all ACL trust checks and
-    # lifecycle operations to osw-adapter.sh.
+    # temp dir, verifies exact SHA-256 before execution, passes the one-time
+    # registration token only via stdin (never argv/env), and delegates
+    # credential exchange and lifecycle operations to osw-adapter.sh.
     q = shlex.quote
     body = "\n".join((
         "umask 077",
@@ -171,6 +171,7 @@ def install_command(desired, manifest, key, *, action="install"):
         f'curl --proto =https --tlsv1.2 --fail --silent --show-error --max-redirs 0 --noproxy \'*\' --max-filesize {size} -o "$f" {q(url)} || {{ echo "OpenSigWeave install failed: OSW-BST-003" >&2; exit 1; }}',
         f'printf \'%s  %s\\n\' {q(sha)} "$f" | sha256sum -c - >/dev/null || {{ echo "OpenSigWeave install failed: OSW-BST-004" >&2; exit 1; }}',
         'chmod 700 "$f"',
-        f'exec "$f" {q(action)} --root {q(root)} --engine-url {q(endpoint)} --key-stdin --commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}',
+        f'exec "$f" {q(action)} --root {q(root)} --engine-url {q(endpoint)} --registration-token-stdin --commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}',
     ))
-    return f"sudo -- bash -ceu {q(body)} <<'OSW_KEY'\n{key}\nOSW_KEY"
+    return f"sudo -- bash -ceu {q(body)} <<'OSW_TOKEN'\n{registration_token}\nOSW_TOKEN"
+
