@@ -143,6 +143,9 @@ def trusted_directory(path):
                     f"OSW-BST-002 path={directory}: Unsafe group write access or ACL on managed directory")
 
 
+WORKER_UID = None
+
+
 def _is_mailcow_host_file(path):
     if MAILCOW_ROOT is None:
         return False
@@ -154,12 +157,28 @@ def _is_mailcow_host_file(path):
     )
 
 
+def _is_rspamd_local_conf(path):
+    return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local"
+
+
+def _owner_allowed(path, uid):
+    if uid == OWNER:
+        return True
+    if _is_rspamd_local_conf(path):
+        if WORKER_UID is not None:
+            return uid == WORKER_UID
+        # Before worker_identity() runs (early legacy_present check), allow
+        # container system UIDs (<1000) for rspamd.conf.local only.
+        return 0 <= uid < 1000
+    return False
+
+
 def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
     trusted_directory(path.parent)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         require(stat.S_ISREG(info.st_mode), f"OSW-BST-002 path={path}: Expected regular file")
-        require(info.st_uid == OWNER, f"OSW-BST-002 path={path}: Unexpected file owner")
+        require(_owner_allowed(path, info.st_uid), f"OSW-BST-002 path={path}: Unexpected file owner")
         require(info.st_nlink == 1, f"OSW-BST-002 path={path}: Unexpected hardlink count")
         require(not (info.st_mode & 0o002), f"OSW-BST-002 path={path}: World-writable file")
         if private:
@@ -359,8 +378,11 @@ OVERRIDE_END = "# END OpenSigWeave shell compose mounts"
 
 def atomic(path, data, mode=0o600):
     trusted_directory(path.parent)
+    orig_stat = None
     if os.path.lexists(path):
         regular(path, LIMIT_JOURNAL, allow_empty=True)
+        if _is_rspamd_local_conf(path):
+            orig_stat = path.lstat()
     if data is None:
         path.unlink(missing_ok=True)
     else:
@@ -372,7 +394,10 @@ def atomic(path, data, mode=0o600):
                         os.removexattr(temporary, "system.posix_acl_access", follow_symlinks=False)
                     except OSError:
                         pass
-                os.fchmod(stream.fileno(), mode)
+                target_mode = stat.S_IMODE(orig_stat.st_mode) if orig_stat is not None else mode
+                os.fchmod(stream.fileno(), target_mode)
+                if orig_stat is not None and (orig_stat.st_uid != OWNER or orig_stat.st_gid != 0):
+                    os.fchown(stream.fileno(), orig_stat.st_uid, orig_stat.st_gid)
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())

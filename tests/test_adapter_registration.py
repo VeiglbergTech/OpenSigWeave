@@ -512,6 +512,50 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 (global_data / "private/installed-release.json").write_text("{}\n")
                 self.assertTrue(mod.legacy_present(root, root / "data/conf/osw-adapter", managed=True))
 
+    def test_container_owned_rspamd_conf_local_accepted_and_osw_files_strict(self):
+        """Reproduces WAL-TEST-01 rspamd.conf.local (uid=101, gid=102, mode=0600): accepted for _rspamd worker, rejected for non-worker or OSW files."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mailcow-dockerized"
+            rspamd_dir = root / "data/conf/rspamd"
+            rspamd_dir.mkdir(parents=True)
+            conf_local = rspamd_dir / "rspamd.conf.local"
+            conf_local.write_bytes(b"# mailcow rspamd local\n")
+            osw_script = root / "osw-adapter.sh"
+            osw_script.write_bytes(b"#!/bin/sh\n")
+            mod.OWNER = 0
+            mod.MAILCOW_ROOT = root
+            mod.WORKER_UID = 101
+            real_lstat = Path.lstat
+            real_fstat = os.fstat
+            file_uids = {conf_local: 101, osw_script: 101}
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                       0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+
+            def fake_fstat(fd):
+                st = real_fstat(fd)
+                for target, uid in file_uids.items():
+                    if st.st_ino == real_lstat(target).st_ino:
+                        return os.stat_result((stat.S_IFREG | 0o600, st.st_ino, st.st_dev, 1,
+                                               uid, 102, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat), patch("os.fstat", fake_fstat):
+                # Container-owned rspamd.conf.local (uid=101 == WORKER_UID) is accepted
+                self.assertEqual(mod.regular(conf_local, allow_empty=True), b"# mailcow rspamd local\n")
+                # OSW-managed file owned by uid=101 is STILL rejected with OSW-BST-002
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.regular(osw_script)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+                # rspamd.conf.local owned by unprivileged non-worker uid=1000 is rejected
+                file_uids[conf_local] = 1000
+                with self.assertRaises(mod.Refused) as ctx2:
+                    mod.regular(conf_local, allow_empty=True)
+                self.assertIn("OSW-BST-002", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
