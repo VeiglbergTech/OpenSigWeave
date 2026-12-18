@@ -363,6 +363,40 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 except OSError:
                     pass
 
+    def test_bootstrap_accepts_sticky_1777_tmp_with_private_0700_dir_and_rejects_unsafe_tmp(self):
+        """Standard Linux /tmp (1777) + private 0700 .osw-adapter.XXXXXX dir is accepted; non-sticky /tmp or non-0700 dir is rejected."""
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory(prefix=".osw-adapter.", dir="/tmp") as tmp_dir:
+            script_file = Path(tmp_dir) / "osw-adapter.sh"
+            script_file.write_bytes(b"#!/bin/sh\necho ok\n")
+            os.chmod(script_file, 0o700)
+            os.chmod(tmp_dir, 0o700)
+            mod.OWNER = os.geteuid()
+            real_lstat = Path.lstat
+            tmp_root = Path("/tmp")
+            root_dir = Path("/")
+            tmp_mode = 0o1777
+
+            def fake_lstat(path_self):
+                st = real_lstat(path_self)
+                if path_self == root_dir:
+                    return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                if path_self == tmp_root:
+                    return os.stat_result((stat.S_IFDIR | tmp_mode, st.st_ino, st.st_dev, st.st_nlink,
+                                           mod.OWNER, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return st
+
+            with patch.object(Path, "lstat", fake_lstat):
+                # Standard sticky 1777 /tmp + private 0700 temp dir succeeds
+                data = mod.verified_bootstrap_script(script_file)
+                self.assertEqual(data, b"#!/bin/sh\necho ok\n")
+                # Non-sticky 0777 /tmp is rejected with OSW-BST-002
+                tmp_mode = 0o777
+                with self.assertRaises(mod.Refused) as ctx:
+                    mod.verified_bootstrap_script(script_file)
+                self.assertIn("OSW-BST-002", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

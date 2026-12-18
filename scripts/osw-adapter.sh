@@ -1563,12 +1563,45 @@ def revoke_remote_credential(engine_url, key):
         return False
 
 
+def verified_bootstrap_script(script_path):
+    """Read the downloaded bootstrap script safely, supporting standard 1777 /tmp + private 0700 temp dir."""
+    script_path = Path(os.path.abspath(str(script_path)))
+    parent = script_path.parent
+    if parent.parent == Path("/tmp") and parent.name.startswith(".osw-adapter."):
+        trusted_directory(Path("/"))
+        tmp_info = Path("/tmp").lstat()
+        require(stat.S_ISDIR(tmp_info.st_mode) and tmp_info.st_uid == OWNER
+                and bool(tmp_info.st_mode & stat.S_ISVTX),
+                "OSW-BST-002 path=/tmp: Unsafe temporary directory ownership, sticky bit or symlink")
+        dir_info = parent.lstat()
+        require(stat.S_ISDIR(dir_info.st_mode) and dir_info.st_uid == OWNER
+                and (dir_info.st_mode & 0o777) == 0o700,
+                f"OSW-BST-002 path={parent}: Unsafe bootstrap temporary directory ownership or permissions")
+        for attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.getxattr(parent, attribute, follow_symlinks=False)
+            except OSError as error:
+                if error.errno != errno.ENODATA:
+                    raise Refused(f"OSW-BST-002 path={parent}: Unreadable ACL on bootstrap temporary directory") from None
+            else:
+                raise Refused(f"OSW-BST-002 path={parent}: Unexpected POSIX ACL on bootstrap temporary directory")
+        with os.fdopen(os.open(script_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+                    and not (info.st_mode & 0o022) and 1 <= info.st_size <= MAX_FILE,
+                    "OSW-BST-002: Unsafe bootstrap script file")
+            data = stream.read(MAX_FILE + 1)
+        require(len(data) == info.st_size, "Bootstrap script changed during read")
+        return data
+    return regular(script_path)
+
+
 def bootstrap_credentials(script, args, credentials=None):
     require(args.action in ("install", "repair") and args.engine_url
             and (args.registration_token_stdin or args.key_stdin)
             and args.commit and args.channel and args.engine_version and args.script_sha256,
             "Use the complete Engine-generated bootstrap command")
-    require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(regular(Path(os.path.abspath(script)))),
+    require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(verified_bootstrap_script(script)),
             args.script_sha256), "Bootstrap script SHA-256 mismatch")
     endpoint(args.engine_url)
     with os.fdopen(3, "rb", closefd=False) as input_stream:
