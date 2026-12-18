@@ -36,6 +36,7 @@ description = "False positive from runtime secrets.token_urlsafe(48) in Docker s
 condition = "AND"
 commits = [
   "9455af218efceb1244d235992f88d2cfbba5238a",
+  "f8928b9c0849eb069039d703a11c50300eda529d",
 ]
 paths = [
   '''^tests/beta_context_docker_smoke\.py$''',
