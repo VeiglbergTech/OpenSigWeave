@@ -90,8 +90,14 @@ def warn(message: str) -> None:
     print(f"[WARN] {message}", flush=True)
 
 
-def run(*args: str, timeout: int = 300, cwd: Path = ROOT) -> str:
+def run(*args: str, timeout: int = 300, cwd: Path | None = None) -> str:
     """Never echo arguments or captured stderr; they may contain credentials."""
+    # Resolve ROOT when the command is run. The bootstrap imports this module
+    # from a temporary verified toolchain, then points ROOT at the existing
+    # installation before running Git admission checks. A default argument
+    # bound at import time would keep using the temporary toolchain directory.
+    if cwd is None:
+        cwd = ROOT
     try:
         completed = subprocess.run(
             list(args), cwd=cwd, capture_output=True, text=True, timeout=timeout,

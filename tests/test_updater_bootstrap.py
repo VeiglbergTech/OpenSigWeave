@@ -224,6 +224,13 @@ class UpdaterBootstrapTests(unittest.TestCase):
             ]), 0)
         restart.assert_called_once_with(TARGET, self.root.resolve(), ["update", "--beta"])
 
+    def test_host_commands_use_bootstrap_install_root_after_root_override(self):
+        completed = type("Completed", (), {"returncode": 0, "stdout": "ok", "stderr": ""})()
+        with patch.object(boot.host, "ROOT", self.root), \
+             patch.object(boot.host.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(boot.host.run("git", "status"), "ok")
+        self.assertEqual(run.call_args.kwargs["cwd"], self.root)
+
     def test_staged_toolchain_imports_its_own_dependencies_with_install_root(self):
         repository = Path(__file__).resolve().parents[1]
         names = (
