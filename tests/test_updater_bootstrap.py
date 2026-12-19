@@ -231,6 +231,11 @@ class UpdaterBootstrapTests(unittest.TestCase):
             self.assertEqual(boot.host.run("git", "status"), "ok")
         self.assertEqual(run.call_args.kwargs["cwd"], self.root)
 
+    def test_beta_toolchain_contains_only_files_shipped_in_the_current_source_tree(self):
+        repository = Path(__file__).resolve().parents[1]
+        missing = [name for name in boot.FILES if not (repository / name).is_file()]
+        self.assertEqual(missing, [], "Updater manifest references files absent from Beta source")
+
     def test_staged_toolchain_imports_its_own_dependencies_with_install_root(self):
         repository = Path(__file__).resolve().parents[1]
         names = (

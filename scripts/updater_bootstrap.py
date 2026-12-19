@@ -25,7 +25,7 @@ MARKER = "OSW_UPDATER_BOOTSTRAP_TARGET"
 ACTIVE_NAME = "updater-bootstrap-active.json"
 TOOLCHAINS = "updater-toolchains"
 FILES = (
-    "osw.sh", "update.sh", "install.sh", "generate_config.sh",
+    "osw.sh", "generate_config.sh",
     "scripts/config_manager.py", "scripts/deploy_common.py",
     "scripts/install_manager.py", "scripts/native_ports.py",
     "scripts/lifecycle_metadata.py", "scripts/lifecycle_compose.py",
