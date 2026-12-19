@@ -40,6 +40,8 @@ SIGNATURE_HTML = "<p>Legacy Beta signature survives update.</p>"
 CLEANUP: dict[str, object] = {}
 
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
+from auth_config import hash_local_admin_password  # noqa: E402
 from scripts.deploy_common import BETA_ENGINE_TAG  # noqa: E402
 
 
@@ -187,12 +189,15 @@ def _setup_git_fixture(work: Path) -> tuple[Path, Path, str, str]:
 
 
 def _write_env(root: Path) -> dict[str, str]:
+    admin_password = secrets.token_urlsafe(32)
     config = {
         "POSTGRES_DB": "opensigweave",
         "POSTGRES_USER": "opensigweave",
         "POSTGRES_PASSWORD": secrets.token_urlsafe(36),
         "SECRET_KEY": secrets.token_urlsafe(48),
         "ENGINE_API_KEY": secrets.token_urlsafe(48),
+        "LOCAL_ADMIN_EMAIL": "wal-test-legacy@example.test",
+        "LOCAL_ADMIN_PASSWORD_HASH": hash_local_admin_password(admin_password),
         "APP_ALLOWED_HOSTS": "signature.example.test,localhost",
         "APP_PORT": "18089",
         "APP_BIND_ADDRESS": "127.0.0.1",
@@ -203,9 +208,10 @@ def _write_env(root: Path) -> dict[str, str]:
     env_file = root / ".env"
     env_file.write_text(payload, encoding="utf-8")
     os.chmod(env_file, 0o600)
-    CLEANUP["secret_values"] = [config[key] for key in (
+    CLEANUP["secret_values"] = [admin_password, config["LOCAL_ADMIN_PASSWORD_HASH"]]
+    CLEANUP["secret_values"].extend(config[key] for key in (
         "POSTGRES_PASSWORD", "SECRET_KEY", "ENGINE_API_KEY",
-    )]
+    ))
     return config
 
 
