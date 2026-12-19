@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import stat
+import tempfile
 from pathlib import Path
 
 try:
@@ -20,6 +24,8 @@ except ImportError:
     from lifecycle_metadata import MetadataError
 
 IMAGE_RE = re.compile(r"sha256:[a-f0-9]{64}")
+PINNED_REF = "opensigweave-beta:local"
+LEGACY_REF = "opensigweave-source-test:local"
 
 
 def read_update_journal() -> dict | None:
@@ -80,9 +86,9 @@ def inspect_legacy(root: Path | None = None) -> dict:
         # old mutable alias is accepted only as a *source identity* for a
         # later explicit migration; the strict pinned target remains mandatory
         # for already migrated installations.
-        pinned = (configured_image == "opensigweave-beta:local"
+        pinned = (configured_image == PINNED_REF
                   and application.get("pull_policy") == "never")
-        legacy = (configured_image == "opensigweave-source-test:local"
+        legacy = (configured_image == LEGACY_REF
                   and application.get("pull_policy") in (None, "never"))
         if not (pinned or legacy):
             raise MetadataError("Unrecognized Beta Compose image selection")
@@ -115,3 +121,65 @@ def inspect_legacy(root: Path | None = None) -> dict:
         "last_successful_operation": "legacy-inspection",
         "compose_project": project_name,
     }
+
+
+def migrate_legacy_beta_pin(root: Path | None = None) -> dict:
+    """Pin a proven legacy Beta image without pulling/building or touching data.
+
+    Journal stages: preflight, backup-verified, image-tagged, config-pinned,
+    restart-verified, commit-ready. Recovery/rollback policy is deliberately
+    left to the caller; an existing journal blocks repeat mutation.
+    """
+    root = root or host.ROOT
+    state = root / ".opensigweave"
+    journal = state / "beta-pin-migration.json"
+    source = root / ".env"
+    backup = state / "beta-pin-migration.env.backup"
+    if journal.exists() or journal.is_symlink():
+        raise MetadataError("Interrupted Beta image pin migration requires recovery")
+    inspected = inspect_legacy(root)
+    effective = json.loads(host.compose("config", "--format", "json"))
+    service = effective["services"]["opensigweave"]
+    if (inspected["channel"] != "beta" or service.get("image") != LEGACY_REF
+            or not source.is_file() or source.is_symlink()
+            or stat.S_IMODE(source.stat().st_mode) != 0o600):
+        raise MetadataError("Legacy Beta image pin migration preconditions failed")
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if state.is_symlink() or stat.S_IMODE(state.stat().st_mode) & 0o077:
+        raise MetadataError("Lifecycle state directory must be private")
+    payload = {"format": "osw-beta-pin-migration-v1", "stage": "preflight",
+               "image_id": inspected["image_id"], "revision": inspected["git_commit"],
+               "backup": backup.name}
+    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, sort_keys=True); handle.write("\n")
+        handle.flush(); os.fsync(handle.fileno())
+    try:
+        shutil.copyfile(source, backup)
+        os.chmod(backup, 0o600)
+        with backup.open("rb") as handle: os.fsync(handle.fileno())
+        payload["stage"] = "backup-verified"
+        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        host.docker("image", "tag", inspected["image_id"], PINNED_REF)
+        tagged = host.docker("image", "inspect", "--format", "{{.Id}}", PINNED_REF).strip()
+        if tagged != inspected["image_id"]:
+            raise MetadataError("Pinned Beta tag does not identify the verified image")
+        payload["stage"] = "image-tagged"
+        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        from scripts.lifecycle_compose import pin_fresh_beta_env
+        pin_fresh_beta_env(source)
+        payload["stage"] = "config-pinned"
+        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        verified = inspect_legacy(root)
+        final_config = host.compose("config", "--format", "json")
+        if (verified["image_id"] != inspected["image_id"]
+                or json.loads(final_config)["services"]["opensigweave"].get("image") != PINNED_REF
+                or json.loads(final_config)["services"]["opensigweave"].get("pull_policy") != "never"):
+            raise MetadataError("Pinned Beta deployment verification failed")
+        payload["stage"] = "commit-ready"
+        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        return verified
+    except Exception:
+        # Preserve journal and backup for explicit recovery; never discard the
+        # only record of a partially applied host mutation.
+        raise
