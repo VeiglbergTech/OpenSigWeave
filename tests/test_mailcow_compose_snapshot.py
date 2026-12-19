@@ -15,6 +15,8 @@ class ComposeSnapshotTests(unittest.TestCase):
         base = Path(self.temp.name)
         self.root = base / "mailcow"
         self.root.mkdir()
+        self.docker_socket_alias = base / "docker-socket-alias"
+        self.docker_socket_alias.symlink_to("/var/run/docker.sock")
         store = base / "private" / "compose"
         store.parent.mkdir(mode=0o700)
         for k, v in (("STORE", store), ("SOURCE", store / "compose.json"),
@@ -123,7 +125,8 @@ class ComposeSnapshotTests(unittest.TestCase):
 
     def test_docker_socket_and_private_storage_never_leak_to_other_services(self):
         value = json.loads(self.data())
-        for source in ("/var/run/docker.sock", str(snap.STORE.parent),
+        for source in ("/var/run/docker.sock", str(self.docker_socket_alias),
+                       str(snap.STORE.parent),
                        str(snap.STORE), "/"):
             with self.subTest(source=source):
                 data = json.loads(json.dumps(value))
@@ -176,6 +179,7 @@ class ComposeSnapshotTests(unittest.TestCase):
 
     def test_store_must_be_private(self):
         snap.STORE.mkdir(mode=0o755)
+        snap.STORE.chmod(0o755)
         self.candidate.write_bytes(self.data())
         with self.assertRaisesRegex(ValueError, "STORE_NOT_PRIVATE"):
             snap.approve(self.root, self.candidate, hashlib.sha256(self.data()).hexdigest())

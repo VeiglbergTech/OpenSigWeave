@@ -264,9 +264,22 @@ def validate(data: bytes) -> dict:
                 if (not isinstance(source, str) or not source.startswith("/")
                         or ".." in Path(source).parts):
                     raise _error("OSW-SNP-001", "COMPOSE_SNAPSHOT_RELATIVE_BIND")
+                source_path = Path(source)
                 resolved = Path(os.path.realpath(source))
                 private = STORE.parent
-                if (resolved in (Path("/run/docker.sock"), Path("/var/run/docker.sock"))
+                docker_socket_paths = (Path("/run/docker.sock"), Path("/var/run/docker.sock"))
+                try:
+                    source_is_socket = stat.S_ISSOCK(os.stat(source).st_mode)
+                except OSError:
+                    source_is_socket = False
+                docker_socket_source = (
+                    source_path in docker_socket_paths
+                    or resolved in docker_socket_paths
+                    or source_path.name == "docker.sock"
+                    or resolved.name == "docker.sock"
+                    or source_is_socket
+                )
+                if (docker_socket_source
                         or resolved == private or private in resolved.parents
                         or resolved in private.parents):
                     permitted_key = (
