@@ -50,7 +50,12 @@ FILES = (
     "scripts/lifecycle_journal.py",
     "scripts/lifecycle_legacy.py",
     "scripts/osw_lifecycle.py",
+    "scripts/updater_bootstrap.py",
 )
+# The bootstrap can run before an installed bundle has been updated. Accept
+# the immediately preceding manifest layout while still verifying every file
+# and digest it claims; newly built/downloaded bundles use only FILES.
+PREVIOUS_FILES = tuple(path for path in FILES if path != "scripts/updater_bootstrap.py")
 # Preserve installed archive paths independently of checkout layout.
 SOURCE_PATHS = {
     "install.sh": "deploy/legacy/install.sh",
@@ -87,7 +92,8 @@ def read_manifest(root: Path) -> dict:
         or value["format"] != FORMAT or not isinstance(value["tag"], str)
         or not TAG.fullmatch(value["tag"]) or not isinstance(value["revision"], str)
         or not COMMIT.fullmatch(value["revision"])
-        or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)):
+        or not isinstance(value["files"], dict)
+        or set(value["files"]) not in (set(FILES), set(PREVIOUS_FILES))):
         raise ValueError("Invalid release manifest")
     for path, digest in value["files"].items():
         if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):

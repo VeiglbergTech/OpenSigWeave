@@ -17,7 +17,12 @@ try:
 except ModuleNotFoundError:
     from lifecycle_metadata import MetadataError, read
 
-ROOT = Path(__file__).resolve().parents[1]
+try:
+    from scripts.deploy_common import _runtime_root
+except ModuleNotFoundError:
+    from deploy_common import _runtime_root
+
+ROOT = _runtime_root()
 METADATA = ROOT / ".opensigweave" / "lifecycle.json"
 JOURNAL = ROOT / ".opensigweave" / "lifecycle-transaction.json"
 
@@ -28,8 +33,20 @@ class LifecycleBlocked(Exception):
 
 def _execute(script: str, *args: str) -> int:
     """Delegate only to existing audited managers, preserving exit status."""
-    path = ROOT / "scripts" / script
-    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT, check=False).returncode
+    code_root = Path(os.environ.get("OSW_CODE_ROOT", ROOT)).resolve()
+    path = code_root / "scripts" / script
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    fd = getattr(host._LOCK_STATE, "fd", None)
+    env = os.environ.copy()
+    kwargs = {}
+    if fd is not None:
+        env[host._INHERITED_LOCK_ENV] = str(fd)
+        kwargs["pass_fds"] = (fd,)
+    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT,
+                          env=env, check=False, **kwargs).returncode
 
 
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -67,9 +84,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _verify_recorded_deployment(record: dict) -> None:
     try:
-        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
     except ModuleNotFoundError:
-        from lifecycle_legacy import inspect_legacy
+        from lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
     installed = inspect_legacy()
     for field in ("channel", "version", "git_commit", "image_id",
                   "database_schema_version", "effective_compose_sha256"):
@@ -90,11 +107,11 @@ def _adopt_verified_existing_installation(requested: str) -> None:
     """
     try:
         from scripts import deploy_common as host
-        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
         from scripts.lifecycle_metadata import atomic_write
     except ModuleNotFoundError:
         import deploy_common as host
-        from lifecycle_legacy import inspect_legacy
+        from lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
         from lifecycle_metadata import atomic_write
     with host.exclusive_lock():
         # Reject unreviewed host changes or unapproved origins.
@@ -104,6 +121,10 @@ def _adopt_verified_existing_installation(requested: str) -> None:
         installed = inspect_legacy()
         if installed["channel"] != requested:
             raise LifecycleBlocked("Existing installation channel differs from the requested channel")
+        # Pin legacy Beta before recording metadata. The migration re-verifies
+        # the running image and effective Compose target before returning.
+        if requested == "beta" and installed.get("legacy_compose"):
+            installed = migrate_legacy_beta_pin(ROOT)
         if requested == "stable":
             if not host.bundle_mode():
                 raise LifecycleBlocked("Stable adoption requires an independently verified release bundle")
@@ -529,8 +550,32 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
               file=sys.stderr)
 
 
-def dispatch(argv: list[str] | None = None) -> int:
+def _dispatch_locked(argv: list[str] | None = None) -> int:
     args = _args(argv)
+    # Refresh the updater itself from the installed channel before lifecycle
+    # metadata/recovery gates. The target marker guarantees one restart.
+    try:
+        from scripts.updater_bootstrap import bootstrap, restart_for_bootstrap
+        from scripts.deploy_common import current_channel
+    except ModuleNotFoundError:
+        from updater_bootstrap import bootstrap, restart_for_bootstrap
+        from deploy_common import current_channel
+    target_updater = bootstrap(ROOT, current_channel())
+    if target_updater:
+        restart_for_bootstrap(target_updater, ROOT,
+                              list(sys.argv[1:] if argv is None else argv))
+    # Resolve a process-interrupted legacy image pin before considering any
+    # fresh lifecycle transaction or updater operation.
+    try:
+        from scripts.lifecycle_legacy import recover_legacy_beta_pin
+    except ModuleNotFoundError:
+        from lifecycle_legacy import recover_legacy_beta_pin
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    with host.exclusive_lock():
+        recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         # Resume never deploys or migrates: it only validates an already
         # healthy exact target before clearing a journal.
@@ -591,6 +636,9 @@ def dispatch(argv: list[str] | None = None) -> int:
         except ModuleNotFoundError:
             from lifecycle_legacy import inspect_legacy
         discovered = inspect_legacy()
+        target = "beta" if args.beta else "stable" if args.stable else discovered["channel"]
+        if target != discovered["channel"]:
+            raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
         _adopt_verified_existing_installation(discovered["channel"])
         record = read(METADATA)
         if record is None:
@@ -635,6 +683,16 @@ def dispatch(argv: list[str] | None = None) -> int:
     # Stable execution is still gated on immutable GHCR registry manifests
     # and compatible Stable bundle release upgrades.
     raise LifecycleBlocked("Stable deployment update requires verified registry digest and release compatibility")
+
+
+def dispatch(argv: list[str] | None = None) -> int:
+    """Serialize complete lifecycle transactions, including recovery/rollback."""
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    with host.exclusive_lock():
+        return _dispatch_locked(argv)
 
 
 def main(argv: list[str] | None = None) -> int:

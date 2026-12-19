@@ -12,11 +12,54 @@ import shutil
 import socket
 import stat
 import subprocess
+import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
 
-ROOT = Path(__file__).resolve().parents[1]
+def _runtime_root() -> Path:
+    """Honor alternate roots only for an active, private bootstrap toolchain."""
+    default = Path(__file__).resolve().parents[1]
+    target = os.environ.get("OSW_UPDATER_BOOTSTRAP_TARGET")
+    if not target:
+        return default
+    requested = os.environ.get("OSW_ROOT")
+    code = os.environ.get("OSW_CODE_ROOT")
+    if (not requested or not code or not re.fullmatch(r"[a-f0-9]{40}", target)):
+        raise RuntimeError("Invalid updater bootstrap runtime")
+    root = Path(requested).resolve()
+    expected_code = root / ".opensigweave" / "updater-toolchains" / target
+    if Path(code).resolve() != expected_code:
+        raise RuntimeError("Updater bootstrap code root does not match its installation")
+    state = root / ".opensigweave"
+    active = state / "updater-bootstrap-active.json"
+    try:
+        if (state.is_symlink() or state.stat().st_mode & 0o077
+                or state.stat().st_uid != os.geteuid() or active.is_symlink()):
+            raise ValueError("unsafe bootstrap state")
+        fd = os.open(active, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            metadata = os.fstat(fd)
+            if (not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o600
+                    or metadata.st_size > 8192):
+                raise ValueError("invalid activation file")
+            with os.fdopen(fd, "r", encoding="utf-8") as stream:
+                fd = -1
+                record = json.load(stream)
+        finally:
+            if fd != -1:
+                os.close(fd)
+        if (not isinstance(record, dict) or record.get("format") != "osw-updater-active-v1"
+                or record.get("target") != target or record.get("channel") not in ("beta", "main")):
+            raise ValueError("activation record mismatch")
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        raise RuntimeError("Updater bootstrap activation is invalid") from exc
+    return root
+
+
+ROOT = _runtime_root()
 CHANNELS = ("dev", "beta", "main")
+_LOCK_STATE = threading.local()
+_INHERITED_LOCK_ENV = "OSW_DEPLOYMENT_LOCK_FD"
 BETA_ENGINE_TAG = "2026.12-beta"  # Compatibility line for protected beta source builds.
 CONFIG_KEYS = (
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
@@ -413,6 +456,32 @@ def exclusive_lock():
     lock_path = lock_directory / "opensigweave-deployment.lock"
     if lock_path.is_symlink():
         raise DeploymentError("Unsafe deployment lock path", 4)
+    # Nested lifecycle helpers in this process share the original locked open
+    # file description. This also avoids self-deadlock in helper call chains.
+    depth = getattr(_LOCK_STATE, "depth", 0)
+    if depth:
+        _LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth -= 1
+        return
+    # The lifecycle parent passes the held descriptor explicitly to its
+    # updater child. Verify it names this installation's lock before reusing
+    # the inherited flock; never trust an environment variable alone.
+    inherited = os.environ.get(_INHERITED_LOCK_ENV)
+    if inherited is not None:
+        try:
+            fd = int(inherited)
+            expected = lock_path.stat()
+            actual = os.fstat(fd)
+            if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+                raise ValueError("different lock file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (ValueError, OSError) as exc:
+            raise DeploymentError("Invalid inherited deployment lock", 5) from exc
+        yield
+        return
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -420,8 +489,12 @@ def exclusive_lock():
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise DeploymentError("Another installation or update is running", 5) from exc
+        _LOCK_STATE.depth = 1
+        _LOCK_STATE.fd = fd
         yield
     finally:
+        _LOCK_STATE.depth = 0
+        _LOCK_STATE.fd = None
         os.close(fd)
 
 

@@ -175,6 +175,69 @@ incomplete legacy configuration fails instead of generating a mismatched key.
 
 ## Updates — one terminal block
 
+### Verified updater bootstrap
+
+On a current `osw.sh` installation, the lifecycle command identifies the
+source channel and stages its updater toolchain before it evaluates deployment
+or migration gates; persisted deployment provenance is checked immediately
+after bootstrap. Beta source is taken from the exact
+approved `origin/beta` commit and each file is checked against its Git blob.
+Stable uses the latest published Stable bundle only after its GitHub asset
+digest and release revision have been verified. The updater, its lifecycle
+helpers and its direct dependencies are staged together under the private
+`.opensigweave/updater-toolchains/` directory. They run from that verified
+staging directory; the installed Git HEAD, Stable bundle manifest, Compose
+files, `.env`, credentials and persistent application data are left in place
+until the ordinary update transaction begins. The process-level deployment
+lock covers both bootstrap and the delegated updater. An environment marker
+prevents a bootstrap restart loop, and an interrupted or tampered stage blocks
+the operation rather than running partial code.
+
+An older Beta `osw.sh` cannot reach code that it does not contain. For that
+case, bootstrap once from the already approved Beta history. This does not
+switch branches or change Git HEAD. Run it from the installation directory;
+it refuses a dirty checkout, an unapproved origin or a Beta history that does
+not contain the installed commit. It stages the verified updater and continues
+directly into the requested update:
+
+```bash
+set -eu
+set -o pipefail
+cd /opt/OpenSigWeave
+origin=$(git remote get-url origin)
+case "$origin" in \
+  https://github.com/VeiglbergTech/OpenSigWeave.git|https://github.com/VeiglbergTech/OpenSigWeave|git@github.com:VeiglbergTech/OpenSigWeave.git|ssh://git@github.com/VeiglbergTech/OpenSigWeave.git) ;; \
+  *) echo "Unapproved Git origin" >&2; exit 1 ;; \
+esac
+test "$(git symbolic-ref --quiet --short HEAD)" = beta || { echo "Bootstrap requires the installed Beta branch" >&2; exit 1; }
+test -z "$(git status --porcelain --untracked-files=no)" || { echo "Tracked changes must be reviewed first" >&2; exit 1; }
+test "$(git rev-parse --is-shallow-repository)" != true || { echo "Shallow checkouts cannot prove release ancestry" >&2; exit 1; }
+git fetch --no-tags origin refs/heads/beta:refs/remotes/origin/beta
+target=$(git rev-parse refs/remotes/origin/beta)
+git merge-base --is-ancestor HEAD "$target" || { echo "Installed commit is not in approved Beta history" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git archive "$target" scripts | tar -x -C "$tmp"
+PYTHONPATH="$tmp${PYTHONPATH:+:$PYTHONPATH}" \
+  python3 "$tmp/scripts/updater_bootstrap.py" --root "$PWD" --channel beta \
+  --run-update update --beta
+```
+
+The bootstrap repeats the origin, ancestry, exact-commit and per-file checks
+under the installation lock before activating staged code. If ancestry cannot
+be proved, stop for review; do not switch branches or use a manual checkout to
+force the bootstrap. Older Stable bundles already use the published GitHub
+asset digest path in their existing `update.sh`; run that verified updater
+once to install the bundle's allowlisted updater files before deployment
+migrations:
+
+```bash
+./update.sh
+```
+
+From then on, use `./osw.sh update`. No Git branch bootstrap applies to
+Git-free Stable installations.
+
 **Stable/main release channel:**
 
 ```bash
