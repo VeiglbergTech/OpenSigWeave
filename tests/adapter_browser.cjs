@@ -85,18 +85,20 @@ async function test() {
     const response = await commandResponse;
     assert.equal(response.status(),200,"install command endpoint must succeed");
     assert.ok((await response.allHeaders())["cache-control"].includes("no-store"));
-    const expectedCommand = (await response.json()).command;
+    const commandBody = await response.json();
+    const expectedCommand = commandBody.command;
     assert.ok(typeof expectedCommand === "string" && !expectedCommand.includes(key),
       "install API must never distribute the global ENGINE_API_KEY");
-    assert.ok(expectedCommand.includes("--registration-token-stdin") && expectedCommand.includes("<<'OSW_TOKEN'\noswreg_"),
-      "install API must return a one-time registration token via stdin");
+    assert.ok(expectedCommand.includes("--registration-token-prompt") && expectedCommand.split("\n").length === 3 &&
+      !expectedCommand.includes("oswreg_") && commandBody.registration_token.startsWith("oswreg_"),
+      "install block must be three lines; the one-time token is returned separately and prompted for");
     // Wait for this exact response, not an arbitrary previous clipboard value.
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedCommand);
     const command = await page.evaluate(() => navigator.clipboard.readText());
-    assert.ok(command === expectedCommand && command.includes("oswreg_"), "clipboard must contain the complete returned command");
+    assert.ok(command === expectedCommand && !command.includes("oswreg_"), "clipboard must contain the complete returned command without a token");
     // Parse the actual bootstrap URL, not a substring that also matches a
     // hostile origin. The test target is an exact immutable source commit.
-    const urlMatch = command.match(/-o "\$f" ['"]?(https:[^'"\s\r\n]+)['"]?/);
+    const urlMatch = command.match(/-o "\$d\/osw-adapter\.sh" ['"]?(https:[^'"\s\r\n]+)['"]?/);
     assert.ok(urlMatch, "verified bootstrap download URL missing");
     const download = new URL(urlMatch[1]);
     assert.equal(download.origin, "https://raw.githubusercontent.com");
@@ -110,8 +112,9 @@ async function test() {
     await repair.click();
     const repaired = await repairResponse;
     assert.equal(repaired.status(),200);
-    const repairCommand = (await repaired.json()).command;
-    assert.ok(!repairCommand.includes(key) && repairCommand.includes("--registration-token-stdin") && repairCommand.includes("<<'OSW_TOKEN'\noswreg_"));
+    const repairBody = await repaired.json();
+    const repairCommand = repairBody.command;
+    assert.ok(!repairCommand.includes(key) && repairCommand.includes("--registration-token-prompt") && !repairCommand.includes("oswreg_") && repairBody.registration_token.startsWith("oswreg_"));
     assert.equal(repaired.request().postDataJSON().action,"repair");
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, repairCommand);
     await root.fill("/opt/unsaved");

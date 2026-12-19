@@ -153,7 +153,7 @@ class LegacyMigrationTests(unittest.TestCase):
         self.populate()
         foreign=self.life.store/'private/foreign.json'
         self.write(foreign,b'keep')
-        with self.assertRaisesRegex(self.s.Refused,'Unknown legacy file'):
+        with self.assertRaisesRegex(self.s.Refused,'OSW-ADP-019 path=.*foreign\\.json: Unknown legacy file'):
             self.f.install()
         self.assertEqual(foreign.read_bytes(),b'keep')
         foreign.unlink()
