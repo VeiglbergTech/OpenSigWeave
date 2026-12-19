@@ -149,6 +149,40 @@ class LegacyInspectionTests(unittest.TestCase):
             self.assertFalse((root / ".opensigweave" / "beta-pin-migration.json").exists())
             self.assertFalse((root / ".opensigweave" / "beta-pin-migration.env.backup").exists())
 
+    def test_interrupted_tag_and_compose_states_recover_idempotently(self):
+        original = b"ENGINE_API_KEY=untouched\n"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state = root / ".opensigweave"
+            state.mkdir(mode=0o700)
+            env = root / ".env"
+            env.write_bytes(original); env.chmod(0o600)
+            backup = state / "beta-pin-migration.env.backup"
+            backup.write_bytes(original); backup.chmod(0o600)
+            journal = state / "beta-pin-migration.json"
+            record = {"format": "osw-beta-pin-migration-v1", "stage": "config-pinned",
+                      "image_id": IMAGE, "revision": SHA,
+                      "backup": backup.name,
+                      "backup_sha256": __import__("hashlib").sha256(original).hexdigest(),
+                      "previous_pin": None}
+            legacy_state = {"channel": "beta", "image_id": IMAGE, "legacy_compose": True}
+            self.m["compose"].side_effect = lambda *a: (compose("opensigweave-source-test:local")
+                                                         if a[:1] == ("config",) else CID)
+            with patch.object(legacy, "inspect_legacy", return_value=legacy_state), \
+                 patch.object(legacy.host, "docker", return_value="") as docker:
+                for stage in ("image-tagged", "config-pinned"):
+                    backup.write_bytes(original); backup.chmod(0o600)
+                    record["stage"] = stage
+                    legacy._write_migration_journal(journal, record)
+                    env.write_bytes(b"modified config\n")
+                    legacy.recover_legacy_beta_pin(root)
+                    self.assertEqual(env.read_bytes(), original)
+                    self.assertFalse(journal.exists())
+                    self.assertFalse(backup.exists())
+                    # Repeating recovery after successful resolution is a no-op.
+                    legacy.recover_legacy_beta_pin(root)
+                self.assertEqual(docker.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
