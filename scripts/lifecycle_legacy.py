@@ -76,14 +76,21 @@ def inspect_legacy(root: Path | None = None) -> dict:
         host.verify_running_release_container(env)
         channel = "stable"
     else:
-        # Legacy beta builds used opensigweave-source-test:local, but a
-        # channel migration must not certify them as pinned Beta deployments.
-        if configured_image != "opensigweave-beta:local" or application.get("pull_policy") != "never":
-            raise MetadataError("Legacy Beta Compose requires verified persistent image pin migration")
+        # Both generations are inspected against the running container. The
+        # old mutable alias is accepted only as a *source identity* for a
+        # later explicit migration; the strict pinned target remains mandatory
+        # for already migrated installations.
+        pinned = (configured_image == "opensigweave-beta:local"
+                  and application.get("pull_policy") == "never")
+        legacy = (configured_image == "opensigweave-source-test:local"
+                  and application.get("pull_policy") in (None, "never"))
+        if not (pinned or legacy):
+            raise MetadataError("Unrecognized Beta Compose image selection")
+        selected_ref = configured_image
         label = host.docker("image", "inspect", "--format",
                             '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-                            configured_image).strip()
-        selected_id = host.docker("image", "inspect", "--format", "{{.Id}}", configured_image).strip()
+                            selected_ref).strip()
+        selected_id = host.docker("image", "inspect", "--format", "{{.Id}}", selected_ref).strip()
         variables = host.docker(
             "image", "inspect", "--format",
             '{{range .Config.Env}}{{println .}}{{end}}', image_id,

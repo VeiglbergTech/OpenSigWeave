@@ -66,8 +66,21 @@ class LegacyInspectionTests(unittest.TestCase):
         with self.assertRaises(MetadataError):
             legacy.inspect_legacy()
 
-    def test_old_beta_unpinned_configuration_is_rejected(self):
+    def test_legacy_beta_configuration_requires_matching_image_provenance(self):
         self.m["compose"].side_effect = lambda *a: (compose("ghcr.io/veiglbergtech/opensigweave:alpha")
+                                                     if a[:1] == ("config",) else CID)
+        with self.assertRaises(MetadataError):
+            legacy.inspect_legacy()
+
+    def test_old_beta_compose_is_accepted_only_with_verified_running_image(self):
+        self.m["compose"].side_effect = lambda *a: (compose("opensigweave-source-test:local")
+                                                     if a[:1] == ("config",) else CID)
+        data = legacy.inspect_legacy()
+        self.assertEqual(data["channel"], "beta")
+        self.assertEqual(data["image_id"], IMAGE)
+
+    def test_migrated_beta_remains_strict_about_pull_policy(self):
+        self.m["compose"].side_effect = lambda *a: (compose("opensigweave-beta:local", "always")
                                                      if a[:1] == ("config",) else CID)
         with self.assertRaises(MetadataError):
             legacy.inspect_legacy()
