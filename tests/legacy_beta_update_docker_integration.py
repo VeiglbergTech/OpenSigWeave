@@ -620,7 +620,7 @@ def run() -> None:
         print("PASS: one-time stale-updater bootstrap and unauthorized channel-switch rejection")
 
         # Change only the selected legacy tag to a different real Docker image.
-        postgres_image = _docker("image", "inspect", "--format", "{{.Image}}",
+        postgres_image = _docker("container", "inspect", "--format", "{{.Image}}",
                                  postgres_cid, cwd=root).stdout.strip()
         _docker("image", "tag", postgres_image, LEGACY_IMAGE, cwd=root)
         tampered_id = _image_id(LEGACY_IMAGE, cwd=root)
