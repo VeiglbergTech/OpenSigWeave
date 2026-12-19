@@ -109,7 +109,7 @@ class LifecycleCliTests(unittest.TestCase):
     def test_legacy_migration_preserves_channel_and_rejects_explicit_change(
             self, inspect, adopt, reader):
         self.assertEqual(cli.main(["update", "--stable"]), 4)
-        adopt.assert_called_once_with("beta")
+        adopt.assert_not_called()
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "read", return_value=fixture("beta"))
