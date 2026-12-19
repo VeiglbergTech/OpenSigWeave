@@ -26,7 +26,7 @@ except ImportError:
 IMAGE_RE = re.compile(r"sha256:[a-f0-9]{64}")
 PINNED_REF = "opensigweave-beta:local"
 LEGACY_REF = "opensigweave-source-test:local"
-MIGRATION_STAGES = ("preflight", "backup-verified", "image-tagged",
+MIGRATION_STAGES = ("preflight", "backup-verified", "image-tagging", "image-tagged",
                     "config-pinned", "restart-verified", "commit-ready")
 
 
@@ -282,6 +282,10 @@ def migrate_legacy_beta_pin(root: Path | None = None) -> dict:
         with backup.open("rb") as handle: os.fsync(handle.fileno())
         payload["backup_sha256"] = hashlib.sha256(backup.read_bytes()).hexdigest()
         payload["stage"] = "backup-verified"
+        _write_migration_journal(journal, payload)
+        # Record intent before Docker can mutate a tag, so recovery also
+        # handles a process death between successful tagging and verification.
+        payload["stage"] = "image-tagging"
         _write_migration_journal(journal, payload)
         host.docker("image", "tag", inspected["image_id"], PINNED_REF)
         tagged = host.docker("image", "inspect", "--format", "{{.Id}}", PINNED_REF).strip()

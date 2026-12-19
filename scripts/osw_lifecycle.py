@@ -101,11 +101,11 @@ def _adopt_verified_existing_installation(requested: str) -> None:
     """
     try:
         from scripts import deploy_common as host
-        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
         from scripts.lifecycle_metadata import atomic_write
     except ModuleNotFoundError:
         import deploy_common as host
-        from lifecycle_legacy import inspect_legacy
+        from lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
         from lifecycle_metadata import atomic_write
     with host.exclusive_lock():
         # Reject unreviewed host changes or unapproved origins.
