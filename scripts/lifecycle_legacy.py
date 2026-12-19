@@ -26,6 +26,37 @@ except ImportError:
 IMAGE_RE = re.compile(r"sha256:[a-f0-9]{64}")
 PINNED_REF = "opensigweave-beta:local"
 LEGACY_REF = "opensigweave-source-test:local"
+MIGRATION_STAGES = ("preflight", "backup-verified", "image-tagged",
+                    "config-pinned", "restart-verified", "commit-ready")
+
+
+def _write_migration_journal(path: Path, record: dict) -> None:
+    """Atomically persist one validated migration transition (0600)."""
+    if (record.get("format") != "osw-beta-pin-migration-v1"
+            or record.get("stage") not in MIGRATION_STAGES
+            or not IMAGE_RE.fullmatch(str(record.get("image_id", "")))
+            or not re.fullmatch(r"[a-f0-9]{40}", str(record.get("revision", "")))
+            or record.get("backup") != "beta-pin-migration.env.backup"):
+        raise MetadataError("Malformed Beta pin migration journal")
+    fd, filename = tempfile.mkstemp(prefix=".beta-pin-journal-", dir=path.parent)
+    temporary = Path(filename)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise MetadataError("Unsafe Beta pin migration journal")
+        os.replace(temporary, path)
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read_update_journal() -> dict | None:
