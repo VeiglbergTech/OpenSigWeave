@@ -36,7 +36,10 @@ def _write_migration_journal(path: Path, record: dict) -> None:
             or record.get("stage") not in MIGRATION_STAGES
             or not IMAGE_RE.fullmatch(str(record.get("image_id", "")))
             or not re.fullmatch(r"[a-f0-9]{40}", str(record.get("revision", "")))
-            or record.get("backup") != "beta-pin-migration.env.backup"):
+            or record.get("backup") != "beta-pin-migration.env.backup"
+            or not re.fullmatch(r"[a-f0-9]{64}", str(record.get("backup_sha256", "")))
+            or (record.get("previous_pin") is not None
+                and not IMAGE_RE.fullmatch(str(record.get("previous_pin"))))):
         raise MetadataError("Malformed Beta pin migration journal")
     fd, filename = tempfile.mkstemp(prefix=".beta-pin-journal-", dir=path.parent)
     temporary = Path(filename)
@@ -57,6 +60,58 @@ def _write_migration_journal(path: Path, record: dict) -> None:
             os.close(dfd)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _read_pin_journal(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MetadataError("Unreadable Beta pin migration journal; updates blocked") from exc
+    _validate_pin_journal(value)
+    return value
+
+
+def _validate_pin_journal(record: dict) -> None:
+    if (not isinstance(record, dict) or record.get("format") != "osw-beta-pin-migration-v1"
+            or record.get("stage") not in MIGRATION_STAGES
+            or not IMAGE_RE.fullmatch(str(record.get("image_id", "")))
+            or not re.fullmatch(r"[a-f0-9]{40}", str(record.get("revision", "")))
+            or record.get("backup") != "beta-pin-migration.env.backup"
+            or not re.fullmatch(r"[a-f0-9]{64}", str(record.get("backup_sha256", "")))
+            or (record.get("previous_pin") is not None
+                and not IMAGE_RE.fullmatch(str(record.get("previous_pin"))))):
+        raise MetadataError("Malformed Beta pin migration journal; updates blocked")
+
+
+def _rollback_beta_pin(root: Path, journal: Path, backup: Path) -> None:
+    record = _read_pin_journal(journal)
+    source = root / ".env"
+    if backup.is_symlink() or not backup.is_file() or stat.S_IMODE(backup.stat().st_mode) != 0o600:
+        raise MetadataError("Verified Beta pin backup missing; updates blocked")
+    if hashlib.sha256(backup.read_bytes()).hexdigest() != record.get("backup_sha256"):
+        raise MetadataError("Beta pin backup digest mismatch; updates blocked")
+    fd, filename = tempfile.mkstemp(prefix=".env-recovery-", dir=root)
+    temp = Path(filename)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(backup.read_bytes()); handle.flush(); os.fsync(handle.fileno())
+        os.replace(temp, source)
+    finally:
+        temp.unlink(missing_ok=True)
+    prior = record.get("previous_pin")
+    if prior:
+        host.docker("image", "tag", prior, PINNED_REF)
+    elif record.get("stage") in MIGRATION_STAGES[2:]:
+        # Remove only the new alias; Docker retains the underlying image while
+        # any container or other tag refers to it.
+        host.docker("image", "rm", PINNED_REF)
+    restored = inspect_legacy(root)
+    if (restored.get("image_id") != record["image_id"]
+            or restored.get("legacy_compose") is not True):
+        raise MetadataError("Beta pin rollback could not verify original deployment; updates blocked")
+    journal.unlink()
+    backup.unlink()
 
 
 def read_update_journal() -> dict | None:
@@ -179,9 +234,16 @@ def migrate_legacy_beta_pin(root: Path | None = None) -> dict:
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     if state.is_symlink() or stat.S_IMODE(state.stat().st_mode) & 0o077:
         raise MetadataError("Lifecycle state directory must be private")
+    try:
+        previous_pin = host.docker("image", "inspect", "--format", "{{.Id}}", PINNED_REF).strip()
+        if not IMAGE_RE.fullmatch(previous_pin):
+            raise MetadataError("Existing Beta pin tag has invalid image identity")
+    except Exception:
+        previous_pin = None
     payload = {"format": "osw-beta-pin-migration-v1", "stage": "preflight",
                "image_id": inspected["image_id"], "revision": inspected["git_commit"],
-               "backup": backup.name}
+               "backup": backup.name, "backup_sha256": "0" * 64,
+               "previous_pin": previous_pin}
     fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, sort_keys=True); handle.write("\n")
@@ -190,18 +252,19 @@ def migrate_legacy_beta_pin(root: Path | None = None) -> dict:
         shutil.copyfile(source, backup)
         os.chmod(backup, 0o600)
         with backup.open("rb") as handle: os.fsync(handle.fileno())
+        payload["backup_sha256"] = hashlib.sha256(backup.read_bytes()).hexdigest()
         payload["stage"] = "backup-verified"
-        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        _write_migration_journal(journal, payload)
         host.docker("image", "tag", inspected["image_id"], PINNED_REF)
         tagged = host.docker("image", "inspect", "--format", "{{.Id}}", PINNED_REF).strip()
         if tagged != inspected["image_id"]:
             raise MetadataError("Pinned Beta tag does not identify the verified image")
         payload["stage"] = "image-tagged"
-        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        _write_migration_journal(journal, payload)
         from scripts.lifecycle_compose import pin_fresh_beta_env
         pin_fresh_beta_env(source)
         payload["stage"] = "config-pinned"
-        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        _write_migration_journal(journal, payload)
         verified = inspect_legacy(root)
         final_config = host.compose("config", "--format", "json")
         if (verified["image_id"] != inspected["image_id"]
@@ -209,9 +272,12 @@ def migrate_legacy_beta_pin(root: Path | None = None) -> dict:
                 or json.loads(final_config)["services"]["opensigweave"].get("pull_policy") != "never"):
             raise MetadataError("Pinned Beta deployment verification failed")
         payload["stage"] = "commit-ready"
-        journal.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        _write_migration_journal(journal, payload)
         return verified
-    except Exception:
-        # Preserve journal and backup for explicit recovery; never discard the
-        # only record of a partially applied host mutation.
+    except Exception as original:
+        try:
+            _rollback_beta_pin(root, journal, backup)
+        except Exception as rollback_error:
+            raise MetadataError("Beta pin migration failed and automatic rollback was incomplete; updates blocked") from rollback_error
+        raise original
         raise

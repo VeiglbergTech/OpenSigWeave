@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -106,6 +109,45 @@ class LegacyInspectionTests(unittest.TestCase):
         with patch.object(legacy, "read_update_journal", return_value={"stage": "migration"}):
             with self.assertRaises(MetadataError):
                 legacy.inspect_legacy()
+
+    def test_compose_failure_automatically_restores_env_and_original_deployment(self):
+        record = {"channel": "beta", "image_id": IMAGE, "git_commit": SHA,
+                  "legacy_compose": True}
+        self.m["compose"].side_effect = lambda *a: (compose("opensigweave-source-test:local")
+                                                     if a[:1] == ("config",) else CID)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".opensigweave").mkdir(mode=0o700)
+            env = root / ".env"
+            original = b"ENGINE_API_KEY=keep-me\nOSW_CHANNEL=beta\n"
+            env.write_bytes(original)
+            env.chmod(0o600)
+
+            def mutate_then_fail(path):
+                path.write_bytes(b"changed\n")
+                raise RuntimeError("injected compose migration failure")
+
+            with patch.object(legacy, "inspect_legacy", side_effect=[record, record]), \
+                 patch("scripts.lifecycle_compose.pin_fresh_beta_env", side_effect=mutate_then_fail), \
+                 patch.object(legacy.host, "docker") as docker:
+                pin_inspects = iter((RuntimeError("tag absent"), IMAGE))
+                def docker_call(*args):
+                    if args[1:2] == ("tag",) or args[1:2] == ("rm",):
+                        return ""
+                    if args[1:2] == ("inspect",) and args[-1:] == (legacy.PINNED_REF,):
+                        value = next(pin_inspects)
+                        if isinstance(value, Exception):
+                            raise value
+                        return value
+                    return ""
+                docker.side_effect = docker_call
+                with self.assertRaisesRegex(RuntimeError, "injected compose"):
+                    legacy.migrate_legacy_beta_pin(root)
+                docker.assert_any_call("image", "tag", IMAGE, legacy.PINNED_REF)
+                docker.assert_any_call("image", "rm", legacy.PINNED_REF)
+            self.assertEqual(env.read_bytes(), original)
+            self.assertFalse((root / ".opensigweave" / "beta-pin-migration.json").exists())
+            self.assertFalse((root / ".opensigweave" / "beta-pin-migration.env.backup").exists())
 
 
 if __name__ == "__main__":
