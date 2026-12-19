@@ -535,6 +535,13 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
 
 def dispatch(argv: list[str] | None = None) -> int:
     args = _args(argv)
+    # Resolve a process-interrupted legacy image pin before considering any
+    # fresh lifecycle transaction or updater operation.
+    try:
+        from scripts.lifecycle_legacy import recover_legacy_beta_pin
+    except ModuleNotFoundError:
+        from lifecycle_legacy import recover_legacy_beta_pin
+    recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         # Resume never deploys or migrates: it only validates an already
         # healthy exact target before clearing a journal.

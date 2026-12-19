@@ -114,6 +114,34 @@ def _rollback_beta_pin(root: Path, journal: Path, backup: Path) -> None:
     backup.unlink()
 
 
+def recover_legacy_beta_pin(root: Path | None = None) -> None:
+    """Resolve an interrupted pin migration before any lifecycle mutation."""
+    root = root or host.ROOT
+    state = root / ".opensigweave"
+    journal, backup = state / "beta-pin-migration.json", state / "beta-pin-migration.env.backup"
+    if not journal.exists() and not journal.is_symlink():
+        return
+    if journal.is_symlink() or stat.S_IMODE(journal.stat().st_mode) != 0o600:
+        raise MetadataError("Unsafe Beta pin migration journal; updates blocked")
+    record = _read_pin_journal(journal)
+    if backup.is_symlink() or not backup.is_file() or stat.S_IMODE(backup.stat().st_mode) != 0o600:
+        raise MetadataError("Beta pin migration backup unavailable; updates blocked")
+    if hashlib.sha256(backup.read_bytes()).hexdigest() != record["backup_sha256"]:
+        raise MetadataError("Beta pin migration backup changed; updates blocked")
+    # A fully applied target can be finalized only after strict live checks.
+    try:
+        actual = inspect_legacy(root)
+        config = json.loads(host.compose("config", "--format", "json"))["services"]["opensigweave"]
+        if (actual["channel"] == "beta" and actual["image_id"] == record["image_id"]
+                and config.get("image") == PINNED_REF and config.get("pull_policy") == "never"):
+            journal.unlink()
+            backup.unlink()
+            return
+    except Exception:
+        pass
+    _rollback_beta_pin(root, journal, backup)
+
+
 def read_update_journal() -> dict | None:
     """Conservatively block any pre-existing legacy update/recovery state.
 
