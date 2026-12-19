@@ -133,9 +133,9 @@ def local_command(root, action):
     return command + (" uninstall --all" if action == "uninstall-all" else " " + action)
 
 
-def install_command(desired, manifest, registration_token, *, action="install"):
-    """Render a root-only, exact-source install or repair bootstrap with a one-time registration token."""
-    if action not in ("install", "repair"):
+def install_command(desired, manifest, *, action="install"):
+    """Render the exact-source, three-line install/repair/update block. It never contains a token."""
+    if action not in ("install", "repair", "update"):
         raise ValueError("Invalid bootstrap action")
     settings = desired["settings"]
     root = HostSettings(root=settings["mailcow_root"]).root
@@ -149,29 +149,28 @@ def install_command(desired, manifest, registration_token, *, action="install"):
     revision, version, channel = (manifest[k] for k in ("source_commit", "engine_version", "channel"))
     if (manifest.get("installable") is not True or manifest.get("repository") != REPOSITORY
             or not COMMIT.fullmatch(revision) or not VERSION.fullmatch(version)
-            or channel != ("beta" if "-beta" in version else "stable")
-            or not re.fullmatch(r"[!-~]{32,4096}", registration_token)):
-        raise ValueError("Unapproved installation target or unavailable registration token")
+            or channel != ("beta" if "-beta" in version else "stable")):
+        raise ValueError("Unapproved installation target")
     row = next(item for item in manifest["files"] if item["path"] == SCRIPT)
     url = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{SCRIPT}"
     size, sha = row["size"], row["sha256"]
     if (row["url"] != url or type(size) is not int or not 0 < size <= MAX_FILE
             or not re.fullmatch(r"[a-f0-9]{64}", sha)):
         raise ValueError("Invalid bootstrap integrity metadata")
-    # Short verified command: downloads osw-adapter.sh into a root-only 0700
-    # temp dir, verifies exact SHA-256 before execution, passes the one-time
-    # registration token only via stdin (never argv/env), and delegates
-    # credential exchange and lifecycle operations to osw-adapter.sh.
+    # Exactly three shell lines, chained so nothing runs after a failed step.
+    # Root owns the temporary directory (the adapter requires a root-owned
+    # bootstrap script). The registration token is prompted for by the script
+    # on the terminal; it is never part of this text, argv, env or logs.
     q = shlex.quote
-    body = "\n".join((
-        "umask 077",
-        'd=$(mktemp -d /tmp/.osw-adapter.XXXXXX)',
-        'trap \'rm -rf "$d"\' EXIT',
-        'f="$d/osw-adapter.sh"',
-        f'curl --proto =https --tlsv1.2 --fail --silent --show-error --max-redirs 0 --noproxy \'*\' --max-filesize {size} -o "$f" {q(url)} || {{ echo "OpenSigWeave install failed: OSW-BST-003" >&2; exit 1; }}',
-        f'printf \'%s  %s\\n\' {q(sha)} "$f" | sha256sum -c - >/dev/null || {{ echo "OpenSigWeave install failed: OSW-BST-004" >&2; exit 1; }}',
-        'chmod 700 "$f"',
-        f'exec "$f" {q(action)} --root {q(root)} --engine-url {q(endpoint)} --registration-token-stdin --commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}',
+    if action == "update":
+        options = f"update --root {q(root)}"
+    else:
+        options = (f"{action} --root {q(root)} --engine-url {q(endpoint)} --registration-token-prompt "
+                   f"--commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}")
+    return "\n".join((
+        'd=$(sudo mktemp -d /tmp/.osw-adapter.XXXXXX) && { sudo curl --proto =https --tlsv1.2 --fail --silent --show-error '
+        f'--max-redirs 0 --noproxy \'*\' --max-filesize {size} -o "$d/osw-adapter.sh" {q(url)} && \\',
+        f'printf \'%s  %s\\n\' {q(sha)} "$d/osw-adapter.sh" | sudo sha256sum -c - >/dev/null && sudo chmod 700 "$d/osw-adapter.sh" && \\',
+        f'sudo "$d/osw-adapter.sh" {options}; }}; rc=$?; [ -z "$d" ] || sudo rm -rf "$d"; (exit $rc)',
     ))
-    return f"sudo -- bash -ceu {q(body)} <<'OSW_TOKEN'\n{registration_token}\nOSW_TOKEN"
 

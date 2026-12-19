@@ -47,38 +47,78 @@ class AdapterManagementTests(unittest.TestCase):
             self.assertTrue(options["rollback"])
             self.assertTrue(reason)
 
-    def test_verified_bootstrap_passes_secret_only_via_stdin(self):
-        command = install_command(self.desired, self.target, self.key)
-        self.assertTrue(command.startswith("sudo -- bash -ceu "))
-        self.assertTrue(command.endswith(f"<<'OSW_TOKEN'\n{self.key}\nOSW_TOKEN"))
-        cmd_head = command.split("<<'OSW_TOKEN'\n", 1)[0]
-        self.assertNotIn(self.key, cmd_head)
-        self.assertIn("--registration-token-stdin", cmd_head)
-        self.assertIn(self.target["files"][0]["sha256"], cmd_head)
-        self.assertIn("--max-redirs 0", cmd_head)
-        self.assertIn("--noproxy", cmd_head)
-        self.assertIn("--proto =https --tlsv1.2", cmd_head)
-        self.assertIn("/opt/mailcow", cmd_head)
-        self.assertIn(self.target["source_commit"], cmd_head)
-        self.assertIn("https://engine.example.test/api/v1/engine/signatures/", cmd_head)
-        self.assertLess(cmd_head.index("sha256sum -c"), cmd_head.index('exec "$f"'))
-        self.assertIn("OSW-BST-003", cmd_head)
-        self.assertIn("OSW-BST-004", cmd_head)
-        # No large embedded Python bootstrap
-        self.assertNotIn("OSW_INSTALL", command)
-        self.assertNotIn("/usr/bin/python3", command)
+    def test_three_line_block_never_contains_secret(self):
+        for action in ("install", "repair", "update"):
+            command = install_command(self.desired, self.target, action=action)
+            lines = command.split("\n")
+            self.assertEqual(len(lines), 3)
+            self.assertNotIn("OSW_TOKEN", command)
+            self.assertNotIn("oswreg_", command)
+            self.assertNotIn("--registration-token-stdin", command)
+            self.assertIn(self.target["files"][0]["sha256"], command)
+            self.assertIn("--max-redirs 0", command)
+            self.assertIn("--noproxy", command)
+            self.assertIn("--proto =https --tlsv1.2", command)
+            self.assertIn(self.target["source_commit"], command)
+            self.assertLess(command.index("sha256sum -c"), command.index('sudo "$d/osw-adapter.sh"'))
+            self.assertIn(f'sudo "$d/osw-adapter.sh" {action} --root /opt/mailcow', command)
+            self.assertEqual("--registration-token-prompt" in command, action != "update")
+            self.assertEqual("--engine-url" in command, action != "update")
         for bad in (dict(self.target, installable=False), dict(self.target, source_commit="dev"),
                     dict(self.target, files=[dict(self.target["files"][0], url="https://foreign.example/script")])):
             with self.assertRaises(ValueError):
-                install_command(self.desired, bad, self.key)
+                install_command(self.desired, bad)
+        with self.assertRaises(ValueError):
+            install_command(self.desired, self.target, action="uninstall")
+
+    def _run_block(self, action, *, curl_ok=True, payload=None):
+        """Execute the generated block with fake sudo/curl; return (rc, executed, leftovers)."""
+        import subprocess, tempfile, stat
+        command = install_command(self.desired, self.target, action=action)
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            bindir, tmp = work / "bin", work / "tmp"
+            bindir.mkdir(); tmp.mkdir()
+            body = (payload if payload is not None else self.raw)
+            (work / "payload").write_bytes(body)
+            marker = work / "executed"
+            (bindir / "sudo").write_text('#!/bin/bash\nexec "$@"\n')
+            (bindir / "curl").write_text(
+                '#!/bin/bash\n' + ('' if curl_ok else 'exit 22\n') +
+                'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                f'cp {work}/payload "$out"\n')
+            for f in bindir.iterdir():
+                f.chmod(0o700)
+            script = body if body != self.raw else b"#!/bin/bash\necho \"$@\" > " + str(marker).encode() + b"\n"
+            if body == self.raw:
+                (work / "payload").write_bytes(script)
+                digest = hashlib.sha256(script).hexdigest()
+            else:
+                digest = hashlib.sha256(self.raw).hexdigest()
+            command = command.replace(self.target["files"][0]["sha256"], digest)
+            sandbox = command.replace("/tmp/.osw-adapter", str(tmp) + "/.osw-adapter")
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+            done = subprocess.run(["bash", "-c", sandbox], env=env, capture_output=True, text=True)
+            return done.returncode, marker.exists(), list(tmp.iterdir()), (marker.read_text() if marker.exists() else "")
+
+    def test_generated_block_executes_only_after_verified_download(self):
+        for action in ("install", "update"):
+            rc, executed, leftovers, args = self._run_block(action)
+            self.assertEqual((rc, executed, leftovers), (0, True, []), action)
+            self.assertTrue(args.startswith(action + " --root /opt/mailcow"))
+        for kwargs in ({"curl_ok": False}, {"payload": b"#!/bin/bash\ntouch tampered\n"}):
+            for action in ("install", "update"):
+                rc, executed, leftovers, _ = self._run_block(action, **kwargs)
+                self.assertNotEqual(rc, 0)
+                self.assertFalse(executed)
+                self.assertEqual(leftovers, [], "temporary copy must be removed after failure")
 
     def test_default_root_and_verified_repair(self):
         for value in ("", "  ", "/opt/mailcow/"):
             self.assertEqual(HostSettings(root=value).root, "/opt/mailcow")
         self.assertEqual(HostSettings().root, "/opt/mailcow")
-        command = install_command(self.desired, self.target, self.key, action="repair")
-        cmd_head = command.split("<<'OSW_TOKEN'\n", 1)[0]
-        self.assertIn('exec "$f" repair ', cmd_head)
+        cmd_head = install_command(self.desired, self.target, action="repair")
+        self.assertIn('"$d/osw-adapter.sh" repair ', cmd_head)
         self.assertIn(self.target["files"][0]["sha256"], cmd_head)
         allowed, _ = command_options(self.desired, self.target, {"update_status": "local_review_required"}, key_available=True)
         self.assertTrue(allowed["repair"])

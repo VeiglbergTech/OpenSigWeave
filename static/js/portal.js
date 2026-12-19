@@ -3390,7 +3390,7 @@ function systemStatusManager() {
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
         managementTab: "status", loadingAdapterSettings: false, savingAdapterSettings: false,
-        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false,
+        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false, adapterRegistrationToken: "", adapterTokenTimer: null,
         adapterSettingsError: "", adapterSetupCompleted: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
@@ -3721,6 +3721,20 @@ function systemStatusManager() {
                 this.adapterChecking = false;
             }
         },
+        showAdapterToken(token) {
+            // The one-time token is shown separately, held only in memory and cleared after 10 minutes.
+            clearTimeout(this.adapterTokenTimer);
+            this.adapterRegistrationToken = typeof token === "string" ? token : "";
+            if (this.adapterRegistrationToken) {
+                this.adapterTokenTimer = setTimeout(() => { this.adapterRegistrationToken = ""; }, 600000);
+            }
+        },
+        async copyAdapterToken() {
+            if (this.adapterRegistrationToken) {
+                await navigator.clipboard.writeText(this.adapterRegistrationToken);
+                notify("One-time registration token copied.");
+            }
+        },
         async copyAdapterCommand(action) {
             if (!this.commandReady(action)) return false;
             const savedForm = this.savedAdapterForm;
@@ -3758,8 +3772,9 @@ function systemStatusManager() {
                 }
                 // Do not store or render the secret-bearing response.
                 await navigator.clipboard.writeText(data.command);
+                this.showAdapterToken(data.registration_token);
                 this.adapterSettingsError = "";
-                notify("Host command copied. Run it on the Mailcow host.");
+                notify(data.registration_token ? "Host command copied. Paste the one-time token when the script prompts for it." : "Host command copied. Run it on the Mailcow host.");
                 return true;
             } catch (_error) {
                 this.adapterSettingsError = "Error: OSW-ADP-007";
@@ -3841,6 +3856,7 @@ function systemStatusManager() {
                     return false;
                 }
                 await navigator.clipboard.writeText(data.command);
+                this.showAdapterToken(data.registration_token);
                 this.adapterSettingsError = "";
                 notify("Replacement command copied. Run it on the Mailcow host to activate the new credential.");
                 return true;

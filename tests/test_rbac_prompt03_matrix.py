@@ -399,11 +399,17 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text[:100] if action not in ("install", "repair") else "bootstrap failed")
                 self.assertIn("no-store", response.headers["Cache-Control"])
                 command = response.json()["command"]
-                if action in ("install", "repair"):
+                if action in ("install", "repair", "update"):
                     self.assertNotIn(key, command, "global ENGINE_API_KEY must not be distributed in install command")
-                    self.assertIn("--registration-token-stdin", command)
-                    self.assertIn("<<'OSW_TOKEN'\noswreg_", command)
+                    self.assertEqual(len(command.split("\n")), 3)
+                    self.assertNotIn("oswreg_", command)
+                    self.assertNotIn("OSW_TOKEN", command)
                     self.assertIn(manifest["files"][0]["sha256"], command)
+                    if action == "update":
+                        self.assertNotIn("registration_token", response.json())
+                    else:
+                        self.assertIn("--registration-token-prompt", command)
+                        self.assertTrue(response.json()["registration_token"].startswith("oswreg_"))
                 else:
                     self.assertEqual(command, "sudo -- /opt/mailcow/osw-adapter.sh " +
                                      ("uninstall --all" if action == "uninstall-all" else action))
