@@ -346,7 +346,12 @@ def _make_wrappers(tool_dir: Path) -> tuple[str, str]:
         if [ "$1" = merge ] || [ "$1" = checkout ] || [ "$1" = switch ]; then
           printf 'git %s\n' "$*" >> "$OSW_IT_TRACE"
         fi
-        exec "$OSW_IT_REAL_GIT" "$@"
+        "$OSW_IT_REAL_GIT" "$@"
+        status=$?
+        if [ "$status" -ne 0 ]; then
+          printf 'git failed exit=%s command=%s\n' "$status" "$*" >> "$OSW_IT_TRACE"
+        fi
+        exit "$status"
     """)
     for name, contents in (("docker", docker_wrapper), ("git", git_wrapper)):
         path = tool_dir / name
@@ -595,9 +600,11 @@ def run() -> None:
         for secret in CLEANUP.get("secret_values", []):
             if secret:
                 channel_detail = channel_detail.replace(secret, "[redacted]")
+        trace_lines = trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
+        git_failures = "\n".join(line for line in trace_lines if line.startswith("git failed "))
         _assert(channel.returncode == 4,
                 "Unapproved Beta-to-Stable channel switch was accepted "
-                f"(exit={channel.returncode})\n{channel_detail.strip()}")
+                f"(exit={channel.returncode})\n{channel_detail.strip()}\n{git_failures}")
         _assert((root / ".env").read_bytes() == initial_env_bytes
                 and not (root / ".opensigweave" / "lifecycle.json").exists()
                 and _image_id(PINNED_IMAGE, cwd=root) is None,
