@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import nullcontext
 import json
 import os
 import tempfile
@@ -250,6 +251,45 @@ class LifecycleCliTests(unittest.TestCase):
             with self.assertRaises(cli.LifecycleBlocked):
                 cli._adopt_verified_existing_installation("stable")
             write.assert_not_called()
+
+    def test_legacy_beta_migration_precedes_metadata_commit(self):
+        legacy_record = {**fixture("beta"), "compose_project": "existing",
+                         "legacy_compose": True}
+        migrated = {**legacy_record, "legacy_compose": False}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work); (root / ".env").write_text("ENGINE_API_KEY=x\n")
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            events = []
+            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
+                 patch.object(cli, "JOURNAL", journal), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=legacy_record), \
+                 patch("scripts.lifecycle_legacy.migrate_legacy_beta_pin",
+                       side_effect=lambda *a: (events.append("migration"), migrated)[1]), \
+                 patch("scripts.lifecycle_metadata.atomic_write",
+                       side_effect=lambda *a: events.append("metadata")):
+                cli._adopt_verified_existing_installation("beta")
+            self.assertEqual(events, ["migration", "metadata"])
+
+    def test_failed_legacy_migration_never_writes_lifecycle_metadata(self):
+        legacy_record = {**fixture("beta"), "compose_project": "existing",
+                         "legacy_compose": True}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work); (root / ".env").write_text("ENGINE_API_KEY=x\n")
+            with patch.object(cli, "ROOT", root), \
+                 patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+                 patch.object(cli, "JOURNAL", root / ".opensigweave/lifecycle-transaction.json"), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=legacy_record), \
+                 patch("scripts.lifecycle_legacy.migrate_legacy_beta_pin",
+                       side_effect=m.MetadataError("migration verification failed")), \
+                 patch("scripts.lifecycle_metadata.atomic_write") as write:
+                with self.assertRaises(m.MetadataError):
+                    cli._adopt_verified_existing_installation("beta")
+                write.assert_not_called()
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "read", return_value=fixture("beta"))
