@@ -2,8 +2,15 @@
 # Uses a distinct local image name so source builds cannot shadow GHCR alpha.
 services:
   opensigweave:
-    image: opensigweave-source-test:local
+    image: ${OSW_LOCAL_IMAGE:-opensigweave-source-test:local}
     build:
       context: .
       dockerfile: Dockerfile
-    pull_policy: build
+      args:
+        OSW_RELEASE_TAG: ${OSW_BUILD_TAG:-}
+        OSW_RELEASE_SHA: ${OSW_BUILD_REVISION:-}
+        OSW_ADAPTER_ACCEPTANCE_BUILD: ${OSW_BUILD_ADAPTER_ACCEPTANCE:-0}
+      labels:
+        org.opencontainers.image.revision: ${OSW_BUILD_REVISION:-unverified}
+    # The updater builds explicitly. One-off Alembic runs reuse that image.
+    pull_policy: never

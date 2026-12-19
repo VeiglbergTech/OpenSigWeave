@@ -15,10 +15,13 @@ RETIRED = tuple("".join(parts) for parts in (
     ("INTER", "NAL"),
 ))
 COMPATIBILITY_FILES = {
-    "admin_import.py",
+    "src/admin_import.py",
     "migrations/versions/0011_legacy_signature_groups.py",
     "migrations/versions/0014_retire_signature_modes.py",
     "tests/test_migration_compatibility.py",
+    # Historical 0013/0020 upgrade fixtures intentionally seed legacy modes.
+    # This is data-migration coverage, never a runtime mode selector.
+    "tests/test_release2_migration_integrity.py",
     # Adversarial Postfix tests intentionally inject retired values to ensure
     # client-controlled legacy selector headers are ignored and stripped.
     ".github/workflows/postfix-milter-compat.yml",
@@ -32,6 +35,23 @@ TEXT_SUFFIXES = {
     ".py", ".lua", ".js", ".cjs", ".html", ".md", ".yml", ".yaml",
     ".toml", ".example", ".sh",
 }
+
+
+# Ignore only known private adapter-contract identifiers, not a retired
+# signature MODE value. A path-wide exemption would hide real regressions.
+_PRIVATE_CONTRACT_IDENTIFIERS = re.compile(
+    r"\b(?:INTERNAL_CONTRACT_VERSION|SUPPORTED_INTERNAL_VERSIONS|"
+    r"INTERNAL_ADAPTER_CONTRACT\.md)\b"
+)
+
+
+def retired_mode_tokens(text: str) -> list[str]:
+    without_private_identifiers = _PRIVATE_CONTRACT_IDENTIFIERS.sub("", text)
+    return [
+        token for token in RETIRED
+        if re.search(r"(?<![A-Z])" + re.escape(token) + r"(?![A-Z])",
+                     without_private_identifiers)
+    ]
 
 
 class LegacyModeRetirementTests(unittest.TestCase):
@@ -111,8 +131,8 @@ class LegacyModeRetirementTests(unittest.TestCase):
         runtime = "\n".join(
             (ROOT / path).read_text(encoding="utf-8")
             for path in (
-                "main.py",
-                "signature_catalog.py",
+                "src/main.py",
+                "src/signature_catalog.py",
                 "core/engine_contract.py",
                 "core/engine_service.py",
             )
@@ -121,6 +141,21 @@ class LegacyModeRetirementTests(unittest.TestCase):
             self.assertNotIn(token, runtime)
         self.assertNotIn("select_and_record_variant", runtime)
         self.assertNotIn("SignatureMode", runtime)
+
+    def test_legacy_token_guard_still_detects_real_old_mode_values(self):
+        for token in RETIRED:
+            with self.subTest(token=token):
+                self.assertIn(token, retired_mode_tokens(
+                    'signature_mode = "' + token + '"'
+                ))
+                self.assertIn(token, retired_mode_tokens(
+                    'mode: ' + token
+                ))
+        self.assertEqual(retired_mode_tokens(
+            "INTERNAL_CONTRACT_VERSION = 1\n"
+            "SUPPORTED_INTERNAL_VERSIONS = {1}\n"
+            "link: INTERNAL_ADAPTER_CONTRACT.md"
+        ), [])
 
     def test_retired_mode_tokens_only_remain_in_explicit_migration_compatibility(self):
         offenders = []
@@ -134,10 +169,9 @@ class LegacyModeRetirementTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
-            # Match standalone mode tokens, not ordinary SQL terms like AUTOINCREMENT.
-            found = [token for token in RETIRED if re.search(
-                r"(?<![A-Z])" + re.escape(token) + r"(?![A-Z])", text
-            )]
+            # Recognize deprecated MODE values while preserving the separately
+            # named, versioned *private adapter contract* identifiers.
+            found = retired_mode_tokens(text)
             if found:
                 offenders.append((relative, found))
         self.assertEqual(offenders, [])

@@ -80,6 +80,17 @@ def _build_raw_message(headers: Any, contents: Any) -> bytes:
     return b"\r\n".join(lines) + b"\r\n\r\n" + contents.encode("utf-8")
 
 
+def _strict_text_content(part) -> str | None:
+    """Decode without Unicode replacement or malformed base64 acceptance."""
+    try:
+        raw = part.get_payload(decode=True)
+        if not isinstance(raw, bytes) or part.defects:
+            return None
+        return raw.decode(part.get_content_charset() or "utf-8", errors="strict")
+    except (LookupError, UnicodeError, TypeError, ValueError):
+        return None
+
+
 def _safe_message_parts(root):
     """Yield editable outer-message MIME parts, excluding attached messages/files."""
     if root.get_content_type().lower() == "message/rfc822":
@@ -160,11 +171,11 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
     for part in safe_parts:
         if part.is_multipart() or part.get_content_type().lower() not in {"text/plain", "text/html"}:
             continue
-        try:
-            body = part.get_content()
-        except (LookupError, UnicodeError, TypeError):
-            return {"action": "accept", **({"modifications": modifications} if modifications else {})}
-        if not isinstance(body, str):
+        body = _strict_text_content(part)
+        if body is None:
+            # Leave every alternative and original MIME attachment untouched;
+            # default EmailMessage.get_content() would silently replace bad
+            # charset bytes with U+FFFD before serialization.
             return {"action": "accept", **({"modifications": modifications} if modifications else {})}
         content_type = part.get_content_type().lower()
         if content_type == "text/html":
@@ -193,11 +204,11 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
         content_type = part.get_content_type().lower()
         if content_type not in {"text/plain", "text/html"}:
             continue
-        try:
-            body = part.get_content()
-        except (LookupError, UnicodeError, TypeError):
-            return {"action": "accept", **({"modifications": modifications} if modifications else {})}
-        if not isinstance(body, str):
+        body = _strict_text_content(part)
+        if body is None:
+            # Leave every alternative and original MIME attachment untouched;
+            # default EmailMessage.get_content() would silently replace bad
+            # charset bytes with U+FFFD before serialization.
             return {"action": "accept", **({"modifications": modifications} if modifications else {})}
         if content_type == "text/html":
             body, _quote_detected = insert_signature(body, html_signature, html=True)

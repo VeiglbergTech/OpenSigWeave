@@ -44,6 +44,7 @@ class BackupEncryptionTests(unittest.TestCase):
             encrypted = root / "backup.tar.gz.age"
             identity = root / "age.identity"
             identity.write_text("AGE-SECRET-KEY-1TEST", encoding="utf-8")
+            identity.chmod(0o600)
             with patch("backup_encryption.subprocess.run", side_effect=self._mock_age):
                 encrypt_archive(archive, encrypted, "age1example")
                 manifest = decrypt_and_verify_archive(encrypted, identity)
@@ -58,6 +59,7 @@ class BackupEncryptionTests(unittest.TestCase):
             shutil.copyfile(archive, encrypted)
             identity = root / "age.identity"
             identity.write_text("AGE-SECRET-KEY-1TEST", encoding="utf-8")
+            identity.chmod(0o600)
             output = root / "decrypted.tar.gz"
             with patch("backup_encryption.subprocess.run", side_effect=self._mock_age):
                 decrypt_archive(encrypted, identity, output)

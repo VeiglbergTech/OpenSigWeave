@@ -167,17 +167,41 @@ def rewrite_message(headers, body, signature_html, *, inject_on_replies, trim_wh
     if any(part.defects for part in parts):
         return RewriteResult(body, (), False)
     plain_signature = _plain_signature(signature_html, trim_whitespace=trim_whitespace)
-    changed = False
+    # Preflight *every* editable text alternative before mutating any of them.
+    # Silently skipping a malformed plain/HTML branch would otherwise produce a
+    # multipart/alternative with inconsistent signatures and accepted mail.
+    validated_parts = []
     for part in parts:
         content_type = part.get_content_type().lower()
         if part.is_multipart() or content_type not in {"text/plain", "text/html"}:
             continue
+        transfer = str(part.get("Content-Transfer-Encoding", "quoted-printable")).strip().casefold()
+        if transfer not in {"7bit", "8bit", "binary", "quoted-printable", "base64"}:
+            raise ValueError("Unsupported text MIME transfer encoding")
+        charset = part.get_content_charset() or "utf-8"
         try:
-            content = part.get_content()
-        except (LookupError, UnicodeError, TypeError):
-            continue
-        if not isinstance(content, str):
-            continue
+            raw_content = part.get_payload(decode=True)
+            if not isinstance(raw_content, bytes):
+                raise ValueError("Invalid MIME decoded text bytes")
+            # EmailMessage.get_content() defaults to errors="replace" and can
+            # silently turn invalid UTF-8 bytes into U+FFFD. Preserve the
+            # original mail instead of corrupting a client's text alternative.
+            content = raw_content.decode(charset, errors="strict")
+            if part.defects:
+                raise ValueError("Malformed text transfer encoding")
+        except (LookupError, UnicodeError, TypeError, ValueError) as exc:
+            raise ValueError("MIME text part cannot be decoded safely") from exc
+        # Ensure the injected text can be represented without replacing bytes
+        # or changing a client's explicitly declared charset.
+        replacement = signature_html if content_type == "text/html" else plain_signature
+        try:
+            replacement.encode(charset)
+        except (LookupError, UnicodeError, TypeError) as exc:
+            raise ValueError("MIME text part cannot encode the selected signature") from exc
+        validated_parts.append((part, content, content_type, charset, transfer))
+
+    changed = False
+    for part, content, content_type, charset, transfer in validated_parts:
         is_html = content_type == "text/html"
         if strip_device_signatures:
             content = _strip_device_signatures(content, html=is_html)
@@ -191,10 +215,11 @@ def rewrite_message(headers, body, signature_html, *, inject_on_replies, trim_wh
         updated, _ = insert_signature(
             content, selected_signature, html=is_html, trim_whitespace=trim_whitespace
         )
-        charset = part.get_content_charset() or "utf-8"
-        transfer = str(part.get("Content-Transfer-Encoding", "quoted-printable")).casefold()
         cte = transfer if transfer in {"7bit", "8bit", "quoted-printable", "base64"} else "quoted-printable"
-        part.set_content(updated, subtype=part.get_content_subtype(), charset=charset, cte=cte)
+        try:
+            part.set_content(updated, subtype=part.get_content_subtype(), charset=charset, cte=cte)
+        except (LookupError, UnicodeError, TypeError, ValueError) as exc:
+            raise ValueError("MIME text rewrite is not safely representable") from exc
         changed = True
     if not changed:
         return RewriteResult(body, (), False)

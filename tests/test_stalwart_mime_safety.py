@@ -13,6 +13,45 @@ def request(headers, contents):
 
 
 class NestedMimeSafetyTests(unittest.TestCase):
+    def test_bad_text_charset_bytes_are_not_replaced_in_outgoing_mail(self):
+        payload = request(
+            [["From", " sender@example.org\r\n"],
+             ["Content-Type", " text/plain; charset=us-ascii\r\n"]],
+            "Grüße aus München",
+        )
+        self.assertEqual(
+            build_stalwart_hook_response(payload, {"html": "<p>Signature</p>"}),
+            {"action": "accept"},
+        )
+
+    def test_malformed_base64_text_is_not_reserialized(self):
+        payload = request(
+            [["Content-Type", " text/plain; charset=utf-8\r\n"],
+             ["Content-Transfer-Encoding", " base64\r\n"]],
+            "!!!",
+        )
+        self.assertEqual(
+            build_stalwart_hook_response(payload, {"html": "<p>Signature</p>"}),
+            {"action": "accept"},
+        )
+
+    def test_malformed_html_alternative_leaves_entire_message_unmodified(self):
+        payload = request(
+            [["MIME-Version", " 1.0\r\n"],
+             ["Content-Type", ' multipart/alternative; boundary="alt"\r\n']],
+            "--alt\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            "Plain body\r\n"
+            "--alt\r\n"
+            "Content-Type: text/html; charset=us-ascii\r\n\r\n"
+            "<html><body>Schöne Grüße</body></html>\r\n"
+            "--alt--\r\n",
+        )
+        self.assertEqual(
+            build_stalwart_hook_response(payload, {"html": "<p>Signature</p>"}),
+            {"action": "accept"},
+        )
+
     def test_nested_inline_signed_part_causes_message_to_be_left_unchanged(self):
         payload = request(
             [
