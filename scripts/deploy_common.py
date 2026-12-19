@@ -12,11 +12,14 @@ import shutil
 import socket
 import stat
 import subprocess
+import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANNELS = ("dev", "beta", "main")
+_LOCK_STATE = threading.local()
+_INHERITED_LOCK_ENV = "OSW_DEPLOYMENT_LOCK_FD"
 BETA_ENGINE_TAG = "2026.12-beta"  # Compatibility line for protected beta source builds.
 CONFIG_KEYS = (
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
@@ -413,6 +416,32 @@ def exclusive_lock():
     lock_path = lock_directory / "opensigweave-deployment.lock"
     if lock_path.is_symlink():
         raise DeploymentError("Unsafe deployment lock path", 4)
+    # Nested lifecycle helpers in this process share the original locked open
+    # file description. This also avoids self-deadlock in helper call chains.
+    depth = getattr(_LOCK_STATE, "depth", 0)
+    if depth:
+        _LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _LOCK_STATE.depth -= 1
+        return
+    # The lifecycle parent passes the held descriptor explicitly to its
+    # updater child. Verify it names this installation's lock before reusing
+    # the inherited flock; never trust an environment variable alone.
+    inherited = os.environ.get(_INHERITED_LOCK_ENV)
+    if inherited is not None:
+        try:
+            fd = int(inherited)
+            expected = lock_path.stat()
+            actual = os.fstat(fd)
+            if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+                raise ValueError("different lock file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (ValueError, OSError) as exc:
+            raise DeploymentError("Invalid inherited deployment lock", 5) from exc
+        yield
+        return
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
@@ -420,8 +449,12 @@ def exclusive_lock():
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise DeploymentError("Another installation or update is running", 5) from exc
+        _LOCK_STATE.depth = 1
+        _LOCK_STATE.fd = fd
         yield
     finally:
+        _LOCK_STATE.depth = 0
+        _LOCK_STATE.fd = None
         os.close(fd)
 
 

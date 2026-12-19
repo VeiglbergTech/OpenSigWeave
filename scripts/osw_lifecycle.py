@@ -29,7 +29,18 @@ class LifecycleBlocked(Exception):
 def _execute(script: str, *args: str) -> int:
     """Delegate only to existing audited managers, preserving exit status."""
     path = ROOT / "scripts" / script
-    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT, check=False).returncode
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    fd = getattr(host._LOCK_STATE, "fd", None)
+    env = os.environ.copy()
+    kwargs = {}
+    if fd is not None:
+        env[host._INHERITED_LOCK_ENV] = str(fd)
+        kwargs["pass_fds"] = (fd,)
+    return subprocess.run([sys.executable, str(path), *args], cwd=ROOT,
+                          env=env, check=False, **kwargs).returncode
 
 
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -533,7 +544,7 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
               file=sys.stderr)
 
 
-def dispatch(argv: list[str] | None = None) -> int:
+def _dispatch_locked(argv: list[str] | None = None) -> int:
     args = _args(argv)
     # Resolve a process-interrupted legacy image pin before considering any
     # fresh lifecycle transaction or updater operation.
@@ -541,7 +552,12 @@ def dispatch(argv: list[str] | None = None) -> int:
         from scripts.lifecycle_legacy import recover_legacy_beta_pin
     except ModuleNotFoundError:
         from lifecycle_legacy import recover_legacy_beta_pin
-    recover_legacy_beta_pin(ROOT)
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    with host.exclusive_lock():
+        recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         # Resume never deploys or migrates: it only validates an already
         # healthy exact target before clearing a journal.
@@ -649,6 +665,16 @@ def dispatch(argv: list[str] | None = None) -> int:
     # Stable execution is still gated on immutable GHCR registry manifests
     # and compatible Stable bundle release upgrades.
     raise LifecycleBlocked("Stable deployment update requires verified registry digest and release compatibility")
+
+
+def dispatch(argv: list[str] | None = None) -> int:
+    """Serialize complete lifecycle transactions, including recovery/rollback."""
+    try:
+        from scripts import deploy_common as host
+    except ModuleNotFoundError:
+        import deploy_common as host
+    with host.exclusive_lock():
+        return _dispatch_locked(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
