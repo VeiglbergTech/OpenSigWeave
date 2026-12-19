@@ -67,10 +67,36 @@ class LifecycleMetadataTests(unittest.TestCase):
 
 
 class LifecycleCliTests(unittest.TestCase):
+    def setUp(self):
+        # The updater-bootstrap trust boundary is exercised independently in
+        # test_updater_bootstrap; keep these lifecycle-gate tests offline and
+        # independent of the checkout's local branch/working-tree state.
+        self.bootstrap_patch = patch(
+            "scripts.updater_bootstrap.bootstrap", return_value=None
+        )
+        self.bootstrap_patch.start()
+        self.addCleanup(self.bootstrap_patch.stop)
+        self.channel_patch = patch("scripts.deploy_common.current_channel", return_value="beta")
+        self.channel_patch.start()
+        self.addCleanup(self.channel_patch.stop)
+
     def test_invalid_flags_rejected(self):
         for arguments in (["update", "--beta", "--stable"], ["update", "--check", "--dry-run"], ["repair", "--beta"], ["repair", "--stable"]):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 cli._args(arguments)
+
+    def test_updater_bootstrap_restart_precedes_lifecycle_recovery(self):
+        class Restarted(Exception):
+            pass
+
+        with patch("scripts.deploy_common.current_channel", return_value="beta"), \
+             patch("scripts.updater_bootstrap.bootstrap", return_value="d" * 40), \
+             patch("scripts.updater_bootstrap.restart_for_bootstrap", side_effect=Restarted) as restart, \
+             patch("scripts.lifecycle_legacy.recover_legacy_beta_pin") as recovery:
+            with self.assertRaises(Restarted):
+                cli._dispatch_locked(["update"])
+        restart.assert_called_once()
+        recovery.assert_not_called()
 
     @patch.object(cli, "METADATA", Path("/nonexistent-osw-lifecycle-test.json"))
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))

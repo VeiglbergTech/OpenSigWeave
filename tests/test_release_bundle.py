@@ -85,6 +85,34 @@ class MinimalReleaseBundleTests(unittest.TestCase):
                 bundle.install_files(staged, live)
             self.assertEqual(secret.read_text(), "KEEP_TOKEN=unchanged\n")
 
+    def test_installed_previous_bundle_manifest_remains_verifiable_for_bootstrap(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "installed"
+            root.mkdir()
+            source = Path(work) / "source"
+            source.mkdir()
+            self._source(source)
+            for path in bundle.FILES:
+                original = source / bundle.SOURCE_PATHS.get(path, path)
+                installed = root / path
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                installed.write_bytes(original.read_bytes())
+            old_file = root / "scripts/updater_bootstrap.py"
+            old_file.unlink()
+            manifest = {
+                "format": bundle.FORMAT,
+                "tag": self.VERSION,
+                "revision": self.SHA,
+                "files": {},
+            }
+            for path in bundle.PREVIOUS_FILES:
+                manifest["files"][path] = hashlib.sha256((root / path).read_bytes()).hexdigest()
+            (root / bundle.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(bundle.read_manifest(root)["revision"], self.SHA)
+            (root / "scripts/osw_lifecycle.py").write_text("changed", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                bundle.read_manifest(root)
+
     def test_verified_bundle_requires_expected_api_asset_digest_and_revision(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work) / "source"
