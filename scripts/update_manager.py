@@ -445,11 +445,11 @@ def checkout_target_channel(channel: str, target: str) -> None:
         git("switch", "--create", "beta", "--track", "origin/beta")
 
 
-def validate_target(target: str) -> list[str]:
+def validate_target(target: str, *, allow_divergent: bool = False) -> list[str]:
     if not re.fullmatch("[0-9a-f]{40,64}", target):
         raise DeploymentError("Invalid remote Git object ID", 4)
     git("cat-file", "-e", f"{target}^{{commit}}")
-    if git("merge-base", "HEAD", target) != current_sha():
+    if not allow_divergent and git("merge-base", "HEAD", target) != current_sha():
         raise DeploymentError("Remote is not a fast-forward; manual review required", 4)
     files = git("diff", "--name-only", "HEAD", target).splitlines()
     return [name for name in files if name.startswith(CRITICAL_PATHS)]
@@ -605,7 +605,9 @@ def apply_update(channel: str, remote: str, *, yes: bool,
             fetched = git("rev-parse", f"refs/remotes/origin/{channel}")
         if fetched != remote:
             raise DeploymentError("Remote moved or release tag changed; recheck before applying", 4)
-        critical = validate_target(fetched)
+        switching_channel = current_channel() != channel
+        allow_divergent = switching_channel or bool(release_tag)
+        critical = validate_target(fetched, allow_divergent=allow_divergent)
         if installed == fetched and channel == "beta":
             info("Git commit is current; the local beta image still needs deployment")
         else:
@@ -631,7 +633,10 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                              backup=backup, stage="source-switch")
         info("Checking out the authorized channel and fast-forwarding its source")
         checkout_target_channel(channel, fetched)
-        git("merge", "--ff-only", fetched)
+        if git("merge-base", "HEAD", fetched) == installed:
+            git("merge", "--ff-only", fetched)
+        else:
+            git("checkout", "-B", channel, fetched)
         if current_channel() != channel:
             raise DeploymentError("Checkout channel changed unexpectedly; inspect deployment", 8)
         env = parse_env(ENV)
@@ -909,6 +914,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="Resume ONLY after a previously verified schema migration")
     parser.add_argument("--beta", action="store_true",
                         help="Update to latest beta branch commit and build the image locally")
+    parser.add_argument("--stable", action="store_true",
+                        help="Switch to or update on the stable (main) release channel")
     parser.add_argument("--skip-start", action="store_true", help="Apply update/migrations but leave app stopped")
     parser.add_argument("--version", action="store_true", help="Print checkout version, SHA and channel")
     parser.add_argument("--yes", action="store_true", help="Confirm ordinary update without prompting")
@@ -917,8 +924,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Explicitly override a failed configured backup; requires --yes")
     args = parser.parse_args(argv)
     try:
+        if args.beta and args.stable:
+            raise DeploymentError("Cannot combine --beta and --stable", 4)
         if args.resume:
-            if args.beta or args.skip_start or args.approve_breaking or args.continue_without_backup:
+            if args.beta or args.stable or args.skip_start or args.approve_breaking or args.continue_without_backup:
                 raise DeploymentError("--resume cannot be combined with update options", 4)
             resume_verified_update()
             return 0
@@ -927,7 +936,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.continue_without_backup and not args.yes:
             raise DeploymentError("--continue-without-backup requires --yes", 4)
         installed_channel = current_channel()
-        channel = "beta" if args.beta else ("main" if not (args.check or args.dry_run or args.prefetch or args.version) else installed_channel)
+        channel = "beta" if args.beta else ("main" if args.stable else installed_channel)
         installed = current_sha()
         if args.version:
             print(f"OpenSigWeave version: {git('describe', '--tags', '--always', '--dirty')} | channel: {installed_channel} | commit: {installed}")
@@ -936,11 +945,12 @@ def main(argv: list[str] | None = None) -> int:
         pristine()
         release_tag = latest_release() if channel == "main" else None
         remote = release_tag_sha(release_tag) if release_tag else remote_sha(channel)
+        allow_divergent = (channel != installed_channel) or bool(release_tag)
         if args.check:
             critical = [] if remote == installed else None
             try:
                 git("cat-file", "-e", f"{remote}^{{commit}}")
-                critical = validate_target(remote)
+                critical = validate_target(remote, allow_divergent=allow_divergent)
             except DeploymentError:
                 pass
             show_plan(channel, installed, remote, critical)
@@ -948,7 +958,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             preflight()
             try:
-                critical = [] if remote == installed else validate_target(remote)
+                critical = [] if remote == installed else validate_target(remote, allow_divergent=allow_divergent)
             except DeploymentError as exc:
                 raise DeploymentError(
                     "Cannot verify local target ancestry and compatibility; "
@@ -978,7 +988,7 @@ def main(argv: list[str] | None = None) -> int:
                     fetched = git("rev-parse", f"refs/remotes/origin/{channel}")
                 if fetched != remote:
                     raise DeploymentError("Authorized source changed during prefetch; retry", 4)
-                critical = validate_target(fetched)
+                critical = validate_target(fetched, allow_divergent=allow_divergent)
                 show_plan(channel, installed, fetched, critical)
                 ok("Authorized source fetched only; no checkout, containers or volumes changed")
             return 0
