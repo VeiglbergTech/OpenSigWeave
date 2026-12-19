@@ -120,6 +120,7 @@ def inspect_legacy(root: Path | None = None) -> dict:
         "effective_compose_sha256": hashlib.sha256(effective.encode("utf-8")).hexdigest(),
         "last_successful_operation": "legacy-inspection",
         "compose_project": project_name,
+        "legacy_compose": source_channel == "beta" and configured_image == LEGACY_REF,
     }
 
 

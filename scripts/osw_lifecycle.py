@@ -67,9 +67,9 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _verify_recorded_deployment(record: dict) -> None:
     try:
-        from scripts.lifecycle_legacy import inspect_legacy
+        from scripts.lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
     except ModuleNotFoundError:
-        from lifecycle_legacy import inspect_legacy
+        from lifecycle_legacy import inspect_legacy, migrate_legacy_beta_pin
     installed = inspect_legacy()
     for field in ("channel", "version", "git_commit", "image_id",
                   "database_schema_version", "effective_compose_sha256"):
@@ -104,6 +104,10 @@ def _adopt_verified_existing_installation(requested: str) -> None:
         installed = inspect_legacy()
         if installed["channel"] != requested:
             raise LifecycleBlocked("Existing installation channel differs from the requested channel")
+        # Pin legacy Beta before recording metadata. The migration re-verifies
+        # the running image and effective Compose target before returning.
+        if requested == "beta" and installed.get("legacy_compose"):
+            installed = migrate_legacy_beta_pin(ROOT)
         if requested == "stable":
             if not host.bundle_mode():
                 raise LifecycleBlocked("Stable adoption requires an independently verified release bundle")
@@ -591,6 +595,9 @@ def dispatch(argv: list[str] | None = None) -> int:
         except ModuleNotFoundError:
             from lifecycle_legacy import inspect_legacy
         discovered = inspect_legacy()
+        target = "beta" if args.beta else "stable" if args.stable else discovered["channel"]
+        if target != discovered["channel"]:
+            raise LifecycleBlocked("Cross-channel update requires a verified bidirectional migration; refusing to alter deployment")
         _adopt_verified_existing_installation(discovered["channel"])
         record = read(METADATA)
         if record is None:
