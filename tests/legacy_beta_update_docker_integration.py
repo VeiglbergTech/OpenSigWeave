@@ -319,7 +319,7 @@ def _make_wrappers(tool_dir: Path) -> tuple[str, str]:
           "$real" "$@"
           status=$?
           [ "$status" -eq 0 ] || exit "$status"
-          printf 'docker image tag %s %s\n' "$3" "$4" >> "$OSW_IT_TRACE"
+          printf 'docker image tag %s %s\\n' "$3" "$4" >> "$OSW_IT_TRACE"
           if [ -n "${OSW_IT_FAIL_AFTER_TAG_MARKER:-}" ] && [ -f "$OSW_IT_FAIL_AFTER_TAG_MARKER" ]; then
             rm -f "$OSW_IT_FAIL_AFTER_TAG_MARKER"
             exit 97
@@ -333,23 +333,23 @@ def _make_wrappers(tool_dir: Path) -> tuple[str, str]:
         fi
         if [ "$1" = compose ] && [ "$2" = build ]; then
           "$OSW_IT_PYTHON" "$OSW_IT_PREPARE_DOCKERFILE" "$PWD" || exit 99
-          printf 'docker compose build\n' >> "$OSW_IT_TRACE"
+          printf 'docker compose build\\n' >> "$OSW_IT_TRACE"
         fi
         exec "$real" "$@"
     """)
     git_wrapper = textwrap.dedent("""\
         #!/bin/sh
         if [ "$1" = remote ] && [ "$2" = get-url ] && [ "$3" = origin ]; then
-          printf '%s\n' "$OSW_IT_APPROVED_ORIGIN"
+          printf '%s\\n' "$OSW_IT_APPROVED_ORIGIN"
           exit 0
         fi
         if [ "$1" = merge ] || [ "$1" = checkout ] || [ "$1" = switch ]; then
-          printf 'git %s\n' "$*" >> "$OSW_IT_TRACE"
+          printf 'git %s\\n' "$*" >> "$OSW_IT_TRACE"
         fi
         "$OSW_IT_REAL_GIT" "$@"
         status=$?
         if [ "$status" -ne 0 ]; then
-          printf 'git failed exit=%s command=%s\n' "$status" "$*" >> "$OSW_IT_TRACE"
+          printf 'git failed exit=%s command=%s\\n' "$status" "$*" >> "$OSW_IT_TRACE"
         fi
         exit "$status"
     """)
@@ -357,6 +357,12 @@ def _make_wrappers(tool_dir: Path) -> tuple[str, str]:
         path = tool_dir / name
         path.write_text(contents, encoding="utf-8")
         os.chmod(path, 0o700)
+        _assert(contents.splitlines()[0] == "#!/bin/sh",
+                f"The {name} integration adapter lost its executable shebang")
+        syntax = subprocess.run(["sh", "-n", str(path)], text=True,
+                                capture_output=True, check=False)
+        _assert(syntax.returncode == 0,
+                f"The {name} integration adapter is invalid shell syntax")
     return docker_bin, git_bin
 
 
@@ -603,7 +609,7 @@ def run() -> None:
         trace_lines = trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
         git_failures = "\n".join(line for line in trace_lines if line.startswith("git failed "))
         _assert(channel.returncode == 4,
-                "Unapproved Beta-to-Stable channel switch was accepted "
+                "Stable request did not reach the expected fail-closed lifecycle rejection "
                 f"(exit={channel.returncode})\n{channel_detail.strip()}\n{git_failures}")
         _assert((root / ".env").read_bytes() == initial_env_bytes
                 and not (root / ".opensigweave" / "lifecycle.json").exists()
