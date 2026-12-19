@@ -591,7 +591,13 @@ def run() -> None:
 
         # A Stable request must fail before pinning or writing lifecycle state.
         channel = _bootstrap(root, target_sha, payload, ["update", "--stable"], env, check=False)
-        _assert(channel.returncode == 4, "Unapproved Beta-to-Stable channel switch was accepted")
+        channel_detail = channel.stdout + "\n" + channel.stderr
+        for secret in CLEANUP.get("secret_values", []):
+            if secret:
+                channel_detail = channel_detail.replace(secret, "[redacted]")
+        _assert(channel.returncode == 4,
+                "Unapproved Beta-to-Stable channel switch was accepted "
+                f"(exit={channel.returncode})\n{channel_detail.strip()}")
         _assert((root / ".env").read_bytes() == initial_env_bytes
                 and not (root / ".opensigweave" / "lifecycle.json").exists()
                 and _image_id(PINNED_IMAGE, cwd=root) is None,
