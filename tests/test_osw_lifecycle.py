@@ -89,6 +89,29 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(cli.main(["update"]), 4)
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", side_effect=[None, fixture("beta")])
+    @patch.object(cli, "_adopt_verified_existing_installation")
+    @patch("scripts.lifecycle_legacy.inspect_legacy", return_value=fixture("beta"))
+    @patch.object(cli, "_verify_recorded_deployment")
+    @patch.object(cli, "_update_verified_beta", return_value=0)
+    @patch.object(cli, "_offer_cleanup_after_cutover")
+    def test_existing_beta_without_metadata_is_verified_and_adopted_before_update(
+            self, cleanup, update, verify, inspect, adopt, reader):
+        self.assertEqual(cli.main(["update"]), 0)
+        adopt.assert_called_once_with("beta")
+        verify.assert_called_once_with(fixture("beta"))
+        update.assert_called_once_with(fixture("beta"), unittest.mock.ANY)
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
+    @patch.object(cli, "read", side_effect=[None, fixture("beta")])
+    @patch.object(cli, "_adopt_verified_existing_installation")
+    @patch("scripts.lifecycle_legacy.inspect_legacy", return_value=fixture("beta"))
+    def test_legacy_migration_preserves_channel_and_rejects_explicit_change(
+            self, inspect, adopt, reader):
+        self.assertEqual(cli.main(["update", "--stable"]), 4)
+        adopt.assert_called_once_with("beta")
+
+    @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "read", return_value=fixture("beta"))
     @patch.object(cli, "_repair_verified_beta", return_value=0)
     @patch.object(cli, "_offer_cleanup_after_cutover")
