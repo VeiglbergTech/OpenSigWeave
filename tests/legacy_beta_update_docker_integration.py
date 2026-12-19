@@ -560,8 +560,18 @@ def run() -> None:
                 and "OSW_RELEASE_TAG=" + BETA_ENGINE_TAG in variables,
                 "Built legacy image is missing exact Beta source provenance")
 
-        _compose(root, "up", "-d", "--no-build", "--wait", "--wait-timeout", "300",
-                 env=env, timeout=600)
+        try:
+            _compose(root, "up", "-d", "--no-build", "--wait", "--wait-timeout", "300",
+                     env=env, timeout=600)
+        except IntegrationFailure as exc:
+            logs = _compose(root, "logs", "--no-color", "--timestamps", env=env,
+                            timeout=120, check=False)
+            detail = logs.stdout + "\n" + logs.stderr
+            for secret in CLEANUP.get("secret_values", []):
+                if secret:
+                    detail = detail.replace(secret, "[redacted]")
+            tail = "\n".join(detail.strip().splitlines()[-100:])
+            raise IntegrationFailure(f"Legacy deployment did not become healthy: {exc}\n{tail}") from exc
         legacy_cid = _compose(root, "ps", "-q", "opensigweave", env=env).stdout.strip()
         _assert(bool(legacy_cid), "Isolated legacy Beta application container did not start")
         running_image = _docker("container", "inspect", "--format", "{{.Image}}", legacy_cid,
