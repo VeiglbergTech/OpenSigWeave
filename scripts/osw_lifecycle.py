@@ -138,6 +138,33 @@ def _adopt_verified_existing_installation(requested: str) -> None:
                     or release_commit_sha(release) != installed["git_commit"]):
                 raise LifecycleBlocked("Stable release bundle is not the latest approved published release")
         atomic_write(METADATA, installed)
+        if requested == "beta":
+            try:
+                from scripts.lifecycle_legacy import recover_legacy_beta_pin
+            except ModuleNotFoundError:
+                from lifecycle_legacy import recover_legacy_beta_pin
+            try:
+                # Finalize the committed pin migration only after metadata is
+                # durable, using the same strict live-state checks as startup
+                # recovery. Then confirm adoption still describes the live
+                # deployment before allowing this invocation to update it.
+                recover_legacy_beta_pin(ROOT)
+                verified = inspect_legacy()
+                identity = ("channel", "version", "git_commit", "image_id",
+                            "database_schema_version", "effective_compose_sha256",
+                            "compose_project")
+                if any(verified.get(field) != installed.get(field) for field in identity):
+                    raise LifecycleBlocked(
+                        "Lifecycle metadata does not match the finalized Beta deployment"
+                    )
+            except Exception:
+                # This function only adopts an installation when metadata did
+                # not exist at entry. Remove our tentative record if recovery
+                # had to roll the pin back, leaving the verified legacy state
+                # available for a safe retry.
+                if (not METADATA.is_symlink() and read(METADATA) == installed):
+                    METADATA.unlink(missing_ok=True)
+                raise
 
 
 def _install_verified_beta() -> None:

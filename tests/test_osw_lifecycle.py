@@ -291,13 +291,16 @@ class LifecycleCliTests(unittest.TestCase):
                  patch.object(cli, "JOURNAL", journal), \
                  patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
                  patch("scripts.deploy_common.pristine"), \
-                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=legacy_record), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy",
+                       side_effect=[legacy_record, migrated]), \
                  patch("scripts.lifecycle_legacy.migrate_legacy_beta_pin",
                        side_effect=lambda *a: (events.append("migration"), migrated)[1]), \
                  patch("scripts.lifecycle_metadata.atomic_write",
-                       side_effect=lambda *a: events.append("metadata")):
+                       side_effect=lambda *a: events.append("metadata")), \
+                 patch("scripts.lifecycle_legacy.recover_legacy_beta_pin",
+                       side_effect=lambda *a: events.append("recovery")):
                 cli._adopt_verified_existing_installation("beta")
-            self.assertEqual(events, ["migration", "metadata"])
+            self.assertEqual(events, ["migration", "metadata", "recovery"])
 
     def test_failed_legacy_migration_never_writes_lifecycle_metadata(self):
         legacy_record = {**fixture("beta"), "compose_project": "existing",
