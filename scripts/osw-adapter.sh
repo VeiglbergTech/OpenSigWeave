@@ -1188,12 +1188,12 @@ def legacy_snapshot(path, allowed=None):
             rows[rel] = {"kind": "link", "target": os.readlink(item)}
         elif stat.S_ISDIR(info.st_mode):
             trusted_directory(item)
-            require(allowed is not None and allowed(item, True), "Unknown legacy directory; no changes made")
+            require(allowed is not None and allowed(item, True), f"OSW-ADP-019 path={item}: Unknown legacy directory; no changes made")
             rows[rel] = {"kind": "directory", "mode": stat.S_IMODE(info.st_mode)}
             for child in sorted(item.iterdir()):
                 visit(child)
         else:
-            require(allowed is None or allowed(item, False), "Unknown legacy file; no changes made")
+            require(allowed is None or allowed(item, False), f"OSW-ADP-019 path={item}: Unknown legacy file; no changes made")
             total += info.st_size
             require(total <= 256 * 1024 * 1024, "Legacy storage exceeds migration inspection budget; review archived releases and backups")
             raw = regular(item, LIMIT_JOURNAL, allow_empty=True)
@@ -1742,18 +1742,26 @@ def verified_bootstrap_script(script_path):
 
 def bootstrap_credentials(script, args, credentials=None):
     require(args.action in ("install", "repair") and args.engine_url
-            and (args.registration_token_stdin or args.key_stdin)
+            and (args.registration_token_stdin or getattr(args, "registration_token_prompt", False) or args.key_stdin)
             and args.commit and args.channel and args.engine_version and args.script_sha256,
             "Use the complete Engine-generated bootstrap command")
     require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(verified_bootstrap_script(script)),
             args.script_sha256), "Bootstrap script SHA-256 mismatch")
     endpoint(args.engine_url)
-    with os.fdopen(3, "rb", closefd=False) as input_stream:
-        require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
-        raw_secret = input_stream.read(4097).rstrip(b"\n")
+    if getattr(args, "registration_token_prompt", False):
+        # Never echoed, never in argv/env/logs; read directly from the terminal.
+        import getpass
+        try:
+            raw_secret = getpass.getpass("OpenSigWeave one-time registration token: ").strip().encode("ascii")
+        except (EOFError, KeyboardInterrupt, UnicodeEncodeError, OSError):
+            raise Refused("Registration token prompt unavailable or cancelled") from None
+    else:
+        with os.fdopen(3, "rb", closefd=False) as input_stream:
+            require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
+            raw_secret = input_stream.read(4097).rstrip(b"\n")
     require(re.fullmatch(rb"[!-~]{32,4096}", raw_secret), "Invalid bootstrap credential or registration token")
     secret_text = raw_secret.decode("ascii")
-    if args.registration_token_stdin:
+    if args.registration_token_stdin or getattr(args, "registration_token_prompt", False):
         if args.action == "repair" and credentials is not None and not getattr(args, "replace_credential", False):
             return credentials
         requested = exchange_registration_token(args.engine_url, secret_text, MAILCOW_ROOT)
@@ -1804,6 +1812,8 @@ def parse(argv):
     parser.add_argument("--engine-url")
     parser.add_argument("--registration-token-stdin", action="store_true",
                         help="Read one-time Engine registration token from invoking stdin, never argv")
+    parser.add_argument("--registration-token-prompt", action="store_true",
+                        help="Securely prompt on the terminal for the one-time registration token")
     parser.add_argument("--key-stdin", action="store_true", help="Read Engine credential from invoking stdin, never argv")
     parser.add_argument("--commit")
     parser.add_argument("--channel", choices=("beta", "stable"))
@@ -1812,9 +1822,9 @@ def parse(argv):
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
-    require(not (args.registration_token_stdin and args.key_stdin),
-            "Specify either --registration-token-stdin or --key-stdin, not both")
-    require(args.action in ("install", "repair") or not any((args.engine_url, args.registration_token_stdin,
+    require(sum(map(bool, (args.registration_token_stdin, args.registration_token_prompt, args.key_stdin))) <= 1,
+            "Specify only one of --registration-token-prompt, --registration-token-stdin or --key-stdin")
+    require(args.action in ("install", "repair") or not any((args.engine_url, args.registration_token_stdin, args.registration_token_prompt,
                                                              args.key_stdin, args.commit, args.channel,
                                                              args.engine_version, args.script_sha256)),
             "Bootstrap options are install/repair-only")
@@ -2038,7 +2048,7 @@ def main(script, argv):
         require(args.action in ("install", "update", "repair"), "Unsupported lifecycle action")
         if args.action == "update":
             require(active, "Install the adapter before updating")
-        bootstrap = any((args.engine_url, args.registration_token_stdin, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
+        bootstrap = any((args.engine_url, args.registration_token_stdin, args.registration_token_prompt, args.key_stdin, args.commit, args.channel, args.engine_version, args.script_sha256))
         if bootstrap or credentials is None:
             credentials = bootstrap_credentials(script, args, credentials)
         engine, key = credentials["engine_url"], credentials["key"]

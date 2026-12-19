@@ -3169,7 +3169,13 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
             payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
         return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
     try:
-        if payload.action in ("install", "repair"):
+        if payload.action == "update":
+            from core.adapter_build_manifest import load_build_manifest
+            manifest = load_build_manifest()
+            if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+                raise ValueError("Engine target changed")
+            command = install_command(desired, manifest, action="update")
+        elif payload.action in ("install", "repair"):
             from core.adapter_build_manifest import load_build_manifest
             from core.adapter_registration import derive_adapter_id, issue_registration_token
             manifest = load_build_manifest()
@@ -3202,10 +3208,11 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
                 replaces_credential_id=replaces_id,
             )
             db.commit()
-            command = install_command(desired, manifest, raw_token, action=payload.action)
+            command = install_command(desired, manifest, action=payload.action)
             response.headers["Cache-Control"] = "no-store, private"
             return {
                 "command": command,
+                "registration_token": raw_token,
                 "adapter_id": adapter_id,
                 "token_expires_at": token_row.expires_at.isoformat(),
             }
@@ -3298,13 +3305,14 @@ def replace_mail_adapter_credential(
             replaces_credential_id=existing.id,
         )
         db.commit()
-        command = install_command(desired, manifest, raw_token, action="repair")
+        command = install_command(desired, manifest, action="repair")
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
         db.rollback()
         return setup_errors.error("command_integrity", "Could not generate credential replacement command.", 409)
     response.headers["Cache-Control"] = "no-store, private"
     return {
         "command": command,
+        "registration_token": raw_token,
         "adapter_id": existing.adapter_id,
         "replaces_credential_id": existing.id,
         "token_expires_at": token_row.expires_at.isoformat(),
