@@ -580,7 +580,21 @@ def dispatch(argv: list[str] | None = None) -> int:
         latest_release(stable_only=True)
         raise LifecycleBlocked("Stable host install not enabled until verified Stable bundle and immutable image pinning are integrated")
     if record is None:
-        raise LifecycleBlocked("Missing verified deployment metadata; legacy install migration requires explicit provenance inspection")
+        # Older managed installations predate lifecycle.json. Reconstruct it
+        # only from the same live deployment evidence used to verify recorded
+        # deployments (source release, Compose identity, image provenance,
+        # health, schema and filesystem layout). Keep the discovered channel;
+        # an explicit --beta/--stable request is checked below and cannot
+        # silently convert a legacy installation during metadata migration.
+        try:
+            from scripts.lifecycle_legacy import inspect_legacy
+        except ModuleNotFoundError:
+            from lifecycle_legacy import inspect_legacy
+        discovered = inspect_legacy()
+        _adopt_verified_existing_installation(discovered["channel"])
+        record = read(METADATA)
+        if record is None:
+            raise LifecycleBlocked("Verified legacy deployment metadata migration did not persist")
     # Persisted values are advisory until the live runtime and the source
     # manifest independently corroborate them. This is intentionally a
     # read-only check before any update argument is passed downstream.
