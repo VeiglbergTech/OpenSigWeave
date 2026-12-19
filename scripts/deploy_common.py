@@ -16,7 +16,47 @@ import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
 
-ROOT = Path(__file__).resolve().parents[1]
+def _runtime_root() -> Path:
+    """Honor alternate roots only for an active, private bootstrap toolchain."""
+    default = Path(__file__).resolve().parents[1]
+    target = os.environ.get("OSW_UPDATER_BOOTSTRAP_TARGET")
+    if not target:
+        return default
+    requested = os.environ.get("OSW_ROOT")
+    code = os.environ.get("OSW_CODE_ROOT")
+    if (not requested or not code or not re.fullmatch(r"[a-f0-9]{40}", target)):
+        raise RuntimeError("Invalid updater bootstrap runtime")
+    root = Path(requested).resolve()
+    expected_code = root / ".opensigweave" / "updater-toolchains" / target
+    if Path(code).resolve() != expected_code:
+        raise RuntimeError("Updater bootstrap code root does not match its installation")
+    state = root / ".opensigweave"
+    active = state / "updater-bootstrap-active.json"
+    try:
+        if (state.is_symlink() or state.stat().st_mode & 0o077
+                or state.stat().st_uid != os.geteuid() or active.is_symlink()):
+            raise ValueError("unsafe bootstrap state")
+        fd = os.open(active, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            metadata = os.fstat(fd)
+            if (not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o600
+                    or metadata.st_size > 8192):
+                raise ValueError("invalid activation file")
+            with os.fdopen(fd, "r", encoding="utf-8") as stream:
+                fd = -1
+                record = json.load(stream)
+        finally:
+            if fd != -1:
+                os.close(fd)
+        if (not isinstance(record, dict) or record.get("format") != "osw-updater-active-v1"
+                or record.get("target") != target or record.get("channel") not in ("beta", "main")):
+            raise ValueError("activation record mismatch")
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        raise RuntimeError("Updater bootstrap activation is invalid") from exc
+    return root
+
+
+ROOT = _runtime_root()
 CHANNELS = ("dev", "beta", "main")
 _LOCK_STATE = threading.local()
 _INHERITED_LOCK_ENV = "OSW_DEPLOYMENT_LOCK_FD"

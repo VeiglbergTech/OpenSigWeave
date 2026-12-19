@@ -17,7 +17,12 @@ try:
 except ModuleNotFoundError:
     from lifecycle_metadata import MetadataError, read
 
-ROOT = Path(__file__).resolve().parents[1]
+try:
+    from scripts.deploy_common import _runtime_root
+except ModuleNotFoundError:
+    from deploy_common import _runtime_root
+
+ROOT = _runtime_root()
 METADATA = ROOT / ".opensigweave" / "lifecycle.json"
 JOURNAL = ROOT / ".opensigweave" / "lifecycle-transaction.json"
 
@@ -28,7 +33,8 @@ class LifecycleBlocked(Exception):
 
 def _execute(script: str, *args: str) -> int:
     """Delegate only to existing audited managers, preserving exit status."""
-    path = ROOT / "scripts" / script
+    code_root = Path(os.environ.get("OSW_CODE_ROOT", ROOT)).resolve()
+    path = code_root / "scripts" / script
     try:
         from scripts import deploy_common as host
     except ModuleNotFoundError:
@@ -546,6 +552,18 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
 
 def _dispatch_locked(argv: list[str] | None = None) -> int:
     args = _args(argv)
+    # Refresh the updater itself from the installed channel before lifecycle
+    # metadata/recovery gates. The target marker guarantees one restart.
+    try:
+        from scripts.updater_bootstrap import bootstrap, restart_for_bootstrap
+        from scripts.deploy_common import current_channel
+    except ModuleNotFoundError:
+        from updater_bootstrap import bootstrap, restart_for_bootstrap
+        from deploy_common import current_channel
+    target_updater = bootstrap(ROOT, current_channel())
+    if target_updater:
+        restart_for_bootstrap(target_updater, ROOT,
+                              list(sys.argv[1:] if argv is None else argv))
     # Resolve a process-interrupted legacy image pin before considering any
     # fresh lifecycle transaction or updater operation.
     try:
