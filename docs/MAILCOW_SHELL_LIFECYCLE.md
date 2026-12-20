@@ -2,7 +2,7 @@
 
 PR #57 introduced the Mailcow lifecycle entry point, now implemented at `adapters/mailcow/osw-adapter.sh`; `scripts/osw-adapter.sh` remains a compatibility wrapper for the same administrative
 entry point. The Engine's immutable build inventory now includes the script
-and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
+and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [OSW-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
 
 ## Host contract and prerequisites
 
@@ -180,7 +180,7 @@ time independently.
 
 Keep normal production manifests non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated before beta → main. WAL-TEST-01 live acceptance is also required before closing Issue #66. Regular beta builds are eligible for testing after verified CI; the live acceptance does not gate merge to `dev` or normal CI-gated promotion from `dev` to `beta`. Historical distribution programs remain solely as regression fixtures and
+have been validated before beta → main. OSW-TEST-01 live acceptance is also required before closing Issue #66. Regular beta builds are eligible for testing after verified CI; the live acceptance does not gate merge to `dev` or normal CI-gated promotion from `dev` to `beta`. Historical distribution programs remain solely as regression fixtures and
 are excluded from the Engine image. Legacy report parsing is retained only
 for migration; it never certifies the current lifecycle. Main and Stable require separate live acceptance.
 

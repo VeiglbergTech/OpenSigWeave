@@ -58,7 +58,7 @@ decision, the affected code, and the actual Prompt-02 treatment.
   fail-closed safety**.
 - `beta` may advance only by its existing automated verified promotion.
   `main` and Release 2 remain unapproved. No changes were made to
-  `WAL-TEST-01`. Issues #14, #34 and #36 remain open.
+  `OSW-TEST-01`. Issues #14, #34 and #36 remain open.
 
 **Next:** Prompt 03 — refine internal adapter capabilities and technical
 error semantics only where actual gaps are demonstrated.

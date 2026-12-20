@@ -207,7 +207,7 @@ Update backups remain **optional**. If a configured backup fails, continuing req
 
 ## Documentation
 
-The in-repository documentation remains the current reference while the separate [OpenSigWeave documentation repository](https://github.com/VeiglbergTech/OpenSigWeave-Docs/tree/dev) is being prepared. The planned website, [docs.veiglbergtech.com](https://docs.veiglbergtech.com), is **not yet published**.
+The in-repository documentation remains the current reference while the separate [OpenSigWeave documentation repository](https://github.com/VeiglbergTech/OpenSigWeave-Docs/tree/dev) is being prepared. The planned website, [docs.example.com](https://docs.example.com), is **not yet published**.
 
 | Documentation | Description |
 | --- | --- |

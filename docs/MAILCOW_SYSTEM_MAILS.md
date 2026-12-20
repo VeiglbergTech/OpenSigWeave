@@ -133,7 +133,7 @@ record Mailcow Git revision, Postfix `postconf -n` / `postconf -P` as
 applicable, actual listener, queue ID, envelope and authenticated user
 (redacted), Rspamd symbol result, Engine decision, recipient's complete raw
 `.eml`, body/attachment hashes and final DKIM verification. Never store
-secrets, live mail or credentials. WAL-TEST-01 is outside this prompt.
+secrets, live mail or credentials. OSW-TEST-01 is outside this prompt.
 
 | ID | Isolated test | Expected result |
 | --- | --- | --- |

@@ -49,9 +49,9 @@ class MailcowAclTrustTests(unittest.TestCase):
         self.addCleanup(p_td.stop)
         self.addCleanup(p_pr.stop)
 
-    def test_wal_test_01_reproduced_acl_rejected_then_authorized_and_revoked(self):
+    def test_generic_mailcow_acl_rejected_then_authorized_and_revoked(self):
         self._patch_trust_io()
-        # WAL-TEST-01: named user rwx + mask rwx + default ACL
+        # OSW-TEST-01: named user rwx + mask rwx + default ACL
         wal_acl = _pack_acl(
             (mount._ACL_TAG_USER, 0x07, self.admin.pw_uid),
             (mount._ACL_TAG_MASK, 0x07, 0xFFFFFFFF),
@@ -201,7 +201,7 @@ class MailcowAclTrustTests(unittest.TestCase):
         before_default = os.getxattr(self.root, "system.posix_acl_default")
 
         with patch.object(mount, "_root_docker_socket_group", return_value=None):
-            # 1. Unauthorized WAL-TEST-01 layout rejected from real kernel xattr
+            # 1. Unauthorized OSW-TEST-01 layout rejected from real kernel xattr
             detail = mount._acl_writer_detail(self.root, allowed_uids=frozenset())
             self.assertIsNotNone(detail)
             self.assertEqual(detail[0], f"ACCESS_ACL_UID_{uid}_WRITABLE")

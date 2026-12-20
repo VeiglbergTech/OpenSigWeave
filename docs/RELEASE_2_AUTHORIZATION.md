@@ -102,7 +102,7 @@ authorizes or blocks the backend.
 - Production OIDC/AD, revoked-user propagation, a full browser/WebSocket
   acceptance matrix, service account rotation and backup/restore remain
   separate release gates. This work does not close #14, #34 or #36 or
-  authorize live tests on WAL-TEST-01.
+  authorize live tests on OSW-TEST-01.
 
 ## Disposable verification
 

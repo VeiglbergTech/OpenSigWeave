@@ -1,7 +1,7 @@
 # OpenSigWeave 2026.12-beta — reported Mailcow/SOGo large-message live test record
 
 **Date:** 2026-12-13 (Europe/Berlin)  
-**Environment:** operator-reported WAL-TEST-01, test VM with Mailcow, OpenSigWeave and Authentik  
+**Environment:** operator-reported OSW-TEST-01, test VM with Mailcow, OpenSigWeave and Authentik
 **Repository source:** beta and dev both observed at `96a868e0c38a252b1ceec18855f4a8bdfef85919` before this documentation change. Adapter files on host/container were hash-matched with each other, but this record does **not** independently verify that the running worker loaded that commit.  
 **Evidence classification:** operator-reported live observations and excerpts of Rspamd log, not a fully captured or independently audited SMTP test artifact. No customer message content or API keys recorded.
 
@@ -30,7 +30,7 @@ Other tiny messages (`task_size=786`, `795`) occurred in logs and are not counte
 ### Attachment integrity and DKIM
 
 - Operator reported **four** PowerShell `Get-FileHash -Algorithm SHA256` comparisons as `OK` for original vs received PDFs. Original filenames/digests were not shared and therefore cannot be independently rechecked; do not extend the claim to all files in every test.
-- Recipient-side Rspamd result showed `DKIM_TRACE [dev.veiglbergtech.com:+]`, `R_DKIM_ALLOW [dev.veiglbergtech.com:s=dkim]`, and `R_DKIM_ALIGNED [strict]` for an inspected delivered message. This demonstrates positive DKIM on that message, not every delivery.
+- Recipient-side Rspamd result showed `DKIM_TRACE [example.com:+]`, `R_DKIM_ALLOW [example.com:s=dkim]`, and `R_DKIM_ALIGNED [strict]` for an inspected delivered message. This demonstrates positive DKIM on that message, not every delivery.
 - A separate metadata exporter reported HTTP 413 in one large-message run; the corresponding Rspamd mail action was `no action`. Investigate that integration independently; its exporter failure must not be silently treated as a successful export.
 - `CLAM_VIRUS_FAIL` was seen on some earlier deliveries; it does not explain the size preflight rejections and is an outstanding security-scanning concern.
 
@@ -49,7 +49,7 @@ The two-message test **passes for the specific VM, test messages and operator-re
 
 ## Remaining beta acceptance and cleanup
 
-- Remove temporary local `OpenSigWeave size diagnostic` logger from WAL-TEST-01 after saving sanitized evidence; file edits on a managed installation must use the official integrity-aware update path. Confirm exact adapter bytes match the pinned beta SHA and fully recreate the Rspamd container after a tested replacement. Do not equate `rspamadm configtest` alone with SMTP success.
+- Remove temporary local `OpenSigWeave size diagnostic` logger from OSW-TEST-01 after saving sanitized evidence; file edits on a managed installation must use the official integrity-aware update path. Confirm exact adapter bytes match the pinned beta SHA and fully recreate the Rspamd container after a tested replacement. Do not equate `rspamadm configtest` alone with SMTP success.
 - **SOGo follow-up regression:** operator reported all five requested scenarios successful on 2026-12-13; see the addendum below. Independent sanitized per-message logs/hash/DKIM results were not archived, so this is an operator-reported beta test pass rather than a universal or production certification.
 - Run an explicit unsupported/malformed/protected MIME and failure-policy negative test if the beta acceptance matrix requires it; no weakening of fail-closed enforcement.
 - Keep the 50/50-MiB defaults for normal installations; 95/100 MiB is the operator's staging setting with Postfix's unchanged 100-MiB ceiling. Observe SOGo/client upload limits and downstream message-size expansion.
@@ -69,7 +69,7 @@ Record scenario, SHA, mailclient version, MIME size, results, recipient DKIM ver
 
 ## Addendum — SOGo regression completion (2026-12-13)
 
-After the performance and parallelism checks, the operator reported **all five final SOGo regression tests passed** on WAL-TEST-01, using the optimized Rspamd adapter:
+After the performance and parallelism checks, the operator reported **all five final SOGo regression tests passed** on OSW-TEST-01, using the optimized Rspamd adapter:
 
 | Scenario | Operator-reported outcome |
 | --- | --- |
@@ -87,9 +87,9 @@ The operator confirmed the complete requested test set passed, including expecte
 
 ## Domain-policy synchronisation: beta promotion checkpoint (2026-12-14)
 
-WAL-TEST-01 is currently a **manually installed** Mailcow adapter, with the five source adapter files verified byte-for-byte against beta commit `96a868e0c38a252b1ceec18855f4a8bdfef85919`. The mailserver-local v2 domain policy still has the December 6 snapshot with `dev.veiglbergtech.com: true`, whereas the operator reports the OpenSigWeave UI currently has **Signature required: Off**. No managed Mailcow policy systemd timer or cron synchronization was found. The local policy file remains readable by Rspamd after the operator corrected its owner to root.
+OSW-TEST-01 is currently a **manually installed** Mailcow adapter, with the five source adapter files verified byte-for-byte against beta commit `96a868e0c38a252b1ceec18855f4a8bdfef85919`. The mailserver-local v2 domain policy still has the December 6 snapshot with `example.com: true`, whereas the operator reports the OpenSigWeave UI currently has **Signature required: Off**. No managed Mailcow policy systemd timer or cron synchronization was found. The local policy file remains readable by Rspamd after the operator corrected its owner to root.
 
-The dev installer has been extended to **validate and preserve an existing v2 policy snapshot on explicit unmanaged adoption** and include it in the legacy recovery archive, rather than deleting it or bypassing verification. The existing policy is still authoritative until an authenticated API sync has been confirmed. This is a staged implementation change, **not an assertion that adoption has run on WAL-TEST-01**.
+The dev installer has been extended to **validate and preserve an existing v2 policy snapshot on explicit unmanaged adoption** and include it in the legacy recovery archive, rather than deleting it or bypassing verification. The existing policy is still authoritative until an authenticated API sync has been confirmed. This is a staged implementation change, **not an assertion that adoption has run on OSW-TEST-01**.
 
 **Release gate:** Run exact-SHA CI checks and use only the repository's existing non-force fast-forward `dev -> beta` promotion. After promotion, perform explicit staged `prepare` / `activate` acceptance, verify that the host timer synchronizes the UI's policy to mailserver-local `false`, and retest optional delivery and required-domain fail-closed behavior. Do not treat source CI alone as Mailcow production acceptance. The pending S/MIME/OpenPGP per-domain policy extension is explicitly deferred until these acceptance tests are complete.
 
@@ -99,4 +99,4 @@ The manual Mailcow installation includes a canonical `domain_policy_file = "/etc
 
 ## Follow-up release checkpoint: matching existing Engine key (2026-12-14)
 
-WAL-TEST-01 reported `/etc/opensigweave-mailcow/engine.key` owned by UID 0, mode `0600`, and exactly matching the already-active unmanaged Rspamd engine key (operator-confirmed without exposing secrets). The managed Mailcow installer had refused adoption merely because this preexisting trusted key was present. A dev-only fix now accepts **only** a matching, protected existing key while preserving it through error rollback, with negative tests for mismatched keys and weak permissions. The standard release process must first validate the entire current dev state, including recent CI workflow changes, before any fast-forward to beta. No managed installation has yet been activated on WAL-TEST-01.
+OSW-TEST-01 reported `/etc/opensigweave-mailcow/engine.key` owned by UID 0, mode `0600`, and exactly matching the already-active unmanaged Rspamd engine key (operator-confirmed without exposing secrets). The managed Mailcow installer had refused adoption merely because this preexisting trusted key was present. A dev-only fix now accepts **only** a matching, protected existing key while preserving it through error rollback, with negative tests for mismatched keys and weak permissions. The standard release process must first validate the entire current dev state, including recent CI workflow changes, before any fast-forward to beta. No managed installation has yet been activated on OSW-TEST-01.
