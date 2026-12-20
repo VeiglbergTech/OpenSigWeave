@@ -1,6 +1,6 @@
 # Mailcow ACL trust boundary and protected activation
 
-Issue: [#66](https://github.com/VeiglbergTech/OpenSigWeave/issues/66). Implementation draft: [#77](https://github.com/VeiglbergTech/OpenSigWeave/pull/77).
+Issue: [#66](https://github.com/VeiglbergTech/OpenSigWeave/issues/66). ACL implementation history: [#77](https://github.com/VeiglbergTech/OpenSigWeave/pull/77) (merged into `dev`).
 
 ## Reproduced host layout
 
