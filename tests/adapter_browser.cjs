@@ -102,7 +102,7 @@ async function test() {
     assert.ok(urlMatch, "verified bootstrap download URL missing");
     const download = new URL(urlMatch[1]);
     assert.equal(download.origin, "https://raw.githubusercontent.com");
-    assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/scripts/osw-adapter.sh");
+    assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/adapters/mailcow/osw-adapter.sh");
     assert.equal(download.username + download.password + download.search + download.hash, "");
     assert.ok(!(await box.textContent()).includes(key), "secret must not be rendered");
     assert.equal(await box.locator("[data-action]").count(),9);

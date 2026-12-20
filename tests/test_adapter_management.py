@@ -18,8 +18,8 @@ class AdapterManagementTests(unittest.TestCase):
         self.raw = b"#!/bin/bash\nexit 0\n"
         self.target = {"repository": "VeiglbergTech/OpenSigWeave", "source_commit": "a"*40,
                        "engine_version": "2026.12-beta", "channel": "beta", "installable": True,
-                       "manifest_verified": True, "files": [{"path": "scripts/osw-adapter.sh",
-                           "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "a"*40 + "/scripts/osw-adapter.sh",
+                       "manifest_verified": True, "files": [{"path": "adapters/mailcow/osw-adapter.sh",
+                           "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "a"*40 + "/adapters/mailcow/osw-adapter.sh",
                            "size": len(self.raw), "sha256": hashlib.sha256(self.raw).hexdigest()}]}
 
     def test_migrate_preferences_without_trust(self):
@@ -143,7 +143,7 @@ class AdapterManagementTests(unittest.TestCase):
             CommandRequest(action="install; reboot", config_revision="a"*64)
 
     def test_bootstrap_directory_policy_matches_host_manager(self):
-        shell = (Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh").read_text()
+        shell = (Path(__file__).resolve().parents[1] / "adapters/mailcow/osw-adapter.sh").read_text()
         shell = shell.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
         names = {"root_group_only", "safe_root_group_directory", "exchange_registration_token", "revoke_remote_credential"}
         manager = {node.name: node for node in ast.parse(shell).body

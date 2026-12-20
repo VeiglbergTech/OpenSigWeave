@@ -35,7 +35,7 @@ The SMTP temporary rejection retains only the original failure ID; it never
 exposes MIME headers, message content or parser exceptions. Unknown reasons
 are always logged as `MIME_REASON_UNKNOWN`. A Lua exception is identified by
 `MIME_REWRITE_EXCEPTION`, never by its exception text. The fixed-code table
-lives in `rspamd/opensigweave_mime.lua`.
+lives in `adapters/mailcow/rspamd/opensigweave_mime.lua`.
 
 `MIME_PART_CONTENT_TYPE_REQUIRED` concerns a MIME part without a required
 Content-Type. Ordinary **text/plain** leaves may legitimately omit this

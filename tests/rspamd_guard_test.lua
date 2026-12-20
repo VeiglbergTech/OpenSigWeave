@@ -1,4 +1,4 @@
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 -- CI fixture: the separately registered guard must reject authenticated mail
 -- when the injection callback is missing, but never affect incoming messages.
 local errors = {}
@@ -56,7 +56,7 @@ local function task_case(user)
     return task, status
 end
 
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered and registered.name == "OPENSIGWEAVE_GUARD")
 assert(registered.type == "postfilter")
 assert(registered.flags == "empty,nostat")
@@ -86,13 +86,13 @@ assert(check(lookup_error) == true and lookup_result.action == "soft reject",
 
 enabled = false
 registered = nil
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered == nil, "guard must remain opt-in")
 
 enabled = true
 failure_policy = "disabled"
 registered = nil
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered ~= nil, "global Disabled without Off evidence needs the opt-in guard")
 failure_policy = "enabled"
 
@@ -108,7 +108,7 @@ domain_policy_file = "/etc/rspamd/local.d/opensigweave-domain-policy.json"
 failure_policy = "disabled"
 rspamd_config.get_symbol_callback = function() return nil end
 registered = nil
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered ~= nil, "Disabled must still enforce domain-level On")
 local domain_guard = registered.callback
 local off, off_result = task_case("sender@optional.test")
@@ -125,7 +125,7 @@ assert(domain_guard(inbound_domain) == false and inbound_domain_result.action ==
     "unauthenticated incoming mail unaffected by opted-in guard")
 failure_policy = "enabled"
 registered = nil
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered and registered.callback(off) == true,
     "global Enabled must reject even with verified Off")
 domain_policy_file = nil
@@ -134,13 +134,13 @@ failure_policy = "enabled"
 for _, alias in ipairs({"standard", "tempfail", "strict", "light"}) do
     failure_policy = alias
     registered = nil
-    dofile("rspamd/opensigweave_guard.lua")
+    dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
     assert(registered ~= nil, "legacy enabled alias must register guard: " .. alias)
 end
 for _, alias in ipairs({"none", "fail_open", "disabled"}) do
     failure_policy = alias
     registered = nil
-    dofile("rspamd/opensigweave_guard.lua")
+    dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
     assert(registered ~= nil, "unknown required status must register guard: " .. alias)
 end
 
@@ -170,7 +170,7 @@ rspamd_config.get_all_opt = function(self, name)
 end
 failure_policy = "enabled"
 registered = nil
-dofile("rspamd/opensigweave_guard.lua")
+dofile("adapters/mailcow/rspamd/opensigweave_guard.lua")
 assert(registered ~= nil)
 local trusted_guard, trusted_guard_result = system_guard_case("auto-generated")
 assert(registered.callback(trusted_guard) == true

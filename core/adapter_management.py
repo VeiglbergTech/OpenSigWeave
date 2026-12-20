@@ -14,7 +14,7 @@ from core.adapter_manifest import REPOSITORY, COMMIT, VERSION, MAX_FILE
 
 ACTIONS = ("install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair")
 Action = Literal["install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair"]
-SCRIPT = "scripts/osw-adapter.sh"
+SCRIPT = "adapters/mailcow/osw-adapter.sh"
 DEFAULT_MAILCOW_ROOT = "/opt/mailcow"
 
 

@@ -199,7 +199,7 @@ ACLs are changed.
 
 ## Protected Rspamd runtime isolation and architectural trust boundary
 
-`scripts/mailcow_rspamd_runtime.py` isolates OpenSigWeave's static executable
+`adapters/mailcow/mailcow_rspamd_runtime.py` isolates OpenSigWeave's static executable
 Lua modules under `/var/lib/opensigweave-adapter/rspamd-runtime` (mounted
 read-only at `/etc/opensigweave-runtime`) with a root-only SHA-256 manifest at
 `/var/lib/opensigweave-adapter/private/rspamd-runtime-manifest.json` (`0600`):

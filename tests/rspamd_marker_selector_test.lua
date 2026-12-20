@@ -1,4 +1,4 @@
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 
 local captured_request = nil
 local registered_callback = nil
@@ -47,7 +47,7 @@ rspamd_config = {
   end,
 }
 
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 assert(type(registered_callback) == 'function', 'plugin callback not registered')
 
 local function text_part(content, html)

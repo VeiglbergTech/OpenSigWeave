@@ -166,19 +166,15 @@ class MailcowAclTrustTests(unittest.TestCase):
         from scripts import adapter_package as pkg
         from scripts import mailcow_setup as setup
         expected = {
-            *setup.FILES,
-            "scripts/sync_domain_policy.py",
-            "scripts/mailcow_setup.py",
-            setup.MOUNT_HELPER,
-            setup.LOCK_HELPER,
-            setup.MANAGER_HELPER,
-            setup.LIFECYCLE_HELPER,
-            setup.PACKAGE_HELPER,
-            setup.DISTRIBUTION_HELPER,
-            setup.TRUST_HELPER,
-            setup.COMPOSE_SNAPSHOT_HELPER,
-            setup.ACL_TRUST_HELPER,
-            setup.RSPAMD_RUNTIME_HELPER,
+            *(setup.SOURCE_PATHS.get(name, name) for name in setup.FILES),
+            setup.SOURCE_PATHS["scripts/sync_domain_policy.py"],
+            setup.SOURCE_PATHS["scripts/mailcow_setup.py"],
+            *(setup.SOURCE_PATHS.get(name, name) for name in (
+                setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER,
+                setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER,
+                setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER,
+                setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER,
+                setup.RSPAMD_RUNTIME_HELPER)),
         }
         self.assertEqual(set(pkg.ASSETS), expected)
         self.assertEqual(list(pkg.ASSETS), sorted(pkg.ASSETS))

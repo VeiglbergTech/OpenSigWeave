@@ -21,7 +21,7 @@ except ImportError:
 
 def _load_shell_module():
     import types
-    script = Path(__file__).resolve().parents[1] / "scripts/osw-adapter.sh"
+    script = Path(__file__).resolve().parents[1] / "adapters/mailcow/osw-adapter.sh"
     body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
     mod = types.ModuleType("osw_adapter_shell_reg_test")
     exec(compile(body, str(script), "exec"), mod.__dict__)

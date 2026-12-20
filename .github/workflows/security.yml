@@ -44,7 +44,7 @@ jobs:
           python3 - "$embedded" <<'PY'
           from pathlib import Path
           import sys
-          source = Path("scripts/osw-adapter.sh").read_text(encoding="utf-8")
+          source = Path("adapters/mailcow/osw-adapter.sh").read_text(encoding="utf-8")
           body = source.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
           compile(body, "osw-adapter.sh", "exec")
           Path(sys.argv[1]).write_text(body, encoding="utf-8")
@@ -150,7 +150,7 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          source = Path("scripts/osw-adapter.sh").read_text(encoding="utf-8")
+          source = Path("adapters/mailcow/osw-adapter.sh").read_text(encoding="utf-8")
           body = source.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
           compile(body, "osw-adapter.sh", "exec")
           Path("scripts/osw_adapter_embedded_scan.py").write_text(body, encoding="utf-8")

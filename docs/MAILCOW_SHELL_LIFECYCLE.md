@@ -1,6 +1,6 @@
 # Mailcow shell adapter lifecycle — staging
 
-PR #57 introduces `scripts/osw-adapter.sh` as the sole new administrative
+PR #57 introduced the Mailcow lifecycle entry point, now implemented at `adapters/mailcow/osw-adapter.sh`; `scripts/osw-adapter.sh` remains a compatibility wrapper for the same administrative
 entry point. The Engine's immutable build inventory now includes the script
 and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
 

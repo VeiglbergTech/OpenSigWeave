@@ -8,7 +8,7 @@ local target = assert(tonumber(arg[2]), "exact wire bytes required")
 local MIB = 1048576
 assert(target == math.floor(target) and target >= MIB and target <= 100 * MIB)
 
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function() return {
   random_hex = function() return "0123456789abcdef0123456789abcdef" end,
   encode_qp = function(value) return value end,  -- ASCII mock only

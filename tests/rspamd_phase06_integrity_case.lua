@@ -8,7 +8,7 @@ local MIB = 1048576
 assert(target == math.floor(target) and target >= MIB
   and target <= 100 * MIB, "target outside configured 1..100 MiB")
 assert(input_path ~= output_path, "input and output must be distinct")
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function() return {
   random_hex = function() return "0123456789abcdef0123456789abcdef" end,
   -- All synthetic decoded text is ASCII; real Rspamd QP must be tested separately.

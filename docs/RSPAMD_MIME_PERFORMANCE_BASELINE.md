@@ -8,10 +8,10 @@ Scope: benchmark harness and documentation only; production adapters remain unch
 
 ## 1. Current implementation and limits
 
-- `rspamd/opensigweave.lua`: select/inject locally, call engine for signature metadata and assets only, then pass finished message to `task:set_message`; standalone and multipart paths are separate. A complete email must never be sent to the engine.
-- `rspamd/opensigweave_mime.lua`: preflight and rewrite, 50 MiB input cap and 256 MIME parts; 65,536-byte individual part raw-header cap. Unchanged MIME body chunks can remain in their original representation; modified text is encoded anew.
-- `rspamd/opensigweave_cid.lua`: max six managed CID assets, 3 MiB base64 per image and 6 MiB aggregate, 50 MiB output cap; currently materializes mixed chunks with `tostring` and `table.concat`, then splits full message into headers/body, and finally concatenates the wrapped message again.
-- `rspamd/opensigweave.lua`: max 256 KiB top-level headers; CID API response size is separately bounded. Domain failure policy and the guard are intentionally not modified.
+- `adapters/mailcow/rspamd/opensigweave.lua`: select/inject locally, call engine for signature metadata and assets only, then pass finished message to `task:set_message`; standalone and multipart paths are separate. A complete email must never be sent to the engine.
+- `adapters/mailcow/rspamd/opensigweave_mime.lua`: preflight and rewrite, 50 MiB input cap and 256 MIME parts; 65,536-byte individual part raw-header cap. Unchanged MIME body chunks can remain in their original representation; modified text is encoded anew.
+- `adapters/mailcow/rspamd/opensigweave_cid.lua`: max six managed CID assets, 3 MiB base64 per image and 6 MiB aggregate, 50 MiB output cap; currently materializes mixed chunks with `tostring` and `table.concat`, then splits full message into headers/body, and finally concatenates the wrapped message again.
+- `adapters/mailcow/rspamd/opensigweave.lua`: max 256 KiB top-level headers; CID API response size is separately bounded. Domain failure policy and the guard are intentionally not modified.
 - Existing fixture/compatibility checks: `tests/rspamd_cid_test.lua`, `tests/rspamd_mime_matrix_test.lua`, `tests/rspamd_multipart_test.lua`, `tests/rspamd_injection_test.lua`, `tests/verify_rspamd_*.py`, and `.github/workflows/tests.yml`. Python fixture parsing is not native Rspamd coverage.
 
 The first limit is measured on the entire received MIME wire message, not original file bytes. A 100-MiB input cannot be promised a <=100-MiB output after adding a signature/CID.
@@ -92,7 +92,7 @@ The read-only advisory workflow `.github/workflows/rspamd-mime-baseline.yml` sep
 
 ## Phase 02 — CID chunk preservation (2026-12-12)
 
-Implementation: `rspamd/opensigweave_cid.lua` now exposes `wrap_chunks(task, message, assets)`, which returns a mixed array of Lua strings and original `rspamd_text` views. The production injector `rspamd/opensigweave.lua` sends this array directly to `task:set_message`. The legacy `wrap` API deliberately continues to return one Lua string for compatibility tests/callers; **do not use it as the production performance path**.
+Implementation: `adapters/mailcow/rspamd/opensigweave_cid.lua` now exposes `wrap_chunks(task, message, assets)`, which returns a mixed array of Lua strings and original `rspamd_text` views. The production injector `adapters/mailcow/rspamd/opensigweave.lua` sends this array directly to `task:set_message`. The legacy `wrap` API deliberately continues to return one Lua string for compatibility tests/callers; **do not use it as the production performance path**.
 
 - Validate every outgoing chunk's type and byte length before examining its contents; reject sparse/associative sequences.
 - Only inspect a bounded (<=256 KiB) leading MIME header region, including terminators crossing chunks; never stringify the whole original MIME body.

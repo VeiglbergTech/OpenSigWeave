@@ -88,7 +88,7 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
     # authorization/backup tests without reducing the actual coverage.
     required_commands = (
         "python -m unittest discover -s tests -v",
-        "luac5.1 -p rspamd/opensigweave.lua",
+        "luac5.1 -p adapters/mailcow/rspamd/opensigweave.lua",
         "lua5.1 tests/rspamd_mime_matrix_test.lua",
         "python tests/verify_rspamd_mime_matrix.py",
         "docker compose up -d --build --wait",

@@ -18,6 +18,11 @@ MODULES = (
     "signature_renderer", "signature_sanitizer", "signature_storage",
     "rate_limiter", "request_body_limit",
 )
+MAILCOW_COMPAT_IMPORTS = (
+    "check_mailcow_modules", "mailcow_acl_trust", "mailcow_compose_snapshot",
+    "mailcow_lifecycle", "mailcow_policy_mount", "mailcow_rspamd_runtime",
+    "mailcow_setup", "phase07_mailcow_preflight", "sync_domain_policy",
+)
 
 
 class SourceLayoutTests(unittest.TestCase):
@@ -50,6 +55,14 @@ class SourceLayoutTests(unittest.TestCase):
                 self.assertEqual(
                     Path(spec.origin).resolve(), (ROOT / "src" / f"{module}.py").resolve()
                 )
+
+    def test_mailcow_module_imports_keep_legacy_aliases(self):
+        import importlib
+        for module in MAILCOW_COMPAT_IMPORTS:
+            with self.subTest(module=module):
+                canonical = importlib.import_module(f"adapters.mailcow.{module}")
+                legacy = importlib.import_module(f"scripts.{module}")
+                self.assertIs(legacy, canonical)
 
     def test_docker_shell_and_workflow_import_paths(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

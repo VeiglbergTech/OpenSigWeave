@@ -185,7 +185,7 @@ class RspamdRuntimeIsolationTests(unittest.TestCase):
             )
 
     def test_lua_entry_prepends_protected_runtime_before_mailcow_lua(self):
-        lua_src = (Path(__file__).resolve().parents[1] / "rspamd/opensigweave.lua").read_text(encoding="utf-8")
+        lua_src = (Path(__file__).resolve().parents[1] / "adapters/mailcow/rspamd/opensigweave.lua").read_text(encoding="utf-8")
         protected_idx = lua_src.index("/etc/opensigweave-runtime/?.lua")
         mailcow_idx = lua_src.index("/etc/rspamd/lua/?.lua")
         self.assertLess(protected_idx, mailcow_idx)

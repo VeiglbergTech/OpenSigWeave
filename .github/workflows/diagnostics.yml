@@ -6,9 +6,9 @@ on:
   push:
     branches: [dev]
     paths:
-      - "rspamd/opensigweave.lua"
-      - "rspamd/opensigweave_mime.lua"
-      - "rspamd/opensigweave_cid.lua"
+      - "adapters/mailcow/rspamd/opensigweave.lua"
+      - "adapters/mailcow/rspamd/opensigweave_mime.lua"
+      - "adapters/mailcow/rspamd/opensigweave_cid.lua"
       - "scripts/benchmark_rspamd_mime.py"
       - "scripts/verify_rspamd_phase06_integrity.py"
       - "tests/rspamd_mime_bench_case.lua"
