@@ -28,26 +28,27 @@ The application runs with **Docker Compose**, **PostgreSQL** and **Python / Fast
 
 ## Architecture at a glance
 
+### Outbound mail
+
 ```mermaid
-flowchart LR
-    subgraph Mail["Mailcow · outbound mail"]
-        C["Mail client or webmail"] -->|Authenticated submission| P["Postfix"]
-        P --> R["Rspamd adapter"]
-        R -->|Continue with signature when applicable| D["DKIM signing and delivery"]
-    end
+flowchart TD
+    C["Mail client or webmail"] -->|Authenticated SMTP submission| P["Mailcow · Postfix"]
+    P --> R["Rspamd adapter · signature insertion"]
+    R <-->|Render request / signature and CID assets| E["OpenSigWeave engine"]
+    R -->|Continue when policy allows| D["Mailcow · DKIM and delivery"]
     D --> X["Recipient"]
+```
 
-    subgraph OSW["OpenSigWeave"]
-        UI["Web portal"] -->|Templates, domain rules, rotation| E["Signature engine"]
-    end
-    R -->|Authorized render request for envelope sender| E
-    E -->|Rendered signature and inline image assets| R
+### Administration and identity
 
-    O["Authentik / OIDC"] -->|Optional portal login| UI
-    L["LDAP / Active Directory"] -->|Optional portal login| UI
-    A["Local emergency admin"] --> UI
-    O -->|Optional profile attributes| E
-    L -->|Optional profile attributes| E
+```mermaid
+flowchart TD
+    I["Authentik / OIDC or LDAP / Active Directory"]
+    A["Local emergency admin"]
+    I -->|Optional login| UI["OpenSigWeave web portal"]
+    A -->|Separate login| UI
+    I -->|Optional profile attributes| E["Signature engine"]
+    UI -->|Templates, domain rules, rotation| E
 ```
 
 Mailcow handles the email itself; the engine returns signature data to the adapter rather than relaying the message. Rspamd applies the result to eligible outbound messages before DKIM signing. A temporary failure can stop delivery when signature enforcement requires it.
