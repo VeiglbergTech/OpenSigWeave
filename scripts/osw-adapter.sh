@@ -1003,6 +1003,9 @@ class Lifecycle:
     def credentials(self):
         data = strict_json(regular(self.paths["credentials"], MAX_JSON, private=True))
         endpoint(data["engine_url"])
+        protected_secret = read_protected_secret(data.get("adapter_id"))
+        if protected_secret is not None:
+            data["key"] = protected_secret
         require(re.fullmatch(r"[!-~]{32,4096}", data["key"]), "Invalid stored Engine key")
         return data
 
@@ -1594,8 +1597,72 @@ def _protected_secret_path(adapter_id):
     return PROTECTED_SECRET_DIR / f"adapter-secret-{adapter_id}.key"
 
 
+def _validate_protected_secret_parent():
+    parent = PROTECTED_SECRET_DIR.parent
+    require(parent.is_absolute() and ".." not in parent.parts,
+            "OSW-BST-002: Unsafe protected secret storage path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = os.open("/", flags)
+    try:
+        for component in parent.parts[1:]:
+            try:
+                following = os.open(component, flags, dir_fd=current)
+            except FileNotFoundError:
+                os.mkdir(component, 0o755, dir_fd=current)
+                following = os.open(component, flags, dir_fd=current)
+            info = os.fstat(following)
+            require(stat.S_ISDIR(info.st_mode), "OSW-BST-002: Unsafe protected secret storage path")
+            if info.st_mode & 0o022:
+                require(bool(info.st_mode & stat.S_ISVTX) and bool(info.st_mode & 0o002),
+                        "OSW-BST-002: Writable protected secret storage ancestor")
+            os.close(current)
+            current = following
+    finally:
+        os.close(current)
+
+
+def _read_protected_secret_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+                and not (info.st_mode & 0o077) and 1 <= info.st_size <= 4097,
+                "OSW-BST-002: Unsafe protected adapter credential file")
+        try:
+            os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        except OSError as error:
+            require(error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP),
+                    "OSW-BST-002: Unable to verify protected adapter credential ACL")
+        else:
+            raise Refused("OSW-BST-002: Protected adapter credential has an access ACL")
+        data = os.read(fd, 4098)
+        require(len(data) == info.st_size, "OSW-BST-002: Protected adapter credential changed during read")
+        return data
+    finally:
+        os.close(fd)
+
+
+def _validate_protected_secret_dir():
+    _validate_protected_secret_parent()
+    info = PROTECTED_SECRET_DIR.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not (info.st_mode & 0o077),
+            "OSW-BST-002: Unsafe protected secret storage directory")
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(PROTECTED_SECRET_DIR, attr, follow_symlinks=False)
+        except OSError as error:
+            require(error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP),
+                    "OSW-BST-002: Unable to verify protected secret directory ACL")
+        else:
+            raise Refused("OSW-BST-002: Protected secret directory retains an ACL")
+
+
 def _ensure_protected_secret_dir():
-    PROTECTED_SECRET_DIR.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    _validate_protected_secret_parent()
+    if os.path.lexists(PROTECTED_SECRET_DIR):
+        info = PROTECTED_SECRET_DIR.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER,
+                "OSW-BST-002: Unsafe protected secret storage directory")
     PROTECTED_SECRET_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(PROTECTED_SECRET_DIR, 0o700)
     for attr in ("system.posix_acl_access", "system.posix_acl_default"):
@@ -1603,9 +1670,26 @@ def _ensure_protected_secret_dir():
             os.removexattr(PROTECTED_SECRET_DIR, attr, follow_symlinks=False)
         except OSError:
             pass
-    info = PROTECTED_SECRET_DIR.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not (info.st_mode & 0o077),
-            "OSW-BST-002: Unsafe protected secret storage directory")
+    _validate_protected_secret_dir()
+
+
+def read_protected_secret(adapter_id):
+    """Return the durable root-only credential copy when a registered adapter has one."""
+    if not adapter_id or not os.path.lexists(PROTECTED_SECRET_DIR):
+        return None
+    _validate_protected_secret_dir()
+    target = _protected_secret_path(adapter_id)
+    if not os.path.lexists(target):
+        return None
+    try:
+        raw_secret = _read_protected_secret_file(target).decode("ascii")
+    except UnicodeError:
+        raise Refused("OSW-BST-002: Invalid protected adapter credential file") from None
+    if raw_secret.endswith("\n"):
+        raw_secret = raw_secret[:-1]
+    require(bool(re.fullmatch(r"[!-~]{32,4096}", raw_secret)),
+            "OSW-BST-002: Invalid protected adapter credential file")
+    return raw_secret
 
 
 def persist_protected_secret(adapter_id, raw_secret):
@@ -1635,7 +1719,11 @@ def remove_protected_secret(adapter_id):
         return
     target = PROTECTED_SECRET_DIR / f"adapter-secret-{adapter_id}.key"
     try:
-        os.unlink(target)
+        if os.path.lexists(PROTECTED_SECRET_DIR):
+            _validate_protected_secret_dir()
+            if os.path.lexists(target):
+                _read_protected_secret_file(target)
+                os.unlink(target)
     except FileNotFoundError:
         pass
 
@@ -1740,6 +1828,42 @@ def verified_bootstrap_script(script_path):
     return regular(script_path)
 
 
+def read_terminal_secret(prompt):
+    """Read a bounded secret from the controlling terminal with echo disabled."""
+    import termios
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        raise Refused("Registration token prompt requires an interactive terminal") from None
+    original = None
+    try:
+        require(os.isatty(fd), "Registration token prompt requires an interactive terminal")
+        original = termios.tcgetattr(fd)
+        hidden = original[:]
+        hidden[3] &= ~termios.ECHO
+        termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
+        os.write(fd, prompt.encode("ascii"))
+        value = bytearray()
+        while True:
+            character = os.read(fd, 1)
+            if character in (b"\n", b"\r"):
+                return bytes(value)
+            require(bool(character), "Registration token prompt was closed")
+            require(len(value) < 4096, "Registration token input is too long")
+            value.extend(character)
+    except KeyboardInterrupt:
+        raise Refused("Registration token prompt cancelled") from None
+    except (OSError, termios.error, UnicodeError):
+        raise Refused("Registration token prompt unavailable") from None
+    finally:
+        try:
+            if original is not None:
+                termios.tcsetattr(fd, termios.TCSADRAIN, original)
+                os.write(fd, b"\n")
+        finally:
+            os.close(fd)
+
+
 def bootstrap_credentials(script, args, credentials=None):
     require(args.action in ("install", "repair") and args.engine_url
             and (args.registration_token_stdin or getattr(args, "registration_token_prompt", False) or args.key_stdin)
@@ -1748,13 +1872,12 @@ def bootstrap_credentials(script, args, credentials=None):
     require(HEX.fullmatch(args.script_sha256) and hmac.compare_digest(sha(verified_bootstrap_script(script)),
             args.script_sha256), "Bootstrap script SHA-256 mismatch")
     endpoint(args.engine_url)
+    if (args.action in ("install", "repair") and isinstance(credentials, dict)
+            and credentials.get("adapter_id") and str(credentials.get("key", "")).startswith("oswadp_")
+            and not getattr(args, "replace_credential", False) and not args.key_stdin):
+        return credentials
     if getattr(args, "registration_token_prompt", False):
-        # Never echoed, never in argv/env/logs; read directly from the terminal.
-        import getpass
-        try:
-            raw_secret = getpass.getpass("OpenSigWeave one-time registration token: ").strip().encode("ascii")
-        except (EOFError, KeyboardInterrupt, UnicodeEncodeError, OSError):
-            raise Refused("Registration token prompt unavailable or cancelled") from None
+        raw_secret = read_terminal_secret("OpenSigWeave one-time registration token: ")
     else:
         with os.fdopen(3, "rb", closefd=False) as input_stream:
             require(not os.isatty(3), "Use noninteractive bootstrap credentials, not a terminal prompt")
@@ -1762,8 +1885,6 @@ def bootstrap_credentials(script, args, credentials=None):
     require(re.fullmatch(rb"[!-~]{32,4096}", raw_secret), "Invalid bootstrap credential or registration token")
     secret_text = raw_secret.decode("ascii")
     if args.registration_token_stdin or getattr(args, "registration_token_prompt", False):
-        if args.action == "repair" and credentials is not None and not getattr(args, "replace_credential", False):
-            return credentials
         requested = exchange_registration_token(args.engine_url, secret_text, MAILCOW_ROOT)
         persist_protected_secret(requested["adapter_id"], requested["key"])
         return requested
@@ -1814,6 +1935,8 @@ def parse(argv):
                         help="Read one-time Engine registration token from invoking stdin, never argv")
     parser.add_argument("--registration-token-prompt", action="store_true",
                         help="Securely prompt on the terminal for the one-time registration token")
+    parser.add_argument("--replace-credential", action="store_true",
+                        help="For an explicit repair, redeem the replacement token and revoke the previous credential")
     parser.add_argument("--key-stdin", action="store_true", help="Read Engine credential from invoking stdin, never argv")
     parser.add_argument("--commit")
     parser.add_argument("--channel", choices=("beta", "stable"))
@@ -1824,6 +1947,9 @@ def parse(argv):
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
     require(sum(map(bool, (args.registration_token_stdin, args.registration_token_prompt, args.key_stdin))) <= 1,
             "Specify only one of --registration-token-prompt, --registration-token-stdin or --key-stdin")
+    require(not args.replace_credential or (args.action == "repair" and
+            (args.registration_token_stdin or args.registration_token_prompt)),
+            "Credential replacement requires a repair registration-token command")
     require(args.action in ("install", "repair") or not any((args.engine_url, args.registration_token_stdin, args.registration_token_prompt,
                                                              args.key_stdin, args.commit, args.channel,
                                                              args.engine_version, args.script_sha256)),

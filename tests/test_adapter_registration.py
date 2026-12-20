@@ -167,6 +167,37 @@ class AdapterRegistrationEngineTests(unittest.TestCase):
         self.assertEqual(revoked.status, "revoked")
         self.assertIsNone(reg.verify_adapter_credential(self.db, s2, required_scope="adapter:status"))
 
+    def test_concurrent_replacements_cannot_leave_multiple_active_credentials(self):
+        adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
+        _, initial_token = reg.issue_registration_token(
+            self.db, adapter_id=adapter_id, adapter_type="mailcow_rspamd", action="install",
+            target_root="/opt/mailcow-dockerized", config_revision="e" * 64,
+        )
+        original, _ = reg.redeem_registration_token(self.db, initial_token)
+        self.db.commit()
+        _, first_replacement = reg.issue_registration_token(
+            self.db, adapter_id=adapter_id, adapter_type="mailcow_rspamd", action="replace",
+            target_root="/opt/mailcow-dockerized", config_revision="e" * 64,
+            replaces_credential_id=original.id,
+        )
+        _, competing_replacement = reg.issue_registration_token(
+            self.db, adapter_id=adapter_id, adapter_type="mailcow_rspamd", action="replace",
+            target_root="/opt/mailcow-dockerized", config_revision="e" * 64,
+            replaces_credential_id=original.id,
+        )
+        self.db.commit()
+
+        replacement, _ = reg.redeem_registration_token(self.db, first_replacement)
+        self.db.commit()
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.redeem_registration_token(self.db, competing_replacement)
+        self.assertEqual(ctx.exception.code, "OSW-ADP-004")
+        self.db.rollback()
+        self.db.refresh(original)
+        self.assertEqual(original.status, "revoked")
+        active = self.db.query(reg.AdapterCredentialDB).filter_by(adapter_id=adapter_id, status="active").all()
+        self.assertEqual([credential.id for credential in active], [replacement.id])
+
 
 class AdapterHostLifecycleTests(unittest.TestCase):
     def test_protected_secret_storage_permissions_and_cleanup(self):
@@ -181,6 +212,69 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
             mod.remove_protected_secret("mailcow-1234567890abcdef")
             self.assertFalse(target.exists())
+
+    def test_protected_secret_copy_recovers_credential_after_failed_repair_rollback(self):
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "mailcow-dockerized"
+            store = root / "data/conf/osw-adapter"
+            store.mkdir(parents=True, mode=0o700)
+            mod.OWNER = os.geteuid()
+            mod.MAILCOW_ROOT = root
+            mod.PROTECTED_SECRET_DIR = base / "protected/private"
+            adapter_id = "mailcow-1234567890abcdef"
+            previous = "oswadp_" + "0" * 16 + "_" + "b" * 64
+            replacement = "oswadp_" + "0" * 16 + "_" + "c" * 64
+            credentials = {
+                "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+                "key": previous,
+                "adapter_id": adapter_id,
+            }
+            life = mod.Lifecycle(root)
+            life.paths["credentials"].write_bytes(mod.canonical(credentials))
+            life.paths["credentials"].chmod(0o600)
+            real_lstat = Path.lstat
+
+            def fake_lstat(path_self):
+                info = real_lstat(path_self)
+                if path_self != base and base not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, info.st_ino, info.st_dev, info.st_nlink,
+                                           mod.OWNER, info.st_gid, info.st_size, info.st_atime, info.st_mtime, info.st_ctime))
+                return info
+
+            with patch.object(Path, "lstat", fake_lstat):
+                mod.persist_protected_secret(adapter_id, replacement)
+                loaded = life.credentials()
+            self.assertEqual(loaded["key"], replacement)
+            self.assertEqual(loaded["adapter_id"], adapter_id)
+
+    def test_protected_secret_directory_symlink_is_rejected_before_chmod(self):
+        mod = _load_shell_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            decoy = base / "decoy"
+            decoy.mkdir(mode=0o755)
+            decoy.chmod(0o755)
+            protected_parent = base / "protected"
+            protected_parent.mkdir(mode=0o755)
+            protected = protected_parent / "private"
+            protected.symlink_to(decoy, target_is_directory=True)
+            mod.PROTECTED_SECRET_DIR = protected
+            mod.OWNER = os.geteuid()
+            real_lstat = Path.lstat
+
+            def fake_lstat(path_self):
+                info = real_lstat(path_self)
+                if path_self != base and base not in path_self.parents:
+                    return os.stat_result((stat.S_IFDIR | 0o755, info.st_ino, info.st_dev, info.st_nlink,
+                                           mod.OWNER, info.st_gid, info.st_size, info.st_atime, info.st_mtime, info.st_ctime))
+                return info
+
+            with patch.object(Path, "lstat", fake_lstat):
+                with self.assertRaises(mod.Refused):
+                    mod.persist_protected_secret("mailcow-1234567890abcdef", "oswadp_" + "0" * 16 + "_" + "d" * 64)
+            self.assertEqual(stat.S_IMODE(decoy.stat().st_mode), 0o755)
 
     def test_wal_test_01_mailcow_layout_accepted_without_acl_allowlist_but_world_writable_rejected(self):
         mod = _load_shell_module()
@@ -328,7 +422,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="ascii").strip(), test_cred)
 
     def test_ordinary_repair_reuses_existing_credentials_without_replacement(self):
-        """Ordinary repair with existing credentials does not call exchange_registration_token."""
+        """Ordinary repair with existing credentials skips the token prompt and exchange."""
         import types
         mod = _load_shell_module()
         existing = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/", "key": "oswadp_" + "0" * 16 + "_" + "c" * 64, "adapter_id": "mailcow-1111111111111111"}
@@ -336,6 +430,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             action="repair",
             engine_url="https://engine.example.test/api/v1/engine/signatures/",
             registration_token_stdin=True,
+            registration_token_prompt=False,
             key_stdin=False,
             replace_credential=False,
             commit="a" * 40,
@@ -347,21 +442,176 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             fake_script = Path(tmp) / "osw-adapter.sh"
             fake_script.write_bytes(b"#!/bin/sh\n")
             args.script_sha256 = mod.sha(b"#!/bin/sh\n")
-            r_fd, w_fd = os.pipe()
-            os.write(w_fd, ("oswreg_" + "0" * 16 + "_" + "d" * 48 + "\n").encode("ascii"))
-            os.close(w_fd)
-            try:
-                with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
-                     patch.object(mod, "exchange_registration_token", side_effect=AssertionError("must not replace on ordinary repair")), \
-                     patch("os.fdopen", return_value=os.fdopen(r_fd, "rb")), \
-                     patch("os.isatty", return_value=False):
-                    result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
-                self.assertEqual(result, existing)
-            finally:
-                try:
-                    os.close(r_fd)
-                except OSError:
-                    pass
+            with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                 patch.object(mod, "exchange_registration_token", side_effect=AssertionError("must not replace on ordinary repair")), \
+                 patch.object(mod, "read_terminal_secret", side_effect=AssertionError("ordinary repair must not prompt")), \
+                 patch("os.fdopen", side_effect=AssertionError("ordinary repair must not read stdin")):
+                result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
+            self.assertEqual(result, existing)
+
+    def test_existing_install_reuses_saved_credentials_without_replacement(self):
+        import types
+        mod = _load_shell_module()
+        existing = {
+            "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+            "key": "oswadp_" + "0" * 16 + "_" + "c" * 64,
+            "adapter_id": "mailcow-1111111111111111",
+        }
+        args = types.SimpleNamespace(
+            action="install", engine_url=existing["engine_url"], registration_token_stdin=True,
+            registration_token_prompt=False, key_stdin=False, replace_credential=False,
+            commit="a" * 40, channel="beta", engine_version="2026.05-beta1", script_sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "osw-adapter.sh"
+            fake_script.write_bytes(b"#!/bin/sh\n")
+            args.script_sha256 = mod.sha(b"#!/bin/sh\n")
+            with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                 patch.object(mod, "exchange_registration_token", side_effect=AssertionError("existing install must reuse its credential")), \
+                 patch.object(mod, "read_terminal_secret", side_effect=AssertionError("existing install must not prompt")), \
+                 patch("os.fdopen", side_effect=AssertionError("existing install must not read stdin")):
+                result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
+        self.assertEqual(result, existing)
+
+    def test_legacy_global_key_is_replaced_by_adapter_registration_token(self):
+        import io
+        import types
+        mod = _load_shell_module()
+        legacy = {
+            "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+            "key": "g" * 64,
+        }
+        replacement = {
+            "engine_url": legacy["engine_url"],
+            "key": "oswadp_" + "0" * 16 + "_" + "d" * 64,
+            "adapter_id": "mailcow-1111111111111111",
+        }
+        token = "oswreg_" + "0" * 16 + "_" + "e" * 48
+        args = types.SimpleNamespace(
+            action="repair", engine_url=legacy["engine_url"], registration_token_stdin=True,
+            registration_token_prompt=False, key_stdin=False, replace_credential=False,
+            commit="a" * 40, channel="beta", engine_version="2026.05-beta1", script_sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "osw-adapter.sh"
+            fake_script.write_bytes(b"#!/bin/sh\n")
+            args.script_sha256 = mod.sha(b"#!/bin/sh\n")
+            with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                 patch.object(mod.os, "isatty", return_value=False), \
+                 patch("os.fdopen", return_value=io.BytesIO((token + "\n").encode("ascii"))), \
+                 patch.object(mod, "exchange_registration_token", return_value=replacement) as exchange, \
+                 patch.object(mod, "persist_protected_secret") as persist:
+                result = mod.bootstrap_credentials(str(fake_script), args, credentials=legacy)
+        exchange.assert_called_once_with(args.engine_url, token, mod.MAILCOW_ROOT)
+        persist.assert_called_once_with(replacement["adapter_id"], replacement["key"])
+        self.assertEqual(result, replacement)
+
+    def test_repair_key_stdin_remains_compatible_with_saved_credentials(self):
+        import io
+        import types
+        mod = _load_shell_module()
+        existing = {
+            "engine_url": "https://engine.example.test/api/v1/engine/signatures/",
+            "key": "oswadp_" + "0" * 16 + "_" + "c" * 64,
+        }
+        args = types.SimpleNamespace(
+            action="repair", engine_url=existing["engine_url"], registration_token_stdin=False,
+            registration_token_prompt=False, key_stdin=True, replace_credential=False,
+            commit="a" * 40, channel="beta", engine_version="2026.05-beta1", script_sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "osw-adapter.sh"
+            fake_script.write_bytes(b"#!/bin/sh\n")
+            args.script_sha256 = mod.sha(b"#!/bin/sh\n")
+            with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                 patch.object(mod.os, "isatty", return_value=False), \
+                 patch("os.fdopen", return_value=io.BytesIO((existing["key"] + "\n").encode("ascii"))):
+                result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
+        self.assertEqual(result, existing)
+
+    def test_replacement_cli_flag_requires_repair_registration_token(self):
+        mod = _load_shell_module()
+        _, args = mod.parse([
+            "repair", "--engine-url", "https://engine.example.test/api/v1/engine/signatures/",
+            "--registration-token-prompt", "--replace-credential",
+        ])
+        self.assertEqual(args.action, "repair")
+        self.assertTrue(args.replace_credential)
+        with self.assertRaisesRegex(mod.Refused, "requires a repair registration-token command"):
+            mod.parse(["install", "--replace-credential", "--registration-token-prompt"])
+
+    def test_explicit_repair_replacement_redeems_and_persists_new_credential(self):
+        import types
+        mod = _load_shell_module()
+        existing = {"engine_url": "https://engine.example.test/api/v1/engine/signatures/", "key": "oswadp_" + "0" * 16 + "_" + "c" * 64, "adapter_id": "mailcow-1111111111111111"}
+        replacement = {"engine_url": existing["engine_url"], "key": "oswadp_" + "0" * 16 + "_" + "e" * 64, "adapter_id": existing["adapter_id"]}
+        token = "oswreg_" + "0" * 16 + "_" + "d" * 48
+        args = types.SimpleNamespace(
+            action="repair", engine_url=existing["engine_url"], registration_token_stdin=False,
+            registration_token_prompt=True, key_stdin=False, replace_credential=True,
+            commit="a" * 40, channel="beta", engine_version="2026.05-beta1", script_sha256="0" * 64,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "osw-adapter.sh"
+            fake_script.write_bytes(b"#!/bin/sh\n")
+            args.script_sha256 = mod.sha(b"#!/bin/sh\n")
+            with patch.object(mod, "regular", return_value=b"#!/bin/sh\n"), \
+                 patch.object(mod, "read_terminal_secret", return_value=token.encode("ascii")) as prompt, \
+                 patch.object(mod, "exchange_registration_token", return_value=replacement) as exchange, \
+                 patch.object(mod, "persist_protected_secret") as persist:
+                result = mod.bootstrap_credentials(str(fake_script), args, credentials=existing)
+        prompt.assert_called_once_with("OpenSigWeave one-time registration token: ")
+        exchange.assert_called_once_with(args.engine_url, token, mod.MAILCOW_ROOT)
+        persist.assert_called_once_with(replacement["adapter_id"], replacement["key"])
+        self.assertEqual(result, replacement)
+
+    def test_registration_token_prompt_fails_closed_without_a_terminal(self):
+        mod = _load_shell_module()
+        with patch.object(mod.os, "open", side_effect=OSError("no controlling terminal")):
+            with self.assertRaisesRegex(mod.Refused, "requires an interactive terminal"):
+                mod.read_terminal_secret("OpenSigWeave one-time registration token: ")
+
+    def test_registration_token_prompt_disables_terminal_echo(self):
+        import pty
+        import select
+        import threading
+
+        mod = _load_shell_module()
+        master, slave = pty.openpty()
+        original_open = os.open
+        result = {}
+        token = b"oswreg_0000000000000000_" + b"f" * 48
+
+        def terminal_open(path, flags, *args, **kwargs):
+            if path == "/dev/tty":
+                return os.dup(slave)
+            return original_open(path, flags, *args, **kwargs)
+
+        def read_token():
+            result["token"] = mod.read_terminal_secret("token: ")
+
+        try:
+            with patch.object(mod.os, "open", side_effect=terminal_open):
+                reader = threading.Thread(target=read_token, daemon=True)
+                reader.start()
+                ready, _, _ = select.select([master], [], [], 2)
+                self.assertTrue(ready, "terminal prompt was not written")
+                initial = os.read(master, 1024)
+                os.write(master, token + b"\n")
+                reader.join(2)
+                self.assertFalse(reader.is_alive(), "terminal prompt did not finish")
+                echoed = bytearray(initial)
+                while True:
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if not ready:
+                        break
+                    echoed.extend(os.read(master, 1024))
+            self.assertEqual(result["token"], token)
+            self.assertNotIn(token, bytes(echoed), "registration token must not echo to the terminal")
+            self.assertIn(b"token: ", bytes(echoed))
+        finally:
+            os.close(master)
+            os.close(slave)
 
     def test_bootstrap_accepts_sticky_1777_tmp_with_private_0700_dir_and_rejects_unsafe_tmp(self):
         """Standard Linux /tmp (1777) + private 0700 .osw-adapter.XXXXXX dir is accepted; non-sticky /tmp or non-0700 dir is rejected."""

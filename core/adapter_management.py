@@ -133,10 +133,12 @@ def local_command(root, action):
     return command + (" uninstall --all" if action == "uninstall-all" else " " + action)
 
 
-def install_command(desired, manifest, *, action="install"):
+def install_command(desired, manifest, *, action="install", replace_credential=False):
     """Render the exact-source, three-line install/repair/update block. It never contains a token."""
     if action not in ("install", "repair", "update"):
         raise ValueError("Invalid bootstrap action")
+    if type(replace_credential) is not bool or (replace_credential and action != "repair"):
+        raise ValueError("Credential replacement is available only for repair")
     settings = desired["settings"]
     root = HostSettings(root=settings["mailcow_root"]).root
     endpoint = settings["engine_url"]
@@ -165,7 +167,8 @@ def install_command(desired, manifest, *, action="install"):
     if action == "update":
         options = f"update --root {q(root)}"
     else:
-        options = (f"{action} --root {q(root)} --engine-url {q(endpoint)} --registration-token-prompt "
+        replacement = " --replace-credential" if replace_credential else ""
+        options = (f"{action} --root {q(root)} --engine-url {q(endpoint)} --registration-token-prompt{replacement} "
                    f"--commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}")
     return "\n".join((
         'd=$(sudo mktemp -d /tmp/.osw-adapter.XXXXXX) && { sudo curl --proto =https --tlsv1.2 --fail --silent --show-error '

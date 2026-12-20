@@ -16,11 +16,13 @@ for an administrative command. Static analysis explicitly extracts its body.
 The Engine-generated installation command verifies the script's
 SHA-256 before execution from a trusted root-owned location. The initial
 install also validates its own hash, Engine URL, Engine release version,
-channel, exact source commit, and Engine compatibility response. The key
-is supplied noninteractively via original stdin (`--key-stdin`), not argv,
-environment variables, or URL. Use a protected terminal/clipboard; the
-copied command may leave a secret in shell history. Do not copy
-credentials into issue reports. Later commands use the protected local key.
+channel, exact source commit, and Engine compatibility response. The Engine
+returns a short-lived registration token separately from the three-line
+command; the token is entered only at a controlling-terminal prompt with echo
+disabled. It is never embedded in the command, argv, environment variables,
+URLs or logs. The older `--registration-token-stdin` and `--key-stdin` options
+remain for compatibility; new portal commands do not distribute the global
+Engine API key. Later commands use a root-only per-adapter credential.
 
 The default root for a blank or omitted Engine Mailcow directory is `/opt/mailcow`.
 The local script derives its root from its own containing directory; initial bootstrap may specify `--root`. Paths and ancestors must be root-owned, normalized,
@@ -36,7 +38,7 @@ without modifying them.
 
 | Command | Behavior in the new lifecycle |
 | --- | --- |
-| `install` | Validate local Mailcow, authenticated Engine identity, trusted target, configuration and policy; stage individually verified files, install or re-enable the managed generation. |
+| `install` | Validate local Mailcow, authenticated Engine identity, trusted target, configuration and policy; stage individually verified files, install or re-enable the managed generation. A fresh host registers with a one-time token; an existing host reuses its saved per-adapter credential. |
 | `update` | Select only the current Engine target; no automatic channel switch; retain one previous software generation and replace the root script when its bytes change. |
 | `sync` | Fetch desired administrative settings and immediate domain policy; never fetch adapter software. Only a changed config causes a recreate. |
 | `status` | Read local state, file integrity, policy and effective/live mount evidence. Does not claim SMTP verification. |
@@ -44,12 +46,14 @@ without modifying them.
 | `rollback` | Recover an interrupted journal or swap to the verified previous generation; retain current credentials and current dynamic policy. |
 | `uninstall` | Remove the owned integration reference and Compose override; retain local generation, configuration, key and script for reinstallation. |
 | `uninstall --all` | Remove only the fixed, verified adapter inventory and root script; abort on unknown files or foreign changes. |
-| `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Copy Repair from the portal to recover an older or damaged root script. |
+| `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Ordinary repair reuses the saved per-adapter credential; an explicit credential replacement adds `--replace-credential` and redeems the separate one-time token. Copy Repair from the portal to recover an older or damaged root script. |
 | `help` | Usage without root or mailserver access. |
 
-The initial bootstrap options are `--root`, `--engine-url`,
-`--key-stdin`, `--commit`, `--channel`, `--engine-version`,
-and `--script-sha256`. No interactive credential prompt is implemented.
+The initial bootstrap options include `--root`, `--engine-url`,
+`--registration-token-prompt`, `--commit`, `--channel`, `--engine-version`,
+and `--script-sha256`. The prompt requires `/dev/tty` and fails closed if a
+no-echo terminal cannot be opened. `--registration-token-stdin` and
+`--key-stdin` remain for older automation.
 Exit code 4 means an operation was refused or failed; no success is claimed.
 Argument syntax errors use the parser's exit code 2.
 
@@ -201,18 +205,18 @@ The saved revision covers the supported host settings, including policy interval
 MIME size and response limits, timeout, inline image mode and system senders.
 Only `sync` or explicit installation/update applies these settings on the host.
 
-The eight management actions are install, update, sync, status, verify, rollback,
-uninstall and uninstall --all. The browser requests a command on demand with
+The management actions are install, update, sync, status, verify, rollback,
+uninstall, uninstall --all and repair. The browser requests a command on demand with
 POST `/api/admin/mail-adapter-command`, the saved revision and current target
 commit/content hash. The endpoint requires an authenticated administrator
 browser session, CSRF token and HTTPS; it rejects stale configuration or target
 identity. It never executes a command. GET/PUT settings expose eligibility,
-not credentials or secret-bearing commands. The key stays masked in the UI;
-only the explicit installation clipboard action receives the complete command.
-Responses are no-store. Protect the clipboard, terminal history and any host
-sudo input/output logging because the copied installation script contains the
-key. The bootstrap passes the key via stdin, not an argument or environment
-variable, and checks the exact downloaded bytes before execution.
+not credentials or secret-bearing commands. The global Engine API key stays
+masked and is not distributed to the host. A no-store response contains the
+token-free, three-line command and a separate short-lived token; the browser
+keeps that token only in transient memory and clears it at server expiry. The
+host bootstrap checks the exact downloaded bytes before execution and reads a
+required token from `/dev/tty` with echo disabled.
 
 The System Status tab has eight compact evidence rows. Missing or stale host
 reports are Unknown, not Online, and a previous integrity scan does not become

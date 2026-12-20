@@ -64,6 +64,11 @@ class AdapterManagementTests(unittest.TestCase):
             self.assertIn(f'sudo "$d/osw-adapter.sh" {action} --root /opt/mailcow', command)
             self.assertEqual("--registration-token-prompt" in command, action != "update")
             self.assertEqual("--engine-url" in command, action != "update")
+        replacement = install_command(self.desired, self.target, action="repair", replace_credential=True)
+        self.assertIn("--replace-credential", replacement)
+        self.assertNotIn("oswreg_", replacement)
+        with self.assertRaises(ValueError):
+            install_command(self.desired, self.target, action="install", replace_credential=True)
         for bad in (dict(self.target, installable=False), dict(self.target, source_commit="dev"),
                     dict(self.target, files=[dict(self.target["files"][0], url="https://foreign.example/script")])):
             with self.assertRaises(ValueError):

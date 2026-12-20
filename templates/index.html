@@ -1241,8 +1241,8 @@
                         <span class="osw-adapter-action"><button type="button" class="osw-button osw-button--secondary" :data-action="item.id" @click="copyAdapterCommand(item.id)" :disabled="!commandReady(item.id)" x-text="item.label"></button></span>
                       </template>
                     </div>
-                    <div x-show="adapterRegistrationToken" x-cloak class="osw-adapter-token"><span>One-time registration token (paste at the script prompt, expires in 10 minutes):</span> <code x-text="adapterRegistrationToken"></code> <button type="button" class="osw-button osw-button--secondary" @click="copyAdapterToken()">Copy token</button></div>
-                    <p class="text-sm">Run copied commands on the Mailcow host. Install and Repair use a short-lived one-time registration token (never the global Engine API key); protect your clipboard and shell history. Uninstall --all removes adapter data and attempts remote credential revocation.</p>
+                    <div x-show="adapterRegistrationToken" x-cloak class="osw-adapter-token"><span>One-time registration token (paste at the no-echo host prompt if requested; expires in 10 minutes):</span> <code x-text="adapterRegistrationToken"></code> <button type="button" class="osw-button osw-button--secondary" @click="copyAdapterToken()">Copy token</button></div>
+                    <p class="text-sm">Run copied commands on the Mailcow host. Install uses a short-lived one-time token to register a dedicated credential; ordinary Repair reuses the saved credential, while Replace issues a new one. The token is never part of the command or global Engine API key; protect your clipboard. Uninstall --all removes adapter data and attempts remote credential revocation.</p>
                     <div class="border-t border-gray-700 pt-3 space-y-2" aria-labelledby="osw-adapter-credentials-title">
                       <div class="flex flex-wrap justify-between items-center gap-2">
                         <h4 id="osw-adapter-credentials-title" class="font-semibold text-sm">Adapter Credentials</h4>

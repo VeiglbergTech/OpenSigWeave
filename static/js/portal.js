@@ -3390,7 +3390,7 @@ function systemStatusManager() {
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
         managementTab: "status", loadingAdapterSettings: false, savingAdapterSettings: false,
-        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false, adapterRegistrationToken: "", adapterTokenTimer: null,
+        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false, adapterRegistrationToken: "", adapterRegistrationTokenExpiresAt: 0, adapterTokenTimer: null,
         adapterSettingsError: "", adapterSetupCompleted: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
@@ -3721,22 +3721,45 @@ function systemStatusManager() {
                 this.adapterChecking = false;
             }
         },
-        showAdapterToken(token) {
-            // The one-time token is shown separately, held only in memory and cleared after 10 minutes.
+        clearAdapterToken() {
             clearTimeout(this.adapterTokenTimer);
-            this.adapterRegistrationToken = typeof token === "string" ? token : "";
-            if (this.adapterRegistrationToken) {
-                this.adapterTokenTimer = setTimeout(() => { this.adapterRegistrationToken = ""; }, 600000);
-            }
+            this.adapterTokenTimer = null;
+            this.adapterRegistrationToken = "";
+            this.adapterRegistrationTokenExpiresAt = 0;
+        },
+        showAdapterToken(token, expiresAt) {
+            // Keep the token transient and never display or copy it past the server expiry.
+            this.clearAdapterToken();
+            const expires = Date.parse(expiresAt);
+            if (typeof token !== "string" || !token || !Number.isFinite(expires) || expires <= Date.now()) return;
+            this.adapterRegistrationToken = token;
+            this.adapterRegistrationTokenExpiresAt = expires;
+            const displayedToken = token;
+            this.adapterTokenTimer = setTimeout(() => {
+                if (this.adapterRegistrationToken === displayedToken) this.clearAdapterToken();
+            }, Math.min(600000, expires - Date.now()));
         },
         async copyAdapterToken() {
-            if (this.adapterRegistrationToken) {
+            if (!this.adapterRegistrationToken) return false;
+            if (Date.now() >= this.adapterRegistrationTokenExpiresAt) {
+                this.clearAdapterToken();
+                this.adapterSettingsError = "Error: OSW-ADP-026";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            }
+            try {
                 await navigator.clipboard.writeText(this.adapterRegistrationToken);
                 notify("One-time registration token copied.");
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-ADP-007";
+                notify(this.adapterSettingsError, "error");
+                return false;
             }
         },
         async copyAdapterCommand(action) {
             if (!this.commandReady(action)) return false;
+            this.clearAdapterToken();
             const savedForm = this.savedAdapterForm;
             const revision = this.desiredConfigRevision;
             const target = this.target;
@@ -3772,9 +3795,9 @@ function systemStatusManager() {
                 }
                 // Do not store or render the secret-bearing response.
                 await navigator.clipboard.writeText(data.command);
-                this.showAdapterToken(data.registration_token);
+                this.showAdapterToken(data.registration_token, data.token_expires_at);
                 this.adapterSettingsError = "";
-                notify(data.registration_token ? "Host command copied. Paste the one-time token when the script prompts for it." : "Host command copied. Run it on the Mailcow host.");
+                notify(data.registration_token ? "Host command copied. Use the separate one-time token if the host prompts for it." : "Host command copied. Run it on the Mailcow host.");
                 return true;
             } catch (_error) {
                 this.adapterSettingsError = "Error: OSW-ADP-007";
@@ -3837,6 +3860,10 @@ function systemStatusManager() {
         },
         async replaceAdapterCredential(credentialId) {
             if (!credentialId || this.copyingCommand || this.adapterSettingsDirty) return false;
+            const savedForm = this.savedAdapterForm;
+            const revision = this.desiredConfigRevision;
+            const target = this.target;
+            this.clearAdapterToken();
             this.copyingCommand = true;
             try {
                 const response = await fetch(`/api/admin/mail-adapter-credentials/${encodeURIComponent(credentialId)}/replace`, {
@@ -3844,9 +3871,9 @@ function systemStatusManager() {
                     headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({
                         action: "repair",
-                        config_revision: this.desiredConfigRevision,
-                        source_commit: this.target.source_commit || null,
-                        content_sha256: this.target.content_sha256 || null
+                        config_revision: revision,
+                        source_commit: target.source_commit || null,
+                        content_sha256: target.content_sha256 || null
                     })
                 });
                 const data = await response.json().catch(() => ({}));
@@ -3855,10 +3882,17 @@ function systemStatusManager() {
                     notify(this.adapterSettingsError, "error");
                     return false;
                 }
+                if (this.savedAdapterForm !== savedForm || this.desiredConfigRevision !== revision ||
+                        this.adapterSettingsDirty || this.target.source_commit !== target.source_commit ||
+                        this.target.content_sha256 !== target.content_sha256) {
+                    this.adapterSettingsError = "Error: OSW-ADP-002";
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
                 await navigator.clipboard.writeText(data.command);
-                this.showAdapterToken(data.registration_token);
+                this.showAdapterToken(data.registration_token, data.token_expires_at);
                 this.adapterSettingsError = "";
-                notify("Replacement command copied. Run it on the Mailcow host to activate the new credential.");
+                notify("Replacement command copied. Paste the token at its no-echo prompt to activate the new credential.");
                 return true;
             } catch (_error) {
                 this.adapterSettingsError = "Error: OSW-ADP-007";
