@@ -308,7 +308,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertIs(routes["/api/signature/{email}"],
                       routes["/api/v1/engine/signatures/{email}"])
         rspamd_lua = (Path(__file__).resolve().parents[1] /
-                      "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+                      "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn("API_URL_BASE .. url_encode(sender_email)", rspamd_lua)
         self.assertIn("pcall(rspamd_http.request, {", rspamd_lua)
 
