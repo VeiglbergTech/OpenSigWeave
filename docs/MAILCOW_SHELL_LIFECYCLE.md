@@ -180,9 +180,9 @@ time independently.
 
 Keep normal production manifests non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated before beta → main. Regular beta builds are eligible for testing after verified CI. Historical distribution programs remain solely as regression fixtures and
+have been validated before beta → main. WAL-TEST-01 live acceptance is also required before closing Issue #66. Regular beta builds are eligible for testing after verified CI; the live acceptance does not gate merge to `dev` or normal CI-gated promotion from `dev` to `beta`. Historical distribution programs remain solely as regression fixtures and
 are excluded from the Engine image. Legacy report parsing is retained only
-for migration; it never certifies the current lifecycle. Merge to dev and normal CI-gated beta promotion are permitted; main and Stable require separate live acceptance.
+for migration; it never certifies the current lifecycle. Main and Stable require separate live acceptance.
 
 Local evidence for the migration and runtime change: 27 targeted Python
 tests passed using real filesystem transactions and simulated Engine,

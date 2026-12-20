@@ -10,7 +10,7 @@ destructive tests against live production mail.
 
 ## A. Test the reviewed beta source before beta → main
 
-Live acceptance is mandatory before beta → main, not before merging into dev or promoting verified dev to beta. Prefer the normal verified beta installation/update workflow. Record and verify the exact deployed beta SHA, image identity, manifest and CI evidence. Alternatively, build the exact reviewed PR source using the following optional isolated procedure; do not substitute a moving ref for the reviewed SHA.
+Live Mailcow acceptance is required before Stable promotion (beta → main) and before closing Issue #66. It is not required before merging into `dev` or normal exact-CI-gated promotion from `dev` to `beta`. Prefer the normal verified beta installation/update workflow. Record and verify the exact deployed beta SHA, image identity, manifest and CI evidence. Alternatively, build the exact reviewed PR source using the following optional isolated procedure; do not substitute a moving ref for the reviewed SHA.
 
 ```bash
 set -euo pipefail
