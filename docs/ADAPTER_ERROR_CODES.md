@@ -43,7 +43,7 @@ failed_path='/path/copied/from/the/OSW-ADP-029/diagnostic'
 sudo stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' -- "$failed_path"
 sudo getfacl -cp -- "$failed_path"
 sudo findmnt -R -T "$root" -o TARGET,SOURCE,FSTYPE,OPTIONS
-sudo find -P "$root" -xdev -printf '.\\n' | wc -l
+sudo find -P "$root" -xdev -printf '.\n' | wc -l
 ```
 
 Interpret the count only after checking `findmnt`; a mount beneath the inventory root must be reviewed and is never ignored by migration. For an owner mismatch, inspect the path and its ACL locally, including parent directories. Do not change ownership, permissions, ACLs, remove entries, or share raw command output; report only the error code and safe reason.
