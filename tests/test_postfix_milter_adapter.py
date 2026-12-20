@@ -4,7 +4,7 @@ import unittest
 import urllib.request
 from unittest.mock import patch
 import ssl
-from adapters.postfix_milter import (
+from adapters.postfix.milter import (
     EngineRequestError,
     MAX_HEADER_BYTES,
     MAX_HEADER_COUNT,
@@ -16,6 +16,12 @@ from adapters.postfix_milter import (
 )
 
 class PostfixMilterAdapterTests(unittest.TestCase):
+    def test_legacy_module_path_is_the_canonical_module(self):
+        import adapters.postfix.milter as canonical
+        import adapters.postfix_milter as legacy
+
+        self.assertIs(legacy, canonical)
+
     def test_plain_text_signature_precedes_quote(self):
         result = rewrite_message([("Content-Type", "text/plain; charset=utf-8")],
             b"Antwort\n\nOn Monday Alice wrote:\n> previous", "<p>Viele Grüße</p>", inject_on_replies=True)
@@ -243,7 +249,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                 return Response()
 
         opener = Opener()
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=opener):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=opener):
             result = fetch_signature(
                 "https://engine.example/",
                 "k" * 40,
@@ -287,7 +293,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()) as build:
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()) as build:
             fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
         handlers = build.call_args.args
@@ -311,7 +317,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
@@ -339,7 +345,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                     return Response()
 
             with self.subTest(field=field):
-                with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+                with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
                     with self.assertRaises(EngineRequestError):
                         fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
@@ -359,12 +365,12 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
     def test_engine_client_rejects_oversized_response(self):
-        from adapters.postfix_milter import MAX_ENGINE_RESPONSE_BYTES
+        from adapters.postfix.milter import MAX_ENGINE_RESPONSE_BYTES
 
         class Response:
             status = 200
@@ -379,7 +385,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 

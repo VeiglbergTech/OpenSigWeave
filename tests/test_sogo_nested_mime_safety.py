@@ -12,7 +12,7 @@ from email.errors import MissingHeaderBodySeparatorDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 
-from adapters.postfix_milter import rewrite_message
+from adapters.postfix.milter import rewrite_message
 
 
 def _mail():
