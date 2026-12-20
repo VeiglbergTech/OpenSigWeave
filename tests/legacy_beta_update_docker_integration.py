@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Exercise the complete stale-updater Beta lifecycle against real Docker.
 
-This test creates a disposable checkout from the real pre-bootstrap commit
-9c8f9dd896ae87abf233f0655974a80fa7e741b7, builds and runs that revision's
+This test creates a disposable checkout from the real pre-bootstrap dev ancestor
+fa4ec853959a20be973e987687e725e0c17a76bd, builds and runs that revision's
 application image, and gives it an isolated local Git remote whose Beta branch
 contains the exact source tree under test. Docker, Compose, Git object/blob
 verification, PostgreSQL, Alembic and the application containers are real.
 
-The only test adapter maps `git remote get-url origin` to the canonical public
-repository URL. All Git objects and fetches still come from the disposable
-local bare remote. This keeps the test deterministic and offline while
-exercising the same allowlisted-origin branch in the lifecycle code.
+Test adapters map `git remote get-url origin` to the canonical public
+repository URL and prepare an isolated image build. All Git objects and
+fetches still come from the disposable local bare remote. The build adapter
+uses the current repository's verified Tumbleweed digest in the temporary
+Dockerfile, because historical registry manifests can expire; the legacy
+application and updater source remain unchanged.
 """
 from __future__ import annotations
 
@@ -30,7 +32,8 @@ import textwrap
 
 
 REPO = Path(__file__).resolve().parents[1]
-LEGACY_COMMIT = "9c8f9dd896ae87abf233f0655974a80fa7e741b7"
+# Keep this fixture on dev ancestry: PR rebases discard branch-only object IDs.
+LEGACY_COMMIT = "fa4ec853959a20be973e987687e725e0c17a76bd"
 LEGACY_IMAGE = "opensigweave-source-test:local"
 PINNED_IMAGE = "opensigweave-beta:local"
 APPROVED_ORIGIN = "https://github.com/VeiglbergTech/OpenSigWeave.git"
@@ -41,6 +44,7 @@ CLEANUP: dict[str, object] = {}
 
 sys.path.insert(0, str(REPO))
 from scripts.deploy_common import BETA_ENGINE_TAG  # noqa: E402
+from scripts.security_release_train import verify_dockerfile_pin_and_mirror_policy  # noqa: E402
 
 
 class IntegrationFailure(RuntimeError):
@@ -227,6 +231,10 @@ def _fixture_environment(root: Path, tool_dir: Path, trace: Path, docker_bin: st
     env["OSW_IT_APPROVED_ORIGIN"] = APPROVED_ORIGIN
     env["OSW_IT_PYTHON"] = sys.executable
     env["OSW_IT_PREPARE_DOCKERFILE"] = str(tool_dir / "prepare-dockerfile.py")
+    current_pin = verify_dockerfile_pin_and_mirror_policy(
+        (REPO / "Dockerfile").read_text(encoding="utf-8")
+    )
+    env["OSW_IT_VERIFIED_TUMBLEWEED_DIGEST"] = current_pin["pinned_base_digest"]
     env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
     proxy_cert = env.get("CODEX_PROXY_CERT")
     if proxy_cert and Path(proxy_cert).is_file():
@@ -246,10 +254,24 @@ def _write_build_adapter(tool_dir: Path) -> None:
         #!/usr/bin/env python3
         from pathlib import Path
         import os
+        import re
         import sys
 
         root = Path(sys.argv[1])
         dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+        base_digest = os.environ.get("OSW_IT_VERIFIED_TUMBLEWEED_DIGEST", "")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", base_digest):
+            raise SystemExit("Verified Tumbleweed base digest is missing")
+        dockerfile, from_count = re.subn(
+            r"(?m)^(FROM registry\\.opensuse\\.org/opensuse/tumbleweed@)sha256:[0-9a-f]{64}( AS osw-builder)$",
+            lambda match: match.group(1) + base_digest + match.group(2), dockerfile,
+        )
+        dockerfile, label_count = re.subn(
+            r'(?m)^(\\s+org\\.opencontainers\\.image\\.base\\.digest=\")sha256:[0-9a-f]{64}(\"$)',
+            lambda match: match.group(1) + base_digest + match.group(2), dockerfile,
+        )
+        if from_count != 1 or label_count != 1:
+            raise SystemExit("Historical Dockerfile base digest could not be safely refreshed")
         newline = chr(10)
         secret = bool(os.environ.get("OSW_IT_CA_BUNDLE"))
         if secret:
