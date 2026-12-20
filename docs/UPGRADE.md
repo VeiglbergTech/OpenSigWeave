@@ -13,7 +13,7 @@
 > **Deployment automation:** `./install.sh`, `./generate_config.sh` and
 > `./update.sh` are described in [INSTALL_UPDATE.md](INSTALL_UPDATE.md).
 > This document is the Release-2 upgrade/recovery acceptance checklist; it
-> does not authorize changes on WAL-TEST-01, production, or any mail server.
+> does not authorize changes on OSW-TEST-01, production, or any mail server.
 
 **Status:** Candidate procedure, not a production acceptance certificate. Published release deployment path: standalone Docker Compose stack on manually approved `main`, with prebuilt GHCR application image. Unreleased `beta` remains the staging checkout. Do not promote into main during the candidate audit. Keep Mailcow/Rspamd integration disabled in production until the [adapter acceptance matrix](MAILCOW_RSPAMD_INTEGRATION.md) has passed.
 

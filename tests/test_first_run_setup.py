@@ -300,7 +300,7 @@ class BrowserBootstrapTests(unittest.TestCase):
             csrf = re.search(r'data-csrf-token="([^"]+)"', self.client.get("/admin/system").text).group(1)
             saved = self.client.put("/api/admin/mail-adapter-setup", json={
                 "mail_server": "rspamd", "monitoring_enabled": False,
-                "monitoring_interval": 60, "controller_url": "http://10.35.12.29:11334"
+                "monitoring_interval": 60, "controller_url": "http://10.0.0.29:11334"
             }, headers={"X-CSRF-Token": csrf})
             self.assertEqual(saved.status_code, 200, saved.text)
             with patch.object(main, "SessionLocal", self.Session), patch(
@@ -425,7 +425,7 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertEqual(self.client.get("/admin/system").status_code, 200)
 
         payload["monitoring_enabled"] = True
-        payload["controller_url"] = "http://10.35.12.29:11334"
+        payload["controller_url"] = "http://10.0.0.29:11334"
         updated = self.client.put("/api/admin/mail-adapter-setup", json=payload,
                                   headers={"X-CSRF-Token": csrf})
         self.assertTrue(updated.json()["setup_completed"])
@@ -531,7 +531,7 @@ class BrowserBootstrapTests(unittest.TestCase):
         payload = {
             "mail_server": "mailcow_rspamd",
             "monitoring_enabled": True, "monitoring_interval": 60,
-            "controller_url": "http://10.35.12.29:11334",
+            "controller_url": "http://10.0.0.29:11334",
         }
         saved = self.client.put("/api/admin/mail-adapter-setup", json=payload,
                                 headers={"X-CSRF-Token": csrf})
@@ -548,7 +548,7 @@ class BrowserBootstrapTests(unittest.TestCase):
                                   headers={"X-CSRF-Token": csrf})
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(self.client.get("/api/admin/mail-adapter-setup").json()
-                         ["controller_url"], "http://10.35.12.29:11334")
+                         ["controller_url"], "http://10.0.0.29:11334")
 
 
 if __name__ == "__main__":

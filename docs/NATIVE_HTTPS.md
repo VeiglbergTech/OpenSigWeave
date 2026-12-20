@@ -56,4 +56,4 @@ This last command outputs only the public certificate fingerprint and expiry; it
 * Interactive first install, repeated install, real port 80/443 and 8080/8443 NAT mappings, IPv6 listeners and reversions must be rehearsed on a **disposable host**.
 * A self-signed certificate does not become trusted by Mailcow, an administrator's browser or OIDC automatically. Enrollment/trust must be deliberate. Never disable TLS verification in clients.
 * Custom certificate replacement and expiration recovery require an explicit operator procedure and a safe backup; there is no unattended self-signed renewal yet.
-* This feature does not authorize changing `main`, WAL-TEST-01, or the real mailserver or closing Release-2 blockers #14, #34 and #36.
+* This feature does not authorize changing `main`, OSW-TEST-01, or the real mailserver or closing Release-2 blockers #14, #34 and #36.

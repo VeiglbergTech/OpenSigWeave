@@ -44,7 +44,7 @@ remain stable until an independently tested migration is available.
 - [CI architecture and promotion guarantees](CI_ARCHITECTURE.md)
 - [Release process](RELEASE_PROCESS.md)
 - [Security-only release train (Issue #82)](SECURITY_RELEASE_TRAIN.md)
-- [Mailcow setup repair and WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
+- [Mailcow setup repair and OSW-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md)
 - [Engine-owned adapter distribution transition](ADAPTER_DISTRIBUTION_TRANSITION.md)
 - [Mailcow shell adapter lifecycle (acceptance only)](MAILCOW_SHELL_LIFECYCLE.md)
 - [Former independent adapter release procedure (historical)](ADAPTER_RELEASE_PROCESS.md)

@@ -270,9 +270,9 @@ assert(reply.modified:find('OpenSigWeave=20Footer') < reply.modified:find('gmail
 -- The quote contains an earlier signature to exercise repeated replies.
 local sogo_nested_content = '<html><body><div>test 4</div>'
   .. '<div class="reply-attribution">Am Samstag, November 21, 2026 16:20 CET, schrieb '
-  .. '<a href="mailto:admin@dev.veiglbergtech.com">admin@dev.veiglbergtech.com</a>:</div>'
-  .. '<blockquote type="cite"><p>hi martin</p><p>test</p>'
-  .. '<div>Am Samstag, November 21, 2026 16:20 CET, schrieb Martin:</div>'
+  .. '<a href="mailto:admin@example.com">admin@example.com</a>:</div>'
+  .. '<blockquote type="cite"><p>hi user</p><p>test</p>'
+  .. '<div>Am Samstag, November 21, 2026 16:20 CET, schrieb Example User:</div>'
   .. '<blockquote type="cite"><p>test</p><div>' .. response.html
   .. '</div></blockquote></blockquote></body></html>'
 local sogo=run_and_save(dir..'/flat_sogo_nested_reply.eml',
@@ -285,7 +285,7 @@ local _, sogo_count = sogo.modified:gsub('OpenSigWeave=20Footer', '')
 assert(sogo_count == 2, 'nested quote must retain its original signature exactly once')
 
 local sogo_paragraph_content = '<html><body><p>New response</p>'
-  .. '<p>Am Samstag, November 21, 2026 16:20 CET, schrieb admin@dev.veiglbergtech.com:</p>'
+  .. '<p>Am Samstag, November 21, 2026 16:20 CET, schrieb admin@example.com:</p>'
   .. '<blockquote type="cite"><p>Original response</p></blockquote></body></html>'
 local sogo_paragraph=run_and_save(dir..'/flat_sogo_paragraph_reply.eml',
   'text/html; charset=utf-8', '7bit', sogo_paragraph_content, sogo_paragraph_content, true, '', true)
@@ -297,8 +297,8 @@ assert(sogo_paragraph.modified:find('OpenSigWeave=20Footer', 1, true)
 -- Mailcow, not just the flat HTML path. Both alternatives must place the
 -- newly selected signature before the first German quoted attribution.
 local multipart_plain = 'test 4\r\n\r\n'
-  .. 'Am Samstag, November 21, 2026 16:20 CET, schrieb admin@dev.veiglbergtech.com:\r\n'
-  .. '\r\n> hi martin\r\n> test\r\n> Am Samstag, November 21, 2026 16:20 CET, schrieb Martin:\r\n'
+  .. 'Am Samstag, November 21, 2026 16:20 CET, schrieb admin@example.com:\r\n'
+  .. '\r\n> hi user\r\n> test\r\n> Am Samstag, November 21, 2026 16:20 CET, schrieb Example User:\r\n'
   .. '> > test\r\n> > OpenSigWeave Footer Contact (https://example.test/contact)'
 local multipart_html = sogo_nested_content
 local boundary = 'sogo-alt'
@@ -441,8 +441,8 @@ assert(injected_count == 2, 'plain and HTML alternatives must each receive a sig
 -- alternatives. Its current signature must precede the 19:46 attribution in
 -- *both* alternatives, even when earlier signatures remain in quote history.
 local sogo_real_plain = 'und noch ein test\r\n\r\n'
-  .. 'Am Dienstag, November 24, 2026 19:46 CET, schrieb "Martin" <martin@dev.veiglbergtech.com>:\r\n'
-  .. '\r\n> and test 56\r\n> Am Dienstag, November 24, 2026 19:45 CET, schrieb "Martin":\r\n'
+  .. 'Am Dienstag, November 24, 2026 19:46 CET, schrieb "Example User" <user@example.com>:\r\n'
+  .. '\r\n> and test 56\r\n> Am Dienstag, November 24, 2026 19:45 CET, schrieb "Example User":\r\n'
   .. '> Frohe Weihnachten\r\n> OpenSigWeave Footer'
 local converted_sogo = run_and_save(dir..'/flat_plain_sogo_reply.eml',
   'text/plain; charset=utf-8', 'quoted-printable',
@@ -451,7 +451,7 @@ assert(converted_sogo.modified:find('multipart/alternative', 1, true))
 
 -- Also cover SOGo HTML with attribution following <br> rather than a div/p.
 local sogo_br_html = '<html><body><div>und noch ein test</div><br><br>'
-  .. 'Am Dienstag, November 24, 2026 19:46 CET, schrieb "Martin" &lt;martin@dev.veiglbergtech.com&gt;:'
+  .. 'Am Dienstag, November 24, 2026 19:46 CET, schrieb "Example User" &lt;user@example.com&gt;:'
   .. '<br><blockquote><p>and test 56</p><p>' .. response.html .. '</p></blockquote></body></html>'
 local br_task, br_result = task_case(
   'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)

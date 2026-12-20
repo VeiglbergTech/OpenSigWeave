@@ -446,7 +446,7 @@ def _seed_persistent_state(root: Path, config: dict[str, str]) -> dict[str, str]
         "print(hashlib.sha256(p.read_bytes()).hexdigest())"
     )
     idp_hash = _exec(root, "opensigweave", "python", "-c", idp_code)
-    backup_text = "WAL-TEST-01 legacy backup volume sentinel\n"
+    backup_text = "OSW-TEST-01 legacy backup volume sentinel\n"
     backup_code = (
         "from pathlib import Path; import hashlib,os; "
         "p=Path(os.environ['BACKUP_LOCAL_ROOT'])/'legacy-volume-sentinel.txt'; "

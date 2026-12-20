@@ -290,7 +290,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                     mod.persist_protected_secret("mailcow-1234567890abcdef", "oswadp_" + "0" * 16 + "_" + "d" * 64)
             self.assertEqual(stat.S_IMODE(decoy.stat().st_mode), 0o755)
 
-    def test_wal_test_01_mailcow_layout_accepted_without_acl_allowlist_but_world_writable_rejected(self):
+    def test_generic_mailcow_layout_accepted_without_acl_allowlist_but_world_writable_rejected(self):
         mod = _load_shell_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mailcow-dockerized"
@@ -313,7 +313,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 return st
 
             with patch.object(Path, "lstat", fake_lstat):
-                # WAL-TEST-01 0775 Mailcow layout accepted without Linux admin allowlist
+                # OSW-TEST-01 0775 Mailcow layout accepted without Linux admin allowlist
                 mod.trusted_directory(conf)
                 # World-writable Mailcow directory still rejected with OSW-BST-002
                 mode_overrides[conf] = 0o777
@@ -357,7 +357,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             root = Path(tmp) / "mailcow-dockerized"
             conf = root / "data/conf"
             conf.mkdir(parents=True)
-            # Apply real Linux POSIX default ACL on Mailcow data/conf (WAL-TEST-01 style)
+            # Apply real Linux POSIX default ACL on Mailcow data/conf (OSW-TEST-01 style)
             res = subprocess.run(
                 ["setfacl", "-m", "u:nobody:rwx", "-m", "d:u:nobody:rwx", str(conf)],
                 capture_output=True, text=True,
@@ -662,7 +662,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 self.assertIn("OSW-BST-002", str(ctx.exception))
 
     def test_staging_directory_strips_inherited_mailcow_default_acls(self):
-        """Reproduces WAL-TEST-01 .osw-stage-* creation under a default-ACL Mailcow root."""
+        """Reproduces OSW-TEST-01 .osw-stage-* creation under a default-ACL Mailcow root."""
         import shutil
         import subprocess
         if not shutil.which("setfacl"):
@@ -777,7 +777,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 self.assertTrue(mod.legacy_present(root, root / "data/conf/osw-adapter", managed=True))
 
     def test_container_owned_rspamd_conf_local_accepted_and_osw_files_strict(self):
-        """Reproduces WAL-TEST-01 rspamd.conf.local (uid=101, gid=102, mode=0600): accepted for _rspamd worker, rejected for non-worker or OSW files."""
+        """Reproduces OSW-TEST-01 rspamd.conf.local (uid=101, gid=102, mode=0600): accepted for _rspamd worker, rejected for non-worker or OSW files."""
         mod = _load_shell_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mailcow-dockerized"
@@ -821,7 +821,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 self.assertIn("OSW-BST-002", str(ctx2.exception))
 
     def test_container_owned_rspamd_plugins_dir_accepted_and_osw_dir_strict(self):
-        """Reproduces WAL-TEST-01 data/conf/rspamd/plugins.d (uid=101, gid=102, mode=0755): accepted for _rspamd, rejected for non-worker or OSW dirs."""
+        """Reproduces OSW-TEST-01 data/conf/rspamd/plugins.d (uid=101, gid=102, mode=0755): accepted for _rspamd, rejected for non-worker or OSW dirs."""
         mod = _load_shell_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mailcow-dockerized"

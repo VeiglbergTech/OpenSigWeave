@@ -353,7 +353,7 @@ protected branches. Add focused tests in the existing CI suite:
   benchmark checks as defined by CI. Confirm exact PR SHA results.
 - Release gate: authorized isolated Mailcow/SOGo acceptance (new, reply,
   forward, CID, attachment, DKIM, fail-open/closed, actual Rspamd recreate
-  and Mailcow update, rollback). No changes to WAL-TEST-01 or production
+  and Mailcow update, rollback). No changes to OSW-TEST-01 or production
   without separate authorization.
 
 ## 10. Change map and sequencing

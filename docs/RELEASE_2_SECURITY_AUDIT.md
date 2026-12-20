@@ -16,7 +16,7 @@ Review follows the original Release-2 Prompt 18, retaining FastAPI,
 PostgreSQL, Docker Compose and the native Mailcow Rspamd engine path. The
 optional standalone Postfix Milter/Submission Gate remains experimental,
 not a mandatory new SMTP enforcement service. Tests and scans are
-restricted to disposable local/CI environments; `main`, WAL-TEST-01 and
+restricted to disposable local/CI environments; `main`, OSW-TEST-01 and
 production mailboxes are untouched.
 
 | Trust boundary | Source / controls reviewed | Automated security evidence | Residual risk / limit |

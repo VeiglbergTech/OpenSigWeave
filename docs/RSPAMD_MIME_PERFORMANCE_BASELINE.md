@@ -177,7 +177,7 @@ behavior, or a new message size ceiling. A meaningful before/after speedup
 requires measurements on comparable hosts and source versions.
 
 Release rules: work is restricted to dev, with commit subjects marked
-[no-beta-promotion]. No changes to beta, main, WAL-TEST-01 or live Mailcow.
+[no-beta-promotion]. No changes to beta, main, OSW-TEST-01 or live Mailcow.
 
 
 ## Phase 05 — configurable MIME input/output and resource safety (2026-12-12)
@@ -228,7 +228,7 @@ container RSS, concurrency memory budgets, proxy limits or SMTP/DKIM behavior.
 Test all layers on an isolated environment before enabling nondefaults.
 The existing managed Mailcow installer/UI has not been validated for
 persisting custom nondefault values: do not hand-edit a managed live block.
-Do not promote to beta/main or deploy to WAL-TEST-01/live Mailcow under Prompt 05.
+Do not promote to beta/main or deploy to OSW-TEST-01/live Mailcow under Prompt 05.
 
 
 ## Phase 06 — capacity and byte-integrity acceptance (2026-12-12)

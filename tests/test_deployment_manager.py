@@ -65,7 +65,7 @@ class ConfigTests(unittest.TestCase):
     def test_new_install_auto_generates_independent_secrets_and_scrypt(self):
         from auth_config import verify_local_admin_password
         with patch.object(cfg.sys, "stdin", Terminal(True)), \
-             patch.object(cfg, "prompt", side_effect=["signature.example.test", "admin@example.test", "signature.example.test, localhost", "10.35.32.5,2001:db8::/64", "0.0.0.0"]), \
+             patch.object(cfg, "prompt", side_effect=["signature.example.test", "admin@example.test", "signature.example.test, localhost", "10.0.0.5,2001:db8::/64", "0.0.0.0"]), \
              patch.object(cfg, "getpass", side_effect=["correct horse battery staple"] * 2), \
              patch.object(cfg, "_free_port", return_value=8085):
             values = cfg.create_values()
@@ -80,7 +80,7 @@ class ConfigTests(unittest.TestCase):
         ))
         self.assertNotIn("BACKUP_AGE_RECIPIENT", values)
         self.assertEqual(values["APP_ALLOWED_HOSTS"], "signature.example.test,localhost")
-        self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "10.35.32.5/32,2001:db8::/64")
+        self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "10.0.0.5/32,2001:db8::/64")
         self.assertEqual(values["APP_BIND_ADDRESS"], "0.0.0.0")
 
     def test_local_defaults_and_headless_generated_admin_password(self):
@@ -106,12 +106,12 @@ class ConfigTests(unittest.TestCase):
                 cfg.create_config(
                     hostname="portal.example.test", admin_email="admin@example.test",
                     allowed_hosts="portal.example.test, localhost",
-                    trusted_proxy_cidrs="10.35.32.8, 2001:db8::/64",
+                    trusted_proxy_cidrs="10.0.0.8, 2001:db8::/64",
                     generate_admin_password=True,
                 )
                 saved = common.parse_env(path)
                 self.assertEqual(saved["APP_ALLOWED_HOSTS"], "portal.example.test,localhost")
-                self.assertEqual(saved["TRUSTED_PROXY_CIDRS"], "10.35.32.8/32,2001:db8::/64")
+                self.assertEqual(saved["TRUSTED_PROXY_CIDRS"], "10.0.0.8/32,2001:db8::/64")
                 self.assertEqual(saved["APP_BIND_ADDRESS"], "192.0.2.45")
                 common.validate_config(saved)
                 cfg.migrate_config()  # Other safe defaults may be appended once.
@@ -143,7 +143,7 @@ class ConfigTests(unittest.TestCase):
                         trusted_proxy_cidrs=invalid, generate_admin_password=True
                     )
         valid = sample_env()
-        valid["TRUSTED_PROXY_CIDRS"] = "10.35.32.8/32,2001:db8::/64"
+        valid["TRUSTED_PROXY_CIDRS"] = "10.0.0.8/32,2001:db8::/64"
         common.validate_config(valid)
         for invalid in ("not-an-ip", "0.0.0.0/0", "10.1.2.3,"):
             with self.subTest(existing_config=invalid), self.assertRaises(common.DeploymentError):

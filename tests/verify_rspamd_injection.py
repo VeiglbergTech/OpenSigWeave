@@ -45,7 +45,7 @@ assert sogo_html.count("OpenSigWeave Footer") == 2, "quoted signature lost or du
 assert sogo_html.index("test 4") < sogo_html.index("OpenSigWeave Footer") < sogo_html.index(attribution), (
     "new signature inserted after SOGo quote attribution instead of before it"
 )
-assert sogo_html.index(attribution) < sogo_html.index("hi martin"), "quoted reply was damaged"
+assert sogo_html.index(attribution) < sogo_html.index("hi user"), "quoted reply was damaged"
 
 sogo_paragraph = read("flat_sogo_paragraph_reply.eml")
 paragraph_html = sogo_paragraph.get_content()
@@ -69,7 +69,7 @@ for part in sogo_alternatives:
     assert body.index(attribution) < body.rindex("OpenSigWeave Footer"), (
         f"{part.get_content_type()}: prior signature moved outside quoted history"
     )
-    assert "hi martin" in body
+    assert "hi user" in body
 
 
 # Reproduce the 2026-11-24 SOGo 5.12.13 plain/HTML reply chain.
