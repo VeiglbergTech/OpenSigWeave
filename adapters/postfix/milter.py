@@ -349,7 +349,7 @@ def build_milter_class(Milter, api_url, api_key, timeout=5.0, signature_fetcher=
                                if name.casefold() == "x-opensigweave-signature-code"]
                 signature_name = signature_values[0] if len(signature_values) == 1 else None
                 signature_code = code_values[0] if len(code_values) == 1 else None
-    
+
                 # Remove client-supplied control headers even when no signature is selected.
                 control_names = {}
                 for name, _value in self.headers:
@@ -360,7 +360,7 @@ def build_milter_class(Milter, api_url, api_key, timeout=5.0, signature_fetcher=
                                       if name.casefold() == folded_name)
                     for index in range(occurrences, 0, -1):
                         self.chgheader(original_name, index, None)
-    
+
                 # Postfix sender_login_maps remains responsible for send-as authorization.
                 if not self.authenticated_user or not self.sender:
                     return Milter.CONTINUE
@@ -420,8 +420,8 @@ def build_milter_class(Milter, api_url, api_key, timeout=5.0, signature_fetcher=
         def close(self):
             self._close_body()
             return Milter.CONTINUE
-    
-    
+
+
     return OpenSigWeaveMilter
 
 
