@@ -513,8 +513,9 @@ jobs:
           SESSION_COOKIE_NAME=opensigweave-session
           SESSION_COOKIE_SECURE=false
           EOF
-          export OSW_BUILD_TAG=2026.12-beta
-          export OSW_BUILD_REVISION="$(git rev-parse --verify HEAD)"
+          OSW_BUILD_TAG=2026.12-beta
+          OSW_BUILD_REVISION="$(git rev-parse --verify HEAD)"
+          export OSW_BUILD_TAG OSW_BUILD_REVISION
           docker compose config --quiet
           docker compose up -d --build --wait --wait-timeout 180
           docker image inspect opensigweave-source-test:local --format '{{.Id}}'
