@@ -35,6 +35,12 @@ def command(*args: str, cwd: Path = ROOT, timeout: int = 480) -> str:
 
 def main() -> int:
     revision = command("git", "rev-parse", "--verify", "HEAD")
+    source_image_env = json.loads(command(
+        "docker", "image", "inspect", "--format", "{{json .Config.Env}}",
+        "opensigweave-source-test:local",
+    ))
+    assert "OSW_RELEASE_SHA=" + revision in source_image_env
+    assert "OSW_RELEASE_TAG=" + BETA_VERSION in source_image_env
     paths = pkg.tracked_checkout(ROOT, revision)
     with tempfile.TemporaryDirectory(prefix="osw-beta-source-proof-") as work:
         sandbox = Path(work)
