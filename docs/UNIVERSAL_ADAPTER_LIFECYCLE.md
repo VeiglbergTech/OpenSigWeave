@@ -27,7 +27,7 @@ interfaces. Source anchors refer to the baseline commit.
 | scripts/release_bundle.py, release_tags.py, release_target.py | Existing application bundle, bounded downloads, allowed hosts, archive checks, SHA-256, tag identity; reuse appropriate primitives, not application package as adapter package |
 | scripts/install_manager.py, update_manager.py, deploy_common.py, install.sh, update.sh; src/backup_* | Application deployment and backup/recovery patterns, not host adapter lifecycle; do not restore retired host-backup engine |
 | .github/workflows/release.yml, tests.yml, security.yml, auto-promote-beta.yml | Protected release gates, exact-SHA promotion, existing test and publishing infrastructure. Seven workflows maximum. |
-| adapters/postfix_milter.py, adapters/stalwart.py | Existing experimental data-plane code; no supported lifecycle implementation for these targets |
+| adapters/postfix/milter.py, adapters/stalwart/ | Existing experimental data-plane code; no supported lifecycle implementation for these targets |
 
 Current limitations: policy is under a Mailcow-owned tree, so the reported
 container ownership rewrite conflicts with sync's root-ownership validation.
