@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import secrets
 from pathlib import Path
 from unittest.mock import patch
 import unittest
@@ -36,6 +37,18 @@ class LegacyMigrationTests(unittest.TestCase):
         self.s.legacy_present.side_effect = lambda root, store, managed=False: any(os.path.lexists(self.paths[name]) for name in ('launcher','service','timer'))
         self.local = True
         self.old_raw = b''
+
+    @staticmethod
+    def synthetic_scoped_key():
+        return f"oswadp_{secrets.token_hex(8)}_{secrets.token_hex(32)}"
+
+    def registration_credentials(self, adapter_id, key=None):
+        return {
+            'engine_url': self.f.engine,
+            'key': key if key is not None else self.synthetic_scoped_key(),
+            'adapter_id': adapter_id,
+            'credential_id': secrets.token_hex(16),
+        }
 
     def write(self, path, data, mode=0o600):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,9 +139,12 @@ class LegacyMigrationTests(unittest.TestCase):
         # Reproduce the installer flow: registration succeeds and persists the
         # new scoped credential before the legacy migration inventory runs.
         real_fdopen = self.s.os.fdopen
+        registration_token = (
+            f"oswreg_{secrets.token_hex(8)}_{secrets.token_hex(24)}\n"
+        ).encode()
         def fdopen(fd, *args, **kwargs):
             if fd == 3 and kwargs.get('closefd') is False:
-                return io.BytesIO(b'oswreg_0123456789abcdef_' + b'a' * 48 + b'\n')
+                return io.BytesIO(registration_token)
             return real_fdopen(fd, *args, **kwargs)
         with patch.object(self.s, 'exchange_registration_token', return_value=requested), \
              patch.object(self.s.os, 'fdopen', side_effect=fdopen), \
@@ -164,9 +180,8 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_registered_secret_at_legacy_data_path_is_preserved_during_migration(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + 'a' * 64
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': 'b' * 32}
+        scoped_key = self.synthetic_scoped_key()
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         self.f.key = scoped_key
         self.assertEqual(self.install_with_registration(credentials), 0)
@@ -180,9 +195,8 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_registered_secret_survives_legacy_migration_rollback(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + 'c' * 64
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': 'd' * 32}
+        scoped_key = self.synthetic_scoped_key()
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         self.f.key = scoped_key
         self.f.activate.side_effect = self.s.Refused('activation refused')
@@ -197,11 +211,10 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_interrupted_credential_handoff_restores_verified_quarantine_copy(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + '4' * 64
+        scoped_key = self.synthetic_scoped_key()
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         secret_path = self.s.persist_protected_secret(adapter_id, scoped_key)
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': '5' * 32}
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.migration.prepare(record)
         quarantined_secret = (self.migration.directory / 'global_data' / 'private' / secret_path.name)
@@ -215,9 +228,8 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_registered_secret_is_accepted_with_local_legacy_layout(self):
         self.populate(local=True)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + 'e' * 64
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': 'f' * 32}
+        scoped_key = self.synthetic_scoped_key()
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         self.f.key = scoped_key
         self.assertEqual(self.install_with_registration(credentials), 0)
@@ -228,12 +240,12 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_registered_secret_mismatch_and_weak_permissions_refuse_without_changes(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        expected = 'oswadp_0123456789abcdef_' + 'a' * 64
+        expected = self.synthetic_scoped_key()
+        stored = self.synthetic_scoped_key()
+        self.assertNotEqual(expected, stored)
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
-        secret_path = self.s.persist_protected_secret(
-            adapter_id, 'oswadp_0123456789abcdef_' + 'b' * 64)
-        credentials = {'engine_url': self.f.engine, 'key': expected,
-                       'adapter_id': adapter_id, 'credential_id': 'c' * 32}
+        secret_path = self.s.persist_protected_secret(adapter_id, stored)
+        credentials = self.registration_credentials(adapter_id, expected)
         with self.assertRaisesRegex(self.s.Refused, 'does not match the authenticated Engine registration'):
             self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.assertTrue(secret_path.exists())
@@ -252,13 +264,12 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_unrelated_file_next_to_registered_secret_remains_fail_closed(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + '9' * 64
+        scoped_key = self.synthetic_scoped_key()
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         self.s.persist_protected_secret(adapter_id, scoped_key)
         unknown = self.paths['global_data'] / 'private' / 'unknown-backup.key'
         self.write(unknown, b'preserve this unknown file')
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': '8' * 32}
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         with self.assertRaisesRegex(self.s.Refused, 'Unknown legacy file'):
             self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.assertEqual(unknown.read_bytes(), b'preserve this unknown file')
@@ -268,15 +279,14 @@ class LegacyMigrationTests(unittest.TestCase):
     def test_registered_secret_symlink_and_hardlink_are_refused(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
-        scoped_key = 'oswadp_0123456789abcdef_' + '7' * 64
+        scoped_key = self.synthetic_scoped_key()
         self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
         secret_path = self.s.persist_protected_secret(adapter_id, scoped_key)
         outside = self.root.parent / 'untrusted-credential'
         self.write(outside, (scoped_key + '\n').encode())
         secret_path.unlink()
         secret_path.symlink_to(outside)
-        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
-                       'adapter_id': adapter_id, 'credential_id': '6' * 32}
+        credentials = self.registration_credentials(adapter_id, scoped_key)
         with self.assertRaises(OSError):
             self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.assertTrue(secret_path.is_symlink())

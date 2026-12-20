@@ -17,3 +17,14 @@ c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:ge
 c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:218
 c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:255
 c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:271
+
+# Rebase replay of the same six synthetic fixtures above in PR #110. The
+# source commit and its rebased copy have identical Git trees; only the
+# commit-scoped fingerprints differ. The mocked registration exchange and
+# example.test endpoint keep these values confined to test data.
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:167
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:183
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:200
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:218
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:255
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:271
