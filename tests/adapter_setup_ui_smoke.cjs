@@ -7,6 +7,8 @@ const start = source.indexOf("function systemStatusManager() {");
 const end = source.indexOf('document.addEventListener("alpine:init"', start);
 assert.ok(start !== -1 && end > start);
 const calls = [], copied = [], notices = [];
+const timers = new Map();
+let nextTimerId = 1;
 const actions = ["install","update","sync","status","verify","rollback","uninstall","uninstall-all","repair"];
 const approved = {
   mail_server: "mailcow_rspamd", failure_policy: "enabled",
@@ -19,10 +21,17 @@ const approved = {
   management:{available:Object.fromEntries(actions.map(a=>[a,true])),reason:""}
 };
 let data = structuredClone(approved), changedTarget = false;
-const copyFixture = "fixture exact command with synthetic credential";
+const copyFixture = "fixture exact token-free command";
+const registrationToken = "oswreg_test-only-registration-token";
 const context = {
   window: { location: { protocol: "https:", origin: "https://engine.example.test" } },
   navigator: { clipboard: { async writeText(value) { copied.push(value); } } },
+  setTimeout(callback, delay) {
+    const id = nextTimerId++;
+    timers.set(id, {callback, delay});
+    return id;
+  },
+  clearTimeout(id) { timers.delete(id); },
   notify: (message, type) => notices.push({message, type}),
   fetch: async (url, opts) => {
     calls.push({url,...opts});
@@ -36,7 +45,9 @@ const context = {
         data.target = {...data.target, source_commit:"d".repeat(40)};
         return {ok:false,status:409,json:async()=>({error_code:"OSW-ADP-004",detail:"changed"})};
       }
-      return {ok:true,status:200,json:async()=>({command:body.action==="install"?copyFixture:"sudo -- /opt/mailcow/osw-adapter.sh "+body.action})};
+      const response = {command:body.action==="install"?copyFixture:"sudo -- /opt/mailcow/osw-adapter.sh "+body.action};
+      if (body.action === "install" || body.action === "repair") response.registration_token = registrationToken;
+      return {ok:true,status:200,json:async()=>response};
     }
     assert.equal(url, "/api/admin/mail-adapter-setup");
     if (opts.method === "PUT") {
@@ -68,6 +79,16 @@ vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS")
   assert.equal(ui.commandReady("install"), true);
   assert.equal(await ui.copyAdapterCommand("install"), true);
   assert.deepEqual(copied, [copyFixture]);
+  assert.equal(ui.adapterRegistrationToken, registrationToken);
+  assert.equal(copyFixture.includes(registrationToken), false, "the one-time token must stay separate from the command");
+  const tokenTimerId = ui.adapterTokenTimer;
+  assert.equal(timers.get(tokenTimerId).delay, 600000, "the displayed one-time token must expire after 10 minutes");
+  await ui.copyAdapterToken();
+  assert.equal(copied.at(-1), registrationToken, "copying the token is a separate, explicit action");
+  assert.equal(notices.at(-1).message, "One-time registration token copied.");
+  timers.get(tokenTimerId).callback();
+  timers.delete(tokenTimerId);
+  assert.equal(ui.adapterRegistrationToken, "", "the displayed one-time token must clear on expiry");
   assert.ok(!JSON.stringify(ui).includes(copyFixture));
   ui.bootstrap.root = "/opt/mailcow-other";
   assert.equal(ui.commandReady("install"), false);
@@ -91,11 +112,12 @@ vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS")
     assert.equal(obsolete in payload.bootstrap,false);
   assert.equal(ui.adapterSettingsDirty,false);
   assert.equal(await ui.copyAdapterCommand("sync"),true);
+  assert.equal(ui.adapterRegistrationToken, "", "non-enrollment commands must not leave a registration token visible");
   changedTarget = true;
   const settingsReadsBefore = calls.filter(item=>item.url === "/api/admin/mail-adapter-setup" && item.method !== "PUT").length;
   assert.equal(await ui.copyAdapterCommand("install"),false);
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(copied.length,2);
+  assert.equal(copied.length,3, "a stale-target rejection must not copy a command or another token");
   assert.equal(calls.filter(item=>item.url === "/api/admin/mail-adapter-setup" && item.method !== "PUT").length,
     settingsReadsBefore+1, "409 must refresh verified non-secret metadata after the copy busy flag clears");
   assert.equal(ui.target.source_commit,"d".repeat(40));
