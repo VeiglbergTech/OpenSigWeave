@@ -66,6 +66,7 @@ def main() -> int:
         assert (stage / "src/main.py").stat().st_mode & 0o004
         assert (stage / "core").stat().st_mode & 0o005 == 0o005
         assert (stage / "scripts/osw-adapter.sh").stat().st_mode & 0o111
+        assert (stage / "adapters/mailcow/osw-adapter.sh").stat().st_mode & 0o111
 
         # The previous CI step already built an identical base/runtime from
         # the full source; Docker can reuse layers. --pull=false keeps the
@@ -95,7 +96,8 @@ def main() -> int:
                 'test -s /app/src/main.py; test -s /app/alembic.ini; '
                 'test -s /app/scripts/runtime_entrypoint.py; '
                 'test -s /app/branding/logo.svg; '
-                'test -s /app/rspamd/opensigweave_runtime.lua; '
+                'test -s /app/adapters/mailcow/rspamd/opensigweave_runtime.lua; '
+                'test -s /app/adapters/mailcow/osw-adapter.sh; '
                 'test -s /usr/local/share/opensigweave/adapter-manifest.json; '
                 'test ! -e /app/tests; test ! -e /app/docs; '
                 'test ! -e /app/.git; test ! -e /app/.env; '

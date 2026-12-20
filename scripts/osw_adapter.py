@@ -106,7 +106,7 @@ def registry() -> dict[str, Adapter]:
     # Explicit registration only. No plugin loading or arbitrary import paths
     # supplied by configuration, network data or the command line.
     if __package__:
-        from .mailcow_lifecycle import MailcowLifecycle
+        from adapters.mailcow.mailcow_lifecycle import MailcowLifecycle
     else:
         from mailcow_lifecycle import MailcowLifecycle
     return {"mailcow_rspamd": MailcowLifecycle()}
@@ -655,7 +655,7 @@ def main(argv=None, *, backends=None) -> int:
         with lifecycle_lock():
             if backends is None:
                 if __package__:
-                    from . import mailcow_setup as setup
+                    from adapters.mailcow import mailcow_setup as setup
                 else:
                     import mailcow_setup as setup
                 installed_root = setup.installed_storage_root(__file__)

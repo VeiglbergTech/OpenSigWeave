@@ -29,7 +29,7 @@ The experimental `scripts/beta_build_bundle.py` builder packages a
 **clean, exact Git checkout revision** without `.git/`, CI workflows,
 documentation, tests, local backups or secrets. It admits only a vetted
 set of root build inputs and the implementation directories `adapters/`,
-`branding/`, `core/`, `identity/`, `migrations/`, `rspamd/`,
+`branding/`, `core/`, `identity/`, `migrations/`,
 `scripts/`, `src/`, `static/`, `templates/`. Retired host-only
 mailserver bootstrap tools and excluded branding assets are omitted.
 

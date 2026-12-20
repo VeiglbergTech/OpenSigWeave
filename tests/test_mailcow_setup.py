@@ -22,7 +22,7 @@ class MailcowSetupTests(unittest.TestCase):
                                 key_from_mount=True)
 
     def test_rspamd_key_file_reader_is_pinned_to_a_single_mount_path(self):
-        lua = (Path(__file__).resolve().parents[1] / "rspamd/opensigweave.lua").read_text()
+        lua = (Path(__file__).resolve().parents[1] / "adapters/mailcow/rspamd/opensigweave.lua").read_text()
         self.assertIn('module_options.engine_api_key_file ~= "/etc/opensigweave-key/engine.key"', lua)
         self.assertIn("or type(io.open)", lua)
         self.assertIn("protected Engine key unavailable or invalid", lua)
@@ -111,16 +111,22 @@ class MailcowSetupTests(unittest.TestCase):
         (self.root / "docker-compose.yml").write_text("services: {}\n")
         (base / "bin").mkdir()
         self.source = base / "source"
-        for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                     "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER):
-            target = self.source / name
+        logical_files = (*setup.FILES, "scripts/sync_domain_policy.py",
+                         "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER,
+                         setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER,
+                         setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER,
+                         setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER,
+                         setup.RSPAMD_RUNTIME_HELPER)
+        for name in logical_files:
+            source_name = setup.SOURCE_PATHS.get(name, name)
+            target = self.source / source_name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-- pinned asset: " + name)
         manifest = {
             "revision": "a" * 40,
-            "files": {name: setup.digest((self.source / name).read_bytes())
-                      for name in (*setup.FILES, "scripts/sync_domain_policy.py",
-                                   "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER)},
+            "files": {setup.SOURCE_PATHS.get(name, name):
+                      setup.digest((self.source / setup.SOURCE_PATHS.get(name, name)).read_bytes())
+                      for name in logical_files},
         }
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps(manifest), encoding="utf-8")
@@ -178,14 +184,19 @@ class MailcowSetupTests(unittest.TestCase):
 
     def _set_revision(self, revision, *, change_files=False):
         if change_files:
-            (self.source / "rspamd/opensigweave.lua").write_text(
+            (self.source / setup.SOURCE_PATHS["rspamd/opensigweave.lua"]).write_text(
                 "-- revised pinned adapter code", encoding="utf-8")
         files = (*setup.FILES, "scripts/sync_domain_policy.py",
-                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER, setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER, setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER, setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER, setup.RSPAMD_RUNTIME_HELPER)
+                 "scripts/mailcow_setup.py", setup.MOUNT_HELPER, setup.LOCK_HELPER,
+                 setup.MANAGER_HELPER, setup.LIFECYCLE_HELPER, setup.PACKAGE_HELPER,
+                 setup.DISTRIBUTION_HELPER, setup.TRUST_HELPER,
+                 setup.COMPOSE_SNAPSHOT_HELPER, setup.ACL_TRUST_HELPER,
+                 setup.RSPAMD_RUNTIME_HELPER)
+        source_files = {setup.SOURCE_PATHS.get(name, name) for name in files}
         (self.source / ".opensigweave-mailcow-source.json").write_text(
             setup.json.dumps({"revision": revision,
-                              "files": {name: setup.digest((self.source / name).read_bytes())
-                                        for name in files}}),
+                              "files": {name: setup.digest((self.source / setup.SOURCE_PATHS.get(name, name)).read_bytes())
+                                        for name in source_files}}),
             encoding="utf-8")
 
 
@@ -401,7 +412,7 @@ class MailcowSetupTests(unittest.TestCase):
         self.assertEqual(setup.load_state()["launcher_hash"], setup.digest(setup.launcher_bytes()))
         self.assertIn(b"#!/usr/bin/python3 -IB", setup.LAUNCHER.read_bytes())
         for path, name, label, mode in setup._manager_assets():
-            self.assertEqual(path.read_bytes(), (self.source / name).read_bytes())
+            self.assertEqual(path.read_bytes(), (self.source / setup.SOURCE_PATHS.get(name, name)).read_bytes())
             self.assertEqual(setup.load_state()[label], setup.digest(path.read_bytes()))
 
     def test_legacy_timer_is_quiesced_before_replacing_runtime(self):
@@ -987,7 +998,7 @@ class MailcowSetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing verified"):
             setup.prepare(self.root, self.source, "a" * 40, url)
         self._set_revision("a" * 40)
-        (self.source / "rspamd/opensigweave.lua").write_text("-- tampered")
+        (self.source / setup.SOURCE_PATHS["rspamd/opensigweave.lua"]).write_text("-- tampered")
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
             setup.prepare(self.root, self.source, "a" * 40, url)
         self.assertFalse(setup.STATE.exists())

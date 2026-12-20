@@ -17,7 +17,7 @@ def read(path: str) -> str:
 
 class Release2ArchitectureTests(unittest.TestCase):
     def test_mailcow_managed_install_does_not_deploy_second_mailflow(self):
-        installer = read("scripts/mailcow_setup.py")
+        installer = read("adapters/mailcow/mailcow_setup.py")
         self.assertIn('parser.add_argument("action", choices=', installer)
         for action in ("prepare", "activate", "status", "sync", "rollback",
                        "rollback-update", "recover", "diff"):
@@ -48,7 +48,7 @@ class Release2ArchitectureTests(unittest.TestCase):
         self.assertNotIn("why the second independent\nMilter is required", mail_matrix)
 
     def test_systemmail_scope_does_not_disable_authentication(self):
-        lua = read("rspamd/opensigweave.lua")
+        lua = read("adapters/mailcow/rspamd/opensigweave.lua")
         self.assertIn("task:get_user()", lua)
         self.assertIn('type(user) ~= "string" or user == ""', lua)
         docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")

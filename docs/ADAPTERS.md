@@ -16,6 +16,29 @@ OpenSigWeave core owns signature catalog, identity resolution, policy/rules, gro
 
 No adapter may duplicate signature-selection or template-rendering logic. No adapter may bypass sender authorization performed by the mail platform.
 
+## Repository layout
+
+Integration-specific code and assets live in `adapters/<integration>/`. The
+Mailcow/Rspamd Lua modules and lifecycle implementation are under
+`adapters/mailcow/`, the Postfix Milter is under `adapters/postfix/`, and
+Stalwart MIME-hook logic is under `adapters/stalwart/`. Shared adapter
+contracts and engine services remain under `core/`; the FastAPI route remains
+in `src/main.py` and calls the Stalwart helper through its package API.
+
+The supported Mailcow host command is still `osw-adapter.sh`. Its canonical
+repository implementation is `adapters/mailcow/osw-adapter.sh`; the existing
+`scripts/osw-adapter.sh` entry point remains a wrapper. Source manifests and
+signed release inventories name the canonical adapter paths, while installed
+Rspamd paths, host runtime filenames, and lifecycle state identifiers stay
+compatible with existing installations.
+
+For a new integration, add its implementation under `adapters/<integration>/`,
+wire it to the shared contract or service, and add any HTTP route in the
+central application router. Update signed inventories, integrity checks,
+container and release packaging, path-filtered CI, tests, and operator docs in
+the same refactor. Keep shared contracts, services, and route handling in
+their existing central modules.
+
 ## Engine service extraction
 
 The framework-independent service is implemented and documented in [ENGINE_SERVICE.md](ENGINE_SERVICE.md). HTTP/Rspamd and in-process adapters share the same typed request/result contract and selection/rendering implementation. External adapters use the versioned HTTP endpoint; in-process adapters call the shared service directly. Direct service, route and adapter regression tests are part of the CI verification.

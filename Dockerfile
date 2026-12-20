@@ -60,6 +60,9 @@ RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache
 
 COPY . .
 COPY deploy/alembic.ini ./alembic.ini
+RUN test -s /app/adapters/mailcow/rspamd/opensigweave.lua \
+    && test -s /app/adapters/mailcow/rspamd/opensigweave_runtime.lua \
+    && test -x /app/adapters/mailcow/osw-adapter.sh
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
 COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/ckeditor5.css
 COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md

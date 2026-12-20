@@ -1,5 +1,5 @@
 -- Execute the Rspamd plugin with mocked network/parser but genuine body logic.
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 local callback, status = nil, 200
 local failure_policy = 'fail_open'
 local inline_images_mode = 'external'
@@ -107,7 +107,7 @@ rspamd_config = {
   } end,
   register_symbol=function(_,sym) callback=sym.callback end,
 }
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 assert(type(callback)=='function')
 
 local function task_case(ct, cte, body, decoded, is_html, other_headers, reply)
@@ -482,7 +482,7 @@ response.inline_assets = {{
   content_type='image/png', base64='iVBORw0KGgp0ZXN0',
 }}
 inline_images_mode = 'cid'
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 local cid_task, cid_result = task_case(
   'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
 cid_task.get_parts=br_task.get_parts
@@ -502,7 +502,7 @@ assert(last_request_headers['X-OpenSigWeave-Inline-Images'] == 'cid')
 assert(last_request_headers['X-OpenSigWeave-Domain-Images'] == nil, 'old/manual adapter mode unchanged')
 do
   managed_image_mode = true
-  dofile('rspamd/opensigweave.lua')
+  dofile('adapters/mailcow/rspamd/opensigweave.lua')
   local managed_task, managed_result = task_case(
     'multipart/alternative; boundary="' .. boundary .. '"', '7bit', '', '', false, '', true)
   managed_task.get_parts=br_task.get_parts
@@ -527,7 +527,7 @@ managed_image_mode = false
 response.html = prior_signature_html
 response.inline_assets = nil
 inline_images_mode = 'external'
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 
 local forward_content = '<html><body>Here is the requested message'
   .. '<div class="gmail_quote">----- Original Message -----</div></body></html>'
@@ -760,7 +760,7 @@ io.stderr:write('Flat encoding, signature idempotency, reply/forward placement a
 
 -- Enabled must never cause a permanent rejection on a technical failure.
 failure_policy = 'tempfail'
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 for _, http_status in ipairs({401, 403, 422, 500, 503}) do
   status = http_status
   local t, r = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
@@ -962,7 +962,7 @@ do
   assert_untouched('null envelope sender', empty_sender, empty_sender_r)
   -- Exact dedicated service identity only, explicitly opted in by root.
   system_sender_allowlist = {'service@example.test'}
-  dofile('rspamd/opensigweave.lua')
+  dofile('adapters/mailcow/rspamd/opensigweave.lua')
   status = 200
   local trusted_auto, trusted_auto_r = mail_case('auto-generated')
   assert(callback(trusted_auto) and trusted_auto_r.modified and not trusted_auto_r.pre_result,
@@ -975,7 +975,7 @@ do
   assert(callback(user_calendar) and user_calendar_r.modified,
     'normal authenticated SOGo user calendar submission remains eligible')
   system_sender_allowlist = nil
-  dofile('rspamd/opensigweave.lua')
+  dofile('adapters/mailcow/rspamd/opensigweave.lua')
   io.stderr:write('Synthetic system-mail classification fixtures passed\n')
 end
 
@@ -1027,7 +1027,7 @@ end
 
 -- Public modes: disabled and enabled. Keep legacy aliases.
 failure_policy = 'disabled'
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 status = 503
 local disabled_task, disabled_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(disabled_task) and disabled_result.pre_result
@@ -1043,14 +1043,14 @@ assert(callback(disabled_bad_mutation) and disabled_bad_mutation_r.pre_result
 status = 503
 for _, mode in ipairs({'enabled','standard','tempfail'}) do
   failure_policy = mode
-  dofile('rspamd/opensigweave.lua')
+  dofile('adapters/mailcow/rspamd/opensigweave.lua')
   local t, r = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
   assert(callback(t) and r.pre_result and r.pre_result.action == 'soft reject',
     mode .. ' must temporarily reject an engine failure')
 end
 failure_policy = 'enabled'
 status = 200
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 local recovered, result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(recovered) and result.modified and not result.pre_result, 'enabled must pass a healthy message')
 -- Exercise real adapter HTTP callback failure path with locally verified
@@ -1071,7 +1071,7 @@ io.open = function(path, mode)
 end
 failure_policy = 'enabled'
 status = 503
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 -- Keep this local fixture scoped: Lua 5.1 limits simultaneously active
 -- locals in the surrounding large integration-test chunk.
 do
@@ -1081,7 +1081,7 @@ do
     'global Enabled must reject even when sender domain is verified Off')
 end
 failure_policy = 'disabled'
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 local exempt, exempt_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(exempt) and not exempt_result.pre_result and not exempt_result.modified,
   'verified Off plus global Disabled must pass unchanged on HTTP failure')

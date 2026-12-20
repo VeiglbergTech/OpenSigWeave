@@ -20,7 +20,7 @@ from unittest.mock import patch
 from core import adapter_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/osw-adapter.sh"
+SCRIPT = ROOT / "adapters/mailcow/osw-adapter.sh"
 
 
 def load_shell():
@@ -84,8 +84,9 @@ class ShellLifecycleTests(unittest.TestCase):
         self.root_script.chmod(0o700)
 
     def make_manifest(self, revision):
-        identity = [{"path": name, "size": len(self.assets[name]), "sha256": self.s.sha(self.assets[name])}
-                    for name in self.s.FILES]
+        identity = [{"path": asset, "size": len(self.assets[logical]),
+                     "sha256": self.s.sha(self.assets[logical])}
+                    for logical, asset in zip(self.s.FILES, self.s.ASSETS)]
         return {"schema_version": 1, "repository": self.s.REPOSITORY, "adapter_type": "mailcow_rspamd",
                 "engine_version": "2026.12-beta", "channel": "beta", "source_commit": revision,
                 "content_sha256": self.s.sha(self.s.canonical(identity)), "engine_api": "v1", "policy_write": "v2",
@@ -102,7 +103,7 @@ class ShellLifecycleTests(unittest.TestCase):
         if url.startswith("https://raw.githubusercontent.com/"):
             self.assertIsNone(key, "Engine credential must not reach GitHub")
             path = next(row["path"] for row in self.manifest["files"] if row["url"] == url)
-            return self.assets[path]
+            return self.assets[self.s.ASSET_TO_FILE[path]]
         self.assertEqual(key, self.key)
         if url.endswith("/adapter-manifest"):
             return self.s.canonical(self.manifest)
@@ -267,11 +268,14 @@ class ShellLifecycleTests(unittest.TestCase):
 
     def test_shell_help_and_inventory_agree(self):
         result = subprocess.run(["bash", str(SCRIPT), "help"], capture_output=True, text=True, check=True)
+        wrapper = subprocess.run(["bash", str(ROOT / "scripts/osw-adapter.sh"), "help"],
+                                 capture_output=True, text=True, check=True)
         for cmd in ("uninstall", "recover", "--registration-token-stdin"):
             self.assertIn(cmd, result.stdout)
+            self.assertIn(cmd, wrapper.stdout)
         for removed in ("authorize-mailcow-admin", "revoke-mailcow-admin", "list-mailcow-admins"):
             self.assertNotIn(removed, result.stdout)
-        self.assertEqual(tuple(adapter_manifest.FILES), self.s.FILES)
+        self.assertEqual(tuple(adapter_manifest.FILES), self.s.ASSETS)
 
     def test_install_update_same_content_sync_rollback_uninstall(self):
         self.install()
@@ -386,11 +390,34 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertFalse(self.life.store.exists())
 
     def test_manifest_strict_origin_and_duplicates(self):
-        for change in ("https://evil.example/asset", "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/dev/rspamd/opensigweave.lua"):
+        for change in ("https://evil.example/asset", "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/dev/adapters/mailcow/rspamd/opensigweave.lua"):
             bad = copy.deepcopy(self.manifest)
             bad["files"][0]["url"] = change
             with self.assertRaises(self.s.Refused):
                 self.s.validate_manifest(bad)
+
+    def test_existing_generation_manifest_keeps_legacy_paths_for_rollback(self):
+        legacy = copy.deepcopy(self.manifest)
+        identity = []
+        generation = self.life.store / "rollback"
+        generation.mkdir(parents=True)
+        for row, logical in zip(legacy["files"], self.s.FILES):
+            row["path"] = logical
+            row["url"] = (f"https://raw.githubusercontent.com/{self.s.REPOSITORY}/"
+                          f"{legacy['source_commit']}/{logical}")
+            payload = self.assets[logical]
+            (generation / logical).parent.mkdir(parents=True, exist_ok=True)
+            (generation / logical).write_bytes(payload)
+            identity.append({key: row[key] for key in ("path", "size", "sha256")})
+        legacy["content_sha256"] = self.s.sha(self.s.canonical(identity))
+        (generation / "manifest.json").write_bytes(self.s.canonical(legacy))
+        (generation / "settings.json").write_bytes(self.s.canonical(self.settings))
+
+        with self.assertRaisesRegex(self.s.Refused, "Unexpected adapter file inventory"):
+            self.s.validate_manifest(legacy)
+        loaded, settings = self.life.load("rollback")
+        self.assertEqual(loaded, legacy)
+        self.assertEqual(settings, self.settings)
         with self.assertRaisesRegex(self.s.Refused, "Duplicate"):
             self.s.strict_json(b'{"key":1,"key":2}')
         with self.assertRaises(self.s.Refused):

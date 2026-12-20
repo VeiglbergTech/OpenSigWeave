@@ -116,7 +116,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("clipboard.dangerouslyPasteHTML", portal_js)
 
     def test_rspamd_credentials_are_external_and_http_is_bounded(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn('get_all_opt("opensigweave")', lua)
         self.assertNotIn('local ENGINE_API_KEY = "', lua)
         self.assertIn('ENGINE_API_KEY:match("^[Rr][Ee][Pp][Ll][Aa][Cc][Ee]_")', lua)
@@ -124,7 +124,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("max_size = MAX_RESPONSE_SIZE", lua)
         self.assertIn("no_ssl_verify = false", lua)
         self.assertIn("url_encode(sender_email)", lua)
-        self.assertTrue((ROOT / "rspamd" / "opensigweave.conf.example").exists())
+        self.assertTrue((ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.conf.example").exists())
 
     def test_identity_attribute_lookup_is_behind_provider_interface(self):
         self.assertIn("AuthentikAttributeProvider", self.source)
@@ -226,7 +226,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("SignatureMode", service_source)
 
     def test_rspamd_only_strips_deprecated_mode_selector(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn("task:get_header_count('X-OpenSigWeave-Mode')", lua)
         self.assertIn("task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })", lua)
         self.assertNotIn("request_headers['X-OpenSigWeave-Mode']", lua)
@@ -235,7 +235,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("remove_text_marker_from_message()", lua)
 
     def test_rspamd_deprecated_html_markers_are_cleanup_only(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn("OpenSigWeave:MODE=", lua)
         self.assertIn("data%-opensigweave%-mode", lua)
         self.assertIn("remove_deprecated_selector_markers(decoded)", lua)
@@ -253,7 +253,7 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertIn("request", args, name)
 
     def test_rspamd_marker_removal_preserves_the_marked_html_element(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         start = lua.index("local function remove_deprecated_selector_markers")
         end = lua.index("\nend", start)
         remover = lua[start:end]
@@ -273,14 +273,14 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("store.rename_signature(new_name, old_name)", catalog)
 
     def test_rspamd_removes_incomplete_html_escaped_and_quoted_printable_markers(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn('&[lL][tT];%-%-%-%[', lua)
         self.assertIn('=3[Cc]%-%-%-%[', lua)
         self.assertIn('local quoted_printable = signature_marker.raw:gsub("<", "=3C")', lua)
 
     def test_rspamd_multipart_parser_rewrites_only_safe_text_parts(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
-        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        mime = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
         self.assertIn('pcall(mime_rewriter.rewrite, task, function(decoded, is_html)', lua)
         self.assertIn('task:get_parts()', mime)
         self.assertIn('part:is_attachment()', mime)

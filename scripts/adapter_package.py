@@ -37,6 +37,28 @@ MAX_UNPACKED = 16 * 1024 * 1024
 MAX_FILE = 1024 * 1024
 MAX_METADATA_LIFETIME = 90 * 86400
 ASSETS = (
+    "adapters/mailcow/mailcow_acl_trust.py",
+    "adapters/mailcow/mailcow_compose_snapshot.py",
+    "adapters/mailcow/mailcow_lifecycle.py",
+    "adapters/mailcow/mailcow_policy_mount.py",
+    "adapters/mailcow/mailcow_rspamd_runtime.py",
+    "adapters/mailcow/mailcow_setup.py",
+    "adapters/mailcow/rspamd/opensigweave.lua",
+    "adapters/mailcow/rspamd/opensigweave_cid.lua",
+    "adapters/mailcow/rspamd/opensigweave_domain_policy.lua",
+    "adapters/mailcow/rspamd/opensigweave_mime.lua",
+    "adapters/mailcow/sync_domain_policy.py",
+    "scripts/adapter_distribution.py",
+    "scripts/adapter_lock.py",
+    "scripts/adapter_package.py",
+    "scripts/adapter_trust.py",
+    "scripts/osw_adapter.py",
+)
+RUNTIME_MODULES = tuple(name for name in ASSETS if name.endswith(".py"))
+# Source paths from schema-1 releases published before the adapter layout
+# refactor. These names are accepted only while recognizing existing staged
+# release directories during full uninstall; current manifests cannot use them.
+LEGACY_ASSETS = (
     "rspamd/opensigweave.lua",
     "rspamd/opensigweave_cid.lua",
     "rspamd/opensigweave_domain_policy.lua",

@@ -15,12 +15,12 @@ COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 MAX_FILE = 1024 * 1024
 # The shell lifecycle and existing Lua modules form the exact source inventory.
 FILES = (
-    "rspamd/opensigweave.lua",
-    "rspamd/opensigweave_cid.lua",
-    "rspamd/opensigweave_domain_policy.lua",
-    "rspamd/opensigweave_mime.lua",
-    "rspamd/opensigweave_runtime.lua",
-    "scripts/osw-adapter.sh",
+    "adapters/mailcow/rspamd/opensigweave.lua",
+    "adapters/mailcow/rspamd/opensigweave_cid.lua",
+    "adapters/mailcow/rspamd/opensigweave_domain_policy.lua",
+    "adapters/mailcow/rspamd/opensigweave_mime.lua",
+    "adapters/mailcow/rspamd/opensigweave_runtime.lua",
+    "adapters/mailcow/osw-adapter.sh",
 )
 
 

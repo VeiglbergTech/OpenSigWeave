@@ -1,4 +1,4 @@
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 package.preload['rspamd_util'] = function()
   return { encode_qp = function(v) return v end }
 end

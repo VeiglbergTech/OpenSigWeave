@@ -30,7 +30,7 @@ ROOT_FILES = frozenset({
     "src/main.py", "src/models.py", "src/database.py", "src/auth_config.py",
 })
 DIRECTORIES = frozenset({
-    "adapters", "branding", "core", "identity", "migrations", "rspamd",
+    "adapters", "branding", "core", "identity", "migrations",
     "scripts", "src", "static", "templates",
 })
 # The existing Dockerfile excludes these retired, host-only migration tools.
@@ -41,8 +41,20 @@ EXCLUDED = frozenset({
     "scripts/adapter_trust.py", "scripts/mailcow_lifecycle.py",
     "scripts/mailcow_policy_mount.py", "scripts/mailcow_setup.py",
     "scripts/osw_adapter.py", "scripts/sync_domain_policy.py",
+    "scripts/check_mailcow_modules.py", "scripts/mailcow_acl_trust.py",
+    "scripts/mailcow_compose_snapshot.py", "scripts/mailcow_rspamd_runtime.py",
+    "scripts/phase07_mailcow_preflight.py",
     "scripts/adapter_publisher.json", "core/adapter_bootstrap_settings.py",
     "scripts/adapter_bootstrap_command.py", "scripts/adapter_package.py",
+    "adapters/mailcow/mailcow_acl_trust.py",
+    "adapters/mailcow/mailcow_compose_snapshot.py",
+    "adapters/mailcow/mailcow_lifecycle.py",
+    "adapters/mailcow/mailcow_policy_mount.py",
+    "adapters/mailcow/mailcow_rspamd_runtime.py",
+    "adapters/mailcow/mailcow_setup.py",
+    "adapters/mailcow/phase07_mailcow_preflight.py",
+    "adapters/mailcow/check_mailcow_modules.py",
+    "adapters/mailcow/sync_domain_policy.py",
 })
 # Payload is source only, not credentials, databases, Git history or test data.
 MAX_FILES = 400
@@ -135,7 +147,7 @@ def build(root: Path, revision: str, output: Path, tracked: list[str]) -> str:
                         item.uname = item.gname = ""
                         # Source inside the image must be readable by the runtime UID.
                         item.mode = 0o600 if name == MANIFEST else (
-                            0o755 if name == "scripts/osw-adapter.sh" else 0o644
+                            0o755 if name in ("scripts/osw-adapter.sh", "adapters/mailcow/osw-adapter.sh") else 0o644
                         )
                         archive.addfile(item, io.BytesIO(raw))
         if output.stat().st_size > MAX_ARCHIVE_BYTES:
@@ -244,7 +256,7 @@ def verify_and_stage(archive_path: Path, digest: str, revision: str, destination
                 directory.chmod(0o755)
             with dest.open("xb") as stream:
                 stream.write(entries[name])
-            dest.chmod(0o755 if name == "scripts/osw-adapter.sh" else 0o644)
+            dest.chmod(0o755 if name in ("scripts/osw-adapter.sh", "adapters/mailcow/osw-adapter.sh") else 0o644)
         manifest_dst = staging / MANIFEST
         with manifest_dst.open("xb") as stream:
             stream.write(json.dumps(manifest, sort_keys=True, indent=2).encode())

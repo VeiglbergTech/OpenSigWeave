@@ -7,7 +7,7 @@ local size_arg = assert(arg[2], "target exact wire size required")
 local target = tonumber(size_arg)
 assert(target and target == math.floor(target) and target >= 1024
   and target <= 50 * 1048576, "input exceeds current 50-MiB limit")
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 local is_html, reply = mode ~= "signature_plain", mode == "signature_reply"
 local content_type = is_html and "text/html; charset=utf-8"
   or "text/plain; charset=utf-8"
@@ -63,7 +63,7 @@ rspamd_config = {
   } end,
   register_symbol = function(_, config) callback = config.callback end,
 }
-dofile("rspamd/opensigweave.lua")
+dofile("adapters/mailcow/rspamd/opensigweave.lua")
 assert(type(callback) == "function")
 local modified, signed, soft_reject = false, false, false
 local output_bytes, chunks_count = 0, 0

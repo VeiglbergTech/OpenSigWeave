@@ -20,7 +20,7 @@ class BetaBuildBundleTests(unittest.TestCase):
                      "migrations/versions/0001.py",
                      "core/__init__.py", "scripts/runtime_entrypoint.py",
                      "static/js/ckeditor-entry.js", "templates/index.html",
-                     "rspamd/opensigweave.lua"):
+                     "adapters/mailcow/rspamd/opensigweave.lua"):
             path = root / file
             path.parent.mkdir(parents=True, exist_ok=True)
             data[file] = ("content of " + file).encode()
@@ -33,7 +33,12 @@ class BetaBuildBundleTests(unittest.TestCase):
             root.mkdir()
             files = self._fixture(root)
             for excluded in ("tests/test_secret.py", ".github/workflows/tests.yml",
-                             "docs/SECRET.md", "scripts/adapter_bootstrap.py"):
+                             "docs/SECRET.md", "scripts/adapter_bootstrap.py",
+                             "scripts/check_mailcow_modules.py", "scripts/mailcow_acl_trust.py",
+                             "scripts/mailcow_compose_snapshot.py", "scripts/mailcow_lifecycle.py",
+                             "scripts/mailcow_policy_mount.py", "scripts/mailcow_rspamd_runtime.py",
+                             "scripts/mailcow_setup.py", "scripts/phase07_mailcow_preflight.py",
+                             "scripts/sync_domain_policy.py"):
                 loc = root / excluded
                 loc.parent.mkdir(parents=True, exist_ok=True)
                 loc.write_text("do not ship")
@@ -60,6 +65,14 @@ class BetaBuildBundleTests(unittest.TestCase):
             self.assertFalse((dest / ".github").exists())
             self.assertFalse((dest / "docs").exists())
             self.assertFalse((dest / "scripts/adapter_bootstrap.py").exists())
+            for path in (
+                "scripts/check_mailcow_modules.py", "scripts/mailcow_acl_trust.py",
+                "scripts/mailcow_compose_snapshot.py", "scripts/mailcow_lifecycle.py",
+                "scripts/mailcow_policy_mount.py", "scripts/mailcow_rspamd_runtime.py",
+                "scripts/mailcow_setup.py", "scripts/phase07_mailcow_preflight.py",
+                "scripts/sync_domain_policy.py",
+            ):
+                self.assertFalse((dest / path).exists(), path)
 
     def test_untrusted_sha_revision_and_symlink_are_rejected(self):
         with tempfile.TemporaryDirectory() as work:

@@ -360,9 +360,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         script = b"#!/bin/bash\nexit 0\n"
         manifest = {"repository": "VeiglbergTech/OpenSigWeave", "source_commit": "f"*40, "content_sha256": "e"*64,
                     "engine_version": "2026.12-beta", "channel": "beta", "installable": True,
-                    "files": [{"path": "scripts/osw-adapter.sh", "size": len(script),
+                    "files": [{"path": "adapters/mailcow/osw-adapter.sh", "size": len(script),
                                "sha256": hashlib.sha256(script).hexdigest(),
-                               "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "f"*40 + "/scripts/osw-adapter.sh"}]}
+                               "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "f"*40 + "/adapters/mailcow/osw-adapter.sh"}]}
         self.login({Role.ADMINISTRATOR})
         with patch.object(main, "resolve_release", return_value=target), \
              patch.object(main, "ENGINE_API_KEY", key), \

@@ -15,7 +15,7 @@ import re
 from scripts import adapter_package as pkg
 from scripts import adapter_trust as trust
 
-MODULES = tuple(name for name in pkg.ASSETS if name.startswith("scripts/"))
+MODULES = pkg.RUNTIME_MODULES
 MAX_BOOTSTRAP = 2 * 1024 * 1024
 
 # Executed only in the independently verified generated artifact.

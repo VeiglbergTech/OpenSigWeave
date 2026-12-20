@@ -9,7 +9,7 @@ assert(mode == "mime" or mode == "cid_string" or mode == "cid_chunks"
   or mode == "mime_cid" or mode == "mime_view" or mode == "mime_cid_view"
   or mode == "phase06_cid_chunks" or mode == "phase06_mime_view"
   or mode == "phase06_mime_cid_view", "invalid benchmark mode")
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function()
   return {
     random_hex = function() return "00112233445566778899aabbccddeeff" end,

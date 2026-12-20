@@ -17,10 +17,10 @@ interfaces. Source anchors refer to the baseline commit.
 
 | Source | Existing responsibility / reuse |
 |---|---|
-| scripts/mailcow_setup.py (26–45, 377–450, 552–817, 822–1061) | Four Lua files, delimited configuration, root key, source manifest, prepare/activate/diff/status/sync/rollback/rollback-update/recover, allowlisted snapshots, journal, legacy adoption, configtest and restart |
-| scripts/sync_domain_policy.py (23–27, 54–193, 217–281) | HTTPS without redirects, X-Engine-Key, bounded strict JSON, v2 fingerprint, legacy v1 handling, root ownership checks, atomic replacement, offline status JSON |
-| rspamd/opensigweave.lua and opensigweave_domain_policy.lua | Engine calls and local fallback policy; MIME/CID modules remain independent of installer |
-| rspamd/opensigweave_guard.lua | Existing experimental guard; not one of the four normal managed modules; do not silently enable |
+| adapters/mailcow/mailcow_setup.py (26–45, 377–450, 552–817, 822–1061) | Four Lua files, delimited configuration, root key, source manifest, prepare/activate/diff/status/sync/rollback/rollback-update/recover, allowlisted snapshots, journal, legacy adoption, configtest and restart |
+| adapters/mailcow/sync_domain_policy.py (23–27, 54–193, 217–281) | HTTPS without redirects, X-Engine-Key, bounded strict JSON, v2 fingerprint, legacy v1 handling, root ownership checks, atomic replacement, offline status JSON |
+| adapters/mailcow/rspamd/opensigweave.lua and opensigweave_domain_policy.lua | Engine calls and local fallback policy; MIME/CID modules remain independent of installer |
+| adapters/mailcow/rspamd/opensigweave_guard.lua | Existing experimental guard; not one of the four normal managed modules; do not silently enable |
 | main.py (1684–1698, 2471–2537), core/domain_failure_policy.py | Authenticated policy export, single system settings row, admin-only setup and read-only probe |
 | core/adapter_monitor.py (159–298), templates/index.html, static/js/portal.js | Current two generated terminal blocks, pinned published tag + commit + six matching hashes, masked key entry, no usable commands without release identity |
 | core/access_control.py, core/mail_activity.py, core/monitor_scheduler.py, models.py, migrations/versions/0020_system_setup.py and 0021_mail_adapter_activity.py | Existing role grants, authenticated adapter contact and diagnostic monitoring; not host attestation |
@@ -358,7 +358,7 @@ protected branches. Add focused tests in the existing CI suite:
 
 ## 10. Change map and sequencing
 
-Prompt 02 touches scripts/mailcow_setup.py, scripts/sync_domain_policy.py,
+Prompt 02 touches adapters/mailcow/mailcow_setup.py, adapters/mailcow/sync_domain_policy.py,
 Rspamd config/example and policy helper only as necessary, existing setup
 and sync tests, integration docs. Prompt 03 proposes adapters/lifecycle/
 (manager, registry, contracts, Mailcow implementation and transaction

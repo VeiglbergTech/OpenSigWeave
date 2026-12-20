@@ -1,5 +1,5 @@
 -- Verify CID images wrap an existing MIME tree without changing its leaves.
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 package.preload['rspamd_util'] = function()
   return {random_hex=function() return '0011223344556677' end}
 end
