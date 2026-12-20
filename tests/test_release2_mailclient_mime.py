@@ -10,7 +10,7 @@ from email import policy
 from email.parser import BytesParser
 
 from adapters.postfix.milter import rewrite_message
-from adapters.stalwart import build_stalwart_hook_response
+from adapters.stalwart.hook import build_stalwart_hook_response
 
 
 def _fixture(client, plain_quote, html_quote):
