@@ -40,6 +40,20 @@ class AdapterRegistrationEngineTests(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
+    def test_registration_token_default_lifetime_is_ten_minutes(self):
+        adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
+        token_row, _raw_token = reg.issue_registration_token(
+            self.db,
+            adapter_id=adapter_id,
+            adapter_type="mailcow_rspamd",
+            action="install",
+            target_root="/opt/mailcow-dockerized",
+            config_revision="a" * 64,
+        )
+
+        lifetime = token_row.expires_at - token_row.created_at
+        self.assertEqual(lifetime, timedelta(minutes=10))
+
     def test_issue_redeem_single_use_and_replay_rejected(self):
         adapter_id = reg.derive_adapter_id("mailcow_rspamd", "/opt/mailcow-dockerized")
         token_row, raw_token = reg.issue_registration_token(
