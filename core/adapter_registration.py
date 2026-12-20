@@ -190,15 +190,24 @@ def redeem_registration_token(
 
     # If this token was issued to replace a previous credential, revoke the old one atomically.
     if matched_row.replaces_credential_id:
-        db.execute(
+        revoked = db.execute(
             update(AdapterCredentialDB)
             .where(
                 AdapterCredentialDB.id == matched_row.replaces_credential_id,
+                AdapterCredentialDB.adapter_id == matched_row.adapter_id,
+                AdapterCredentialDB.adapter_type == matched_row.adapter_type,
+                AdapterCredentialDB.target_root == matched_row.target_root,
                 AdapterCredentialDB.status == "active",
             )
             .values(status="revoked", revoked_at=now, revoked_reason="replaced")
             .execution_options(synchronize_session=False)
         )
+        if revoked.rowcount != 1:
+            raise RegistrationError(
+                "OSW-ADP-004",
+                "The credential selected for replacement is no longer active; generate a new repair command",
+                409,
+            )
 
     db.flush()
     return credential, raw_credential

@@ -3181,10 +3181,11 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
             manifest = load_build_manifest()
             if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
                 raise ValueError("Engine target changed")
+            command = install_command(desired, manifest, action=payload.action)
             adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
             actor = (request.session.get("user") or {}).get("email") or "admin"
             replaces_id = None
-            if payload.action == "repair":
+            if payload.action in ("install", "repair"):
                 from models import AdapterCredentialDB
                 existing_cred = (
                     db.query(AdapterCredentialDB)
@@ -3208,7 +3209,6 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
                 replaces_credential_id=replaces_id,
             )
             db.commit()
-            command = install_command(desired, manifest, action=payload.action)
             response.headers["Cache-Control"] = "no-store, private"
             return {
                 "command": command,
@@ -3283,16 +3283,35 @@ def replace_mail_adapter_credential(
         return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
     row = db.get(SystemSetupDB, 1)
     settings, selection, report, desired, valid = _adapter_state(row)
-    if not valid or not desired or payload.config_revision != desired["config_revision"]:
+    if not valid or not desired or payload.config_revision != desired["config_revision"] or any(
+            field != "controller_url" or row.monitoring_enabled
+            for field in _public_system_settings(row).get("review_fields", [])):
         return setup_errors.error("configuration_changed", "Reload and review the saved configuration before replacing credentials.", 409)
+    if payload.action != "repair":
+        return setup_errors.error("command_unavailable", "Use the repair action to replace an adapter credential.", 409)
+    target = selection.public() if selection else None
+    key_available = bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or ""))
+    options, reason = command_options(desired, target, report, key_available=key_available)
+    if not options["repair"]:
+        return setup_errors.error("command_unavailable", reason or "Credential replacement is unavailable.", 409)
+    if (payload.source_commit != target["source_commit"] or
+            payload.content_sha256 != target["content_sha256"]):
+        return setup_errors.error("target_changed", "Review the current Engine target before replacing credentials.", 409)
     from models import AdapterCredentialDB
     existing = db.get(AdapterCredentialDB, credential_id)
     if existing is None or existing.status != "active":
         return setup_errors.error("credential_unavailable", "Active adapter credential not found.", 404)
     try:
         from core.adapter_build_manifest import load_build_manifest
-        from core.adapter_registration import issue_registration_token
+        from core.adapter_registration import derive_adapter_id, issue_registration_token
         manifest = load_build_manifest()
+        if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+            raise ValueError("Engine target changed")
+        expected_adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+        if (existing.adapter_type != "mailcow_rspamd" or existing.target_root != settings.root
+                or existing.adapter_id != expected_adapter_id):
+            return setup_errors.error("credential_unavailable", "Credential is not bound to the current Mailcow target.", 409)
+        command = install_command(desired, manifest, action="repair", replace_credential=True)
         actor = (request.session.get("user") or {}).get("email") or "admin"
         token_row, raw_token = issue_registration_token(
             db,
@@ -3305,7 +3324,6 @@ def replace_mail_adapter_credential(
             replaces_credential_id=existing.id,
         )
         db.commit()
-        command = install_command(desired, manifest, action="repair")
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
         db.rollback()
         return setup_errors.error("command_integrity", "Could not generate credential replacement command.", 409)

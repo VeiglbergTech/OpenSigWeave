@@ -112,7 +112,7 @@ A product is not considered supported merely because it can make HTTP requests. 
 
 ## Credential evolution
 
-The current private Mailcow/Rspamd integration uses the protected `ENGINE_API_KEY` over verified HTTPS. Do not put adapter secrets into source code or tracked Lua/config examples. Independently revocable scoped adapter credentials (adapter ID, secret hash, scopes, last-used time and revocation) are a **future contract/security design consideration**, not an already implemented or silently mandatory public API in Release 2. Any additional adapter or multi-tenant use requires a separate threat model and acceptance.
+The Mailcow/Rspamd integration registers a dedicated credential for each adapter through a short-lived, single-use token. The Engine stores a salted credential hash, scopes requests to that adapter identity and target root, and supports status, replacement and revocation without returning secret values. The host stores the credential atomically in root-only protected storage; install and ordinary repair reuse a saved credential, while explicit replacement redeems a new token and revokes the old credential when activation succeeds. The legacy `ENGINE_API_KEY` path remains only for existing installations during migration. Do not put adapter secrets into source code or tracked Lua/config examples. Any additional adapter or multi-tenant use requires its own threat model and acceptance.
 
 ## Built-in authenticated connection status
 
@@ -133,15 +133,14 @@ remains unknown, not a negative inference about SMTP.
 
 A successful engine lookup does **not** prove MIME rewriting, SMTP acceptance,
 final DKIM verification or current Rspamd health. A configured mail adapter
-that sends no mail may appear Unverified. This mechanism uses the existing
-shared adapter credential; deployments needing cryptographically distinct
-mailserver identities should migrate to per-adapter revocable tokens when that
-feature becomes available.
+that sends no mail may appear Unverified. Mailcow uses a dedicated,
+revocable per-adapter credential obtained through the one-time registration
+flow; the global Engine API key stays on the Engine.
 
 The same setup works when OpenSigWeave and a mailserver share a host, use
 different Docker networks, or run on separate hosts: configure a reachable
-HTTPS engine URL and trusted TLS certificate and the matching existing API
-key. No additional Compose service, published Rspamd controller port, Docker
+HTTPS Engine URL and trusted TLS certificate, then complete the one-time
+adapter registration from the authenticated administrator portal. No additional Compose service, published Rspamd controller port, Docker
 socket or monitoring plugin is required. OpenSigWeave's Admin → System screen
 offers copyable commands from the immutable Engine manifest; the shell verifies
 individual files and pins them to the exact tested source. The controller
