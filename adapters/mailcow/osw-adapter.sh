@@ -148,7 +148,7 @@ def trusted_directory(path):
     require(path.is_absolute() and ".." not in path.parts, "Expected absolute normalized path")
     # Existing Mailcow layout directories and their ancestors (such as /opt,
     # /opt/mailcow-dockerized, and container-owned data/conf/rspamd/plugins.d
-    # on WAL-TEST-01) may carry administrator POSIX ACLs or group-write bits
+    # on OSW-TEST-01) may carry administrator POSIX ACLs or group-write bits
     # without being modified by OpenSigWeave. OSW-managed directories
     # (data/conf/osw-adapter, .osw-stage-*, /var/lib/opensigweave-adapter/private)
     # stay strictly root-only without ACLs.
@@ -1248,6 +1248,184 @@ class LegacyMigration:
         self.directory = self.root / "data/conf/.osw-adapter-migration"
         self.journal = self.directory / "journal.json"
 
+    def verified_registration_secret(self, credentials):
+        """Prove a scoped credential file belongs to this authenticated exchange."""
+        key = credentials.get("key") if isinstance(credentials, dict) else None
+        if not isinstance(key, str) or not key.startswith("oswadp_"):
+            return None
+        adapter_id = credentials.get("adapter_id")
+        credential_id = credentials.get("credential_id")
+        require(isinstance(adapter_id, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", adapter_id)
+                and isinstance(credential_id, str) and re.fullmatch(r"[a-f0-9]{32}", credential_id)
+                and re.fullmatch(r"oswadp_[0-9a-f]{16}_[0-9a-f]{64}", key),
+                "OSW-ADP-019: Invalid Engine-issued adapter credential identity; no files changed")
+        _validate_protected_secret_dir()
+        path = _protected_secret_path(adapter_id)
+        raw = _read_protected_secret_file(path)
+        try:
+            stored = raw[:-1] if raw.endswith(b"\n") else raw
+            stored = stored.decode("ascii")
+        except UnicodeError:
+            raise Refused("OSW-BST-002: Invalid protected adapter credential file") from None
+        require(hmac.compare_digest(stored, key),
+                "OSW-ADP-019: Protected adapter credential does not match the authenticated Engine registration; no files changed")
+        return {"adapter_id": adapter_id, "credential_id": credential_id,
+                "path": path, "sha256": sha(raw)}
+
+    def preserved_secret_path(self, record):
+        secret = record.get("preserved_secret")
+        if secret is None:
+            return None
+        require(isinstance(secret, dict) and set(secret) == {"adapter_id", "sha256"}
+                and isinstance(secret.get("adapter_id"), str)
+                and re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", secret["adapter_id"])
+                and isinstance(secret.get("sha256"), str) and HEX.fullmatch(secret["sha256"]),
+                "Invalid preserved adapter credential migration record")
+        path = _protected_secret_path(secret["adapter_id"])
+        require(path == self.paths["global_data"] / "private" / path.name,
+                "Invalid preserved adapter credential migration path")
+        return path
+
+    def verify_preserved_secret(self, record, path=None):
+        target = self.preserved_secret_path(record)
+        require(target is not None, "Missing preserved adapter credential migration record")
+        candidate = Path(path) if path is not None else target
+        require(candidate == target, "Unexpected preserved adapter credential path")
+        _validate_protected_secret_dir()
+        raw = _read_protected_secret_file(candidate)
+        require(hmac.compare_digest(sha(raw), record["preserved_secret"]["sha256"]),
+                "OSW-BST-002: Preserved adapter credential changed during migration; recovery requires local review")
+        return raw
+
+    def preserved_source_inventory(self, record, inventory):
+        """Check the recreated protected directory contains only its preserved credential."""
+        root = self.paths["global_data"]
+        target = self.preserved_secret_path(record)
+        relative = str(target.relative_to(root))
+        private = root / "private"
+        def allowed(item, directory):
+            return ((item == root or item == private) if directory else item == target)
+        actual = legacy_snapshot(root, allowed)
+        expected = {".": inventory["."], "private": inventory["private"]}
+        if not os.path.lexists(private):
+            expected = {".": inventory["."]}
+        if os.path.lexists(target):
+            self.verify_preserved_secret(record, target)
+            expected[relative] = inventory[relative]
+        require(actual == expected,
+                "OSW-ADP-019: Preserved credential storage changed during migration; recovery requires local review")
+        require(inventory.get(relative, {}).get("sha256") == record["preserved_secret"]["sha256"],
+                "Invalid preserved adapter credential inventory")
+        return actual
+
+    def rehome_preserved_secret(self, record, inventory):
+        target = self.preserved_secret_path(record)
+        relative = str(target.relative_to(self.paths["global_data"]))
+        source = self.directory / "global_data" / relative
+        require(inventory.get(relative, {}).get("kind") == "file"
+                and inventory[relative].get("sha256") == record["preserved_secret"]["sha256"]
+                and not os.path.lexists(self.paths["global_data"]),
+                "OSW-ADP-019: Protected credential inventory changed during migration")
+        root = self.paths["global_data"]
+        private = root / "private"
+        trusted_directory(root.parent)
+        os.mkdir(root, inventory["."]["mode"])
+        os.chmod(root, inventory["."]["mode"])
+        sync_directory(root.parent)
+        os.mkdir(private, inventory["private"]["mode"])
+        os.chmod(private, inventory["private"]["mode"])
+        sync_directory(root)
+        trusted_directory(root)
+        _validate_protected_secret_dir()
+        require(not os.path.lexists(target), "Protected adapter credential destination appeared during migration")
+        raw = _read_protected_secret_file(source)
+        require(hmac.compare_digest(sha(raw), record["preserved_secret"]["sha256"]),
+                "OSW-BST-002: Preserved adapter credential changed during migration; recovery requires local review")
+        mode = inventory[relative]["mode"]
+        require(mode & 0o077 == 0, "OSW-BST-002: Preserved adapter credential permissions changed")
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        try:
+            os.fchmod(fd, mode)
+            offset = 0
+            while offset < len(raw):
+                written = os.write(fd, raw[offset:])
+                require(written > 0, "OSW-BST-002: Protected credential copy failed")
+                offset += written
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        sync_directory(source.parent)
+        sync_directory(target.parent)
+        self.verify_preserved_secret(record, target)
+        source.unlink()
+        sync_directory(source.parent)
+
+    def restore_global_data(self, record, inventory, quarantined):
+        """Restore quarantined legacy children while leaving the verified credential in place."""
+        source = self.paths["global_data"]
+        target = self.preserved_secret_path(record)
+        relative = str(target.relative_to(source))
+        actual = legacy_tree_check(quarantined, inventory, partial=True)
+        missing = set(inventory) - set(actual)
+        require(missing in (set(), {relative}),
+                "Legacy migration resource changed; recovery requires local review")
+        if not os.path.lexists(source):
+            require(not missing, "Preserved adapter credential is missing; recovery requires local review")
+            os.rename(quarantined, source)
+            sync_directory(source.parent)
+            sync_directory(quarantined.parent)
+            legacy_tree_check(source, inventory)
+            return
+
+        source_rows = self.preserved_source_inventory(record, inventory)
+        if os.path.lexists(target):
+            if not missing:
+                # Recovery may observe the short copy-before-unlink window in
+                # the durable credential handoff. Drop only the byte-verified
+                # quarantine duplicate; the canonical protected copy remains.
+                duplicate = quarantined / relative
+                duplicate_raw = _read_protected_secret_file(duplicate)
+                require(hmac.compare_digest(sha(duplicate_raw), record["preserved_secret"]["sha256"]),
+                        "OSW-BST-002: Duplicate protected credential changed during recovery")
+                duplicate.unlink()
+                sync_directory(duplicate.parent)
+                actual = legacy_tree_check(quarantined, inventory, partial=True)
+                missing = set(inventory) - set(actual)
+            require(missing == {relative}, "Credential and legacy quarantine overlap; recovery requires local review")
+            for child in sorted(quarantined.iterdir(), key=lambda item: item.name):
+                if child.name == "private":
+                    for old_item in sorted(child.iterdir(), key=lambda item: item.name):
+                        destination = source / "private" / old_item.name
+                        require(old_item.name != target.name and not os.path.lexists(destination),
+                                "External file appeared during legacy migration; recovery refused")
+                        os.rename(old_item, destination)
+                        sync_directory(destination.parent)
+                    child.rmdir()
+                else:
+                    destination = source / child.name
+                    require(not os.path.lexists(destination),
+                            "External file appeared during legacy migration; recovery refused")
+                    os.rename(child, destination)
+                    sync_directory(destination.parent)
+            quarantined.rmdir()
+            sync_directory(source.parent)
+            sync_directory(quarantined.parent)
+            legacy_tree_check(source, inventory)
+            return
+
+        # A crash can occur after recreating empty secure directories but
+        # before moving the credential out of quarantine. Remove only those
+        # verified empty directories, then restore the complete original tree.
+        require(not missing and set(source_rows) in ({"."}, {".", "private"}),
+                "Preserved credential storage changed during migration; recovery requires local review")
+        if (source / "private").exists():
+            (source / "private").rmdir()
+        source.rmdir()
+        os.rename(quarantined, source)
+        sync_directory(source.parent)
+        sync_directory(quarantined.parent)
+        legacy_tree_check(source, inventory)
+
     def expected_mounts(self, local):
         policy = self.life.store / "policy" if local else self.paths["global_data"] / "policy"
         mounts = {"/etc/opensigweave-policy": policy}
@@ -1259,8 +1437,21 @@ class LegacyMigration:
         p = self.paths
         local = os.path.lexists(p["store"])
         global_names = ("etc_manager", "etc_mailcow", "global_runtime", "global_releases", "global_data")
+        registered_secret = self.verified_registration_secret(credentials)
         if local:
-            require(not any(os.path.lexists(p[name]) for name in global_names), "Mixed global/local legacy installations; review before migration")
+            require(not any(os.path.lexists(p[name]) for name in global_names if name != "global_data"),
+                    "Mixed global/local legacy installations; review before migration")
+            if os.path.lexists(p["global_data"]):
+                require(registered_secret is not None
+                        and registered_secret["path"] == p["global_data"] / "private" / registered_secret["path"].name,
+                        "Mixed global/local legacy installations; review before migration")
+                secret_path = registered_secret["path"]
+                def secret_only(path, directory):
+                    return ((path == p["global_data"] or path == secret_path.parent) if directory
+                            else path == secret_path)
+                secret_inventory = legacy_snapshot(p["global_data"], secret_only)
+                require(set(secret_inventory) == {".", "private", str(secret_path.relative_to(p["global_data"]))},
+                        "Mixed global/local legacy installations; review before migration")
             require(regular(p["store"] / ".gitignore") == LEGACY_IGNORE, "Legacy storage marker is missing or changed")
             private, runtime = p["store"] / "private", p["store"] / "runtime"
             config, key_path = p["store"] / "config/config.json", private / "engine.key"
@@ -1382,7 +1573,10 @@ class LegacyMigration:
         # by exact SHA-256 hashes in install-state.json above.
         # Prove full storage ownership (including only recognized old cache
         # names). No wildcard deletion of an arbitrary directory.
-        fixed.update({state_path, key_path, config, status_id, policy, checkpoint, legacy_backup_path, *(runtime / n for n in LEGACY_RUNTIME)})
+        fixed.update({state_path, key_path, config, status_id, policy, checkpoint, legacy_backup_path,
+                      *(runtime / n for n in LEGACY_RUNTIME),
+                      *((registered_secret["path"],) if registered_secret is not None
+                        and registered_secret["path"].parent == p["global_data"] / "private" else ())})
         allowed_dirs = {backup, releases, runtime / "__pycache__", *roots.values()}
         for item in fixed | allowed_dirs:
             allowed_dirs.update(d for d in item.parents if any(d == r or r in d.parents for r in roots.values()))
@@ -1400,6 +1594,15 @@ class LegacyMigration:
                     return rel in ("", "scripts", "rspamd") if directory else rel in (*LEGACY_MODULES, *("scripts/" + n for n in LEGACY_RUNTIME), ".opensigweave-mailcow-source.json")
             return False
         entries = {name: legacy_snapshot(path, allowed) for name, path in roots.items()}
+        preserved_secret = None
+        if (not local and registered_secret is not None
+                and registered_secret["path"] == p["global_data"] / "private" / registered_secret["path"].name):
+            secret_rel = str(registered_secret["path"].relative_to(p["global_data"]))
+            require("global_data" in entries and secret_rel in entries["global_data"]
+                    and entries["global_data"][secret_rel].get("sha256") == registered_secret["sha256"],
+                    "OSW-ADP-019: Registered adapter credential is not in the verified legacy inventory")
+            preserved_secret = {"adapter_id": registered_secret["adapter_id"],
+                                "sha256": registered_secret["sha256"]}
         if os.path.lexists(p["old_policy_dir"]):
             entries["old_policy_dir"] = legacy_snapshot(p["old_policy_dir"], lambda path, directory: directory and path == p["old_policy_dir"])
         entry_names = ("launcher", "service", "timer", "enabled", *(("override",) if local else ()), *("module" + str(i) for i in range(len(LEGACY_MODULES))))
@@ -1408,11 +1611,15 @@ class LegacyMigration:
                 entries[name] = legacy_snapshot(p[name])
         # Verify live and effective state before any change, and record the
         # timer's exact state. The old worker continues to run until activation.
-        baseline = legacy_container(self.root, mounts, tuple({*roots.values(), self.directory, self.life.store}))
+        protected = {*roots.values(), self.directory, self.life.store}
+        if registered_secret is not None:
+            protected.add(PROTECTED_SECRET_DIR)
+        baseline = legacy_container(self.root, mounts, tuple(protected))
         timer_active = legacy_unit_state(p, targets)
         import base64
         return {"schema": 1, "root": str(self.root), "phase": "prepared", "local": local,
                 "entries": entries, "worker": self.life.worker, "timer_active": timer_active,
+                "preserved_secret": preserved_secret,
                 "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
                 "reference_mode": stat.S_IMODE(self.life.paths["reference"].stat().st_mode),
                 "installation_id": installation_id,
@@ -1426,6 +1633,14 @@ class LegacyMigration:
                 and isinstance(record.get("entries"), dict) and bool(record["entries"]) and set(record["entries"]) <= set(self.paths),
                 "Invalid legacy migration journal")
         require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
+        if record.get("preserved_secret") is not None:
+            path = self.preserved_secret_path(record)
+            inventory = record["entries"].get("global_data")
+            relative = str(path.relative_to(self.paths["global_data"]))
+            require(not record["local"] and inventory is not None
+                    and inventory.get(relative, {}).get("kind") == "file"
+                    and inventory[relative].get("sha256") == record["preserved_secret"]["sha256"],
+                    "Invalid preserved adapter credential migration record")
         worker = record["worker"]
         require(type(worker["worker_uid"]) is int and type(worker["worker_gid"]) is int and
                 0 <= worker["worker_uid"] < 2**31 and 0 <= worker["worker_gid"] < 2**31 and
@@ -1451,6 +1666,7 @@ class LegacyMigration:
         # Move the store last so the old bound policy directory remains usable
         # by the running Rspamd until the replacement is activated.
         for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] == "directory"):
+            inventory = record["entries"][name]
             source, dest = self.paths[name], self.directory / name
             require(not os.path.lexists(dest), "Migration quarantine collision")
             try:
@@ -1462,6 +1678,8 @@ class LegacyMigration:
                 shutil.move(str(source), str(dest))
             sync_directory(source.parent)
             sync_directory(self.directory)
+            if name == "global_data" and record.get("preserved_secret") is not None:
+                self.rehome_preserved_secret(record, inventory)
         old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
         require(self.life.read("reference") == old, "Legacy configuration changed during migration")
         self.life.put("reference", clean, record["reference_mode"])
@@ -1499,7 +1717,17 @@ class LegacyMigration:
         # Validate all destinations before restoring any old item.
         for name, inventory in record["entries"].items():
             source, dest = self.paths[name], self.directory / name
-            if os.path.lexists(dest):
+            if name == "global_data" and record.get("preserved_secret") is not None:
+                if os.path.lexists(dest):
+                    actual = legacy_tree_check(dest, inventory, partial=True)
+                    relative = str(self.preserved_secret_path(record).relative_to(source))
+                    require(set(inventory) - set(actual) in (set(), {relative}),
+                            "Legacy migration resource changed; recovery requires local review")
+                    if os.path.lexists(source):
+                        self.preserved_source_inventory(record, inventory)
+                else:
+                    legacy_tree_check(source, inventory)
+            elif os.path.lexists(dest):
                 require(not os.path.lexists(source), "External file appeared during legacy migration; recovery refused")
                 legacy_tree_check(dest, inventory)
             else:
@@ -1509,9 +1737,12 @@ class LegacyMigration:
         for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] != "directory"):
             source, dest = self.paths[name], self.directory / name
             if os.path.lexists(dest):
-                os.rename(dest, source)
-                sync_directory(source.parent)
-                sync_directory(self.directory)
+                if name == "global_data" and record.get("preserved_secret") is not None:
+                    self.restore_global_data(record, record["entries"][name], dest)
+                else:
+                    os.rename(dest, source)
+                    sync_directory(source.parent)
+                    sync_directory(self.directory)
         self.life.put("reference", old, record["reference_mode"])
         legacy_systemctl("daemon-reload")
         compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")

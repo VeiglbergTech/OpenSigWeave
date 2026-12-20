@@ -1,5 +1,6 @@
 """Ownership-proven legacy migration with actual files and mocked host runtime."""
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,25 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertFalse(self.migration.directory.exists())
         self.assertIn(('start',self.s.TIMER_NAME), [call.args for call in self.systemctl.call_args_list])
 
+    def install_with_registration(self, requested):
+        # Reproduce the installer flow: registration succeeds and persists the
+        # new scoped credential before the legacy migration inventory runs.
+        real_fdopen = self.s.os.fdopen
+        def fdopen(fd, *args, **kwargs):
+            if fd == 3 and kwargs.get('closefd') is False:
+                return io.BytesIO(b'oswreg_0123456789abcdef_' + b'a' * 48 + b'\n')
+            return real_fdopen(fd, *args, **kwargs)
+        with patch.object(self.s, 'exchange_registration_token', return_value=requested), \
+             patch.object(self.s.os, 'fdopen', side_effect=fdopen), \
+             patch.object(self.s.os, 'isatty', return_value=False):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return self.s.main(str(self.f.root_script), [
+                    'install', '--engine-url', self.f.engine, '--registration-token-stdin',
+                    '--commit', self.f.manifest['source_commit'], '--channel', 'beta',
+                    '--engine-version', '2026.12-beta',
+                    '--script-sha256', self.f.manifest['files'][-1]['sha256'],
+                ])
+
     def test_local_migration(self):
         self.populate(local=True)
         self.f.install()
@@ -140,6 +160,135 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertFalse(self.paths['etc_mailcow'].exists())
         self.assertFalse(self.paths['global_runtime'].exists())
         self.assertFalse(self.migration.directory.exists())
+
+    def test_registered_secret_at_legacy_data_path_is_preserved_during_migration(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + 'a' * 64
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': 'b' * 32}
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        self.f.key = scoped_key
+        self.assertEqual(self.install_with_registration(credentials), 0)
+        secret_path = self.s._protected_secret_path(adapter_id)
+        self.assertEqual(self.s.read_protected_secret(adapter_id), scoped_key)
+        self.assertTrue(secret_path.exists())
+        self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.life.credentials()['key'], scoped_key)
+        self.assertTrue(self.life.state()['active'])
+
+    def test_registered_secret_survives_legacy_migration_rollback(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + 'c' * 64
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': 'd' * 32}
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        self.f.key = scoped_key
+        self.f.activate.side_effect = self.s.Refused('activation refused')
+        with self.assertRaisesRegex(self.s.Refused, 'activation refused'):
+            self.install_with_registration(credentials)
+        secret_path = self.s._protected_secret_path(adapter_id)
+        self.assertEqual(self.s.read_protected_secret(adapter_id), scoped_key)
+        self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
+        self.assert_restored()
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+
+    def test_interrupted_credential_handoff_restores_verified_quarantine_copy(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + '4' * 64
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        secret_path = self.s.persist_protected_secret(adapter_id, scoped_key)
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': '5' * 32}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.migration.prepare(record)
+        quarantined_secret = (self.migration.directory / 'global_data' / 'private' / secret_path.name)
+        quarantined_secret.write_bytes((scoped_key + '\n').encode())
+        quarantined_secret.chmod(0o600)
+        self.migration.recover(record)
+        self.assert_restored()
+        self.assertEqual(self.s.read_protected_secret(adapter_id), scoped_key)
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+
+    def test_registered_secret_is_accepted_with_local_legacy_layout(self):
+        self.populate(local=True)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + 'e' * 64
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': 'f' * 32}
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        self.f.key = scoped_key
+        self.assertEqual(self.install_with_registration(credentials), 0)
+        self.assertEqual(self.s.read_protected_secret(adapter_id), scoped_key)
+        self.assertEqual(self.life.credentials()['key'], scoped_key)
+        self.assertTrue(self.life.state()['active'])
+
+    def test_registered_secret_mismatch_and_weak_permissions_refuse_without_changes(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        expected = 'oswadp_0123456789abcdef_' + 'a' * 64
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        secret_path = self.s.persist_protected_secret(
+            adapter_id, 'oswadp_0123456789abcdef_' + 'b' * 64)
+        credentials = {'engine_url': self.f.engine, 'key': expected,
+                       'adapter_id': adapter_id, 'credential_id': 'c' * 32}
+        with self.assertRaisesRegex(self.s.Refused, 'does not match the authenticated Engine registration'):
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertTrue(secret_path.exists())
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+        self.systemctl.assert_not_called()
+
+        secret_path.write_text(expected + '\n')
+        secret_path.chmod(0o644)
+        credentials['key'] = expected
+        with self.assertRaisesRegex(self.s.Refused, 'Unsafe protected adapter credential file'):
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertEqual(secret_path.read_text(), expected + '\n')
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+        self.systemctl.assert_not_called()
+
+    def test_unrelated_file_next_to_registered_secret_remains_fail_closed(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + '9' * 64
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        self.s.persist_protected_secret(adapter_id, scoped_key)
+        unknown = self.paths['global_data'] / 'private' / 'unknown-backup.key'
+        self.write(unknown, b'preserve this unknown file')
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': '8' * 32}
+        with self.assertRaisesRegex(self.s.Refused, 'Unknown legacy file'):
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertEqual(unknown.read_bytes(), b'preserve this unknown file')
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+        self.systemctl.assert_not_called()
+
+    def test_registered_secret_symlink_and_hardlink_are_refused(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = 'oswadp_0123456789abcdef_' + '7' * 64
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        secret_path = self.s.persist_protected_secret(adapter_id, scoped_key)
+        outside = self.root.parent / 'untrusted-credential'
+        self.write(outside, (scoped_key + '\n').encode())
+        secret_path.unlink()
+        secret_path.symlink_to(outside)
+        credentials = {'engine_url': self.f.engine, 'key': scoped_key,
+                       'adapter_id': adapter_id, 'credential_id': '6' * 32}
+        with self.assertRaises(OSError):
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertTrue(secret_path.is_symlink())
+        self.systemctl.assert_not_called()
+
+        secret_path.unlink()
+        os.link(outside, secret_path)
+        with self.assertRaisesRegex(self.s.Refused, 'Unsafe protected adapter credential file'):
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertEqual(secret_path.stat().st_nlink, 2)
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+        self.systemctl.assert_not_called()
 
     def test_activation_failure_restores_legacy_before_any_recreate(self):
         self.populate()
