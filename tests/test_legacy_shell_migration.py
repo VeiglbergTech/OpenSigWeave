@@ -60,6 +60,76 @@ class LegacyMigrationTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.symlink_to(target)
 
+    def test_legacy_inventory_reports_owner_failure_with_path_and_safe_reason(self):
+        root = self.root.parent / 'owner-diagnostic'
+        root.mkdir()
+        actual_uid = root.lstat().st_uid
+        expected_uid = actual_uid + 1
+        with patch.object(self.s, 'trusted_directory'), \
+             patch.object(self.s, 'legacy_mountpoints', return_value=set()), \
+             patch.object(self.s, 'OWNER', expected_uid):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.s.legacy_snapshot(root, lambda path, directory: True)
+        message = str(raised.exception)
+        self.assertIn(f'OSW-ADP-029 path={json.dumps(str(root))}', message)
+        self.assertIn(f'reason=owner_mismatch actual_uid={actual_uid} expected_uid={expected_uid}', message)
+        self.assertNotIn('secret', message.lower())
+
+    def test_legacy_inventory_reports_exact_limit_path_and_retains_limit(self):
+        root = self.root.parent / 'entry-limit'
+        root.mkdir()
+        for index in range(4095):
+            (root / f'{index:04d}').write_bytes(b'')
+        allowed = lambda path, directory: True
+        with patch.object(self.s, 'legacy_mountpoints', return_value=set()):
+            self.assertEqual(len(self.s.legacy_snapshot(root, allowed)), 4096)
+            extra = root / '4095'
+            extra.write_bytes(b'')
+            with self.assertRaises(self.s.Refused) as raised:
+                self.s.legacy_snapshot(root, allowed)
+        message = str(raised.exception)
+        self.assertIn(f'OSW-ADP-029 path={json.dumps(str(extra))}', message)
+        self.assertIn('reason=legacy_entry_limit_4096_reached current_count=4096', message)
+        self.assertTrue(extra.exists())
+
+    def test_verified_registered_credential_is_separate_from_legacy_entry_budget(self):
+        self.populate(local=False)
+        adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
+        scoped_key = self.synthetic_scoped_key()
+        credentials = self.registration_credentials(adapter_id, scoped_key)
+        self.s.PROTECTED_SECRET_DIR = self.paths['global_data'] / 'private'
+        secret_path = self.s.persist_protected_secret(adapter_id, scoped_key)
+        backups = self.paths['global_data'] / 'private' / 'backups'
+        backups.mkdir()
+        for index in range(4090):
+            self.write(backups / f'{index:04d}-{secrets.token_hex(16)}.json', b'')
+
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        inventory = record['entries']['global_data']
+        relative = str(secret_path.relative_to(self.paths['global_data']))
+        self.assertEqual(len(inventory), 4097)
+        self.assertEqual(inventory[relative]['auxiliary'], 'verified-registration-credential')
+        self.assertEqual(inventory[relative]['sha256'], self.s.sha((scoped_key + '\n').encode()))
+
+        self.migration.prepare(record)
+        record = self.migration.read_record()
+        self.migration.recover(record)
+        self.assert_restored()
+        self.assertEqual(self.s.read_protected_secret(adapter_id), scoped_key)
+        self.assertEqual(len(list(backups.iterdir())), 4090)
+
+        extra = backups / f'999999-{secrets.token_hex(16)}.json'
+        self.write(extra, b'')
+        with self.assertRaises(self.s.Refused) as raised:
+            self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-029', message)
+        failing_path = self.paths['global_data'] / 'private' / 'status-installation-id'
+        self.assertIn(f'path={json.dumps(str(failing_path))}', message)
+        self.assertIn('reason=legacy_entry_limit_4096_reached current_count=4096', message)
+        self.assertNotIn(scoped_key, message)
+        self.assertTrue(extra.exists())
+
     def old_config(self, root=None, expected=None, protected=None):
         mounts = self.s.LegacyMigration(self.life).expected_mounts(self.local)
         return {'name':'mailcow', 'services': {'rspamd-mailcow': {'volumes': [

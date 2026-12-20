@@ -1052,6 +1052,7 @@ LEGACY_BEGIN = b"# BEGIN OpenSigWeave managed Mailcow adapter"
 LEGACY_END = b"# END OpenSigWeave managed Mailcow adapter"
 SERVICE_NAME = "opensigweave-mailcow-policy.service"
 TIMER_NAME = "opensigweave-mailcow-policy.timer"
+MAX_LEGACY_ENTRIES = 4096
 
 
 def legacy_locations(root):
@@ -1184,18 +1185,33 @@ def legacy_mountpoints():
     return paths
 
 
-def legacy_snapshot(path, allowed=None):
-    """Bounded root-owned inventory; no following links, devices or mounts."""
+def legacy_snapshot(path, allowed=None, *, verified_credential=None):
+    """Bounded root-owned legacy inventory plus one separately verified credential."""
     trusted_directory(path.parent)
     mounted = legacy_mountpoints()
     require(not any(p == path or path in p.parents for p in mounted), "Legacy storage contains a mountpoint")
     rows = {}
     total = 0
+    counted = 0
+    verified_credential = Path(verified_credential) if verified_credential is not None else None
     def visit(item):
-        nonlocal total
+        nonlocal total, counted
         rel = str(item.relative_to(path))
         info = item.lstat()
-        require(info.st_uid == OWNER and len(rows) < 4096, "Unsafe or oversized legacy inventory")
+        safe_path = json.dumps(str(item), ensure_ascii=True)
+        require(info.st_uid == OWNER,
+                f"OSW-ADP-029 path={safe_path} reason=owner_mismatch actual_uid={info.st_uid} expected_uid={OWNER}; no changes made")
+        separately_verified = item == verified_credential
+        if separately_verified:
+            # Registration has already authenticated this single root-only
+            # file; keep its digest/mode in the transaction inventory while
+            # excluding only this non-legacy item from the legacy entry cap.
+            require(stat.S_ISREG(info.st_mode),
+                    f"OSW-ADP-029 path={safe_path} reason=verified_credential_not_regular_file; no changes made")
+        if not separately_verified:
+            require(counted < MAX_LEGACY_ENTRIES,
+                    f"OSW-ADP-029 path={safe_path} reason=legacy_entry_limit_{MAX_LEGACY_ENTRIES}_reached current_count={counted}; no changes made")
+            counted += 1
         if stat.S_ISLNK(info.st_mode):
             require(item == path and allowed is None, "Unexpected link inside legacy storage")
             rows[rel] = {"kind": "link", "target": os.readlink(item)}
@@ -1211,6 +1227,8 @@ def legacy_snapshot(path, allowed=None):
             require(total <= 256 * 1024 * 1024, "Legacy storage exceeds migration inspection budget; review archived releases and backups")
             raw = regular(item, LIMIT_JOURNAL, allow_empty=True)
             rows[rel] = {"kind": "file", "mode": stat.S_IMODE(info.st_mode), "sha256": sha(raw)}
+            if separately_verified:
+                rows[rel]["auxiliary"] = "verified-registration-credential"
     visit(path)
     return rows
 
@@ -1221,7 +1239,11 @@ def legacy_tree_check(path, inventory, *, partial=False):
     def allowed(item, directory):
         row = inventory.get(str(item.relative_to(path)))
         return row is not None and (row["kind"] == "directory") == directory
-    actual = legacy_snapshot(path, allowed if inventory["."]["kind"] == "directory" else None)
+    verified = [path / rel for rel, row in inventory.items()
+                if row.get("auxiliary") == "verified-registration-credential"]
+    require(len(verified) <= 1, "Invalid separately verified legacy credential count")
+    actual = legacy_snapshot(path, allowed if inventory["."]["kind"] == "directory" else None,
+                             verified_credential=verified[0] if verified else None)
     require(all(inventory.get(key) == value for key, value in actual.items()) and (partial or actual == inventory),
             "Legacy migration resource changed; recovery requires local review")
     return actual
@@ -1305,7 +1327,9 @@ class LegacyMigration:
         private = root / "private"
         def allowed(item, directory):
             return ((item == root or item == private) if directory else item == target)
-        actual = legacy_snapshot(root, allowed)
+        marked = inventory.get(relative, {}).get("auxiliary") == "verified-registration-credential"
+        actual = legacy_snapshot(root, allowed,
+                                 verified_credential=target if marked and os.path.lexists(target) else None)
         expected = {".": inventory["."], "private": inventory["private"]}
         if not os.path.lexists(private):
             expected = {".": inventory["."]}
@@ -1593,7 +1617,13 @@ class LegacyMigration:
                     rel = "/".join(parts[1:])
                     return rel in ("", "scripts", "rspamd") if directory else rel in (*LEGACY_MODULES, *("scripts/" + n for n in LEGACY_RUNTIME), ".opensigweave-mailcow-source.json")
             return False
-        entries = {name: legacy_snapshot(path, allowed) for name, path in roots.items()}
+        entries = {}
+        for name, path in roots.items():
+            verified_credential = None
+            if (not local and name == "global_data" and registered_secret is not None
+                    and registered_secret["path"] == path / "private" / registered_secret["path"].name):
+                verified_credential = registered_secret["path"]
+            entries[name] = legacy_snapshot(path, allowed, verified_credential=verified_credential)
         preserved_secret = None
         if (not local and registered_secret is not None
                 and registered_secret["path"] == p["global_data"] / "private" / registered_secret["path"].name):
@@ -1641,6 +1671,14 @@ class LegacyMigration:
                     and inventory.get(relative, {}).get("kind") == "file"
                     and inventory[relative].get("sha256") == record["preserved_secret"]["sha256"],
                     "Invalid preserved adapter credential migration record")
+            marked = {name for name, row in inventory.items() if row.get("auxiliary") is not None}
+            require(marked in (set(), {relative})
+                    and (not marked or inventory[relative].get("auxiliary") == "verified-registration-credential"),
+                    "Invalid preserved adapter credential inventory marker")
+        else:
+            require(not any(row.get("auxiliary") is not None
+                            for inventory in record["entries"].values() for row in inventory.values()),
+                    "Unexpected separately verified legacy inventory entry")
         worker = record["worker"]
         require(type(worker["worker_uid"]) is int and type(worker["worker_gid"]) is int and
                 0 <= worker["worker_uid"] < 2**31 and 0 <= worker["worker_gid"] < 2**31 and
