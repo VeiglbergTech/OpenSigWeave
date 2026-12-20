@@ -14,7 +14,7 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
 
 # Verified multi-architecture openSUSE Tumbleweed manifest (linux/amd64 + linux/arm64).
 # Changes to this index require rebuilding and revalidating BOTH architectures.
-FROM registry.opensuse.org/opensuse/tumbleweed@sha256:8b4f9a9d54a7a6f1b6d25b42b289905af298fe59d6addc8d4b4cf37f5111292e AS osw-builder
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:647bd061997345231b348d4d15786c01a79c57d71a3e6e280c312aab1c4d3896 AS osw-builder
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
@@ -48,7 +48,7 @@ RUN if ! zypper --non-interactive refresh; then \
 RUN /usr/bin/python3.15 -c 'import sys; assert sys.version_info[:3] >= (3,15,3),sys.version' \
     && /usr/bin/python3.15 -m venv --without-pip /opt/osw-venv
 ENV PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:$PATH
-COPY requirements.txt ./
+COPY deploy/requirements.txt ./
 RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache-dir -r requirements.txt \
     && /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python check \
     && package="$(rpm -q --qf '%{NAME}' --whatprovides python3-pip)" \
@@ -59,6 +59,7 @@ RUN /usr/bin/python3 -m pip --python /opt/osw-venv/bin/python install --no-cache
     && zypper clean --all
 
 COPY . .
+COPY deploy/alembic.ini ./alembic.ini
 COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
 COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/ckeditor5.css
 COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md
@@ -107,7 +108,7 @@ ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /app
 LABEL org.opencontainers.image.base.name="registry.opensuse.org/opensuse/tumbleweed" \
-      org.opencontainers.image.base.digest="sha256:8b4f9a9d54a7a6f1b6d25b42b289905af298fe59d6addc8d4b4cf37f5111292e"
+      org.opencontainers.image.base.digest="sha256:647bd061997345231b348d4d15786c01a79c57d71a3e6e280c312aab1c4d3896"
 USER 10001:10001
 EXPOSE 8085 8443
 # Preserve the existing migration integrity preflight, Alembic order and Uvicorn.

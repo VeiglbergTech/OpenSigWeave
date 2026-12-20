@@ -1,6 +1,6 @@
 # Minimal verified stable installation (prepared, not yet published)
 
-> **Availability checked 4 December 2026:** GitHub Releases currently contains
+> **Availability rechecked 17 December 2026:** GitHub Releases currently contains
 > only `2026.11-alpha`, which has **no minimal installer asset**. The stable,
 > Git-free installation procedure below is **not yet available for a published
 > release**. Do not invent a stable tag or claim Release 2 is live. Until the
@@ -16,9 +16,14 @@ target host. Built-in web/API, LDAP/OIDC, rendering, backup and scheduling
 functions remain within the application image.
 
 The **exact allowlisted** versioned host archive is named
-`opensigweave-<APPROVED_STABLE_TAG>-install.tar.gz` and contains:
+`opensigweave-<APPROVED_STABLE_TAG>-install.tar.gz`.
+Its authoritative file inventory is the `FILES` tuple in
+`scripts/release_bundle.py`. The current Issue #49 / PR #72
+candidate contains **21 host files plus `.opensigweave-release.json`**
+(22 files total):
 
 ```text
+osw.sh
 install.sh
 update.sh
 generate_config.sh
@@ -33,16 +38,18 @@ scripts/native_ports.py
 scripts/update_manager.py
 scripts/release_target.py
 scripts/release_bundle.py
+scripts/lifecycle_metadata.py
+scripts/lifecycle_compose.py
+scripts/lifecycle_cleanup.py
+scripts/lifecycle_journal.py
+scripts/lifecycle_legacy.py
+scripts/osw_lifecycle.py
 .opensigweave-release.json
 ```
 
-These **15 entries** (14 allowlisted files plus the manifest) are the complete archive. No Git data, tests, CI files,
-application source, Python dependencies, Node.js/npm modules, CKEditor source,
-migrations or mailserver-specific adapter files belong to it. The entire
-compressed archive has a strict 3 MiB limit, each file a 2 MiB limit and total
-expanded content a 2 MiB limit. Packaging is deterministic (stable tar
-metadata and gzip timestamp). The final size and SHA-256 are release-specific,
-not fixed in advance.
+These **22 entries** (21 host files plus the manifest) describe the current lifecycle candidate inventory. No Git history, CI workflows, development tests, application Python code, Alembic migrations or Node dependencies are required on the Stable host. The archive is a small, deterministic, SHA-256-verified host-management bundle with a 3 MiB compressed limit, 2 MiB per-file limit and 2 MiB expanded limit. Older root shell wrappers are retained temporarily for installed-version compatibility; `osw.sh` is the intended unified entrypoint. This inventory is not an approved Stable release: no published Stable artifact is currently available.
+
+Native HTTPS is intended as the **default for new installations**. The overlay `compose.native-https.yaml` is therefore part of the host package. The new unified installer must still enforce the default consistently and must never silently change existing reverse-proxy installs. The [minimal host/Beta build package plan](MINIMAL_HOST_AND_BETA_BUILD.md) describes a separate Beta-only source payload; the existing Beta installer still requires a verified Git checkout.
 
 `.opensigweave-release.json` contains the exact approved Git commit,
 version, per-file SHA-256 and format revision. The **whole archive SHA-256**
@@ -127,12 +134,15 @@ if (not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
         or hashlib.sha256(content).hexdigest() != digest[7:]):
     raise SystemExit("Missing or incorrect published SHA-256 digest")
 allowed = {
-    "install.sh", "update.sh", "generate_config.sh", "compose.yaml",
+    "osw.sh", "install.sh", "update.sh", "generate_config.sh", "compose.yaml",
     "compose.native-https.yaml", ".env.example", "auth_config.py",
     "scripts/config_manager.py", "scripts/deploy_common.py",
     "scripts/install_manager.py", "scripts/native_ports.py",
     "scripts/update_manager.py", "scripts/release_target.py",
     "scripts/release_bundle.py", ".opensigweave-release.json",
+    "scripts/lifecycle_metadata.py", "scripts/lifecycle_compose.py",
+    "scripts/lifecycle_cleanup.py", "scripts/lifecycle_journal.py",
+    "scripts/lifecycle_legacy.py", "scripts/osw_lifecycle.py",
 }
 files = {}
 total = 0

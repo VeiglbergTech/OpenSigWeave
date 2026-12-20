@@ -29,6 +29,7 @@ DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
 FORMAT = "opensigweave-release-bundle-v1"
 MANIFEST = ".opensigweave-release.json"
 FILES = (
+    "osw.sh",
     "install.sh",
     "update.sh",
     "generate_config.sh",
@@ -43,7 +44,25 @@ FILES = (
     "scripts/update_manager.py",
     "scripts/release_target.py",
     "scripts/release_bundle.py",
+    "scripts/lifecycle_metadata.py",
+    "scripts/lifecycle_compose.py",
+    "scripts/lifecycle_cleanup.py",
+    "scripts/lifecycle_journal.py",
+    "scripts/lifecycle_legacy.py",
+    "scripts/osw_lifecycle.py",
+    "scripts/updater_bootstrap.py",
 )
+# The bootstrap can run before an installed bundle has been updated. Accept
+# the immediately preceding manifest layout while still verifying every file
+# and digest it claims; newly built/downloaded bundles use only FILES.
+PREVIOUS_FILES = tuple(path for path in FILES if path != "scripts/updater_bootstrap.py")
+# Preserve installed archive paths independently of checkout layout.
+SOURCE_PATHS = {
+    "install.sh": "deploy/legacy/install.sh",
+    "update.sh": "deploy/legacy/update.sh",
+    ".env.example": "deploy/.env.example",
+    "auth_config.py": "src/auth_config.py",
+}
 MAX_ARCHIVE_BYTES = 3 * 1024 * 1024
 MAX_CONTENT_BYTES = 2 * 1024 * 1024
 HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
@@ -73,7 +92,8 @@ def read_manifest(root: Path) -> dict:
         or value["format"] != FORMAT or not isinstance(value["tag"], str)
         or not TAG.fullmatch(value["tag"]) or not isinstance(value["revision"], str)
         or not COMMIT.fullmatch(value["revision"])
-        or not isinstance(value["files"], dict) or set(value["files"]) != set(FILES)):
+        or not isinstance(value["files"], dict)
+        or set(value["files"]) not in (set(FILES), set(PREVIOUS_FILES))):
         raise ValueError("Invalid release manifest")
     for path, digest in value["files"].items():
         if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
@@ -97,8 +117,9 @@ def build(root: Path, tag: str, revision: str, output: Path) -> None:
     data = {}
     manifest = {"format": FORMAT, "tag": tag, "revision": revision, "files": {}}
     for path in FILES:
-        source = root / path
-        if any((root / parent).is_symlink() for parent in _parent_paths(path)):
+        relative = SOURCE_PATHS.get(path, path)
+        source = root / relative
+        if any((root / parent).is_symlink() for parent in _parent_paths(relative)):
             raise ValueError("Symlinked bundle source parent: " + path)
         if source.is_symlink() or not source.is_file():
             raise ValueError("Missing or symlinked bundle source: " + path)
@@ -120,7 +141,7 @@ def build(root: Path, tag: str, revision: str, output: Path) -> None:
                     item.mtime = 0
                     item.uid = item.gid = 0
                     item.uname = item.gname = ""
-                    item.mode = 0o700 if path in ("install.sh", "update.sh", "generate_config.sh") else 0o600
+                    item.mode = 0o700 if path in ("osw.sh", "install.sh", "update.sh", "generate_config.sh") else 0o600
                     archive.addfile(item, io.BytesIO(raw))
     if output.stat().st_size > MAX_ARCHIVE_BYTES:
         output.unlink()
