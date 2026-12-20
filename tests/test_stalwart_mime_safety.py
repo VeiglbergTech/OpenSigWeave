@@ -1,7 +1,7 @@
 """Safety regression tests for nested signed MIME structures in Stalwart."""
 import unittest
 
-from adapters.stalwart import build_stalwart_hook_response
+from adapters.stalwart.hook import build_stalwart_hook_response
 
 
 def request(headers, contents):
