@@ -9,6 +9,7 @@ exec /usr/bin/python3 -IB - "$0" "$@" 3<&0 <<'PY'
 import argparse
 import contextlib
 import errno
+import functools
 import grp
 import pwd
 import fcntl
@@ -388,6 +389,137 @@ def compose(root, *args):
     return result.stdout
 
 
+def _migration_reason_token(message):
+    """Return a safe, stable summary without copying arbitrary values into diagnostics."""
+    value = str(message)
+    value = re.sub(r"OSW-[A-Z]+-[0-9]{3}", "", value)
+    value = re.sub(r"(?<![A-Za-z0-9_])/(?:[^\s,;\]\[()<>])+", "<path>", value)
+    value = re.sub(r"oswadp_[0-9a-f_]+", "credential", value, flags=re.IGNORECASE)
+    value = re.sub(r"(?i)(?:engine[_ -]?key|registration[_ -]?token|credential)(?:\s*[:=]\s*)\S+",
+                   "credential=<redacted>", value)
+    value = re.sub(r"(?i)(?:sha256|digest)(?:\s*[:=]\s*)[0-9a-f]{32,}", "digest=<redacted>", value)
+    value = re.sub(r"(['\"]).*?\1", "<value>", value)
+    token = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+    return token[:96] or "migration_validation_failed"
+
+
+def _migration_safe_detail(message):
+    """Keep human context while removing paths, secrets, and arbitrary quoted data."""
+    value = str(message)
+    value = re.sub(r"OSW-[A-Z]+-[0-9]{3}", "", value)
+    value = re.sub(r"(?i)(?:engine[_ -]?key|registration[_ -]?token|credential)(?:\s*[:=]\s*)\S+",
+                   "credential=<redacted>", value)
+    value = re.sub(r"(?i)(?:sha256|digest)(?:\s*[:=]\s*)[0-9a-f]{32,}", "digest=<redacted>", value)
+    value = re.sub(r"oswadp_[0-9a-f_]+", "credential=<redacted>", value, flags=re.IGNORECASE)
+    value = re.sub(r"(?<![A-Za-z0-9_])/(?:[^\s,;\]\[()<>])+", "<path>", value)
+    value = re.sub(r"(['\"]).*?\1", "<value>", value)
+    return re.sub(r"\s+", " ", value).strip()[:180]
+
+
+def _migration_exception_reason(error):
+    if isinstance(error, FileNotFoundError):
+        return "required_path_missing"
+    if isinstance(error, PermissionError):
+        return "permission_denied"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "command_timeout"
+    if isinstance(error, subprocess.CalledProcessError):
+        return "command_failed"
+    if isinstance(error, json.JSONDecodeError):
+        return "invalid_json"
+    if isinstance(error, UnicodeError):
+        return "invalid_encoding"
+    if isinstance(error, KeyError):
+        return "required_field_missing"
+    return re.sub(r"[^a-z0-9]+", "_", type(error).__name__.lower()).strip("_") or "migration_validation_failed"
+
+
+def migration_diagnostics(phase, code="OSW-ADP-030", action="inspect_state_before_retry"):
+    """Give remaining legacy-lifecycle refusals a stable code and safe phase/reason."""
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapped(self, *args, **kwargs):
+            try:
+                return function(self, *args, **kwargs)
+            except Refused as error:
+                if re.match(r"OSW-[A-Z]+-[0-9]{3}(?:\s|:)", str(error)):
+                    raise
+                reason = _migration_reason_token(error)
+                detail = json.dumps(_migration_safe_detail(error), ensure_ascii=True)
+                raise Refused(f"{code} phase={phase} reason={reason} detail={detail} action={action}") from None
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
+                reason = _migration_exception_reason(error)
+                fields = [code, f"phase={phase}", f"reason={reason}",
+                          "detail=" + json.dumps(type(error).__name__, ensure_ascii=True)]
+                path = getattr(error, "filename", None)
+                if isinstance(path, (str, bytes, os.PathLike)):
+                    fields.append("path=" + json.dumps(os.fsdecode(path), ensure_ascii=True))
+                fields.append(f"action={action}")
+                raise Refused(" ".join(fields)) from None
+        return wrapped
+    return decorate
+
+
+def _normalized_mount_target(value):
+    if not isinstance(value, str) or not value.startswith("/"):
+        return None
+    path = Path(value)
+    if ".." in path.parts:
+        return None
+    return path.as_posix()
+
+
+def _path_contains_symlink(path):
+    path = Path(path)
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        try:
+            if stat.S_ISLNK(current.lstat().st_mode):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _canonical_bind_matches(source, expected):
+    """Compare bind paths by canonical host path without accepting symlink aliases."""
+    if not isinstance(source, str) or not source.startswith("/"):
+        return False
+    candidate = Path(source)
+    expected = Path(expected)
+    if ".." in candidate.parts or _path_contains_symlink(candidate) or _path_contains_symlink(expected):
+        return False
+    try:
+        return candidate.resolve(strict=True) == expected.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _legacy_mount_error(reason, *, phase, service="rspamd-mailcow", target=None,
+                        expected=(), observed=(), missing=(), source=None,
+                        expected_source=None, kind=None, read_only=None):
+    fields = ["OSW-ADP-029", f"phase={phase}", f"service={service}", f"reason={reason}"]
+    if target is not None:
+        fields.append("target=" + json.dumps(target, ensure_ascii=True))
+    if expected:
+        fields.append("expected_targets=" + json.dumps(sorted(expected), ensure_ascii=True))
+    if observed:
+        fields.append("observed_targets=" + json.dumps(sorted(observed), ensure_ascii=True))
+    if missing:
+        fields.append("missing_targets=" + json.dumps(sorted(missing), ensure_ascii=True))
+    if source is not None:
+        fields.append("source=" + json.dumps(source, ensure_ascii=True))
+    if expected_source is not None:
+        fields.append("expected_source=" + json.dumps(str(expected_source), ensure_ascii=True))
+    if kind is not None:
+        fields.append("mount_type=" + json.dumps(kind, ensure_ascii=True))
+    if read_only is not None:
+        fields.append("read_only=" + str(read_only).lower())
+    fields.append("no changes made")
+    raise Refused(" ".join(fields))
+
+
 def namespace_host_id(mapping, namespace_id, label):
     """Translate an ID in a verified container namespace into a host ID."""
     require(type(namespace_id) is int and 0 <= namespace_id < 2**32,
@@ -433,6 +565,7 @@ def host_worker_gid(identity):
     return identity.get("host_worker_gid", identity["worker_gid"])
 
 
+@migration_diagnostics("worker_identity", "OSW-ADP-030", "inspect_live_rspamd_identity_and_namespace_maps")
 def worker_identity(root):
     version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
     match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
@@ -499,6 +632,30 @@ def preflight(root):
     require(re.search(r"(?m)^Rspamd daemon version [0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\s*$", version),
             "Unable to determine installed Rspamd version")
     compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+
+
+@migration_diagnostics("legacy_service_preflight", "OSW-ADP-030", "inspect_mailcow_service_and_mount_state_read_only")
+def legacy_service_preflight(root):
+    regular(root / "docker-compose.yml")
+    regular(root / "mailcow.conf", allow_empty=True)
+    for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
+                 "compose.override.yaml", "docker-compose.override.yaml"):
+        require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
+    compose(root, "version", "--short")
+    compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+
+
+@migration_diagnostics("empty_quarantine_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
+def clear_empty_migration_quarantine(migration):
+    require(set(migration.directory.iterdir()) <= {migration.directory / ".gitignore"},
+            "Unknown migration quarantine contents; review manually")
+    marker = migration.directory / ".gitignore"
+    if os.path.lexists(marker):
+        require(regular(marker) == b"# Private OpenSigWeave migration recovery data\n*\n",
+                "Unknown migration quarantine marker")
+        atomic(marker, None)
+    migration.directory.rmdir()
+    sync_directory(migration.directory.parent)
 
 
 # The managed file inventory is fixed, including recovery paths. Journals never
@@ -1262,61 +1419,149 @@ def legacy_unit_state(locations, targets):
     return active == "active"
 
 
+@migration_diagnostics("mount_inventory", "OSW-ADP-030", "run_read_only_mount_diagnostics")
 def legacy_container(root, expected, protected):
     """Verify effective and live legacy mounts before moving any resources."""
     config = strict_json(compose(root, "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged") and isinstance(config.get("name"), str),
             "Invalid legacy Rspamd Compose project")
+
+    normalized_expected = {}
+    for target, source in expected.items():
+        normalized = _normalized_mount_target(target)
+        if normalized is None or normalized in normalized_expected:
+            _legacy_mount_error("invalid_expected_target", phase="compose", target=target,
+                                expected=expected)
+        normalized_expected[normalized] = Path(source)
+
     def overlaps(a, b):
         return a == b or a in b.parents or b in a.parents
+
+    protected_paths = tuple(Path(path).resolve() for path in protected)
+
     def check(rows, live=False, own=True):
         found = set()
+        observed = set()
         for row in rows:
             target = row.get("Destination" if live else "target")
             source = row.get("Source" if live else "source")
             kind = row.get("Type" if live else "type")
-            require(isinstance(target, str) and target.startswith("/"), "Unresolved legacy mount")
-            if own and target in expected:
-                require(target not in found and kind == "bind" and source == str(expected[target])
-                        and (row.get("RW") is False if live else row.get("read_only") is True),
-                        "Legacy adapter mount differs from managed state")
-                found.add(target)
+            normalized = _normalized_mount_target(target)
+            if normalized is None:
+                _legacy_mount_error("unresolved_mount_target", phase="live" if live else "compose",
+                                    target=target if isinstance(target, str) else None,
+                                    expected=normalized_expected, observed=observed)
+            observed.add(normalized)
+            if normalized in normalized_expected:
+                if not own:
+                    _legacy_mount_error("foreign_mount_overlaps_managed_target",
+                                        phase="live" if live else "compose", target=normalized,
+                                        expected=normalized_expected, observed=observed)
+                if normalized in found:
+                    _legacy_mount_error("duplicate_managed_target", phase="live" if live else "compose",
+                                        target=normalized, expected=normalized_expected,
+                                        observed=observed)
+                expected_source = normalized_expected[normalized]
+                if kind != "bind":
+                    _legacy_mount_error("managed_target_is_not_bind", phase="live" if live else "compose",
+                                        target=normalized, expected=normalized_expected,
+                                        observed=observed, source=source, expected_source=expected_source,
+                                        kind=kind)
+                if not _canonical_bind_matches(source, expected_source):
+                    _legacy_mount_error("managed_bind_source_mismatch", phase="live" if live else "compose",
+                                        target=normalized, expected=normalized_expected,
+                                        observed=observed, source=source, expected_source=expected_source,
+                                        kind=kind)
+                read_only = row.get("RW") is False if live else row.get("read_only") is True
+                if not read_only:
+                    _legacy_mount_error("managed_bind_not_read_only", phase="live" if live else "compose",
+                                        target=normalized, expected=normalized_expected,
+                                        observed=observed, source=source, expected_source=expected_source,
+                                        kind=kind, read_only=not (row.get("RW") if live else row.get("read_only")))
+                found.add(normalized)
             else:
-                require(not own or not any(overlaps(Path(target), Path(t)) for t in expected),
-                        "Foreign mount overlaps legacy adapter target")
+                if any(overlaps(Path(normalized), Path(t)) for t in normalized_expected):
+                    _legacy_mount_error("foreign_mount_overlaps_managed_target",
+                                        phase="live" if live else "compose", target=normalized,
+                                        expected=normalized_expected, observed=observed)
                 if kind == "bind":
-                    require(isinstance(source, str) and source.startswith("/") and
-                            not any(overlaps(Path(source).resolve(), p) for p in protected),
-                            "Foreign bind exposes legacy private storage")
-        require(found == (set(expected) if own else set()), "Legacy adapter mount inventory is incomplete")
+                    if not isinstance(source, str) or not source.startswith("/") or ".." in Path(source).parts:
+                        _legacy_mount_error("unresolved_foreign_bind_source",
+                                            phase="live" if live else "compose", target=normalized,
+                                            expected=normalized_expected, observed=observed, source=source,
+                                            kind=kind)
+                    try:
+                        source_path = Path(source).resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        _legacy_mount_error("unresolved_foreign_bind_source",
+                                            phase="live" if live else "compose", target=normalized,
+                                            expected=normalized_expected, observed=observed, source=source,
+                                            kind=kind)
+                    if any(overlaps(source_path, path) for path in protected_paths):
+                        _legacy_mount_error("foreign_bind_exposes_managed_storage",
+                                            phase="live" if live else "compose", target=normalized,
+                                            expected=normalized_expected, observed=observed, source=source,
+                                            kind=kind)
+        missing = set(normalized_expected) - found if own else set()
+        if missing:
+            _legacy_mount_error("mount_inventory_incomplete", phase="live" if live else "compose",
+                                expected=normalized_expected, observed=observed, missing=missing)
+
     for name, spec in config["services"].items():
         check(spec.get("volumes", []), own=name == "rspamd-mailcow")
     for value in config.get("volumes", {}).values():
         device = (value.get("driver_opts") or {}).get("device", "")
         if isinstance(device, str) and device.startswith("/"):
-            require(not any(overlaps(Path(device).resolve(), p) for p in protected), "Named volume aliases legacy storage")
+            try:
+                resolved_device = Path(device).resolve(strict=True)
+            except (OSError, RuntimeError):
+                _legacy_mount_error("unresolved_named_volume_device", phase="compose", source=device)
+            if any(overlaps(resolved_device, path) for path in protected_paths):
+                _legacy_mount_error("named_volume_exposes_managed_storage", phase="compose", source=device)
     ids = compose(root, "ps", "-q", "rspamd-mailcow").decode().split()
-    require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected legacy container identity")
+    if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
+        _legacy_mount_error("unexpected_container_identity", phase="live", observed=ids)
     result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True,
                             timeout=30, check=True, env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
-    row = strict_json(result.stdout)[0]
+    rows = strict_json(result.stdout)
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        _legacy_mount_error("invalid_live_inspect_result", phase="live", expected=normalized_expected)
+    row = rows[0]
     labels = row.get("Config", {}).get("Labels", {})
-    require(row.get("State", {}).get("Running") is True and labels.get("com.docker.compose.project") == config["name"]
-            and labels.get("com.docker.compose.service") == "rspamd-mailcow" and not row.get("HostConfig", {}).get("Privileged"),
-            "Unexpected live legacy Rspamd container")
+    if (row.get("State", {}).get("Running") is not True
+            or labels.get("com.docker.compose.project") != config["name"]
+            or labels.get("com.docker.compose.service") != "rspamd-mailcow"
+            or row.get("HostConfig", {}).get("Privileged")):
+        _legacy_mount_error("unexpected_live_container_identity", phase="live",
+                            expected=normalized_expected)
     check(row.get("Mounts", []), live=True)
     return config
 
 
 def legacy_mountpoints():
     paths = set()
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+    mountinfo = Path("/proc/self/mountinfo")
+    try:
+        rows = mountinfo.read_text().splitlines()
+    except OSError:
+        raise Refused(f"OSW-ADP-029 path={json.dumps(str(mountinfo), ensure_ascii=True)} "
+                      "reason=mount_inventory_unreadable; no changes made") from None
+    for number, line in enumerate(rows, 1):
         fields = line.split()
-        require(len(fields) >= 10, "Cannot verify legacy storage mountpoints")
+        require(len(fields) >= 10,
+                f"OSW-ADP-029 path={json.dumps(str(mountinfo), ensure_ascii=True)} "
+                f"reason=invalid_mount_inventory_record line={number}; no changes made")
         paths.add(Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])))
-    require(paths, "Cannot verify legacy storage mountpoints")
+    require(paths, f"OSW-ADP-029 path={json.dumps(str(mountinfo), ensure_ascii=True)} "
+                    "reason=empty_mount_inventory; no changes made")
     return paths
+
+
+def _mount_boundary(path, mountpoints):
+    path = Path(path)
+    matches = [mount for mount in mountpoints if mount == path or mount in path.parents]
+    return max(matches, key=lambda mount: len(mount.parts), default=Path("/"))
 
 
 def _legacy_acl_metadata(item, kind):
@@ -1352,7 +1597,10 @@ def legacy_snapshot(path, allowed=None, *, verified_credential=None, allow_rspam
     """Bounded root-owned legacy inventory plus a live-identity Rspamd exception."""
     trusted_directory(path.parent)
     mounted = legacy_mountpoints()
-    require(not any(p == path or path in p.parents for p in mounted), "Legacy storage contains a mountpoint")
+    nested_mounts = sorted((p for p in mounted if p == path or path in p.parents), key=str)
+    require(not nested_mounts,
+            f"OSW-ADP-029 path={json.dumps(str(path), ensure_ascii=True)} "
+            f"reason=nested_mountpoint mountpoint={json.dumps(str(nested_mounts[0]), ensure_ascii=True) if nested_mounts else 'null'}; no changes made")
     rows = {}
     total = 0
     counted = 0
@@ -1389,14 +1637,18 @@ def legacy_snapshot(path, allowed=None, *, verified_credential=None, allow_rspam
                         f"OSW-ADP-029 path={safe_path} reason=world_writable_directory; no changes made")
             else:
                 trusted_directory(item)
-            require(allowed is not None and allowed(item, True), f"OSW-ADP-019 path={item}: Unknown legacy directory; no changes made")
+            require(allowed is not None and allowed(item, True),
+                    f"OSW-ADP-029 path={safe_path} reason=unknown_legacy_directory; no changes made")
             row = {"kind": "directory", "mode": stat.S_IMODE(info.st_mode)}
             for child in sorted(item.iterdir()):
                 visit(child)
         else:
-            require(allowed is None or allowed(item, False), f"OSW-ADP-019 path={item}: Unknown legacy file; no changes made")
+            require(allowed is None or allowed(item, False),
+                    f"OSW-ADP-029 path={safe_path} reason=unknown_legacy_file; no changes made")
             total += info.st_size
-            require(total <= 256 * 1024 * 1024, "Legacy storage exceeds migration inspection budget; review archived releases and backups")
+            require(total <= 256 * 1024 * 1024,
+                    f"OSW-ADP-029 path={safe_path} reason=inspection_budget_exceeded "
+                    f"current_bytes={total} limit_bytes={256 * 1024 * 1024}; no changes made")
             parent_rel = "." if item == path else str(item.parent.relative_to(path))
             recorded_parent = recorded_metadata_paths is not None and parent_rel in recorded_metadata_paths
             raw = regular(item, LIMIT_JOURNAL, allow_empty=True, check_parent=not recorded_parent,
@@ -1434,8 +1686,12 @@ def legacy_tree_check(path, inventory, *, partial=False):
                              allow_rspamd_worker=False, include_metadata=metadata,
                              worker_owned_paths=worker_owned_paths,
                              recorded_metadata_paths=metadata_paths)
-    require(all(inventory.get(key) == value for key, value in actual.items()) and (partial or actual == inventory),
-            "Legacy migration resource changed; recovery requires local review")
+    if not (all(inventory.get(key) == value for key, value in actual.items()) and (partial or actual == inventory)):
+        changed = sorted(key for key in set(inventory) | set(actual) if inventory.get(key) != actual.get(key))
+        relative = changed[0] if changed else "."
+        failed_path = path if relative == "." else path / relative
+        raise Refused(f"OSW-ADP-031 phase=inventory_revalidation path={json.dumps(str(failed_path), ensure_ascii=True)} "
+                      "reason=inventory_changed; no changes made; retain migration quarantine for review")
     return actual
 
 
@@ -1661,6 +1917,7 @@ class LegacyMigration:
             mounts["/etc/osw-adapter/rspamd"] = self.life.store / "rspamd"
         return mounts
 
+    @migration_diagnostics("preflight", "OSW-ADP-030", "run_read_only_migration_diagnostics")
     def audit(self, credentials, target, desired):
         global MAILCOW_ROOT
         MAILCOW_ROOT = self.root
@@ -1729,9 +1986,6 @@ class LegacyMigration:
         recoverable_statuses = ("configured-unverified", "inactive", "uninstalled", "pending", "failed", None)
         require(activation_status in recoverable_statuses,
                 f"OSW-ADP-019: Unrecognized legacy activation_status={activation_status!r}; review legacy state manually")
-        if os.path.lexists(private / "transaction-pending.json"):
-            # Safely remove stale interrupted legacy transaction marker bound to this root.
-            atomic(private / "transaction-pending.json", None)
         require(state.get("engine_url") == credentials["engine_url"],
                 "OSW-ADP-019: Legacy Engine endpoint differs; review configuration before migration")
         legacy_key = regular(key_path, 4097, private=True).decode("ascii").removesuffix("\n")
@@ -1805,6 +2059,7 @@ class LegacyMigration:
         # Prove full storage ownership (including only recognized old cache
         # names). No wildcard deletion of an arbitrary directory.
         fixed.update({state_path, key_path, config, status_id, policy, checkpoint, legacy_backup_path,
+                      private / "transaction-pending.json",
                       *(runtime / n for n in LEGACY_RUNTIME),
                       *((registered_secret["path"],) if registered_secret is not None
                         and registered_secret["path"].parent == p["global_data"] / "private" else ())})
@@ -1864,6 +2119,7 @@ class LegacyMigration:
                 "policy_generated_at": previous_policy["generated_at"] if previous_policy else None,
                 "policy_version": previous_policy["policy_version"] if previous_policy else None}, baseline
 
+    @migration_diagnostics("journal_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def read_record(self):
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
@@ -1899,17 +2155,29 @@ class LegacyMigration:
         bind_rspamd_identity(worker)
         return record
 
+    @migration_diagnostics("prepare", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def prepare(self, record):
         import base64
         require(not os.path.lexists(self.directory), "Interrupted migration; run rollback before changes")
         quarantine_device = self.directory.parent.stat().st_dev
-        for name, inventory in record["entries"].items():
+        mountpoints = legacy_mountpoints()
+        quarantine_mount = _mount_boundary(self.directory.parent, mountpoints)
+        for name in record["entries"]:
             source = self.paths[name]
-            if _is_mailcow_rspamd_dir(source) or _is_mailcow_rspamd_dir(source.parent):
-                info = source.lstat()
-                require(info.st_dev == quarantine_device,
-                        f"OSW-ADP-029 path={json.dumps(str(source), ensure_ascii=True)} "
-                        "reason=rspamd_cross_device_move_not_safe; no changes made")
+            nested_mounts = sorted((mount for mount in mountpoints
+                                    if mount == source or source in mount.parents), key=str)
+            require(not nested_mounts,
+                    f"OSW-ADP-029 phase=prepare path={json.dumps(str(source), ensure_ascii=True)} "
+                    f"reason=nested_mountpoint mountpoint={json.dumps(str(nested_mounts[0]), ensure_ascii=True) if nested_mounts else 'null'}; no changes made")
+            info = source.lstat()
+            source_mount = _mount_boundary(source, mountpoints)
+            if info.st_dev != quarantine_device or source_mount != quarantine_mount:
+                rspamd_path = _is_mailcow_rspamd_dir(source) or _is_mailcow_rspamd_dir(source.parent)
+                reason = "rspamd_cross_device_move_not_safe" if rspamd_path else "cross_device_move_not_safe"
+                raise Refused(f"OSW-ADP-029 phase=prepare path={json.dumps(str(source), ensure_ascii=True)} reason={reason} "
+                              f"source_mountpoint={json.dumps(str(source_mount), ensure_ascii=True)} "
+                              f"quarantine_mountpoint={json.dumps(str(quarantine_mount), ensure_ascii=True)} "
+                              f"source_device={info.st_dev} quarantine_device={quarantine_device}; no changes made")
         self.directory.mkdir(mode=0o700)
         harden_osw_directory(self.directory, 0o700)
         sync_directory(self.directory.parent)
@@ -1931,10 +2199,11 @@ class LegacyMigration:
             try:
                 os.rename(source, dest)
             except OSError as exc:
-                if exc.errno != errno.EXDEV:
-                    raise
-                import shutil
-                shutil.move(str(source), str(dest))
+                if exc.errno == errno.EXDEV:
+                    raise Refused(f"OSW-ADP-029 phase=prepare path={json.dumps(str(source), ensure_ascii=True)} "
+                                  "reason=filesystem_boundary_changed_during_prepare; recovery_required=true; "
+                                  "retain_migration_journal") from None
+                raise
             sync_directory(source.parent)
             sync_directory(self.directory)
             legacy_tree_check(dest, inventory)
@@ -1946,6 +2215,7 @@ class LegacyMigration:
         self.life.put("reference", clean, record["reference_mode"])
         legacy_systemctl("daemon-reload")
 
+    @migration_diagnostics("compose_delta", "OSW-ADP-031", "inspect_compose_and_quarantine_read_only")
     def validate_delta(self, baseline):
         # The old override is exclusively owned, so only its verified mounts
         # may disappear and only the new managed mounts may appear.
@@ -1960,9 +2230,24 @@ class LegacyMigration:
                 service.pop("volumes", None)
         require(baseline == candidate, "Migration would change unrelated Compose configuration")
 
+    @migration_diagnostics("rollback", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def recover(self, record):
         import base64
         require(record["phase"] == "prepared", "Activated migration must be finalized, not rolled back")
+        mountpoints = legacy_mountpoints()
+        quarantine_mount = _mount_boundary(self.directory.parent, mountpoints)
+        quarantine_device = self.directory.parent.stat().st_dev
+        for name in record["entries"]:
+            source = self.paths[name]
+            source_mount = _mount_boundary(source, mountpoints)
+            if source_mount != quarantine_mount:
+                raise Refused(f"OSW-ADP-029 phase=rollback path={json.dumps(str(source), ensure_ascii=True)} "
+                              f"reason=cross_device_restore_not_safe source_mountpoint={json.dumps(str(source_mount), ensure_ascii=True)} "
+                              f"quarantine_mountpoint={json.dumps(str(quarantine_mount), ensure_ascii=True)}; no changes made")
+            if os.path.lexists(source) and source.lstat().st_dev != quarantine_device:
+                raise Refused(f"OSW-ADP-029 phase=rollback path={json.dumps(str(source), ensure_ascii=True)} "
+                              f"reason=cross_device_restore_not_safe source_device={source.lstat().st_dev} "
+                              f"quarantine_device={quarantine_device}; no changes made")
         # A new transaction may be partially applied. Restore its files only;
         # never activate an unsigned/inactive intermediate configuration.
         moved_store = os.path.lexists(self.directory / "store") or not record["local"]
@@ -2015,6 +2300,7 @@ class LegacyMigration:
             legacy_systemctl("start", TIMER_NAME)
         self.finish_directory()
 
+    @migration_diagnostics("finalize", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def finalize(self, record):
         require(record["phase"] == "activated", "Migration activation has not been committed")
         self.verify_reference_acl(record)
@@ -2043,6 +2329,7 @@ class LegacyMigration:
                 sync_directory(path.parent)
         self.finish_directory()
 
+    @migration_diagnostics("quarantine_cleanup", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def finish_directory(self):
         require(set(self.directory.iterdir()) == {self.journal, self.directory / ".gitignore"}, "Unexpected migration quarantine contents; retain for review")
         require(regular(self.directory / ".gitignore") == b"# Private OpenSigWeave migration recovery data\n*\n", "Changed migration quarantine marker")
@@ -2051,6 +2338,7 @@ class LegacyMigration:
         self.directory.rmdir()
         sync_directory(self.directory.parent)
 
+    @migration_diagnostics("migration", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def migrate(self, credentials, target, desired, policy, files):
         import secrets
         try:
@@ -2492,14 +2780,10 @@ def main(script, argv):
         if os.path.lexists(migration.directory):
             trusted_directory(migration.directory)
             if not os.path.lexists(migration.journal):
-                require(set(migration.directory.iterdir()) <= {migration.directory / ".gitignore"}, "Unknown migration quarantine contents; review manually")
-                if os.path.lexists(migration.directory / ".gitignore"):
-                    require(regular(migration.directory / ".gitignore") == b"# Private OpenSigWeave migration recovery data\n*\n", "Unknown migration quarantine marker")
-                    atomic(migration.directory / ".gitignore", None)
-                migration.directory.rmdir()
-                sync_directory(migration.directory.parent)
+                clear_empty_migration_quarantine(migration)
             else:
-                require(args.action not in ("status", "verify"), "Interrupted migration; run rollback to recover or finish cleanup")
+                require(args.action not in ("status", "verify"),
+                        "OSW-ADP-031 phase=resume reason=interrupted_migration action=run_rollback_or_finish_cleanup")
                 with legacy_lock():
                     record = migration.read_record()
                     if record["phase"] == "prepared":
@@ -2540,13 +2824,7 @@ def main(script, argv):
                 bind_rspamd_identity(life.worker)
                 # Local legacy overrides are exact symlinks; their protected
                 # content and effective/live project are checked by audit.
-                regular(root / "docker-compose.yml")
-                regular(root / "mailcow.conf", allow_empty=True)
-                for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
-                             "compose.override.yaml", "docker-compose.override.yaml"):
-                    require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review")
-                compose(root, "version", "--short")
-                compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+                legacy_service_preflight(root)
                 migration.migrate(credentials, target, desired, policy, files)
             return 0
         if os.path.lexists(life.store) or args.action in ("install", "repair"):

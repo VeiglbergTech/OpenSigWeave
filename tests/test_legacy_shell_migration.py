@@ -108,6 +108,36 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertIn(f'reason=owner_mismatch actual_uid={actual_uid} expected_uid={expected_uid}', message)
         self.assertNotIn('secret', message.lower())
 
+    def test_legacy_inventory_reports_nested_mountpoint_without_ignoring_it(self):
+        root = self.root.parent / 'mounted-legacy-storage'
+        nested = root / 'rspamd' / 'nested'
+        nested.mkdir(parents=True)
+        with patch.object(self.s, 'trusted_directory'), \
+             patch.object(self.s, 'legacy_mountpoints', return_value={nested}):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.s.legacy_snapshot(root, lambda path, directory: True)
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-029', message)
+        self.assertIn('reason=nested_mountpoint', message)
+        self.assertIn(f'mountpoint={json.dumps(str(nested))}', message)
+        self.assertTrue(nested.is_dir())
+
+    def test_generic_migration_refusal_has_phase_code_and_redacted_detail(self):
+        synthetic = secrets.token_urlsafe(24)
+
+        def fail(_self):
+            raise self.s.Refused(f'Compose state changed at /private/mailcow path; credential={synthetic}')
+
+        wrapped = self.s.migration_diagnostics('rollback', 'OSW-ADP-031', 'preserve_quarantine')(fail)
+        with self.assertRaises(self.s.Refused) as raised:
+            wrapped(self)
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-031 phase=rollback', message)
+        self.assertIn('reason=compose_state_changed_at_', message)
+        self.assertIn('Compose state changed at <path>', message)
+        self.assertNotIn('/private/mailcow', message)
+        self.assertNotIn(synthetic, message)
+
     def test_namespace_id_translation_uses_live_mapping_ranges(self):
         namespace_id = secrets.randbelow(30000) + 20000
         host_start = secrets.randbelow(40000) + 120000
@@ -264,6 +294,117 @@ class LegacyMigrationTests(unittest.TestCase):
         return {'name':'mailcow', 'services': {'rspamd-mailcow': {'volumes': [
             {'type':'bind','source':str(source),'target':target,'read_only':True,'bind':{'create_host_path':False}}
             for target, source in mounts.items()], 'environment': {'FOREIGN':'keep'}}, 'postfix-mailcow': {'image':'postfix'}}}
+
+    def run_real_legacy_container_check(self, expected, config, live_mounts=None):
+        checker = fixtures.load_shell()
+        checker.Refused = self.s.Refused
+        container_id = 'a' * 64
+        calls = []
+
+        def compose(root, *args):
+            calls.append(args)
+            if args == ('config', '--format', 'json'):
+                return checker.canonical(config)
+            if args == ('ps', '-q', 'rspamd-mailcow'):
+                return container_id.encode()
+            self.fail(f'Unexpected legacy Compose call: {args}')
+
+        def inspect(command, **kwargs):
+            self.assertEqual(command[-2:], ['inspect', container_id])
+            row = {'State': {'Running': True, 'Pid': 9876},
+                   'Config': {'Labels': {'com.docker.compose.project': config['name'],
+                                         'com.docker.compose.service': 'rspamd-mailcow'}},
+                   'HostConfig': {'Privileged': False},
+                   'Mounts': live_mounts if live_mounts is not None else []}
+            return SimpleNamespace(returncode=0, stdout=json.dumps([row]).encode())
+
+        with patch.object(checker, 'compose', side_effect=compose), \
+             patch.object(checker.subprocess, 'run', side_effect=inspect):
+            return checker.legacy_container(self.root, expected, (self.root / 'protected',)), calls
+
+    def test_mount_inventory_accepts_canonical_mailcow_binds_and_nested_service_mounts(self):
+        policy = self.root / 'legacy-policy'
+        rspamd = self.root / 'legacy-rspamd'
+        local_d = self.root / 'data/conf/rspamd/local.d'
+        nested_maps = local_d / 'maps'
+        plugins = self.root / 'data/conf/rspamd/plugins.d'
+        for directory in (policy, rspamd, local_d, nested_maps, plugins):
+            directory.mkdir(parents=True, exist_ok=True)
+        expected = {'/etc/opensigweave-policy': policy,
+                    '/etc/osw-adapter/rspamd': rspamd}
+        volumes = [
+            {'type': 'bind', 'source': str(policy) + '//', 'target': '/etc//opensigweave-policy/', 'read_only': True},
+            {'type': 'bind', 'source': str(rspamd) + '/', 'target': '/etc/osw-adapter/rspamd', 'read_only': True},
+            {'type': 'bind', 'source': str(local_d), 'target': '/etc/rspamd/local.d', 'read_only': False},
+            {'type': 'bind', 'source': str(nested_maps), 'target': '/etc/rspamd/local.d/maps', 'read_only': False},
+            {'type': 'bind', 'source': str(plugins), 'target': '/etc/rspamd/plugins.d', 'read_only': False},
+        ]
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': volumes},
+            'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        live_mounts = [
+            {'Type': 'bind', 'Source': str(policy.resolve()), 'Destination': '/etc/opensigweave-policy', 'RW': False},
+            {'Type': 'bind', 'Source': str(rspamd.resolve()), 'Destination': '/etc/osw-adapter/rspamd/', 'RW': False},
+            {'Type': 'bind', 'Source': str(local_d.resolve()), 'Destination': '/etc/rspamd/local.d', 'RW': True},
+            {'Type': 'bind', 'Source': str(nested_maps.resolve()), 'Destination': '/etc/rspamd/local.d/maps', 'RW': True},
+            {'Type': 'bind', 'Source': str(plugins.resolve()), 'Destination': '/etc/rspamd/plugins.d', 'RW': True},
+        ]
+        result, calls = self.run_real_legacy_container_check(expected, config, live_mounts)
+        self.assertEqual(result, config)
+        self.assertEqual(calls, [('config', '--format', 'json'), ('ps', '-q', 'rspamd-mailcow')])
+
+    def test_mount_inventory_reports_missing_expected_target_before_mutation(self):
+        policy = self.root / 'legacy-policy'
+        policy.mkdir()
+        expected = {'/etc/opensigweave-policy': policy,
+                    '/etc/osw-adapter/rspamd': self.root / 'legacy-rspamd'}
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': [
+                {'type': 'bind', 'source': str(policy), 'target': '/etc/opensigweave-policy', 'read_only': True}]},
+            'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        with self.assertRaises(self.s.Refused) as raised:
+            self.run_real_legacy_container_check(expected, config)
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-029 phase=compose service=rspamd-mailcow reason=mount_inventory_incomplete', message)
+        self.assertIn('missing_targets=["/etc/osw-adapter/rspamd"]', message)
+        self.assertIn('expected_targets=', message)
+
+    def test_live_mount_inventory_reports_missing_target_after_compose_matches(self):
+        policy, rspamd = self.root / 'legacy-policy', self.root / 'legacy-rspamd'
+        policy.mkdir()
+        rspamd.mkdir()
+        expected = {'/etc/opensigweave-policy': policy,
+                    '/etc/osw-adapter/rspamd': rspamd}
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': [
+                {'type': 'bind', 'source': str(policy), 'target': '/etc/opensigweave-policy', 'read_only': True},
+                {'type': 'bind', 'source': str(rspamd), 'target': '/etc/osw-adapter/rspamd', 'read_only': True}]},
+            'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        live_mounts = [{'Type': 'bind', 'Source': str(policy.resolve()),
+                        'Destination': '/etc/opensigweave-policy', 'RW': False}]
+        with self.assertRaises(self.s.Refused) as raised:
+            self.run_real_legacy_container_check(expected, config, live_mounts)
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-029 phase=live', message)
+        self.assertIn('reason=mount_inventory_incomplete', message)
+        self.assertIn('missing_targets=["/etc/osw-adapter/rspamd"]', message)
+
+    def test_mount_inventory_rejects_foreign_nested_managed_target(self):
+        policy = self.root / 'legacy-policy'
+        rspamd = self.root / 'legacy-rspamd'
+        nested = self.root / 'foreign-runtime'
+        for path in (policy, rspamd, nested):
+            path.mkdir()
+        expected = {'/etc/opensigweave-policy': policy,
+                    '/etc/osw-adapter/rspamd': rspamd}
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': [
+                {'type': 'bind', 'source': str(policy), 'target': '/etc/opensigweave-policy', 'read_only': True},
+                {'type': 'bind', 'source': str(rspamd), 'target': '/etc/osw-adapter/rspamd', 'read_only': True},
+                {'type': 'bind', 'source': str(nested), 'target': '/etc/opensigweave-policy/runtime', 'read_only': False}]},
+            'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        with self.assertRaisesRegex(self.s.Refused, 'OSW-ADP-029.*reason=foreign_mount_overlaps_managed_target'):
+            self.run_real_legacy_container_check(expected, config)
 
     def compose(self, root, *args):
         if args[:2] == ('config', '--format'):
@@ -447,6 +588,115 @@ class LegacyMigrationTests(unittest.TestCase):
                          os.getxattr(path, "system.posix_acl_default"))
                 self.assertEqual(after, before)
 
+    def test_mailcow_mount_acl_uid_map_end_to_end_migration(self):
+        directories, acl, real_acl = self.apply_mailcow_acl_layout()
+        legacy_state = self.populate(local=False)
+        module_paths = [self.paths['module' + str(index)] for index in range(len(self.s.LEGACY_MODULES))]
+        module_name = next(iter(self.s.LEGACY_MODULES))
+        host_uid = 65534 if os.getuid() == 0 else os.getuid()
+        host_gid = 65534 if os.getgid() == 0 else os.getgid()
+        if (host_uid, host_gid) != (os.getuid(), os.getgid()):
+            for path in (*module_paths, *(module.parent for module in module_paths)):
+                os.chown(path, host_uid, host_gid)
+        self.assertGreater(host_uid, 0, 'Regression requires a non-root Rspamd host identity')
+        self.f.worker.update(worker_uid=secrets.randbelow(30000) + 20000,
+                             worker_gid=secrets.randbelow(30000) + 20000,
+                             host_worker_uid=host_uid, host_worker_gid=host_gid)
+
+        rspamd = self.root / 'data/conf/rspamd'
+        local_d, nested_maps, override_d = (rspamd / 'local.d', rspamd / 'local.d/maps', rspamd / 'override.d')
+        for directory in (local_d, nested_maps, override_d):
+            directory.mkdir(parents=True, exist_ok=True)
+        standard_mounts = [
+            (local_d, '/etc/rspamd/local.d', False),
+            (nested_maps, '/etc/rspamd/local.d/maps', False),
+            (override_d, '/etc/rspamd/override.d', False),
+        ]
+        checker = fixtures.load_shell()
+        checker.Refused = self.s.Refused
+
+        def add_standard_mounts(config):
+            volumes = config['services']['rspamd-mailcow']['volumes']
+            volumes.extend({'type': 'bind', 'source': str(source), 'target': target, 'read_only': read_only}
+                           for source, target, read_only in standard_mounts)
+            return config
+
+        def compose_new(root, *args):
+            if args == ('config', '--format', 'json'):
+                config = self.s.strict_json(self.compose(root, *args))
+                return checker.canonical(add_standard_mounts(config))
+            return self.compose(root, *args)
+
+        def compose_old(root, *args):
+            if args == ('config', '--format', 'json'):
+                return checker.canonical(add_standard_mounts(self.old_config()))
+            if args == ('ps', '-q', 'rspamd-mailcow'):
+                return container_id.encode()
+            self.fail(f'Unexpected legacy Compose call: {args}')
+
+        container_id = 'b' * 64
+
+        def inspect(command, **kwargs):
+            self.assertEqual(command[-2:], ['inspect', container_id])
+            config = add_standard_mounts(self.old_config())
+            mounts = []
+            for volume in config['services']['rspamd-mailcow']['volumes']:
+                mounts.append({'Type': volume['type'],
+                               'Source': str(Path(volume['source']).resolve()),
+                               'Destination': volume['target'],
+                               'RW': not volume['read_only']})
+            row = {'State': {'Running': True, 'Pid': 24680},
+                   'Config': {'Labels': {'com.docker.compose.project': config['name'],
+                                         'com.docker.compose.service': 'rspamd-mailcow'}},
+                   'HostConfig': {'Privileged': False}, 'Mounts': mounts}
+            return SimpleNamespace(returncode=0, stdout=json.dumps([row]).encode())
+
+        def get_acl(path, attribute, *, follow_symlinks=True):
+            candidate = Path(path)
+            if not real_acl and (candidate == self.root or self.root in candidate.parents):
+                if attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
+                    return acl
+            return os_getxattr(path, attribute, follow_symlinks=follow_symlinks)
+
+        def set_acl(path, attribute, value, *, follow_symlinks=True):
+            candidate = Path(path)
+            if not real_acl and (candidate == self.root or self.root in candidate.parents):
+                return None
+            return os_setxattr(path, attribute, value, follow_symlinks=follow_symlinks)
+
+        def remove_acl(path, attribute, *, follow_symlinks=True):
+            candidate = Path(path)
+            if not real_acl and (candidate == self.root or self.root in candidate.parents):
+                return None
+            return os_removexattr(path, attribute, follow_symlinks=follow_symlinks)
+
+        os_getxattr, os_setxattr, os_removexattr = os.getxattr, os.setxattr, os.removexattr
+        with patch.object(self.s, 'compose', side_effect=compose_new), \
+             patch.object(self.s, 'legacy_container', side_effect=checker.legacy_container), \
+             patch.object(checker, 'compose', side_effect=compose_old), \
+             patch.object(checker.subprocess, 'run', side_effect=inspect), \
+             patch.object(os, 'getxattr', side_effect=get_acl), \
+             patch.object(os, 'setxattr', side_effect=set_acl), \
+             patch.object(os, 'removexattr', side_effect=remove_acl), \
+             patch.object(self.s, 'trusted_directory'):
+            original_directories = {
+                path: (path.stat().st_uid, path.stat().st_gid, path.stat().st_mode,
+                       os.getxattr(path, 'system.posix_acl_access'),
+                       os.getxattr(path, 'system.posix_acl_default'))
+                for path in directories
+            }
+            original_module = module_paths[0].read_bytes()
+            self.f.install()
+            self.assertTrue(self.life.state()['active'])
+            self.assertFalse(module_paths[0].exists())
+            self.assertFalse(self.migration.directory.exists())
+            for path, before in original_directories.items():
+                after = (path.stat().st_uid, path.stat().st_gid, path.stat().st_mode,
+                         os.getxattr(path, 'system.posix_acl_access'),
+                         os.getxattr(path, 'system.posix_acl_default'))
+                self.assertEqual(after, before)
+            self.assertEqual(self.s.sha(original_module), legacy_state['files'][module_name])
+
     def test_registered_secret_at_legacy_data_path_is_preserved_during_migration(self):
         self.populate(local=False)
         adapter_id = 'mailcow-rspamd-4cfe8ca11cab46b6'
@@ -540,7 +790,7 @@ class LegacyMigrationTests(unittest.TestCase):
         unknown = self.paths['global_data'] / 'private' / 'unknown-backup.key'
         self.write(unknown, b'preserve this unknown file')
         credentials = self.registration_credentials(adapter_id, scoped_key)
-        with self.assertRaisesRegex(self.s.Refused, 'Unknown legacy file'):
+        with self.assertRaisesRegex(self.s.Refused, 'OSW-ADP-029.*reason=unknown_legacy_file'):
             self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.assertEqual(unknown.read_bytes(), b'preserve this unknown file')
         self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
@@ -557,7 +807,7 @@ class LegacyMigrationTests(unittest.TestCase):
         secret_path.unlink()
         secret_path.symlink_to(outside)
         credentials = self.registration_credentials(adapter_id, scoped_key)
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(self.s.Refused, 'OSW-ADP-030.*reason=oserror.*path='):
             self.migration.audit(credentials, self.f.manifest, self.f.settings)
         self.assertTrue(secret_path.is_symlink())
         self.systemctl.assert_not_called()
@@ -582,7 +832,7 @@ class LegacyMigrationTests(unittest.TestCase):
         self.populate()
         foreign=self.life.store/'private/foreign.json'
         self.write(foreign,b'keep')
-        with self.assertRaisesRegex(self.s.Refused,'OSW-ADP-019 path=.*foreign\\.json: Unknown legacy file'):
+        with self.assertRaisesRegex(self.s.Refused,'OSW-ADP-029 path=.*foreign\\.json.*reason=unknown_legacy_file'):
             self.f.install()
         self.assertEqual(foreign.read_bytes(),b'keep')
         foreign.unlink()
@@ -601,6 +851,44 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertFalse(self.paths['launcher'].exists())
         self.f.run_action('rollback')
         self.assert_restored()
+
+    def test_stale_legacy_transaction_marker_is_inventoried_and_restored_on_rollback(self):
+        self.populate(local=False)
+        marker = self.paths['etc_mailcow'] / 'transaction-pending.json'
+        original = self.s.canonical({'root': str(self.root), 'phase': 'legacy-test-marker'})
+        self.write(marker, original)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertTrue(marker.exists(), 'Preflight must not delete migration state')
+        self.assertEqual(record['entries']['etc_mailcow']['transaction-pending.json']['sha256'],
+                         self.s.sha(original))
+        self.migration.prepare(record)
+        self.assertFalse(marker.exists())
+        self.migration.recover(record)
+        self.assertEqual(marker.read_bytes(), original)
+        self.assert_restored()
+
+    def test_separate_mount_boundary_refuses_before_timer_stop_or_quarantine(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        real_lstat = Path.lstat
+
+        def separate_device(path):
+            info = real_lstat(path)
+            if path == self.paths['global_data']:
+                return SimpleNamespace(st_dev=info.st_dev + 1)
+            return info
+
+        with patch.object(self.s, 'legacy_mountpoints', return_value=set()), \
+             patch.object(Path, 'lstat', autospec=True, side_effect=separate_device):
+            with self.assertRaisesRegex(self.s.Refused,
+                                        'OSW-ADP-029 phase=prepare.*reason=cross_device_move_not_safe') as raised:
+                self.migration.prepare(record)
+        self.assertIn(f'path={json.dumps(str(self.paths["global_data"]))}', str(raised.exception))
+        self.assertFalse(self.migration.directory.exists())
+        self.assertTrue((self.paths['global_data'] / 'policy/policy.json').exists())
+        self.assertFalse(any(call.args[0] == 'stop' for call in self.systemctl.call_args_list))
 
     def test_preserve_custom_cid_and_mime_settings(self):
         options={'inline_images':'cid','timeout':8.0,'max_response_size':6291456,'max_message_size_mib':25,'max_output_size_mib':30}
