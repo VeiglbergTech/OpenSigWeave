@@ -33,7 +33,7 @@ Codes are not authorization tokens. Do not retry secret-bearing commands automat
 
 ## Host-side legacy migration inventory (`OSW-ADP-029`)
 
-`OSW-ADP-029` reports an entry whose owner does not match the legacy root-owner rule, the exact UID/GID of the verified running Mailcow Rspamd worker for a Rspamd path, an unreadable ACL record, or the path that would exceed the 4,096-entry legacy inventory limit. The container identity is read from the live `_rspamd` account and translated through that container's `/proc/<pid>/{uid,gid}_map`; UID 101 is not assumed. The owner and POSIX ACL metadata of legacy Rspamd files and directories are recorded and rechecked during migration and rollback. Protected OpenSigWeave storage and the separately verified registration credential remain root-owned. The path is JSON-quoted so unusual characters cannot disguise the diagnostic. The authenticated registration credential is tracked separately from legacy inventory accounting, but remains in the integrity and rollback record. No other legacy entry is exempt.
+`OSW-ADP-029` reports an entry whose owner does not match the legacy root-owner rule, the exact UID/GID of the verified running Mailcow Rspamd worker for a Rspamd path, an unreadable ACL record, a nested host mount, an unknown entry, a Docker bind mismatch, a source/quarantine filesystem boundary, or the path that would exceed the 4,096-entry or 256 MiB legacy inventory limits. Mount diagnostics name the Compose, live Docker, or prepare phase and include expected, observed, and missing targets or safe source metadata. The container identity is read from the live `_rspamd` account and translated through that container's `/proc/<pid>/{uid,gid}_map`; UID 101 is not assumed. The owner and POSIX ACL metadata of legacy Rspamd files and directories are recorded and rechecked during migration and rollback. Protected OpenSigWeave storage and the separately verified registration credential remain root-owned. Paths are JSON-quoted so unusual characters cannot disguise the diagnostic. The authenticated registration credential is tracked separately from legacy inventory accounting, but remains in the integrity and rollback record. No other legacy entry is exempt.
 
 Run these read-only commands on the adapter host. They print metadata and names, never file contents:
 
@@ -58,5 +58,49 @@ sudo cat "/proc/$pid/uid_map" "/proc/$pid/gid_map"
 ```
 
 Interpret the count only after checking `findmnt`; a mount beneath the inventory root must be reviewed and is never ignored by migration. For an owner mismatch, compare the host file's UID/GID with the deployed container identity translated through those maps, and inspect ACLs on the file and parents. Do not change ownership, permissions, ACLs, remove entries, or share raw command output; report only the error code and safe reason. Rspamd-owned legacy files are accepted only in the known Mailcow Rspamd locations. Other legacy resources and protected OpenSigWeave storage remain subject to their existing ownership checks.
+
+## Compose and live mount verification (`OSW-ADP-030`)
+
+The legacy mount inventory is checked twice before migration: first against `docker compose config --format json`, then against the running `rspamd-mailcow` container's Docker inspect mounts. Each expected target must be present exactly once as a read-only bind whose canonical source is the expected managed path. Harmless repeated or trailing path separators are normalized. Symlink aliases, `..` path components, missing targets, writable binds, duplicate targets, stale container labels, mounts nested under or above managed targets, and binds exposing protected storage remain refusals. The diagnostic names the `compose` or `live` phase and reports expected, observed, and missing targets or the mismatched source metadata. A live host snapshot is needed to tell which condition caused a particular report.
+
+## Migration preflight and transaction (`OSW-ADP-030`, `OSW-ADP-031`)
+
+`OSW-ADP-030` marks a preflight or evidence read that could not be verified. `OSW-ADP-031` identifies prepare, Compose delta validation, rollback, finalization, or quarantine cleanup. Both include a stable phase and safe reason; filesystem failures include a quoted path where the operating system supplied one. An inventory change during rollback or cleanup includes the first changed path. These codes do not authorize a retry, repair, ownership change, journal edit, or quarantine deletion.
+
+Use the following read-only commands for `OSW-ADP-030` and `OSW-ADP-031`. They show mount and filesystem metadata only; they do not print Compose environment values, adapter credentials, or migration-journal contents:
+
+```sh
+mailcow_root='/path/to/mailcow-dockerized'
+failed_path='/path/copied/from/the/diagnostic'
+container_id=$(sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" ps -q rspamd-mailcow)
+sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" config --format json \
+  | jq -r '.services["rspamd-mailcow"].volumes[]? | [.type, .source, .target, (.read_only // false)] | @tsv'
+sudo docker --host unix:///var/run/docker.sock inspect --format \
+  '{{.State.Running}} {{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' "$container_id"
+sudo docker --host unix:///var/run/docker.sock inspect --format \
+  '{{range .Mounts}}{{printf "%s\t%s\t%s\t%t\n" .Type .Source .Destination .RW}}{{end}}' "$container_id"
+sudo findmnt -R -T "$mailcow_root" -o TARGET,SOURCE,FSTYPE,OPTIONS
+sudo findmnt -T "$failed_path" -o TARGET,SOURCE,FSTYPE,OPTIONS
+sudo namei -l -- "$failed_path"
+sudo stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' -- "$failed_path" "$(dirname -- "$failed_path")"
+sudo getfacl -cp -- "$failed_path" "$(dirname -- "$failed_path")"
+```
+
+For worker ownership failures, derive `_rspamd` IDs from the deployed container and translate them with the live namespace maps; do not assume UID 101:
+
+```sh
+pid=$(sudo docker --host unix:///var/run/docker.sock inspect --format '{{.State.Pid}}' "$container_id")
+sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" exec -T rspamd-mailcow id -u _rspamd
+sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" exec -T rspamd-mailcow id -g _rspamd
+sudo cat "/proc/$pid/uid_map" "/proc/$pid/gid_map"
+```
+
+For an `OSW-ADP-031` journal stop, this command prints only the journal phase, layout flag, and top-level inventory names. It does not display saved configuration or credentials:
+
+```sh
+sudo python3 -c 'import json; p="/path/to/mailcow-dockerized/data/conf/.osw-adapter-migration/journal.json"; d=json.load(open(p, encoding="utf-8")); print("phase="+str(d.get("phase")), "local="+str(d.get("local")), "entries="+",".join(sorted(d.get("entries", {}))))'
+```
+
+Keep the migration directory and journal intact until the reported phase and filesystem state have been reviewed. Do not copy, print, or upload the journal.
 
 After a stale-target response, the portal may refresh **non-secret** setup metadata only when the local form has no unsaved changes. It never automatically retries an installation command, changes the host, or copies credentials. A live occurrence still requires its exact code and correlation reference for root-cause confirmation.
