@@ -1420,8 +1420,13 @@ def legacy_unit_state(locations, targets):
 
 
 @migration_diagnostics("mount_inventory", "OSW-ADP-030", "run_read_only_mount_diagnostics")
-def legacy_container(root, expected, protected):
-    """Verify effective and live legacy mounts before moving any resources."""
+def legacy_container(root, expected, protected, *, optional_expected=None, forbidden_targets=()):
+    """Verify the recorded legacy mounts before moving any resources.
+
+    Optional targets are used only for versioned legacy layouts: if present,
+    they must be the exact read-only bind recorded by the old manager. A
+    target adapter mount must never be treated as required legacy state.
+    """
     config = strict_json(compose(root, "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged") and isinstance(config.get("name"), str),
@@ -1435,6 +1440,24 @@ def legacy_container(root, expected, protected):
                                 expected=expected)
         normalized_expected[normalized] = Path(source)
 
+    normalized_optional = {}
+    for target, source in (optional_expected or {}).items():
+        normalized = _normalized_mount_target(target)
+        if normalized is None or normalized in normalized_expected or normalized in normalized_optional:
+            _legacy_mount_error("invalid_optional_target", phase="compose", target=target,
+                                expected=normalized_expected)
+        normalized_optional[normalized] = Path(source)
+
+    normalized_forbidden = set()
+    for target in forbidden_targets:
+        normalized = _normalized_mount_target(target)
+        if normalized is None or normalized in normalized_expected or normalized in normalized_optional:
+            _legacy_mount_error("invalid_forbidden_target", phase="compose", target=target,
+                                expected=normalized_expected)
+        normalized_forbidden.add(normalized)
+    guarded_expected = {**normalized_expected, **normalized_optional}
+    guarded_targets = set(guarded_expected) | normalized_forbidden
+
     def overlaps(a, b):
         return a == b or a in b.parents or b in a.parents
 
@@ -1442,6 +1465,7 @@ def legacy_container(root, expected, protected):
 
     def check(rows, live=False, own=True):
         found = set()
+        found_optional = set()
         observed = set()
         for row in rows:
             target = row.get("Destination" if live else "target")
@@ -1451,65 +1475,74 @@ def legacy_container(root, expected, protected):
             if normalized is None:
                 _legacy_mount_error("unresolved_mount_target", phase="live" if live else "compose",
                                     target=target if isinstance(target, str) else None,
-                                    expected=normalized_expected, observed=observed)
+                                    expected=guarded_expected, observed=observed)
             observed.add(normalized)
-            if normalized in normalized_expected:
+            if normalized in normalized_forbidden:
+                _legacy_mount_error("forbidden_mount_present", phase="live" if live else "compose",
+                                    target=normalized, expected=guarded_expected, observed=observed)
+            if normalized in guarded_expected:
                 if not own:
                     _legacy_mount_error("foreign_mount_overlaps_managed_target",
                                         phase="live" if live else "compose", target=normalized,
-                                        expected=normalized_expected, observed=observed)
+                                        expected=guarded_expected, observed=observed)
                 if normalized in found:
                     _legacy_mount_error("duplicate_managed_target", phase="live" if live else "compose",
-                                        target=normalized, expected=normalized_expected,
+                                        target=normalized, expected=guarded_expected,
                                         observed=observed)
-                expected_source = normalized_expected[normalized]
+                expected_source = guarded_expected[normalized]
                 if kind != "bind":
                     _legacy_mount_error("managed_target_is_not_bind", phase="live" if live else "compose",
-                                        target=normalized, expected=normalized_expected,
+                                        target=normalized, expected=guarded_expected,
                                         observed=observed, source=source, expected_source=expected_source,
                                         kind=kind)
                 if not _canonical_bind_matches(source, expected_source):
                     _legacy_mount_error("managed_bind_source_mismatch", phase="live" if live else "compose",
-                                        target=normalized, expected=normalized_expected,
+                                        target=normalized, expected=guarded_expected,
                                         observed=observed, source=source, expected_source=expected_source,
                                         kind=kind)
                 read_only = row.get("RW") is False if live else row.get("read_only") is True
                 if not read_only:
                     _legacy_mount_error("managed_bind_not_read_only", phase="live" if live else "compose",
-                                        target=normalized, expected=normalized_expected,
+                                        target=normalized, expected=guarded_expected,
                                         observed=observed, source=source, expected_source=expected_source,
                                         kind=kind, read_only=not (row.get("RW") if live else row.get("read_only")))
                 found.add(normalized)
+                if normalized in normalized_optional:
+                    found_optional.add(normalized)
             else:
-                if any(overlaps(Path(normalized), Path(t)) for t in normalized_expected):
+                if any(overlaps(Path(normalized), Path(t)) for t in guarded_targets):
                     _legacy_mount_error("foreign_mount_overlaps_managed_target",
                                         phase="live" if live else "compose", target=normalized,
-                                        expected=normalized_expected, observed=observed)
+                                        expected=guarded_expected, observed=observed)
                 if kind == "bind":
                     if not isinstance(source, str) or not source.startswith("/") or ".." in Path(source).parts:
                         _legacy_mount_error("unresolved_foreign_bind_source",
                                             phase="live" if live else "compose", target=normalized,
-                                            expected=normalized_expected, observed=observed, source=source,
+                                            expected=guarded_expected, observed=observed, source=source,
                                             kind=kind)
                     try:
                         source_path = Path(source).resolve(strict=True)
                     except (OSError, RuntimeError):
                         _legacy_mount_error("unresolved_foreign_bind_source",
                                             phase="live" if live else "compose", target=normalized,
-                                            expected=normalized_expected, observed=observed, source=source,
+                                            expected=guarded_expected, observed=observed, source=source,
                                             kind=kind)
                     if any(overlaps(source_path, path) for path in protected_paths):
                         _legacy_mount_error("foreign_bind_exposes_managed_storage",
                                             phase="live" if live else "compose", target=normalized,
-                                            expected=normalized_expected, observed=observed, source=source,
+                                            expected=guarded_expected, observed=observed, source=source,
                                             kind=kind)
         missing = set(normalized_expected) - found if own else set()
         if missing:
             _legacy_mount_error("mount_inventory_incomplete", phase="live" if live else "compose",
                                 expected=normalized_expected, observed=observed, missing=missing)
+        return found_optional
 
+    compose_optional = set()
     for name, spec in config["services"].items():
-        check(spec.get("volumes", []), own=name == "rspamd-mailcow")
+        found_optional = check(spec.get("volumes", []), own=name == "rspamd-mailcow")
+        if name == "rspamd-mailcow":
+            compose_optional = found_optional
     for value in config.get("volumes", {}).values():
         device = (value.get("driver_opts") or {}).get("device", "")
         if isinstance(device, str) and device.startswith("/"):
@@ -1535,7 +1568,12 @@ def legacy_container(root, expected, protected):
             or row.get("HostConfig", {}).get("Privileged")):
         _legacy_mount_error("unexpected_live_container_identity", phase="live",
                             expected=normalized_expected)
-    check(row.get("Mounts", []), live=True)
+    live_optional = check(row.get("Mounts", []), live=True)
+    if compose_optional != live_optional:
+        _legacy_mount_error("compose_live_optional_mount_mismatch", phase="live",
+                            expected=normalized_optional,
+                            observed=live_optional,
+                            missing=compose_optional - live_optional)
     return config
 
 
@@ -2053,7 +2091,12 @@ class LegacyMigration:
         else:
             clean = raw
         require(b"opensigweave" not in clean.lower(), "Unmanaged OpenSigWeave section; review before migration")
+        # This is the verified legacy layout, not the target adapter layout.
+        # Earlier managed installs may predate the external policy bind;
+        # accept its absence, but verify the known old-manager source and
+        # read-only mode if the old installation already has it.
         mounts = self.expected_mounts(local)
+        policy_mount_source = mounts.pop("/etc/opensigweave-policy")
         # Ownership of override, service, and timer units is already verified
         # by exact SHA-256 hashes in install-state.json above.
         # Prove full storage ownership (including only recognized old cache
@@ -2106,10 +2149,18 @@ class LegacyMigration:
         protected = {*roots.values(), self.directory, self.life.store}
         if registered_secret is not None:
             protected.add(PROTECTED_SECRET_DIR)
-        baseline = legacy_container(self.root, mounts, tuple(protected))
+        baseline = legacy_container(
+            self.root, mounts, tuple(protected),
+            optional_expected={"/etc/opensigweave-policy": policy_mount_source},
+        )
+        policy_mount_present = any(
+            _normalized_mount_target(volume.get("target")) == "/etc/opensigweave-policy"
+            for volume in baseline["services"]["rspamd-mailcow"].get("volumes", [])
+        )
         timer_active = legacy_unit_state(p, targets)
         import base64
         return {"schema": 1, "root": str(self.root), "phase": "prepared", "local": local,
+                "policy_mount_present": policy_mount_present,
                 "entries": entries, "worker": self.life.worker, "timer_active": timer_active,
                 "preserved_secret": preserved_secret,
                 "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
@@ -2124,6 +2175,7 @@ class LegacyMigration:
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
                 and type(record.get("local")) is bool and type(record.get("timer_active")) is bool
+                and ("policy_mount_present" not in record or type(record["policy_mount_present"]) is bool)
                 and isinstance(record.get("entries"), dict) and bool(record["entries"]) and set(record["entries"]) <= set(self.paths),
                 "Invalid legacy migration journal")
         require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
@@ -2295,7 +2347,15 @@ class LegacyMigration:
         compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
         compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         roots = tuple(self.paths[n] for n, rows in record["entries"].items() if rows["."]["kind"] == "directory")
-        legacy_container(self.root, self.expected_mounts(record["local"]), roots)
+        legacy_mounts = self.expected_mounts(record["local"])
+        # Journals written before policy_mount_present existed were created
+        # only after the former validator proved the policy bind was present.
+        policy_mount_present = record.get("policy_mount_present", True)
+        forbidden_targets = ()
+        if not policy_mount_present:
+            legacy_mounts.pop("/etc/opensigweave-policy")
+            forbidden_targets = ("/etc/opensigweave-policy",)
+        legacy_container(self.root, legacy_mounts, roots, forbidden_targets=forbidden_targets)
         if record["timer_active"]:
             legacy_systemctl("start", TIMER_NAME)
         self.finish_directory()

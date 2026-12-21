@@ -39,6 +39,7 @@ class LegacyMigrationTests(unittest.TestCase):
         self.stack.enter_context(patch.object(self.s, 'compose', side_effect=self.compose))
         self.s.legacy_present.side_effect = lambda root, store, managed=False: any(os.path.lexists(self.paths[name]) for name in ('launcher','service','timer'))
         self.local = True
+        self.policy_mount = True
         self.old_raw = b''
 
     @staticmethod
@@ -289,13 +290,16 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertNotIn(scoped_key, message)
         self.assertTrue(extra.exists())
 
-    def old_config(self, root=None, expected=None, protected=None):
+    def old_config(self, root=None, expected=None, protected=None, optional_expected=None, forbidden_targets=()):
         mounts = self.s.LegacyMigration(self.life).expected_mounts(self.local)
+        if not self.policy_mount:
+            mounts.pop('/etc/opensigweave-policy')
         return {'name':'mailcow', 'services': {'rspamd-mailcow': {'volumes': [
             {'type':'bind','source':str(source),'target':target,'read_only':True,'bind':{'create_host_path':False}}
             for target, source in mounts.items()], 'environment': {'FOREIGN':'keep'}}, 'postfix-mailcow': {'image':'postfix'}}}
 
-    def run_real_legacy_container_check(self, expected, config, live_mounts=None):
+    def run_real_legacy_container_check(self, expected, config, live_mounts=None, *,
+                                        optional_expected=None, forbidden_targets=()):
         checker = fixtures.load_shell()
         checker.Refused = self.s.Refused
         container_id = 'a' * 64
@@ -320,7 +324,43 @@ class LegacyMigrationTests(unittest.TestCase):
 
         with patch.object(checker, 'compose', side_effect=compose), \
              patch.object(checker.subprocess, 'run', side_effect=inspect):
-            return checker.legacy_container(self.root, expected, (self.root / 'protected',)), calls
+            return checker.legacy_container(self.root, expected, (self.root / 'protected',),
+                                            optional_expected=optional_expected,
+                                            forbidden_targets=forbidden_targets), calls
+
+    def test_legacy_mount_inventory_accepts_absent_optional_policy_mount(self):
+        policy = self.root / 'verified-legacy-policy'
+        policy.mkdir()
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': []}, 'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        result, calls = self.run_real_legacy_container_check(
+            {}, config, optional_expected={'/etc/opensigweave-policy': policy})
+        self.assertEqual(result, config)
+        self.assertEqual(calls, [('config', '--format', 'json'), ('ps', '-q', 'rspamd-mailcow')])
+
+    def test_legacy_mount_inventory_accepts_only_verified_optional_policy_source(self):
+        policy, foreign = self.root / 'verified-legacy-policy', self.root / 'foreign-policy'
+        policy.mkdir()
+        foreign.mkdir()
+        config = {'name': 'mailcow-fixture', 'services': {
+            'rspamd-mailcow': {'volumes': [
+                {'type': 'bind', 'source': str(policy), 'target': '/etc/opensigweave-policy', 'read_only': True}]},
+            'postfix-mailcow': {'volumes': []}}, 'volumes': {}}
+        live_mounts = [{'Type': 'bind', 'Source': str(policy.resolve()),
+                        'Destination': '/etc/opensigweave-policy', 'RW': False}]
+        result, _ = self.run_real_legacy_container_check(
+            {}, config, live_mounts, optional_expected={'/etc/opensigweave-policy': policy})
+        self.assertEqual(result, config)
+
+        config['services']['rspamd-mailcow']['volumes'][0]['source'] = str(foreign)
+        live_mounts[0]['Source'] = str(foreign.resolve())
+        with self.assertRaisesRegex(self.s.Refused, 'reason=managed_bind_source_mismatch'):
+            self.run_real_legacy_container_check(
+                {}, config, live_mounts, optional_expected={'/etc/opensigweave-policy': policy})
+
+        with self.assertRaisesRegex(self.s.Refused, 'reason=forbidden_mount_present'):
+            self.run_real_legacy_container_check(
+                {}, config, live_mounts, forbidden_targets=('/etc/opensigweave-policy',))
 
     def test_mount_inventory_accepts_canonical_mailcow_binds_and_nested_service_mounts(self):
         policy = self.root / 'legacy-policy'
@@ -413,8 +453,10 @@ class LegacyMigrationTests(unittest.TestCase):
             return self.s.canonical(cfg)
         return b''
 
-    def populate(self, local=True, options=None):
+    def populate(self, local=True, options=None, policy_mount=None):
         self.local = local
+        if policy_mount is not None:
+            self.policy_mount = policy_mount
         p, s = self.paths, self.s
         if local:
             store = self.life.store
@@ -588,8 +630,9 @@ class LegacyMigrationTests(unittest.TestCase):
                          os.getxattr(path, "system.posix_acl_default"))
                 self.assertEqual(after, before)
 
-    def test_mailcow_mount_acl_uid_map_end_to_end_migration(self):
+    def test_mailcow_mount_acl_uid_map_end_to_end_migration_without_target_policy_mount(self):
         directories, acl, real_acl = self.apply_mailcow_acl_layout()
+        self.policy_mount = False
         legacy_state = self.populate(local=False)
         module_paths = [self.paths['module' + str(index)] for index in range(len(self.s.LEGACY_MODULES))]
         module_name = next(iter(self.s.LEGACY_MODULES))
@@ -671,6 +714,19 @@ class LegacyMigrationTests(unittest.TestCase):
             return os_removexattr(path, attribute, follow_symlinks=follow_symlinks)
 
         os_getxattr, os_setxattr, os_removexattr = os.getxattr, os.setxattr, os.removexattr
+        activation_checks = []
+
+        def verify_policy_provisioned_before_activation(*_args, **_kwargs):
+            target_mounts = {row['target'] for row in
+                             self.s.strict_json(self.life.override())['services']['rspamd-mailcow']['volumes']}
+            self.assertTrue((self.life.store / 'policy/policy.json').is_file())
+            self.assertTrue(self.life.runtime_cache.is_dir())
+            self.assertEqual((self.life.runtime_cache.stat().st_uid, self.life.runtime_cache.stat().st_gid),
+                             (host_uid, host_gid))
+            self.assertIn('/etc/opensigweave-policy', target_mounts)
+            self.assertIn('/etc/opensigweave-policy/runtime', target_mounts)
+            activation_checks.append(target_mounts)
+
         with patch.object(self.s, 'compose', side_effect=compose_new), \
              patch.object(self.s, 'legacy_container', side_effect=checker.legacy_container), \
              patch.object(checker, 'compose', side_effect=compose_old), \
@@ -686,16 +742,32 @@ class LegacyMigrationTests(unittest.TestCase):
                 for path in directories
             }
             original_module = module_paths[0].read_bytes()
+            self.f.activate.side_effect = self.s.Refused('synthetic target activation failure')
+            with self.assertRaisesRegex(self.s.Refused, 'synthetic target activation failure'):
+                self.f.install()
+            self.assert_restored()
+            self.assertFalse(any(row['target'] == '/etc/opensigweave-policy'
+                                 for row in self.old_config()['services']['rspamd-mailcow']['volumes']))
+
+            self.f.activate.side_effect = verify_policy_provisioned_before_activation
             self.f.install()
             self.assertTrue(self.life.state()['active'])
             self.assertFalse(module_paths[0].exists())
             self.assertFalse(self.migration.directory.exists())
+            self.assertEqual(len(activation_checks), 1)
+            target_mounts = {row['target'] for row in self.s.strict_json(self.life.override())['services']['rspamd-mailcow']['volumes']}
+            self.assertIn('/etc/opensigweave-policy', target_mounts)
+            self.assertIn('/etc/opensigweave-policy/runtime', target_mounts)
             for path, before in original_directories.items():
                 after = (path.stat().st_uid, path.stat().st_gid, path.stat().st_mode,
                          os.getxattr(path, 'system.posix_acl_access'),
                          os.getxattr(path, 'system.posix_acl_default'))
                 self.assertEqual(after, before)
             self.assertEqual(self.s.sha(original_module), legacy_state['files'][module_name])
+            self.f.install()
+            targets = [row['target'] for row in self.s.strict_json(self.life.override())['services']['rspamd-mailcow']['volumes']]
+            self.assertEqual(targets.count('/etc/opensigweave-policy'), 1)
+            self.assertEqual(targets.count('/etc/opensigweave-policy/runtime'), 1)
 
     def test_registered_secret_at_legacy_data_path_is_preserved_during_migration(self):
         self.populate(local=False)
@@ -821,12 +893,25 @@ class LegacyMigrationTests(unittest.TestCase):
         self.systemctl.assert_not_called()
 
     def test_activation_failure_restores_legacy_before_any_recreate(self):
-        self.populate()
+        self.policy_mount = False
+        self.populate(local=False)
+        self.assertNotIn('/etc/opensigweave-policy', {
+            row['target'] for row in self.old_config()['services']['rspamd-mailcow']['volumes']})
         self.f.activate.side_effect = self.s.Refused('activation refused')
         with self.assertRaisesRegex(self.s.Refused,'activation refused'):
             self.f.install()
         self.assert_restored()
         self.assertEqual(self.f.activate.call_count,1)
+        self.assertNotIn('/etc/opensigweave-policy', {
+            row['target'] for row in self.old_config()['services']['rspamd-mailcow']['volumes']})
+        self.f.activate.side_effect = None
+        self.f.install()
+        self.assertTrue(self.life.state()['active'])
+        self.assertFalse(self.migration.directory.exists())
+        self.f.install()
+        targets = [row['target'] for row in self.s.strict_json(self.life.override())['services']['rspamd-mailcow']['volumes']]
+        self.assertEqual(targets.count('/etc/opensigweave-policy'), 1)
+        self.assertEqual(targets.count('/etc/opensigweave-policy/runtime'), 1)
 
     def test_unknown_file_and_modified_unit_fail_without_timer_stop(self):
         self.populate()
@@ -850,6 +935,18 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertTrue(self.migration.journal.exists())
         self.assertFalse(self.paths['launcher'].exists())
         self.f.run_action('rollback')
+        self.assert_restored()
+
+    def test_pre_marker_migration_journal_keeps_verified_policy_mount_rollback_contract(self):
+        self.populate(local=True, policy_mount=True)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertTrue(record['policy_mount_present'])
+        # Schema-1 journals written before this field existed could only be
+        # created after the old required-mount preflight had verified it.
+        record.pop('policy_mount_present')
+        self.migration.prepare(record)
+        self.migration.recover(record)
         self.assert_restored()
 
     def test_stale_legacy_transaction_marker_is_inventoried_and_restored_on_rollback(self):
