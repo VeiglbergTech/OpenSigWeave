@@ -69,7 +69,7 @@ After the verified old state is journaled and quarantined, the activation transa
 
 ## Migration preflight and transaction (`OSW-ADP-030`, `OSW-ADP-031`)
 
-`OSW-ADP-030` marks a preflight or evidence read that could not be verified. `OSW-ADP-031` identifies prepare, Compose delta validation, rollback, finalization, or quarantine cleanup. Both include a stable phase and safe reason; filesystem failures include a quoted path where the operating system supplied one. An inventory change during rollback or cleanup includes the first changed path. These codes do not authorize a retry, repair, ownership change, journal edit, or quarantine deletion.
+`OSW-ADP-030` marks a preflight or evidence read that could not be verified. `OSW-ADP-031` identifies prepare, Compose delta validation, rollback, finalization, or quarantine cleanup. Both include a stable phase and safe reason; filesystem failures include a quoted path where the operating system supplied one. Recovery permission failures include the path, expected and actual mode, UID, GID, and ACL fingerprints; ACL bytes are never printed. An inventory change during rollback or cleanup includes the first changed path. These codes do not authorize a retry, repair, ownership change, journal edit, or quarantine deletion.
 
 Use the following read-only commands for `OSW-ADP-030` and `OSW-ADP-031`. They show mount and filesystem metadata only; they do not print Compose environment values, adapter credentials, or migration-journal contents:
 
@@ -104,6 +104,54 @@ For an `OSW-ADP-031` journal stop, this command prints only the journal phase, l
 ```sh
 sudo python3 -c 'import json; p="/path/to/mailcow-dockerized/data/conf/.osw-adapter-migration/journal.json"; d=json.load(open(p, encoding="utf-8")); print("phase="+str(d.get("phase")), "local="+str(d.get("local")), "entries="+",".join(sorted(d.get("entries", {}))))'
 ```
+
+Inspect only permission metadata for the exact failed path, the migration quarantine, and the transaction's named targets. This reports saved modes and lifecycle status without decoding or printing before/after file contents:
+
+```sh
+migration_journal="$mailcow_root/data/conf/.osw-adapter-migration/journal.json"
+transaction_journal="$mailcow_root/data/conf/osw-adapter/transaction.json"
+sudo stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' -- "$failed_path" \
+  "$mailcow_root/data/conf/.osw-adapter-migration" \
+  "$mailcow_root/data/conf/.osw-adapter-migration/journal.json" \
+  "$transaction_journal" 2>/dev/null
+sudo getfacl -cp -- "$failed_path" "$mailcow_root/data/conf/.osw-adapter-migration" 2>/dev/null
+sudo python3 - "$migration_journal" "$transaction_journal" <<'PY'
+import json, os, sys
+for label, path in zip(("migration", "transaction"), sys.argv[1:]):
+    if not os.path.exists(path):
+        print(label + "_journal=absent")
+        continue
+    with open(path, encoding="utf-8") as stream:
+        data = json.load(stream)
+    print(label + "_journal=present")
+    if label == "migration":
+        failure = data.get("original_failure") or {}
+        print("migration_phase=" + str(data.get("phase")),
+              "reference_mode=" + str(data.get("reference_mode")),
+              "reference_uid=" + str(data.get("reference_uid", "legacy-unrecorded")),
+              "reference_gid=" + str(data.get("reference_gid", "legacy-unrecorded")),
+              "original_code=" + str(failure.get("code", "legacy-unrecorded")),
+              "original_phase=" + str(failure.get("phase", "legacy-unrecorded")),
+              "original_reason=" + str(failure.get("reason", "legacy-unrecorded")))
+    else:
+        rows = data.get("rows", {})
+        for name, row in sorted(rows.items()):
+            print("transaction_target=" + name,
+                  "journal_mode=" + str(row.get("mode", "invalid")),
+                  "before_present=" + str(row.get("before") is not None),
+                  "after_present=" + str(row.get("after") is not None))
+PY
+```
+
+New migration journals record the original failure's safe code, phase, reason, bounded detail, and path before rollback. Journals from older Beta versions may not contain that field, so the first failure can only be recovered from host logs or the operator's captured output. In either case, the migration journal and quarantine are authoritative for recovery and must remain intact.
+
+The supported recovery command is the adapter's built-in `recover` action. It rechecks the journal, verified Mailcow worker mapping, reference mode/owner/ACL, quarantine owner/mode/ACL, file integrity, mount boundaries, and rollback state before restoring a prepared migration or completing cleanup of an activated migration:
+
+```sh
+sudo "$mailcow_root/osw-adapter.sh" recover --root "$mailcow_root"
+```
+
+Run it only after the read-only diagnostics identify no unexplained permission or ownership drift. If it reports a mismatch, retain the quarantine and journal for host review. Do not use `chmod`, `chown`, edit either journal, move quarantined files, or delete the quarantine as a recovery shortcut.
 
 Keep the migration directory and journal intact until the reported phase and filesystem state have been reviewed. Do not copy, print, or upload the journal.
 

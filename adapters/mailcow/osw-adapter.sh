@@ -434,6 +434,91 @@ def _migration_exception_reason(error):
     return re.sub(r"[^a-z0-9]+", "_", type(error).__name__.lower()).strip("_") or "migration_validation_failed"
 
 
+def _migration_failure_record(error, fallback_phase="migration"):
+    """Keep only bounded, non-secret failure metadata for a resumable journal."""
+    message = str(error)
+    code = re.search(r"\b(OSW-[A-Z]+-[0-9]{3})\b", message)
+    phase = re.search(r"\bphase=([a-z0-9_]+)\b", message)
+    reason = re.search(r"\breason=([a-z0-9_]+)\b", message)
+    path = None
+    path_match = re.search(r'\bpath=("(?:\\.|[^"\\])*")', message)
+    if path_match:
+        try:
+            candidate = json.loads(path_match.group(1))
+        except (ValueError, TypeError):
+            candidate = None
+        if (isinstance(candidate, str) and candidate.startswith("/") and ".." not in Path(candidate).parts
+                and len(candidate) <= 4096):
+            path = re.sub(r"oswadp_[0-9a-f_]+", "<redacted>", candidate, flags=re.IGNORECASE)
+    detail = _migration_safe_detail(message)
+    return {"code": code.group(1) if code else "OSW-ADP-031",
+            "phase": phase.group(1) if phase else fallback_phase,
+            "reason": reason.group(1) if reason else _migration_exception_reason(error),
+            "detail": detail or "migration failed; inspect local state",
+            **({"path": path} if path is not None else {})}
+
+
+def _acl_fingerprint(value):
+    if value is None:
+        return "none"
+    if value == "unreadable":
+        return "unreadable"
+    return "sha256:" + sha(bytes.fromhex(value) if isinstance(value, str) else value)
+
+
+def _permission_diagnostic(path, *, phase, reason, expected_mode, actual_mode,
+                           expected_uid, actual_uid, expected_gid, actual_gid,
+                           expected_acl=None, actual_acl=None, detail=None):
+    mode_text = lambda value: "absent" if value is None else f"{value:04o}" if type(value) is int else str(value)
+    uid_text = lambda value: "absent" if value is None else str(value)
+    gid_text = lambda value: "absent" if value is None else str(value)
+    safe_path = json.dumps(str(path), ensure_ascii=True)
+    suffix = "" if detail is None else " detail=" + json.dumps(_migration_safe_detail(detail), ensure_ascii=True)
+    return (f"OSW-ADP-031 phase={phase} reason={reason} path={safe_path} "
+            f"expected_mode={mode_text(expected_mode)} actual_mode={mode_text(actual_mode)} "
+            f"expected_uid={uid_text(expected_uid)} actual_uid={uid_text(actual_uid)} "
+            f"expected_gid={gid_text(expected_gid)} actual_gid={gid_text(actual_gid)} "
+            f"expected_acl={_acl_fingerprint(expected_acl)} actual_acl={_acl_fingerprint(actual_acl)}"
+            f"{suffix} action=preserve_quarantine_and_review_host_state")
+
+
+def _structured_failure_field(message, name):
+    match = re.search(r"\b" + re.escape(name) + r"=([A-Za-z0-9._:-]+)\b", str(message))
+    return match.group(1) if match else None
+
+
+def _combine_migration_failures(original, rollback):
+    original = original if isinstance(original, dict) else _migration_failure_record(original)
+    rollback_message = str(rollback)
+    code = _structured_failure_field(rollback_message, "code") or "OSW-ADP-031"
+    phase = _structured_failure_field(rollback_message, "phase") or "rollback"
+    reason = _structured_failure_field(rollback_message, "reason") or "rollback_failed"
+    path = None
+    path_match = re.search(r'\bpath=("(?:\\.|[^"\\])*")', rollback_message)
+    if path_match:
+        try:
+            candidate = json.loads(path_match.group(1))
+            if isinstance(candidate, str) and candidate.startswith("/") and ".." not in Path(candidate).parts:
+                path = candidate
+        except (ValueError, TypeError):
+            pass
+    fields = [f"{code} phase={phase} reason={reason}"]
+    if path is not None:
+        fields.append("path=" + json.dumps(path, ensure_ascii=True))
+    for name in ("expected_mode", "actual_mode", "expected_uid", "actual_uid", "expected_gid", "actual_gid",
+                 "expected_acl", "actual_acl"):
+        value = _structured_failure_field(rollback_message, name)
+        if value is not None:
+            fields.append(f"{name}={value}")
+    fields.extend((f"original_code={original['code']}", f"original_phase={original['phase']}",
+                   f"original_reason={original['reason']}",
+                   "original_detail=" + json.dumps(original["detail"], ensure_ascii=True)))
+    if original.get("path") is not None:
+        fields.append("original_path=" + json.dumps(original["path"], ensure_ascii=True))
+    fields.append("action=preserve_quarantine_and_review_host_state")
+    return " ".join(fields)
+
+
 def migration_diagnostics(phase, code="OSW-ADP-030", action="inspect_state_before_retry"):
     """Give remaining legacy-lifecycle refusals a stable code and safe phase/reason."""
     def decorate(function):
@@ -647,6 +732,7 @@ def legacy_service_preflight(root):
 
 @migration_diagnostics("empty_quarantine_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
 def clear_empty_migration_quarantine(migration):
+    migration.validate_quarantine_permissions()
     require(set(migration.directory.iterdir()) <= {migration.directory / ".gitignore"},
             "Unknown migration quarantine contents; review manually")
     marker = migration.directory / ".gitignore"
@@ -737,12 +823,32 @@ def sync_directory(path):
 
 def harden_osw_directory(path, mode=0o700):
     """Strip inherited POSIX ACLs and enforce restrictive permissions on an OSW-owned directory."""
-    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
-        try:
-            os.removexattr(path, attr, follow_symlinks=False)
-        except OSError:
-            pass
-    os.chmod(path, mode)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path, flags)
+    try:
+        for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.removexattr(fd, attr)
+            except OSError as error:
+                if error.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise Refused(f"OSW-BST-002 path={json.dumps(str(path), ensure_ascii=True)} "
+                                  f"reason=private_acl_removal_failed attribute={attr}") from None
+        os.fchmod(fd, mode)
+        info = os.fstat(fd)
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and stat.S_IMODE(info.st_mode) == mode,
+                f"OSW-BST-002 path={json.dumps(str(path), ensure_ascii=True)} reason=private_directory_hardening_failed")
+        for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+            try:
+                os.getxattr(fd, attr)
+            except OSError as error:
+                if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    continue
+                raise Refused(f"OSW-BST-002 path={json.dumps(str(path), ensure_ascii=True)} "
+                              f"reason=private_acl_verification_failed attribute={attr}") from None
+            raise Refused(f"OSW-BST-002 path={json.dumps(str(path), ensure_ascii=True)} "
+                          f"reason=private_acl_remains attribute={attr}")
+    finally:
+        os.close(fd)
 
 
 def ensure_directory(path):
@@ -1215,19 +1321,69 @@ class Lifecycle:
         if migration is None:
             atomic(self.journal, None)
 
-    def recover(self, *, activate_runtime=True):
+    def recover(self, *, activate_runtime=True, migration_record=None):
         import base64
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and isinstance(record.get("rows"), dict)
                 and all(type(record.get(key)) is bool for key in ("old_active", "new_active", "recreate")), "Invalid transaction journal")
         restored = []
         for name, row in record["rows"].items():
-            require(name in self.paths, "Unknown recovery target")
+            require(name in self.paths and isinstance(row, dict) and set(row) == {"before", "after", "mode"},
+                    "Unknown or invalid recovery target")
             old = None if row["before"] is None else base64.b64decode(row["before"], validate=True)
             new = None if row["after"] is None else base64.b64decode(row["after"], validate=True)
             require(self.read(name) in (old, new), "External change during interrupted transaction; manual recovery required")
-            require(type(row["mode"]) is int and 0 <= row["mode"] <= 0o777 and not row["mode"] & 0o022,
-                    "Unsafe recovery permission")
+            path = self.paths[name]
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                info = None
+            actual_mode = stat.S_IMODE(info.st_mode) if info is not None else None
+            actual_uid = info.st_uid if info is not None else None
+            actual_gid = info.st_gid if info is not None else None
+            mode_valid = type(row["mode"]) is int and 0 <= row["mode"] <= 0o777
+            if name == "reference" and migration_record is not None:
+                expected_mode = migration_record.get("reference_mode")
+                worker = migration_record.get("worker")
+                mapped_uid = host_worker_uid(worker) if isinstance(worker, dict) else None
+                mapped_gid = host_worker_gid(worker) if isinstance(worker, dict) else None
+                valid_mapping = (type(mapped_uid) is int and type(mapped_gid) is int
+                                 and 0 < mapped_uid < 2**32 and 0 < mapped_gid < 2**32)
+                expected_uid = migration_record.get("reference_uid", f"{OWNER}_or_{mapped_uid}")
+                expected_gid = migration_record.get("reference_gid", f"{OWNER}_or_{mapped_gid}")
+                expected_acl = migration_record.get("reference_acl")
+                acl_valid = (expected_acl is None or (isinstance(expected_acl, str) and len(expected_acl) <= 131072
+                              and len(expected_acl) % 2 == 0 and re.fullmatch(r"[0-9a-f]*", expected_acl)))
+                actual_acl = (_permission_acl_value(path, "system.posix_acl_access") if info is not None else None)
+                root_owned = actual_uid == OWNER
+                mapped_owned = valid_mapping and (actual_uid, actual_gid) == (mapped_uid, mapped_gid)
+                recorded_owner_matches = (
+                    ("reference_uid" not in migration_record and "reference_gid" not in migration_record)
+                    or (type(migration_record.get("reference_uid")) is int
+                        and type(migration_record.get("reference_gid")) is int
+                        and (actual_uid, actual_gid) == (migration_record["reference_uid"], migration_record["reference_gid"]))
+                )
+                owner_allowed = (root_owned or mapped_owned) and recorded_owner_matches
+                if (not mode_valid or type(expected_mode) is not int or not 0 <= expected_mode <= 0o777
+                        or row["mode"] != expected_mode or actual_mode != expected_mode
+                        or not owner_allowed or not acl_valid or actual_acl != expected_acl):
+                    raise Refused(_permission_diagnostic(
+                        path, phase="rollback", reason="unsafe_recovery_permission",
+                        expected_mode=expected_mode if type(expected_mode) is int else "verified_migration_mode",
+                        actual_mode=actual_mode, expected_uid=expected_uid, actual_uid=actual_uid,
+                        expected_gid=expected_gid, actual_gid=actual_gid,
+                        expected_acl=expected_acl, actual_acl=actual_acl,
+                        detail="Migration reference mode, mapped owner, or ACL differs from verified legacy metadata"))
+            elif (not mode_valid or row["mode"] & 0o022
+                  or (actual_mode is not None and actual_mode & ~row["mode"])):
+                expected_uid = (f"{OWNER}_or_{WORKER_UID}" if name == "reference" and WORKER_UID is not None else OWNER)
+                expected_gid = (f"{OWNER}_or_{WORKER_GID}" if name == "reference" and WORKER_GID is not None else OWNER)
+                raise Refused(_permission_diagnostic(
+                    path, phase="rollback", reason="unsafe_recovery_permission",
+                    expected_mode=row["mode"] if mode_valid else "0..0777_without_0022",
+                    actual_mode=actual_mode, expected_uid=expected_uid, actual_uid=actual_uid,
+                    expected_gid=expected_gid, actual_gid=actual_gid,
+                    detail="Transaction mode is unsafe or grants permissions beyond the recorded mode"))
             restored.append((name, old, row["mode"]))
         for name, old, mode in restored:
             self.put(name, old, mode)
@@ -1621,6 +1777,29 @@ def _legacy_acl_metadata(item, kind):
     return result
 
 
+def _permission_acl_snapshot(path, attributes):
+    values = {}
+    for label, attribute in attributes:
+        try:
+            value = os.getxattr(path, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                value = None
+            else:
+                return "unreadable"
+        values[label] = value.hex() if value is not None else None
+    return None if all(value is None for value in values.values()) else canonical(values).hex()
+
+
+def _permission_acl_value(path, attribute):
+    try:
+        return os.getxattr(path, attribute, follow_symlinks=False).hex()
+    except OSError as error:
+        if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return None
+        return "unreadable"
+
+
 def _legacy_owner_allowed(item, info, *, separately_verified=False, allow_rspamd_worker=True,
                           recorded_rspamd_owner=False):
     if info.st_uid == OWNER:
@@ -1754,6 +1933,45 @@ class LegacyMigration:
         self.directory = self.root / "data/conf/.osw-adapter-migration"
         self.journal = self.directory / "journal.json"
 
+    def validate_quarantine_permissions(self, record=None):
+        path = self.directory
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        actual_mode = stat.S_IMODE(info.st_mode)
+        actual_acl = (_permission_acl_snapshot(
+            path, (("access", "system.posix_acl_access"), ("default", "system.posix_acl_default")))
+            if stat.S_ISDIR(info.st_mode) else "unreadable")
+        expected_uid = OWNER
+        try:
+            parent_gid = path.parent.stat().st_gid
+        except OSError:
+            parent_gid = OWNER
+        allowed_gids = {OWNER, parent_gid}
+        expected_gid = f"{OWNER}_or_parent_{parent_gid}"
+        recorded_owner_ok = True
+        if record is not None:
+            if "quarantine_uid" in record or "quarantine_gid" in record:
+                recorded_owner_ok = (type(record.get("quarantine_uid")) is int
+                                     and type(record.get("quarantine_gid")) is int
+                                     and record["quarantine_uid"] == OWNER
+                                     and record["quarantine_gid"] in allowed_gids
+                                     and info.st_gid == record["quarantine_gid"])
+                if type(record.get("quarantine_gid")) is int:
+                    expected_gid = record["quarantine_gid"]
+                else:
+                    expected_gid = f"{OWNER}_or_parent_{parent_gid}"
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid or info.st_gid not in allowed_gids
+                or actual_mode != 0o700 or actual_acl not in (None, canonical({"access": None, "default": None}).hex())
+                or not recorded_owner_ok):
+            raise Refused(_permission_diagnostic(
+                path, phase="journal_validation", reason="unsafe_quarantine_permission",
+                expected_mode=0o700, actual_mode=actual_mode, expected_uid=expected_uid,
+                actual_uid=info.st_uid, expected_gid=expected_gid, actual_gid=info.st_gid,
+                expected_acl=None, actual_acl=actual_acl,
+                detail="Quarantine must remain a root-owned 0700 directory without inherited ACLs"))
+
     def verified_registration_secret(self, credentials):
         """Prove a scoped credential file belongs to this authenticated exchange."""
         key = credentials.get("key") if isinstance(credentials, dict) else None
@@ -1826,19 +2044,41 @@ class LegacyMigration:
                 "Invalid preserved adapter credential inventory")
         return actual
 
-    def verify_reference_acl(self, record):
-        if "reference_acl" not in record:
-            return  # Compatibility with an already-created pre-ACL journal.
-        expected = record["reference_acl"]
-        require(expected is None or (isinstance(expected, str) and len(expected) <= 131072
-                                     and len(expected) % 2 == 0
-                                     and re.fullmatch(r"[0-9a-f]*", expected)),
-                "Invalid Rspamd ACL record in migration journal")
+    def verify_reference_acl(self, record, phase="journal_validation"):
+        expected_mode = record.get("reference_mode")
+        expected_acl = record.get("reference_acl")
         path = self.life.paths["reference"]
-        actual = _legacy_acl_metadata(path, "file")["access_acl"]
-        require(actual == expected,
-                f"OSW-ADP-029 path={json.dumps(str(path), ensure_ascii=True)} "
-                "reason=acl_changed_during_migration; no changes made")
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        actual_mode = stat.S_IMODE(info.st_mode) if info is not None else None
+        actual_uid = info.st_uid if info is not None else None
+        actual_gid = info.st_gid if info is not None else None
+        worker = record.get("worker")
+        mapped_uid = host_worker_uid(worker) if isinstance(worker, dict) else None
+        mapped_gid = host_worker_gid(worker) if isinstance(worker, dict) else None
+        valid_mapping = (type(mapped_uid) is int and type(mapped_gid) is int
+                         and 0 < mapped_uid < 2**32 and 0 < mapped_gid < 2**32)
+        owner_allowed = actual_uid == OWNER or (valid_mapping and (actual_uid, actual_gid) == (mapped_uid, mapped_gid))
+        if "reference_uid" in record or "reference_gid" in record:
+            owner_allowed = (owner_allowed and type(record.get("reference_uid")) is int
+                             and type(record.get("reference_gid")) is int
+                             and (actual_uid, actual_gid) == (record.get("reference_uid"), record.get("reference_gid")))
+        actual_acl = (_permission_acl_value(path, "system.posix_acl_access") if info is not None else None)
+        acl_valid = (expected_acl is None or (isinstance(expected_acl, str) and len(expected_acl) <= 131072
+                      and len(expected_acl) % 2 == 0 and re.fullmatch(r"[0-9a-f]*", expected_acl)))
+        if (info is None or not stat.S_ISREG(info.st_mode) or type(expected_mode) is not int
+                or not 0 <= expected_mode <= 0o777 or actual_mode != expected_mode
+                or not owner_allowed or not acl_valid or actual_acl != expected_acl):
+            raise Refused(_permission_diagnostic(
+                path, phase=phase, reason="unsafe_recovery_permission",
+                expected_mode=expected_mode if type(expected_mode) is int else "verified_migration_mode",
+                actual_mode=actual_mode,
+                expected_uid=record.get("reference_uid", f"{OWNER}_or_{mapped_uid}"), actual_uid=actual_uid,
+                expected_gid=record.get("reference_gid", f"{OWNER}_or_{mapped_gid}"), actual_gid=actual_gid,
+                expected_acl=expected_acl, actual_acl=actual_acl,
+                detail="Rspamd reference mode, mapped owner, or ACL differs from verified legacy metadata"))
 
     def rehome_preserved_secret(self, record, inventory):
         target = self.preserved_secret_path(record)
@@ -2159,19 +2399,23 @@ class LegacyMigration:
         )
         timer_active = legacy_unit_state(p, targets)
         import base64
+        reference_stat = self.life.paths["reference"].lstat()
+        reference_acl = _legacy_acl_metadata(self.life.paths["reference"], "file")["access_acl"]
         return {"schema": 1, "root": str(self.root), "phase": "prepared", "local": local,
                 "policy_mount_present": policy_mount_present,
                 "entries": entries, "worker": self.life.worker, "timer_active": timer_active,
                 "preserved_secret": preserved_secret,
                 "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
-                "reference_mode": stat.S_IMODE(self.life.paths["reference"].stat().st_mode),
-                "reference_acl": _legacy_acl_metadata(self.life.paths["reference"], "file")["access_acl"],
+                "reference_mode": stat.S_IMODE(reference_stat.st_mode),
+                "reference_uid": reference_stat.st_uid, "reference_gid": reference_stat.st_gid,
+                "reference_acl": reference_acl,
                 "installation_id": installation_id,
                 "policy_generated_at": previous_policy["generated_at"] if previous_policy else None,
                 "policy_version": previous_policy["policy_version"] if previous_policy else None}, baseline
 
     @migration_diagnostics("journal_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def read_record(self):
+        self.validate_quarantine_permissions()
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and record.get("root") == str(self.root) and record.get("phase") in ("prepared", "activated")
                 and type(record.get("local")) is bool and type(record.get("timer_active")) is bool
@@ -2179,6 +2423,28 @@ class LegacyMigration:
                 and isinstance(record.get("entries"), dict) and bool(record["entries"]) and set(record["entries"]) <= set(self.paths),
                 "Invalid legacy migration journal")
         require(("store" in record["entries"]) == record["local"], "Invalid legacy layout in journal")
+        self.validate_quarantine_permissions(record)
+        require(type(record.get("reference_mode")) is int and 0 <= record["reference_mode"] <= 0o777,
+                "Invalid reference permission metadata in migration journal")
+        require(("reference_uid" not in record and "reference_gid" not in record)
+                or (type(record.get("reference_uid")) is int and type(record.get("reference_gid")) is int
+                    and 0 <= record["reference_uid"] < 2**32 and 0 <= record["reference_gid"] < 2**32),
+                "Invalid reference ownership metadata in migration journal")
+        require("reference_acl" not in record or record["reference_acl"] is None
+                or (isinstance(record["reference_acl"], str) and len(record["reference_acl"]) <= 131072
+                    and len(record["reference_acl"]) % 2 == 0 and re.fullmatch(r"[0-9a-f]*", record["reference_acl"])),
+                "Invalid reference ACL metadata in migration journal")
+        failure = record.get("original_failure")
+        if failure is not None:
+            require(isinstance(failure, dict) and set(failure) <= {"code", "phase", "reason", "detail", "path"}
+                    and {"code", "phase", "reason", "detail"} <= set(failure)
+                    and isinstance(failure["code"], str) and re.fullmatch(r"OSW-[A-Z]+-[0-9]{3}", failure["code"])
+                    and isinstance(failure["phase"], str) and re.fullmatch(r"[a-z0-9_]{1,48}", failure["phase"])
+                    and isinstance(failure["reason"], str) and re.fullmatch(r"[a-z0-9_]{1,96}", failure["reason"])
+                    and isinstance(failure["detail"], str) and len(failure["detail"]) <= 180
+                    and ("path" not in failure or (isinstance(failure["path"], str) and failure["path"].startswith("/")
+                         and ".." not in Path(failure["path"]).parts and len(failure["path"]) <= 4096)),
+                    "Invalid original failure metadata in migration journal")
         if record.get("preserved_secret") is not None:
             path = self.preserved_secret_path(record)
             inventory = record["entries"].get("global_data")
@@ -2232,6 +2498,10 @@ class LegacyMigration:
                               f"source_device={info.st_dev} quarantine_device={quarantine_device}; no changes made")
         self.directory.mkdir(mode=0o700)
         harden_osw_directory(self.directory, 0o700)
+        self.validate_quarantine_permissions()
+        quarantine_info = self.directory.lstat()
+        record["quarantine_uid"], record["quarantine_gid"] = quarantine_info.st_uid, quarantine_info.st_gid
+        require(len(canonical(record)) <= LIMIT_JOURNAL, "Legacy migration journal exceeds recovery budget")
         sync_directory(self.directory.parent)
         atomic(self.directory / ".gitignore", b"# Private OpenSigWeave migration recovery data\n*\n")
         atomic(self.journal, canonical(record))
@@ -2263,7 +2533,7 @@ class LegacyMigration:
                 self.rehome_preserved_secret(record, inventory)
         old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
         require(self.life.read("reference") == old, "Legacy configuration changed during migration")
-        self.verify_reference_acl(record)
+        self.verify_reference_acl(record, phase="prepare")
         self.life.put("reference", clean, record["reference_mode"])
         legacy_systemctl("daemon-reload")
 
@@ -2285,6 +2555,7 @@ class LegacyMigration:
     @migration_diagnostics("rollback", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def recover(self, record):
         import base64
+        self.validate_quarantine_permissions(record)
         require(record["phase"] == "prepared", "Activated migration must be finalized, not rolled back")
         mountpoints = legacy_mountpoints()
         quarantine_mount = _mount_boundary(self.directory.parent, mountpoints)
@@ -2305,7 +2576,7 @@ class LegacyMigration:
         moved_store = os.path.lexists(self.directory / "store") or not record["local"]
         if moved_store and os.path.lexists(self.life.store):
             if os.path.lexists(self.life.journal):
-                self.life.recover(activate_runtime=False)
+                self.life.recover(activate_runtime=False, migration_record=record)
             require(self.life.read("state") is None and self.life.read("ignore") is None,
                     "Unexpected new state during migration rollback")
             self.life.clear_runtime()
@@ -2332,7 +2603,7 @@ class LegacyMigration:
                 legacy_tree_check(source, inventory)
         old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
         require(self.life.read("reference") in (old, clean), "External Rspamd configuration change; recovery refused")
-        self.verify_reference_acl(record)
+        self.verify_reference_acl(record, phase="rollback")
         for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] != "directory"):
             source, dest = self.paths[name], self.directory / name
             if os.path.lexists(dest):
@@ -2343,6 +2614,7 @@ class LegacyMigration:
                     sync_directory(source.parent)
                     sync_directory(self.directory)
         self.life.put("reference", old, record["reference_mode"])
+        self.verify_reference_acl(record, phase="rollback")
         legacy_systemctl("daemon-reload")
         compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
         compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
@@ -2362,8 +2634,9 @@ class LegacyMigration:
 
     @migration_diagnostics("finalize", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def finalize(self, record):
+        self.validate_quarantine_permissions(record)
         require(record["phase"] == "activated", "Migration activation has not been committed")
-        self.verify_reference_acl(record)
+        self.verify_reference_acl(record, phase="finalize")
         state = self.life.state()
         require(state and state["active"], "New adapter state is missing; retain legacy quarantine")
         self.life.verify(state, self.life.credentials())
@@ -2391,6 +2664,7 @@ class LegacyMigration:
 
     @migration_diagnostics("quarantine_cleanup", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
     def finish_directory(self):
+        self.validate_quarantine_permissions()
         require(set(self.directory.iterdir()) == {self.journal, self.directory / ".gitignore"}, "Unexpected migration quarantine contents; retain for review")
         require(regular(self.directory / ".gitignore") == b"# Private OpenSigWeave migration recovery data\n*\n", "Changed migration quarantine marker")
         atomic(self.journal, None)
@@ -2433,9 +2707,22 @@ class LegacyMigration:
                            ucl=ucl(desired, credentials["key"], target, new_state), override=self.life.override(),
                            reference=self.life.reference(False) + REF, policy=canonical(policy))
             self.life.transaction(changes, False, True, True, migration=self, baseline=baseline)
-        except BaseException:
+        except BaseException as original_error:
+            original_failure = _migration_failure_record(original_error)
             if os.path.lexists(self.journal):
-                self.recover(record)
+                record["original_failure"] = original_failure
+                try:
+                    atomic(self.journal, canonical(record))
+                except BaseException as journal_error:
+                    rollback_failure = Refused(
+                        "OSW-ADP-031 phase=rollback reason=original_failure_journal_write_failed "
+                        f"detail={json.dumps(_migration_safe_detail(journal_error), ensure_ascii=True)} "
+                        "action=preserve_quarantine_and_review_host_state")
+                    raise Refused(_combine_migration_failures(original_failure, rollback_failure)) from None
+                try:
+                    self.recover(record)
+                except BaseException as rollback_error:
+                    raise Refused(_combine_migration_failures(original_failure, rollback_error)) from None
             raise
         record["phase"] = "activated"
         atomic(self.journal, canonical(record))
@@ -2838,7 +3125,6 @@ def main(script, argv):
             trusted_directory(life.store)
         migration = LegacyMigration(life)
         if os.path.lexists(migration.directory):
-            trusted_directory(migration.directory)
             if not os.path.lexists(migration.journal):
                 clear_empty_migration_quarantine(migration)
             else:

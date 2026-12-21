@@ -139,6 +139,370 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertNotIn('/private/mailcow', message)
         self.assertNotIn(synthetic, message)
 
+    def test_interrupted_migration_recovery_preserves_verified_mailcow_reference_acl(self):
+        import base64
+        self.populate(local=False)
+        path = self.life.paths['reference']
+        worker_uid, worker_gid = os.getuid(), os.getgid()
+        self.assertGreater(worker_uid, 0, 'Test requires a non-root mapped Rspamd owner')
+        self.f.worker.update(worker_uid=worker_uid, worker_gid=worker_gid,
+                             host_worker_uid=worker_uid, host_worker_gid=worker_gid)
+        self.life.worker = self.f.worker
+        acl = self.posix_acl(worker_uid)
+        path.chmod(0o660)
+        try:
+            os.setxattr(path, 'system.posix_acl_access', acl, follow_symlinks=False)
+        except OSError as error:
+            self.skipTest(f'Filesystem does not support POSIX ACL xattrs: {error}')
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        with patch.object(self.s, 'MAILCOW_ROOT', self.root), \
+             patch.object(self.s, 'WORKER_UID', worker_uid), patch.object(self.s, 'WORKER_GID', worker_gid):
+            original = path.read_bytes()
+            original_stat = path.stat()
+            original_acl = os.getxattr(path, 'system.posix_acl_access', follow_symlinks=False)
+            new = b'# synthetic partially migrated Rspamd config\n'
+            self.s.atomic(path, new, record['reference_mode'])
+            self.life.store.mkdir(mode=0o700)
+            self.s.harden_osw_directory(self.life.store, 0o700)
+            row = {'before': base64.b64encode(original).decode('ascii'),
+                   'after': base64.b64encode(new).decode('ascii'),
+                   'mode': record['reference_mode']}
+            journal = {'schema': 1, 'old_active': False, 'new_active': True,
+                       'recreate': False, 'rows': {'reference': row}}
+            self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+            self.life.recover(activate_runtime=False, migration_record=record)
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual((path.stat().st_uid, path.stat().st_gid,
+                              self.s.stat.S_IMODE(path.stat().st_mode)),
+                             (original_stat.st_uid, original_stat.st_gid,
+                              self.s.stat.S_IMODE(original_stat.st_mode)))
+            self.assertEqual(os.getxattr(path, 'system.posix_acl_access', follow_symlinks=False), original_acl)
+            self.assertFalse(self.life.journal.exists())
+
+    def test_pre_acl_migration_journal_recovers_mapped_worker_file_without_acl(self):
+        import base64
+        self.populate(local=False)
+        path = self.life.paths['reference']
+        worker_uid, worker_gid = os.getuid(), os.getgid()
+        self.assertGreater(worker_uid, 0, 'Test requires a non-root mapped Rspamd owner')
+        self.f.worker.update(worker_uid=worker_uid, worker_gid=worker_gid,
+                             host_worker_uid=worker_uid, host_worker_gid=worker_gid)
+        self.life.worker = self.f.worker
+        path.chmod(0o660)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.assertIsNone(record['reference_acl'])
+        record.pop('reference_acl')  # Journal shape from before ACL metadata was recorded.
+        record.pop('reference_uid')
+        record.pop('reference_gid')
+        original = path.read_bytes()
+        new = b'# synthetic old-Beta partial reference\n'
+        self.s.atomic(path, new, record['reference_mode'])
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        row = {'before': __import__('base64').b64encode(original).decode('ascii'),
+               'after': __import__('base64').b64encode(new).decode('ascii'),
+               'mode': record['reference_mode']}
+        journal = {'schema': 1, 'old_active': False, 'new_active': True,
+                   'recreate': False, 'rows': {'reference': row}}
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+        with patch.object(self.s, 'MAILCOW_ROOT', self.root), \
+             patch.object(self.s, 'WORKER_UID', worker_uid), patch.object(self.s, 'WORKER_GID', worker_gid):
+            self.life.recover(activate_runtime=False, migration_record=record)
+
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.s.stat.S_IMODE(path.stat().st_mode), 0o660)
+        self.assertFalse(self.life.journal.exists())
+
+    def test_pre_acl_journal_rejects_unrecorded_reference_acl_without_mutation(self):
+        import base64
+        self.populate(local=False)
+        path = self.life.paths['reference']
+        path.chmod(0o660)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        record.pop('reference_acl')
+        record.pop('reference_uid')
+        record.pop('reference_gid')
+        old = path.read_bytes()
+        new = b'# synthetic interrupted legacy reference\n'
+        self.s.atomic(path, new, record['reference_mode'])
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        row = {'before': base64.b64encode(old).decode('ascii'),
+               'after': base64.b64encode(new).decode('ascii'), 'mode': record['reference_mode']}
+        self.s.atomic(self.life.journal, self.s.canonical({'schema': 1, 'old_active': False,
+                                                           'new_active': True, 'recreate': False,
+                                                           'rows': {'reference': row}}))
+
+        with patch.object(self.s, '_permission_acl_value', return_value='deadbeef'):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.life.recover(activate_runtime=False, migration_record=record)
+
+        message = str(raised.exception)
+        self.assertIn('reason=unsafe_recovery_permission', message)
+        self.assertIn('expected_acl=none', message)
+        self.assertIn('actual_acl=sha256:', message)
+        self.assertEqual(path.read_bytes(), new)
+        self.assertTrue(self.life.journal.exists())
+
+    def test_recovery_permission_mismatch_names_path_and_actual_metadata(self):
+        import base64
+        self.populate(local=False)
+        path = self.life.paths['reference']
+        path.chmod(0o660)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        original = path.read_bytes()
+        new = b'# synthetic partial reference\n'
+        self.s.atomic(path, new, record['reference_mode'])
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        row = {'before': base64.b64encode(original).decode('ascii'),
+               'after': base64.b64encode(new).decode('ascii'), 'mode': 0o660}
+        journal = {'schema': 1, 'old_active': False, 'new_active': True,
+                   'recreate': False, 'rows': {'reference': row}}
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+        record['reference_mode'] = 0o640
+
+        with self.assertRaises(self.s.Refused) as raised:
+            self.life.recover(activate_runtime=False, migration_record=record)
+
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission', message)
+        self.assertIn(f'path={json.dumps(str(path))}', message)
+        self.assertIn('expected_mode=0640', message)
+        self.assertIn('actual_mode=0660', message)
+        self.assertIn('expected_uid=', message)
+        self.assertIn('actual_uid=', message)
+        self.assertTrue(path.exists())
+        self.assertTrue(self.life.journal.exists())
+
+    def test_quarantine_permission_drift_is_diagnosed_without_mutation(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.migration.prepare(record)
+        self.migration.directory.chmod(0o750)
+
+        with self.assertRaises(self.s.Refused) as raised:
+            self.migration.read_record()
+
+        message = str(raised.exception)
+        self.assertIn('OSW-ADP-031 phase=journal_validation reason=unsafe_quarantine_permission', message)
+        self.assertIn(f'path={json.dumps(str(self.migration.directory))}', message)
+        self.assertIn('expected_mode=0700', message)
+        self.assertIn('actual_mode=0750', message)
+        self.assertTrue(self.migration.journal.exists())
+        self.assertFalse(self.paths['launcher'].exists())
+
+    def test_quarantine_acl_drift_is_diagnosed_without_removal(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.migration.prepare(record)
+        journal_before = self.migration.journal.read_bytes()
+        with patch.object(self.s, '_permission_acl_snapshot', return_value='deadbeef'):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.migration.read_record()
+        message = str(raised.exception)
+        self.assertIn('reason=unsafe_quarantine_permission', message)
+        self.assertIn(f'path={json.dumps(str(self.migration.directory))}', message)
+        self.assertIn('expected_acl=none', message)
+        self.assertIn('actual_acl=sha256:', message)
+        self.assertEqual(self.migration.journal.read_bytes(), journal_before)
+        self.assertFalse(self.paths['launcher'].exists())
+
+    def test_inherited_mailcow_default_acl_is_removed_from_private_quarantine_only(self):
+        directories, acl, supported = self.apply_mailcow_acl_layout()
+        real_getxattr, real_setxattr, real_removexattr = os.getxattr, os.setxattr, os.removexattr
+        cleared_acl_paths = set()
+
+        def as_path(path):
+            return Path(os.readlink(f'/proc/self/fd/{path}')) if isinstance(path, int) else Path(path)
+
+        def get_acl(path, attribute, *, follow_symlinks=True):
+            candidate = as_path(path)
+            if not supported and self.root in candidate.parents and str(candidate) not in cleared_acl_paths:
+                if attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
+                    return acl
+            return (real_getxattr(path, attribute) if isinstance(path, int)
+                    else real_getxattr(path, attribute, follow_symlinks=follow_symlinks))
+
+        def remove_acl(path, attribute, *, follow_symlinks=True):
+            candidate = as_path(path)
+            if not supported and self.root in candidate.parents:
+                cleared_acl_paths.add(str(candidate))
+                return None
+            return (real_removexattr(path, attribute) if isinstance(path, int)
+                    else real_removexattr(path, attribute, follow_symlinks=follow_symlinks))
+
+        def set_acl(path, attribute, value, *, follow_symlinks=True):
+            candidate = as_path(path)
+            if not supported and self.root in candidate.parents:
+                return None
+            return (real_setxattr(path, attribute, value) if isinstance(path, int)
+                    else real_setxattr(path, attribute, value, follow_symlinks=follow_symlinks))
+
+        with patch.object(os, 'getxattr', side_effect=get_acl), patch.object(os, 'setxattr', side_effect=set_acl), \
+             patch.object(os, 'removexattr', side_effect=remove_acl), \
+             patch.object(self.s, 'trusted_directory'):
+            self.populate(local=False)
+            credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+            record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+            mailcow_conf = self.root / 'data/conf'
+            original_acl = os.getxattr(mailcow_conf, 'system.posix_acl_default', follow_symlinks=False)
+
+            self.migration.prepare(record)
+
+            quarantine_stat = self.migration.directory.stat()
+            self.assertEqual(quarantine_stat.st_uid, self.s.OWNER)
+            self.assertEqual((quarantine_stat.st_uid, quarantine_stat.st_gid), (self.s.OWNER, self.s.OWNER))
+            self.assertEqual(self.s.stat.S_IMODE(quarantine_stat.st_mode), 0o700)
+            for attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
+                with self.assertRaises(OSError):
+                    os.getxattr(self.migration.directory, attribute, follow_symlinks=False)
+            self.assertEqual(os.getxattr(mailcow_conf, 'system.posix_acl_default', follow_symlinks=False), original_acl)
+            self.assertTrue(all(path.exists() for path in directories))
+
+    def test_quarantine_acl_removal_failure_stops_before_legacy_mutation(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        original_removexattr = os.removexattr
+
+        def fail_quarantine_default_acl(path, attribute, *, follow_symlinks=True):
+            candidate = Path(os.readlink(f'/proc/self/fd/{path}')) if isinstance(path, int) else Path(path)
+            if candidate == self.migration.directory and attribute == 'system.posix_acl_default':
+                raise OSError(1, 'synthetic ACL removal failure')
+            return (original_removexattr(path, attribute) if isinstance(path, int)
+                    else original_removexattr(path, attribute, follow_symlinks=follow_symlinks))
+
+        with patch.object(os, 'removexattr', side_effect=fail_quarantine_default_acl):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.migration.prepare(record)
+
+        message = str(raised.exception)
+        self.assertIn('reason=private_acl_removal_failed', message)
+        self.assertIn(json.dumps(str(self.migration.directory)), message)
+        self.assertTrue(self.paths['launcher'].exists())
+        self.assertTrue(self.paths['timer'].exists())
+        self.assertFalse(any(call.args[0] == 'stop' for call in self.systemctl.call_args_list))
+        self.assertTrue(self.migration.directory.exists())
+        self.assertFalse(self.migration.journal.exists())
+
+    def test_compose_delta_failure_rolls_back_and_preserves_legacy_files(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        with patch.object(self.migration, 'validate_delta', side_effect=self.s.Refused('synthetic delta failure')):
+            with self.assertRaisesRegex(self.s.Refused, 'synthetic delta failure'):
+                self.migration.migrate(credentials, self.f.manifest, self.f.settings,
+                                       self.f.policy, self.f.assets)
+        self.assert_restored()
+        self.assertFalse(self.life.journal.exists())
+
+    def test_failed_rollback_can_be_retried_without_losing_restored_files(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.migration.prepare(record)
+        real_compose = self.s.compose
+        failed = {'once': False}
+
+        def fail_first_recreate(root, *args):
+            if args == ('up', '-d', '--no-deps', '--force-recreate', 'rspamd-mailcow') and not failed['once']:
+                failed['once'] = True
+                raise self.s.Refused('synthetic rollback recreate failure')
+            return real_compose(root, *args)
+
+        with patch.object(self.s, 'compose', side_effect=fail_first_recreate):
+            with self.assertRaisesRegex(self.s.Refused, 'rollback.*recreate'):
+                self.migration.recover(record)
+            self.assertTrue(self.migration.directory.exists())
+            self.assertTrue(self.paths['launcher'].exists())
+            self.migration.recover(record)
+
+        self.assert_restored()
+
+    def test_finalization_failure_can_resume_without_rolling_back_active_adapter(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        with patch.object(self.migration, 'finish_directory', side_effect=self.s.Refused('synthetic finalize cleanup failure')):
+            with self.assertRaisesRegex(self.s.Refused, 'phase=finalize'):
+                self.migration.migrate(credentials, self.f.manifest, self.f.settings,
+                                       self.f.policy, self.f.assets)
+        record = self.migration.read_record()
+        self.assertEqual(record['phase'], 'activated')
+        self.assertTrue(self.life.state()['active'])
+        self.migration.finalize(record)
+        self.assertTrue(self.life.state()['active'])
+        self.assertFalse(self.migration.directory.exists())
+
+    def test_quarantine_cleanup_failure_leaves_only_safe_empty_marker_for_retry(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        marker = self.migration.directory / '.gitignore'
+        original_unlink = Path.unlink
+        failed = {'once': False}
+
+        def fail_marker_unlink(path, *args, **kwargs):
+            if path == marker and not failed['once']:
+                failed['once'] = True
+                raise PermissionError('synthetic marker cleanup failure')
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', autospec=True, side_effect=fail_marker_unlink):
+            with self.assertRaisesRegex(self.s.Refused, 'phase=quarantine_cleanup'):
+                self.migration.migrate(credentials, self.f.manifest, self.f.settings,
+                                       self.f.policy, self.f.assets)
+        self.assertTrue(self.life.state()['active'])
+        self.assertFalse(self.migration.journal.exists())
+        self.assertEqual({path.name for path in self.migration.directory.iterdir()}, {'.gitignore'})
+        self.s.clear_empty_migration_quarantine(self.migration)
+        self.assertFalse(self.migration.directory.exists())
+
+    def test_rollback_failure_preserves_original_migration_failure_safely(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        token = 'oswadp_' + secrets.token_hex(8) + '_' + secrets.token_hex(32)
+        failing_path = self.root / 'data/conf/rspamd/opensigweave.lua'
+
+        def fail_prepare(record):
+            self.migration.directory.mkdir(mode=0o700)
+            self.s.harden_osw_directory(self.migration.directory, 0o700)
+            self.s.atomic(self.migration.journal, self.s.canonical(record))
+            raise self.s.Refused(
+                f'OSW-ADP-029 phase=compose service=rspamd-mailcow reason=mount_inventory_incomplete '
+                f'path={json.dumps(str(failing_path))} credential={token}'
+            )
+
+        rollback_failure = (
+            f'OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission '
+            f'path={json.dumps(str(self.life.paths["reference"]))} expected_mode=0660 actual_mode=0660 '
+            'detail="Unsafe recovery permission" action=preserve_quarantine_and_review_host_state'
+        )
+        with patch.object(self.migration, 'prepare', side_effect=fail_prepare), \
+             patch.object(self.migration, 'recover', side_effect=self.s.Refused(rollback_failure)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.migration.migrate(credentials, self.f.manifest, self.f.settings,
+                                       self.f.policy, self.f.assets)
+
+        message = str(raised.exception)
+        self.assertIn('phase=rollback', message)
+        self.assertIn('reason=unsafe_recovery_permission', message)
+        self.assertIn('original_phase=compose', message)
+        self.assertIn('original_reason=mount_inventory_incomplete', message)
+        self.assertIn(json.dumps(str(failing_path)), message)
+        self.assertNotIn(token, message)
+        journal = self.migration.read_record()
+        self.assertEqual(journal['original_failure']['phase'], 'compose')
+        self.assertEqual(journal['original_failure']['reason'], 'mount_inventory_incomplete')
+        self.assertNotIn(token, self.s.canonical(journal).decode('ascii'))
+
     def test_namespace_id_translation_uses_live_mapping_ranges(self):
         namespace_id = secrets.randbelow(30000) + 20000
         host_start = secrets.randbelow(40000) + 120000
@@ -573,16 +937,22 @@ class LegacyMigrationTests(unittest.TestCase):
         real_getxattr = os.getxattr
         real_setxattr = os.setxattr
         real_removexattr = os.removexattr
+        cleared_acl_paths = set()
+
+        def as_path(path):
+            return Path(os.readlink(f'/proc/self/fd/{path}')) if isinstance(path, int) else Path(path)
 
         def in_mailcow(path):
-            candidate = Path(path)
+            candidate = as_path(path)
             return candidate == self.root or self.root in candidate.parents
 
         def get_acl(path, attribute, *, follow_symlinks=True):
-            if not real_acl and in_mailcow(path):
+            candidate = as_path(path)
+            if not real_acl and in_mailcow(path) and str(candidate) not in cleared_acl_paths:
                 if attribute in ("system.posix_acl_access", "system.posix_acl_default"):
                     return acl
-            return real_getxattr(path, attribute, follow_symlinks=follow_symlinks)
+            return (real_getxattr(path, attribute) if isinstance(path, int)
+                    else real_getxattr(path, attribute, follow_symlinks=follow_symlinks))
 
         def set_acl(path, attribute, value, *, follow_symlinks=True):
             if not real_acl and in_mailcow(path):
@@ -591,8 +961,10 @@ class LegacyMigrationTests(unittest.TestCase):
 
         def remove_acl(path, attribute, *, follow_symlinks=True):
             if not real_acl and in_mailcow(path):
+                cleared_acl_paths.add(str(as_path(path)))
                 return None
-            return real_removexattr(path, attribute, follow_symlinks=follow_symlinks)
+            return (real_removexattr(path, attribute) if isinstance(path, int)
+                    else real_removexattr(path, attribute, follow_symlinks=follow_symlinks))
 
         with patch.object(os, "getxattr", side_effect=get_acl), \
              patch.object(os, "setxattr", side_effect=set_acl), \
@@ -694,24 +1066,33 @@ class LegacyMigrationTests(unittest.TestCase):
                    'HostConfig': {'Privileged': False}, 'Mounts': mounts}
             return SimpleNamespace(returncode=0, stdout=json.dumps([row]).encode())
 
+        cleared_acl_paths = set()
+
+        def as_path(path):
+            return Path(os.readlink(f'/proc/self/fd/{path}')) if isinstance(path, int) else Path(path)
+
         def get_acl(path, attribute, *, follow_symlinks=True):
-            candidate = Path(path)
-            if not real_acl and (candidate == self.root or self.root in candidate.parents):
+            candidate = as_path(path)
+            if not real_acl and (candidate == self.root or self.root in candidate.parents) and str(candidate) not in cleared_acl_paths:
                 if attribute in ('system.posix_acl_access', 'system.posix_acl_default'):
                     return acl
-            return os_getxattr(path, attribute, follow_symlinks=follow_symlinks)
+            return (os_getxattr(path, attribute) if isinstance(path, int)
+                    else os_getxattr(path, attribute, follow_symlinks=follow_symlinks))
 
         def set_acl(path, attribute, value, *, follow_symlinks=True):
-            candidate = Path(path)
+            candidate = as_path(path)
             if not real_acl and (candidate == self.root or self.root in candidate.parents):
                 return None
-            return os_setxattr(path, attribute, value, follow_symlinks=follow_symlinks)
+            return (os_setxattr(path, attribute, value) if isinstance(path, int)
+                    else os_setxattr(path, attribute, value, follow_symlinks=follow_symlinks))
 
         def remove_acl(path, attribute, *, follow_symlinks=True):
-            candidate = Path(path)
+            candidate = as_path(path)
             if not real_acl and (candidate == self.root or self.root in candidate.parents):
+                cleared_acl_paths.add(str(candidate))
                 return None
-            return os_removexattr(path, attribute, follow_symlinks=follow_symlinks)
+            return (os_removexattr(path, attribute) if isinstance(path, int)
+                    else os_removexattr(path, attribute, follow_symlinks=follow_symlinks))
 
         os_getxattr, os_setxattr, os_removexattr = os.getxattr, os.setxattr, os.removexattr
         activation_checks = []
