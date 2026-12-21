@@ -33,7 +33,7 @@ Codes are not authorization tokens. Do not retry secret-bearing commands automat
 
 ## Host-side legacy migration inventory (`OSW-ADP-029`)
 
-`OSW-ADP-029` reports either an entry whose owner UID is not the expected root UID, or the path that would exceed the 4,096-entry legacy inventory limit. The path is JSON-quoted so unusual characters cannot disguise the diagnostic. A registration credential proven against the authenticated Engine exchange is recorded separately from legacy inventory accounting, but remains in the integrity and rollback record. No other entry is exempt.
+`OSW-ADP-029` reports an entry whose owner does not match the legacy root-owner rule, the exact UID/GID of the verified running Mailcow Rspamd worker for a Rspamd path, an unreadable ACL record, or the path that would exceed the 4,096-entry legacy inventory limit. The container identity is read from the live `_rspamd` account and translated through that container's `/proc/<pid>/{uid,gid}_map`; UID 101 is not assumed. The owner and POSIX ACL metadata of legacy Rspamd files and directories are recorded and rechecked during migration and rollback. Protected OpenSigWeave storage and the separately verified registration credential remain root-owned. The path is JSON-quoted so unusual characters cannot disguise the diagnostic. The authenticated registration credential is tracked separately from legacy inventory accounting, but remains in the integrity and rollback record. No other legacy entry is exempt.
 
 Run these read-only commands on the adapter host. They print metadata and names, never file contents:
 
@@ -46,6 +46,17 @@ sudo findmnt -R -T "$root" -o TARGET,SOURCE,FSTYPE,OPTIONS
 sudo find -P "$root" -xdev -printf '.\n' | wc -l
 ```
 
-Interpret the count only after checking `findmnt`; a mount beneath the inventory root must be reviewed and is never ignored by migration. For an owner mismatch, inspect the path and its ACL locally, including parent directories. Do not change ownership, permissions, ACLs, remove entries, or share raw command output; report only the error code and safe reason.
+For a Rspamd owner mismatch, derive the identity from the deployed container without printing its environment or configuration:
+
+```sh
+mailcow_root=/path/to/mailcow-dockerized
+container_id=$(sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" ps -q rspamd-mailcow)
+pid=$(sudo docker --host unix:///var/run/docker.sock inspect --format '{{.State.Pid}}' "$container_id")
+sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" exec -T rspamd-mailcow id -u _rspamd
+sudo docker --host unix:///var/run/docker.sock compose --project-directory "$mailcow_root" exec -T rspamd-mailcow id -g _rspamd
+sudo cat "/proc/$pid/uid_map" "/proc/$pid/gid_map"
+```
+
+Interpret the count only after checking `findmnt`; a mount beneath the inventory root must be reviewed and is never ignored by migration. For an owner mismatch, compare the host file's UID/GID with the deployed container identity translated through those maps, and inspect ACLs on the file and parents. Do not change ownership, permissions, ACLs, remove entries, or share raw command output; report only the error code and safe reason. Rspamd-owned legacy files are accepted only in the known Mailcow Rspamd locations. Other legacy resources and protected OpenSigWeave storage remain subject to their existing ownership checks.
 
 After a stale-target response, the portal may refresh **non-secret** setup metadata only when the local form has no unsaved changes. It never automatically retries an installation command, changes the host, or copies credentials. A live occurrence still requires its exact code and correlation reference for root-cause confirmation.

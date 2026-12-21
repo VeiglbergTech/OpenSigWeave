@@ -3,8 +3,11 @@ import contextlib
 import io
 import json
 import os
+import pwd
 import secrets
+import struct
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 from tests import test_shell_adapter_lifecycle as fixtures
@@ -56,6 +59,36 @@ class LegacyMigrationTests(unittest.TestCase):
         path.chmod(mode)
         return self.s.sha(data)
 
+    @staticmethod
+    def posix_acl(named_uid):
+        entries = (
+            (0x01, 0x07, 0xFFFFFFFF),  # ACL_USER_OBJ
+            (0x02, 0x07, named_uid),   # ACL_USER
+            (0x04, 0x07, 0xFFFFFFFF),  # ACL_GROUP_OBJ
+            (0x10, 0x07, 0xFFFFFFFF),  # ACL_MASK
+            (0x20, 0x05, 0xFFFFFFFF),  # ACL_OTHER
+        )
+        return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+    def apply_mailcow_acl_layout(self):
+        rspamd = self.root / "data/conf/rspamd"
+        plugin_dir = rspamd / "plugins.d"
+        lua_dir = rspamd / "lua"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        lua_dir.mkdir(parents=True, exist_ok=True)
+        candidates = [user.pw_uid for user in pwd.getpwall() if user.pw_uid != os.getuid()]
+        named_uid = candidates[0] if candidates else 0
+        acl = self.posix_acl(named_uid)
+        directories = (self.root, self.root / "data", self.root / "data/conf", rspamd, plugin_dir, lua_dir)
+        try:
+            for directory in directories:
+                directory.chmod(0o775)
+                os.setxattr(directory, "system.posix_acl_access", acl)
+                os.setxattr(directory, "system.posix_acl_default", acl)
+        except OSError:
+            return directories, acl, False
+        return directories, acl, True
+
     def link(self, path, target):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.symlink_to(target)
@@ -74,6 +107,102 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertIn(f'OSW-ADP-029 path={json.dumps(str(root))}', message)
         self.assertIn(f'reason=owner_mismatch actual_uid={actual_uid} expected_uid={expected_uid}', message)
         self.assertNotIn('secret', message.lower())
+
+    def test_namespace_id_translation_uses_live_mapping_ranges(self):
+        namespace_id = secrets.randbelow(30000) + 20000
+        host_start = secrets.randbelow(40000) + 120000
+        mapping = f"0 {host_start} 65536\n"
+        self.assertEqual(self.s.namespace_host_id(mapping, namespace_id, "UID"), host_start + namespace_id)
+        with self.assertRaises(self.s.Refused):
+            self.s.namespace_host_id("0 120000 10\n", namespace_id, "UID")
+        with self.assertRaises(self.s.Refused):
+            self.s.namespace_host_id("0 120000 65536\n5 220000 100\n", namespace_id, "UID")
+
+    def test_worker_identity_uses_running_container_namespace_maps(self):
+        shell = fixtures.load_shell()
+        worker_uid = secrets.randbelow(30000) + 20000
+        worker_gid = secrets.randbelow(30000) + 20000
+        host_uid_start = secrets.randbelow(40000) + 120000
+        host_gid_start = secrets.randbelow(40000) + 180000
+        container_id = "a" * 64
+        pid = 123456
+
+        def compose(root, *args):
+            if args == ("exec", "-T", "rspamd-mailcow", "rspamd", "--version"):
+                return b"Rspamd daemon version 4.2.3\n"
+            if args == ("exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd"):
+                return str(worker_uid).encode()
+            if args == ("exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd"):
+                return str(worker_gid).encode()
+            if args == ("config", "--format", "json"):
+                return b'{"name":"mailcow-test"}'
+            if args == ("ps", "-q", "rspamd-mailcow"):
+                return container_id.encode()
+            self.fail(f"Unexpected compose call: {args}")
+
+        def read_proc_map(path, *args, **kwargs):
+            if Path(path) == Path(f"/proc/{pid}/uid_map"):
+                return f"0 {host_uid_start} 65536\n"
+            if Path(path) == Path(f"/proc/{pid}/gid_map"):
+                return f"0 {host_gid_start} 65536\n"
+            return self.fail(f"Unexpected proc map path: {path}")
+
+        inspected = [{"State": {"Running": True, "Pid": pid},
+                      "Config": {"Labels": {
+                          "com.docker.compose.project": "mailcow-test",
+                          "com.docker.compose.service": "rspamd-mailcow"}},
+                      "HostConfig": {"Privileged": False}}]
+        with patch.object(shell, "compose", side_effect=compose), \
+             patch.object(shell.subprocess, "run", return_value=SimpleNamespace(
+                 returncode=0, stdout=json.dumps(inspected).encode())), \
+             patch.object(Path, "read_text", autospec=True, side_effect=read_proc_map):
+            identity = shell.worker_identity(self.root)
+        self.assertEqual(identity["worker_uid"], worker_uid)
+        self.assertEqual(identity["worker_gid"], worker_gid)
+        self.assertEqual(identity["host_worker_uid"], host_uid_start + worker_uid)
+        self.assertEqual(identity["host_worker_gid"], host_gid_start + worker_gid)
+
+    def test_non_root_rspamd_owner_requires_exact_mapped_uid_and_gid(self):
+        path = self.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+        self.write(path, b"-- synthetic module\n")
+        worker_uid, worker_gid = os.getuid(), os.getgid()
+        self.assertGreater(worker_uid, 0, "Test requires a non-root host identity")
+        with patch.object(self.s, "OWNER", 0), patch.object(self.s, "MAILCOW_ROOT", self.root), \
+             patch.object(self.s, "WORKER_UID", worker_uid), patch.object(self.s, "WORKER_GID", worker_gid), \
+             patch.object(self.s, "legacy_mountpoints", return_value=set()):
+            inventory = self.s.legacy_snapshot(path)
+            self.assertEqual(inventory["."]["owner_uid"], worker_uid)
+            self.assertEqual(inventory["."]["owner_gid"], worker_gid)
+            with patch.object(self.s, "WORKER_GID", worker_gid + 1):
+                with self.assertRaisesRegex(self.s.Refused, "reason=owner_mismatch"):
+                    self.s.legacy_snapshot(path)
+
+            protected = self.root / "managed-secret"
+            self.write(protected, b"synthetic protected data")
+            with self.assertRaisesRegex(self.s.Refused, "reason=owner_mismatch"):
+                self.s.legacy_snapshot(protected)
+
+    def test_rspamd_ownership_allowance_is_scoped_to_mapped_uid_gid_and_paths(self):
+        worker_uid, worker_gid = os.getuid() + 1000, os.getgid() + 1000
+        rspamd = self.root / "data/conf/rspamd"
+        module = rspamd / "plugins.d/opensigweave.lua"
+        managed = self.root / "data/conf/osw-adapter"
+        with patch.object(self.s, "OWNER", 0), patch.object(self.s, "MAILCOW_ROOT", self.root), \
+             patch.object(self.s, "WORKER_UID", worker_uid), patch.object(self.s, "WORKER_GID", worker_gid):
+            self.assertTrue(self.s._dir_owner_allowed(rspamd / "plugins.d", worker_uid, worker_gid))
+            self.assertFalse(self.s._dir_owner_allowed(rspamd / "plugins.d", worker_uid, worker_gid + 1))
+            self.assertTrue(self.s._owner_allowed(module, worker_uid, worker_gid))
+            self.assertFalse(self.s._owner_allowed(module, worker_uid, worker_gid + 1))
+            self.assertFalse(self.s._dir_owner_allowed(managed, worker_uid, worker_gid))
+            self.assertFalse(self.s._owner_allowed(managed / "private", worker_uid, worker_gid))
+
+    def test_rspamd_identity_cannot_bind_host_root_ids(self):
+        identity = {"worker_uid": 101, "worker_gid": 102,
+                    "host_worker_uid": 0, "host_worker_gid": 102,
+                    "rspamd_version": "4.2.3"}
+        with patch.object(self.s, "OWNER", 0):
+            with self.assertRaisesRegex(self.s.Refused, "protected root ownership"):
+                self.s.bind_rspamd_identity(identity)
 
     def test_legacy_inventory_reports_exact_limit_path_and_retains_limit(self):
         root = self.root.parent / 'entry-limit'
@@ -246,6 +375,77 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertFalse(self.paths['etc_mailcow'].exists())
         self.assertFalse(self.paths['global_runtime'].exists())
         self.assertFalse(self.migration.directory.exists())
+
+    def test_non_root_rspamd_migration_preserves_inherited_acl_and_mailcow_modes(self):
+        directories, acl, real_acl = self.apply_mailcow_acl_layout()
+        # Container account IDs differ from host ownership on deployments with
+        # user namespaces; the migration must use the live host-side mapping.
+        self.f.worker.update(worker_uid=secrets.randbelow(30000) + 20000,
+                             worker_gid=secrets.randbelow(30000) + 20000,
+                             host_worker_uid=os.getuid(), host_worker_gid=os.getgid())
+        self.populate(local=False)
+        module = self.paths["module0"]
+        self.assertGreater(module.stat().st_uid, 0, "Test requires a non-root Rspamd owner")
+        self.assertEqual((module.stat().st_uid, module.stat().st_gid), (os.getuid(), os.getgid()))
+        real_getxattr = os.getxattr
+        real_setxattr = os.setxattr
+        real_removexattr = os.removexattr
+
+        def in_mailcow(path):
+            candidate = Path(path)
+            return candidate == self.root or self.root in candidate.parents
+
+        def get_acl(path, attribute, *, follow_symlinks=True):
+            if not real_acl and in_mailcow(path):
+                if attribute in ("system.posix_acl_access", "system.posix_acl_default"):
+                    return acl
+            return real_getxattr(path, attribute, follow_symlinks=follow_symlinks)
+
+        def set_acl(path, attribute, value, *, follow_symlinks=True):
+            if not real_acl and in_mailcow(path):
+                return None
+            return real_setxattr(path, attribute, value, follow_symlinks=follow_symlinks)
+
+        def remove_acl(path, attribute, *, follow_symlinks=True):
+            if not real_acl and in_mailcow(path):
+                return None
+            return real_removexattr(path, attribute, follow_symlinks=follow_symlinks)
+
+        with patch.object(os, "getxattr", side_effect=get_acl), \
+             patch.object(os, "setxattr", side_effect=set_acl), \
+             patch.object(os, "removexattr", side_effect=remove_acl), \
+             patch.object(self.s, "trusted_directory"):
+            original_module_acl = os.getxattr(module, "system.posix_acl_access")
+            original_directories = {
+                path: (path.stat().st_uid, path.stat().st_gid, path.stat().st_mode,
+                       os.getxattr(path, "system.posix_acl_access"),
+                       os.getxattr(path, "system.posix_acl_default"))
+                for path in directories
+            }
+
+            original_module = module.read_bytes()
+            module.write_bytes(original_module + b"-- modified before migration\n")
+            with self.assertRaisesRegex(self.s.Refused, "Legacy managed file missing or modified"):
+                self.f.install()
+            self.assertFalse(any(call.args[0] == "stop" for call in self.systemctl.call_args_list))
+            module.write_bytes(original_module)
+
+            self.f.activate.side_effect = self.s.Refused("synthetic activation refusal")
+            with self.assertRaisesRegex(self.s.Refused, "synthetic activation refusal"):
+                self.f.install()
+            self.assertEqual(os.getxattr(module, "system.posix_acl_access"), original_module_acl)
+            self.assert_restored()
+
+            self.f.activate.side_effect = None
+            self.f.install()
+            self.assertTrue(self.life.state()["active"])
+            self.assertFalse(module.exists())
+            self.assertFalse(self.migration.directory.exists())
+            for path, before in original_directories.items():
+                after = (path.stat().st_uid, path.stat().st_gid, path.stat().st_mode,
+                         os.getxattr(path, "system.posix_acl_access"),
+                         os.getxattr(path, "system.posix_acl_default"))
+                self.assertEqual(after, before)
 
     def test_registered_secret_at_legacy_data_path_is_preserved_during_migration(self):
         self.populate(local=False)

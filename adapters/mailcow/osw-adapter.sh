@@ -118,6 +118,7 @@ def safe_root_group_directory(directory, info):
 
 
 WORKER_UID = None
+WORKER_GID = None
 
 
 def _is_mailcow_rspamd_dir(directory):
@@ -131,16 +132,15 @@ def _is_mailcow_rspamd_dir(directory):
         rspamd / "local.d",
         rspamd / "override.d",
         rspamd / "custom",
+        rspamd / "local.d/opensigweave-policy",
     )
 
 
-def _dir_owner_allowed(directory, uid):
+def _dir_owner_allowed(directory, uid, gid):
     if uid == OWNER:
         return True
     if _is_mailcow_rspamd_dir(directory):
-        if WORKER_UID is not None:
-            return uid == WORKER_UID
-        return 0 <= uid < 1000
+        return WORKER_UID is not None and (uid, gid) == (WORKER_UID, WORKER_GID)
     return False
 
 
@@ -163,7 +163,7 @@ def trusted_directory(path):
     )
     for directory in reversed((path, *path.parents)):
         info = directory.lstat()
-        require(stat.S_ISDIR(info.st_mode) and _dir_owner_allowed(directory, info.st_uid) and not info.st_mode & 0o002,
+        require(stat.S_ISDIR(info.st_mode) and _dir_owner_allowed(directory, info.st_uid, info.st_gid) and not info.st_mode & 0o002,
                 f"OSW-BST-002 path={directory}: Unsafe directory ownership, permissions or symlink")
         if directory in allowed:
             continue
@@ -195,24 +195,42 @@ def _is_rspamd_local_conf(path):
     return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local"
 
 
-def _owner_allowed(path, uid):
+def _owner_allowed(path, uid, gid=None, *, allow_rspamd_worker=True):
     if uid == OWNER:
         return True
-    if _is_rspamd_local_conf(path) or _is_mailcow_rspamd_dir(path.parent):
-        if WORKER_UID is not None:
-            return uid == WORKER_UID
-        # Before worker_identity() runs (early legacy_present check), allow
-        # container system UIDs (<1000) for Mailcow Rspamd files only.
-        return 0 <= uid < 1000
+    if allow_rspamd_worker and (_is_rspamd_local_conf(path) or _is_mailcow_rspamd_dir(path.parent)):
+        return WORKER_UID is not None and (uid, gid) == (WORKER_UID, WORKER_GID)
     return False
 
 
-def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
-    trusted_directory(path.parent)
+def _legacy_owner_mismatch(path, info, *, allow_rspamd_worker=True):
+    is_rspamd = _is_mailcow_rspamd_dir(path) or _is_mailcow_rspamd_dir(path.parent)
+    expected_uid = (f"{OWNER}_or_{WORKER_UID}" if is_rspamd and allow_rspamd_worker and WORKER_UID is not None
+                    else str(OWNER))
+    expected_gid = (f"{WORKER_GID}_for_rspamd" if is_rspamd and allow_rspamd_worker and WORKER_GID is not None
+                    else "root_for_protected_storage")
+    safe_path = json.dumps(str(path), ensure_ascii=True)
+    return Refused(f"OSW-ADP-029 path={safe_path} reason=owner_mismatch actual_uid={info.st_uid} "
+                   f"expected_uid={expected_uid} actual_gid={info.st_gid} expected_gid={expected_gid}; no changes made")
+
+
+def regular(path, limit=MAX_FILE, private=False, allow_empty=False, check_parent=True,
+            recorded_rspamd_owner=False):
+    if check_parent:
+        trusted_directory(path.parent)
+    entry = path.lstat()
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
+        require((entry.st_dev, entry.st_ino) == (info.st_dev, info.st_ino),
+                f"OSW-BST-002 path={path}: File changed during open")
         require(stat.S_ISREG(info.st_mode), f"OSW-BST-002 path={path}: Expected regular file")
-        require(_owner_allowed(path, info.st_uid), f"OSW-BST-002 path={path}: Unexpected file owner")
+        owner_allowed = _owner_allowed(path, info.st_uid, info.st_gid)
+        owner_allowed = owner_allowed or (recorded_rspamd_owner and WORKER_UID is not None
+                                            and (info.st_uid, info.st_gid) == (WORKER_UID, WORKER_GID))
+        if not owner_allowed:
+            if _is_rspamd_local_conf(path) or _is_mailcow_rspamd_dir(path.parent):
+                raise _legacy_owner_mismatch(path, info)
+            raise Refused(f"OSW-BST-002 path={path}: Unexpected file owner")
         require(info.st_nlink == 1, f"OSW-BST-002 path={path}: Unexpected hardlink count")
         require(not (info.st_mode & 0o002), f"OSW-BST-002 path={path}: World-writable file")
         if private:
@@ -224,6 +242,10 @@ def regular(path, limit=MAX_FILE, private=False, allow_empty=False):
                 f"OSW-BST-002 path={path}: File size outside allowed bounds")
         data = stream.read(limit + 1)
     require(len(data) == info.st_size, f"OSW-BST-002 path={path}: Managed file changed during read")
+    final = path.lstat()
+    require((final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns, final.st_ctime_ns) ==
+            (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+            f"OSW-BST-002 path={path}: File changed during read")
     return data
 
 
@@ -366,6 +388,51 @@ def compose(root, *args):
     return result.stdout
 
 
+def namespace_host_id(mapping, namespace_id, label):
+    """Translate an ID in a verified container namespace into a host ID."""
+    require(type(namespace_id) is int and 0 <= namespace_id < 2**32,
+            f"Invalid Rspamd {label} namespace identity")
+    rows = []
+    for line in mapping.splitlines():
+        fields = line.split()
+        require(len(fields) == 3 and all(re.fullmatch(r"[0-9]+", value) for value in fields),
+                f"Cannot determine host-side Rspamd {label} mapping")
+        inside, host, count = map(int, fields)
+        require(count > 0 and inside + count <= 2**32 and host + count <= 2**32,
+                f"Invalid host-side Rspamd {label} mapping")
+        require(not any(inside < prior_inside + prior_count and prior_inside < inside + count
+                        for prior_inside, _, prior_count in rows),
+                f"Overlapping host-side Rspamd {label} mapping")
+        rows.append((inside, host, count))
+    matches = [host + namespace_id - inside for inside, host, count in rows
+               if inside <= namespace_id < inside + count]
+    require(len(matches) == 1, f"Rspamd {label} is not mapped into the host namespace")
+    return matches[0]
+
+
+def bind_rspamd_identity(identity):
+    """Install the already-verified host-side identity for Mailcow path checks."""
+    global WORKER_UID, WORKER_GID
+    require(isinstance(identity, dict) and type(identity.get("worker_uid")) is int
+            and type(identity.get("worker_gid")) is int,
+            "Rspamd worker identity unavailable")
+    WORKER_UID = identity.get("host_worker_uid", identity["worker_uid"])
+    WORKER_GID = identity.get("host_worker_gid", identity["worker_gid"])
+    require(type(WORKER_UID) is int and type(WORKER_GID) is int
+            and 0 <= WORKER_UID < 2**32 and 0 <= WORKER_GID < 2**32,
+            "Invalid host-side Rspamd worker identity")
+    require(WORKER_UID != 0 and WORKER_GID != 0,
+            "Rspamd worker maps to protected root ownership; no changes made")
+
+
+def host_worker_uid(identity):
+    return identity.get("host_worker_uid", identity["worker_uid"])
+
+
+def host_worker_gid(identity):
+    return identity.get("host_worker_gid", identity["worker_gid"])
+
+
 def worker_identity(root):
     version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
     match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
@@ -376,7 +443,42 @@ def worker_identity(root):
     gid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
     require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
             "Cannot determine non-root Rspamd worker identity")
-    return {"worker_uid": int(uid), "worker_gid": int(gid), "rspamd_version": match.group(1)}
+    project = strict_json(compose(root, "config", "--format", "json"))
+    project_name = project.get("name")
+    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode("ascii").split()
+    require(isinstance(project_name, str) and len(ids) == 1
+            and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]),
+            "Cannot identify the running Mailcow Rspamd container")
+    inspected = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]],
+                               capture_output=True, timeout=30, check=False,
+                               env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+    require(inspected.returncode == 0 and len(inspected.stdout) <= MAX_JSON,
+            "Cannot inspect the running Mailcow Rspamd container")
+    rows = strict_json(inspected.stdout)
+    require(isinstance(rows, list) and len(rows) == 1, "Invalid Mailcow Rspamd container identity")
+    row = rows[0]
+    labels = row.get("Config", {}).get("Labels", {})
+    require(row.get("State", {}).get("Running") is True
+            and labels.get("com.docker.compose.project") == project_name
+            and labels.get("com.docker.compose.service") == "rspamd-mailcow"
+            and not row.get("HostConfig", {}).get("Privileged"),
+            "Unexpected live Mailcow Rspamd container")
+    pid = row.get("State", {}).get("Pid")
+    require(type(pid) is int and pid > 0, "Cannot determine running Mailcow Rspamd process namespace")
+    process = Path("/proc") / str(pid)
+    try:
+        uid_map = (process / "uid_map").read_text(encoding="ascii")
+        gid_map = (process / "gid_map").read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        raise Refused("Cannot determine host-side Rspamd UID/GID mapping; no changes made") from None
+    worker_uid, worker_gid = int(uid), int(gid)
+    host_uid = namespace_host_id(uid_map, worker_uid, "UID")
+    host_gid = namespace_host_id(gid_map, worker_gid, "GID")
+    require(host_uid != OWNER and host_gid != 0,
+            "Rspamd worker maps to a protected host identity; no changes made")
+    return {"worker_uid": worker_uid, "worker_gid": worker_gid,
+            "host_worker_uid": host_uid, "host_worker_gid": host_gid,
+            "rspamd_version": match.group(1)}
 
 
 def preflight(root):
@@ -418,10 +520,12 @@ OVERRIDE_END = "# END OpenSigWeave shell compose mounts"
 def atomic(path, data, mode=0o600):
     trusted_directory(path.parent)
     orig_stat = None
+    original_acl = None
     if os.path.lexists(path):
         regular(path, LIMIT_JOURNAL, allow_empty=True)
         if _is_rspamd_local_conf(path):
             orig_stat = path.lstat()
+            original_acl = _legacy_acl_metadata(path, "file")["access_acl"]
     if data is None:
         path.unlink(missing_ok=True)
     else:
@@ -435,8 +539,24 @@ def atomic(path, data, mode=0o600):
                         pass
                 target_mode = stat.S_IMODE(orig_stat.st_mode) if orig_stat is not None else mode
                 os.fchmod(stream.fileno(), target_mode)
-                if orig_stat is not None and (orig_stat.st_uid != OWNER or orig_stat.st_gid != 0):
-                    os.fchown(stream.fileno(), orig_stat.st_uid, orig_stat.st_gid)
+                if orig_stat is not None:
+                    temporary_stat = os.fstat(stream.fileno())
+                    if (temporary_stat.st_uid, temporary_stat.st_gid) != (orig_stat.st_uid, orig_stat.st_gid):
+                        os.fchown(stream.fileno(), orig_stat.st_uid, orig_stat.st_gid)
+                if orig_stat is not None:
+                    try:
+                        if original_acl is None:
+                            os.removexattr(temporary, "system.posix_acl_access", follow_symlinks=False)
+                        else:
+                            os.setxattr(temporary, "system.posix_acl_access", bytes.fromhex(original_acl),
+                                        follow_symlinks=False)
+                    except OSError as error:
+                        if original_acl is None and error.errno in (errno.ENODATA, errno.ENOTSUP,
+                                                                    errno.EOPNOTSUPP, errno.EINVAL):
+                            pass
+                        else:
+                            raise Refused(f"OSW-ADP-029 path={json.dumps(str(path), ensure_ascii=True)} "
+                                          "reason=acl_preservation_failed; no changes made") from None
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -750,7 +870,7 @@ class Lifecycle:
         if not os.path.lexists(self.runtime_cache):
             self.runtime_cache.mkdir(mode=0o700)
             harden_osw_directory(self.runtime_cache, 0o700)
-            os.chown(self.runtime_cache, self.worker["worker_uid"], self.worker["worker_gid"])
+            os.chown(self.runtime_cache, host_worker_uid(self.worker), host_worker_gid(self.worker))
             fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 os.fsync(fd)
@@ -762,7 +882,7 @@ class Lifecycle:
         trusted_directory(self.runtime_cache.parent)
         info = self.runtime_cache.lstat()
         require(self.worker is not None and stat.S_ISDIR(info.st_mode)
-                and (info.st_uid, info.st_gid) == (self.worker["worker_uid"], self.worker["worker_gid"])
+                and (info.st_uid, info.st_gid) == (host_worker_uid(self.worker), host_worker_gid(self.worker))
                 and stat.S_IMODE(info.st_mode) == 0o700, "Unsafe Rspamd policy cache ownership")
 
     def runtime_files(self):
@@ -774,7 +894,8 @@ class Lifecycle:
             require(re.fullmatch(r"policy\.json(?:\.[a-f0-9]{32}\.tmp)?", path.name),
                     "Unexpected runtime cache file; no deletion permitted")
             info = path.lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == self.worker["worker_uid"]
+            require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) ==
+                    (host_worker_uid(self.worker), host_worker_gid(self.worker))
                     and info.st_nlink == 1 and not info.st_mode & 0o022 and info.st_size <= MAX_JSON,
                     "Unsafe runtime cache file")
             result.append(path)
@@ -1072,6 +1193,19 @@ def legacy_locations(root):
                for i, rel in enumerate(LEGACY_MODULES.values())}}
 
 
+def rspamd_identity_required(root):
+    rspamd = root / "data/conf/rspamd"
+    paths = (rspamd, rspamd / "plugins.d", rspamd / "lua", rspamd / "local.d",
+             rspamd / "override.d", rspamd / "custom", rspamd / "rspamd.conf.local",
+             rspamd / "local.d/opensigweave-policy",
+             *(rspamd / ("plugins.d" if name.endswith("/opensigweave.lua") else "lua") / Path(name).name
+               for name in FILES if name.startswith("rspamd/")))
+    for path in paths:
+        if os.path.lexists(path) and path.lstat().st_uid != OWNER:
+            return True
+    return False
+
+
 @contextlib.contextmanager
 def legacy_lock():
     # The old manager and old synchronizer use this exact transient lock.
@@ -1185,8 +1319,37 @@ def legacy_mountpoints():
     return paths
 
 
-def legacy_snapshot(path, allowed=None, *, verified_credential=None):
-    """Bounded root-owned legacy inventory plus one separately verified credential."""
+def _legacy_acl_metadata(item, kind):
+    result = {"access_acl": None, "default_acl": None}
+    if kind == "link":
+        return result
+    attributes = (("access_acl", "system.posix_acl_access"),)
+    if kind == "directory":
+        attributes += (("default_acl", "system.posix_acl_default"),)
+    for key, attribute in attributes:
+        try:
+            value = os.getxattr(item, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                continue
+            safe_path = json.dumps(str(item), ensure_ascii=True)
+            raise Refused(f"OSW-ADP-029 path={safe_path} reason=acl_metadata_unreadable; no changes made") from None
+        result[key] = value.hex()
+    return result
+
+
+def _legacy_owner_allowed(item, info, *, separately_verified=False, allow_rspamd_worker=True,
+                          recorded_rspamd_owner=False):
+    if info.st_uid == OWNER:
+        return True
+    is_rspamd = _is_mailcow_rspamd_dir(item) or _is_mailcow_rspamd_dir(item.parent)
+    return (not separately_verified and (recorded_rspamd_owner or (allow_rspamd_worker and is_rspamd))
+            and WORKER_UID is not None and (info.st_uid, info.st_gid) == (WORKER_UID, WORKER_GID))
+
+
+def legacy_snapshot(path, allowed=None, *, verified_credential=None, allow_rspamd_worker=True,
+                    include_metadata=True, worker_owned_paths=None, recorded_metadata_paths=None):
+    """Bounded root-owned legacy inventory plus a live-identity Rspamd exception."""
     trusted_directory(path.parent)
     mounted = legacy_mountpoints()
     require(not any(p == path or path in p.parents for p in mounted), "Legacy storage contains a mountpoint")
@@ -1199,9 +1362,13 @@ def legacy_snapshot(path, allowed=None, *, verified_credential=None):
         rel = str(item.relative_to(path))
         info = item.lstat()
         safe_path = json.dumps(str(item), ensure_ascii=True)
-        require(info.st_uid == OWNER,
-                f"OSW-ADP-029 path={safe_path} reason=owner_mismatch actual_uid={info.st_uid} expected_uid={OWNER}; no changes made")
         separately_verified = item == verified_credential
+        is_rspamd = _is_mailcow_rspamd_dir(item) or _is_mailcow_rspamd_dir(item.parent)
+        recorded_rspamd_owner = worker_owned_paths is not None and rel in worker_owned_paths
+        if not _legacy_owner_allowed(item, info, separately_verified=separately_verified,
+                                     allow_rspamd_worker=allow_rspamd_worker,
+                                     recorded_rspamd_owner=recorded_rspamd_owner):
+            raise _legacy_owner_mismatch(item, info, allow_rspamd_worker=allow_rspamd_worker)
         if separately_verified:
             # Registration has already authenticated this single root-only
             # file; keep its digest/mode in the transaction inventory while
@@ -1214,21 +1381,34 @@ def legacy_snapshot(path, allowed=None, *, verified_credential=None):
             counted += 1
         if stat.S_ISLNK(info.st_mode):
             require(item == path and allowed is None, "Unexpected link inside legacy storage")
-            rows[rel] = {"kind": "link", "target": os.readlink(item)}
+            row = {"kind": "link", "target": os.readlink(item)}
         elif stat.S_ISDIR(info.st_mode):
-            trusted_directory(item)
+            recorded_rspamd = recorded_metadata_paths is not None and rel in recorded_metadata_paths
+            if recorded_rspamd:
+                require(not info.st_mode & 0o002,
+                        f"OSW-ADP-029 path={safe_path} reason=world_writable_directory; no changes made")
+            else:
+                trusted_directory(item)
             require(allowed is not None and allowed(item, True), f"OSW-ADP-019 path={item}: Unknown legacy directory; no changes made")
-            rows[rel] = {"kind": "directory", "mode": stat.S_IMODE(info.st_mode)}
+            row = {"kind": "directory", "mode": stat.S_IMODE(info.st_mode)}
             for child in sorted(item.iterdir()):
                 visit(child)
         else:
             require(allowed is None or allowed(item, False), f"OSW-ADP-019 path={item}: Unknown legacy file; no changes made")
             total += info.st_size
             require(total <= 256 * 1024 * 1024, "Legacy storage exceeds migration inspection budget; review archived releases and backups")
-            raw = regular(item, LIMIT_JOURNAL, allow_empty=True)
-            rows[rel] = {"kind": "file", "mode": stat.S_IMODE(info.st_mode), "sha256": sha(raw)}
+            parent_rel = "." if item == path else str(item.parent.relative_to(path))
+            recorded_parent = recorded_metadata_paths is not None and parent_rel in recorded_metadata_paths
+            raw = regular(item, LIMIT_JOURNAL, allow_empty=True, check_parent=not recorded_parent,
+                          recorded_rspamd_owner=recorded_rspamd_owner)
+            row = {"kind": "file", "mode": stat.S_IMODE(info.st_mode), "sha256": sha(raw)}
             if separately_verified:
-                rows[rel]["auxiliary"] = "verified-registration-credential"
+                row["auxiliary"] = "verified-registration-credential"
+        if include_metadata and (is_rspamd or (recorded_metadata_paths is not None and rel in recorded_metadata_paths)):
+            row["owner_uid"] = info.st_uid
+            row["owner_gid"] = info.st_gid
+            row.update(_legacy_acl_metadata(item, row["kind"]))
+        rows[rel] = row
     visit(path)
     return rows
 
@@ -1242,8 +1422,18 @@ def legacy_tree_check(path, inventory, *, partial=False):
     verified = [path / rel for rel, row in inventory.items()
                 if row.get("auxiliary") == "verified-registration-credential"]
     require(len(verified) <= 1, "Invalid separately verified legacy credential count")
+    metadata = any("owner_uid" in row for row in inventory.values()) and all(
+        all(key in row for key in ("owner_uid", "owner_gid", "access_acl", "default_acl"))
+        for row in inventory.values() if "owner_uid" in row)
+    worker_owned_paths = {rel for rel, row in inventory.items()
+                          if metadata and row.get("owner_uid") == WORKER_UID
+                          and row.get("owner_gid") == WORKER_GID}
+    metadata_paths = {rel for rel, row in inventory.items() if "owner_uid" in row}
     actual = legacy_snapshot(path, allowed if inventory["."]["kind"] == "directory" else None,
-                             verified_credential=verified[0] if verified else None)
+                             verified_credential=verified[0] if verified else None,
+                             allow_rspamd_worker=False, include_metadata=metadata,
+                             worker_owned_paths=worker_owned_paths,
+                             recorded_metadata_paths=metadata_paths)
     require(all(inventory.get(key) == value for key, value in actual.items()) and (partial or actual == inventory),
             "Legacy migration resource changed; recovery requires local review")
     return actual
@@ -1341,6 +1531,20 @@ class LegacyMigration:
         require(inventory.get(relative, {}).get("sha256") == record["preserved_secret"]["sha256"],
                 "Invalid preserved adapter credential inventory")
         return actual
+
+    def verify_reference_acl(self, record):
+        if "reference_acl" not in record:
+            return  # Compatibility with an already-created pre-ACL journal.
+        expected = record["reference_acl"]
+        require(expected is None or (isinstance(expected, str) and len(expected) <= 131072
+                                     and len(expected) % 2 == 0
+                                     and re.fullmatch(r"[0-9a-f]*", expected)),
+                "Invalid Rspamd ACL record in migration journal")
+        path = self.life.paths["reference"]
+        actual = _legacy_acl_metadata(path, "file")["access_acl"]
+        require(actual == expected,
+                f"OSW-ADP-029 path={json.dumps(str(path), ensure_ascii=True)} "
+                "reason=acl_changed_during_migration; no changes made")
 
     def rehome_preserved_secret(self, record, inventory):
         target = self.preserved_secret_path(record)
@@ -1458,6 +1662,9 @@ class LegacyMigration:
         return mounts
 
     def audit(self, credentials, target, desired):
+        global MAILCOW_ROOT
+        MAILCOW_ROOT = self.root
+        bind_rspamd_identity(self.life.worker)
         p = self.paths
         local = os.path.lexists(p["store"])
         global_names = ("etc_manager", "etc_mailcow", "global_runtime", "global_releases", "global_data")
@@ -1652,6 +1859,7 @@ class LegacyMigration:
                 "preserved_secret": preserved_secret,
                 "reference": base64.b64encode(raw).decode("ascii"), "clean": base64.b64encode(clean).decode("ascii"),
                 "reference_mode": stat.S_IMODE(self.life.paths["reference"].stat().st_mode),
+                "reference_acl": _legacy_acl_metadata(self.life.paths["reference"], "file")["access_acl"],
                 "installation_id": installation_id,
                 "policy_generated_at": previous_policy["generated_at"] if previous_policy else None,
                 "policy_version": previous_policy["policy_version"] if previous_policy else None}, baseline
@@ -1683,12 +1891,25 @@ class LegacyMigration:
         require(type(worker["worker_uid"]) is int and type(worker["worker_gid"]) is int and
                 0 <= worker["worker_uid"] < 2**31 and 0 <= worker["worker_gid"] < 2**31 and
                 isinstance(worker["rspamd_version"], str), "Invalid recovery worker identity")
+        require(("host_worker_uid" not in worker or type(worker["host_worker_uid"]) is int)
+                and ("host_worker_gid" not in worker or type(worker["host_worker_gid"]) is int)
+                and 0 <= host_worker_uid(worker) < 2**32 and 0 <= host_worker_gid(worker) < 2**32,
+                "Invalid recovery host-side Rspamd identity")
         self.life.worker = worker
+        bind_rspamd_identity(worker)
         return record
 
     def prepare(self, record):
         import base64
         require(not os.path.lexists(self.directory), "Interrupted migration; run rollback before changes")
+        quarantine_device = self.directory.parent.stat().st_dev
+        for name, inventory in record["entries"].items():
+            source = self.paths[name]
+            if _is_mailcow_rspamd_dir(source) or _is_mailcow_rspamd_dir(source.parent):
+                info = source.lstat()
+                require(info.st_dev == quarantine_device,
+                        f"OSW-ADP-029 path={json.dumps(str(source), ensure_ascii=True)} "
+                        "reason=rspamd_cross_device_move_not_safe; no changes made")
         self.directory.mkdir(mode=0o700)
         harden_osw_directory(self.directory, 0o700)
         sync_directory(self.directory.parent)
@@ -1716,10 +1937,12 @@ class LegacyMigration:
                 shutil.move(str(source), str(dest))
             sync_directory(source.parent)
             sync_directory(self.directory)
+            legacy_tree_check(dest, inventory)
             if name == "global_data" and record.get("preserved_secret") is not None:
                 self.rehome_preserved_secret(record, inventory)
         old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
         require(self.life.read("reference") == old, "Legacy configuration changed during migration")
+        self.verify_reference_acl(record)
         self.life.put("reference", clean, record["reference_mode"])
         legacy_systemctl("daemon-reload")
 
@@ -1772,6 +1995,7 @@ class LegacyMigration:
                 legacy_tree_check(source, inventory)
         old, clean = base64.b64decode(record["reference"], validate=True), base64.b64decode(record["clean"], validate=True)
         require(self.life.read("reference") in (old, clean), "External Rspamd configuration change; recovery refused")
+        self.verify_reference_acl(record)
         for name in sorted(record["entries"], key=lambda n: record["entries"][n]["."]["kind"] != "directory"):
             source, dest = self.paths[name], self.directory / name
             if os.path.lexists(dest):
@@ -1793,6 +2017,7 @@ class LegacyMigration:
 
     def finalize(self, record):
         require(record["phase"] == "activated", "Migration activation has not been committed")
+        self.verify_reference_acl(record)
         state = self.life.state()
         require(state and state["active"], "New adapter state is missing; retain legacy quarantine")
         self.life.verify(state, self.life.credentials())
@@ -1807,6 +2032,9 @@ class LegacyMigration:
                 continue
             actual = legacy_tree_check(item, inventory, partial=True)
             for rel, row in sorted(actual.items(), key=lambda entry: (len(Path(entry[0]).parts), entry[0]), reverse=True):
+                latest = legacy_tree_check(item, inventory, partial=True)
+                require(latest.get(rel) == row,
+                        "Legacy migration artifact changed before cleanup; retained for local review")
                 path = item / rel
                 if row["kind"] == "directory":
                     path.rmdir()
@@ -2281,6 +2509,11 @@ def main(script, argv):
                         migration.finalize(record)
                         print("Committed migration cleanup completed; SMTP unverified")
                 return 0
+        if (life.worker is None
+                and (os.path.lexists(life.store) or args.action in ("install", "repair")
+                     or rspamd_identity_required(root))):
+            life.worker = worker_identity(root)
+            bind_rspamd_identity(life.worker)
         if legacy_present(root, life.store, managed=True):
             require(args.action in ("install", "repair"), "Legacy installation detected; run a complete Engine-generated install or repair command after old manager verify")
             require(not os.path.lexists(life.paths["state"]) and not os.path.lexists(life.journal),
@@ -2304,7 +2537,7 @@ def main(script, argv):
                          for logical, asset in zip(FILES, ASSETS)}
             require(life.read("script") in (None, files[SCRIPT]), "Untracked root management script; no overwrite")
             with legacy_lock():
-                life.worker = worker_identity(root)
+                bind_rspamd_identity(life.worker)
                 # Local legacy overrides are exact symlinks; their protected
                 # content and effective/live project are checked by audit.
                 regular(root / "docker-compose.yml")
@@ -2317,7 +2550,9 @@ def main(script, argv):
                 migration.migrate(credentials, target, desired, policy, files)
             return 0
         if os.path.lexists(life.store) or args.action in ("install", "repair"):
-            life.worker = worker_identity(root)
+            if life.worker is None:
+                life.worker = worker_identity(root)
+                bind_rspamd_identity(life.worker)
         # Recovery is only available to a trusted root operator. Read-only
         # commands never recreate a service as a side effect.
         if os.path.lexists(life.journal):
