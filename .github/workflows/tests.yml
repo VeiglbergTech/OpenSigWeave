@@ -213,6 +213,9 @@ jobs:
 
   browser_e2e:
     name: Browser and container integration (${{ matrix.arch }})
+    permissions:
+      contents: read
+      packages: read
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -228,6 +231,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
