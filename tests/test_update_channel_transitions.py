@@ -30,6 +30,31 @@ class UpdateChannelTransitionTests(unittest.TestCase):
             mock_apply.assert_called_once()
             self.assertEqual(mock_apply.call_args.args[0], "beta")
 
+    def test_managed_expected_beta_target_refuses_a_moved_branch_head(self):
+        expected = "b" * 40
+        with patch.object(um, "bundle_mode", return_value=False), \
+             patch.object(um, "current_channel", return_value="beta"), \
+             patch.object(um, "current_sha", return_value="a" * 40), \
+             patch.object(um, "ensure_no_incomplete_update"), \
+             patch.object(um, "pristine"), \
+             patch.object(um, "remote_sha", return_value="c" * 40), \
+             patch.object(um, "apply_update") as mock_apply:
+            self.assertEqual(um.main(["--beta", "--expected-target", expected, "--yes"]), 4)
+            mock_apply.assert_not_called()
+
+    def test_managed_expected_beta_target_is_passed_as_exact_update_revision(self):
+        expected = "b" * 40
+        with patch.object(um, "bundle_mode", return_value=False), \
+             patch.object(um, "current_channel", return_value="beta"), \
+             patch.object(um, "current_sha", return_value="a" * 40), \
+             patch.object(um, "ensure_no_incomplete_update"), \
+             patch.object(um, "pristine"), \
+             patch.object(um, "remote_sha", return_value=expected), \
+             patch.object(um, "apply_update") as mock_apply:
+            self.assertEqual(um.main(["--beta", "--expected-target", expected, "--yes"]), 0)
+            mock_apply.assert_called_once()
+            self.assertEqual(mock_apply.call_args.args[:2], ("beta", expected))
+
     def test_explicit_stable_switches_beta_to_main_and_rejects_conflicting_flags(self):
         self.assertEqual(um.main(["--beta", "--stable"]), 4)
         fake_sha = "a" * 40

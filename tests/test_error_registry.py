@@ -111,3 +111,12 @@ class ErrorRegistryTests(unittest.TestCase):
         match = re.search(r"const OSW_KNOWN_CODES = new Set\((\[[^\n]+\])\);", source)
         self.assertIsNotNone(match)
         self.assertEqual(set(json.loads(match.group(1))), ALL_CODES)
+
+    def test_engine_lifecycle_recovery_code_is_registered_and_documented(self):
+        from pathlib import Path
+        from core.error_registry import ALL_CODES, EXTERNAL_CODES
+        code = "OSW-LIF-001"
+        docs = (Path(__file__).resolve().parents[1] / "docs/ERROR_CODES.md").read_text()
+        self.assertIn(code, ALL_CODES)
+        self.assertIn(code, EXTERNAL_CODES)
+        self.assertEqual(sum(line.startswith(f"| {code} |") for line in docs.splitlines()), 1)

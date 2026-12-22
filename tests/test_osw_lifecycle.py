@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
 import json
+from io import StringIO
 import os
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from scripts import lifecycle_metadata as m
 from scripts import osw_lifecycle as cli
+from scripts import lifecycle_journal as journal_api
 
 
 def fixture(channel="beta"):
@@ -84,6 +86,21 @@ class LifecycleCliTests(unittest.TestCase):
         for arguments in (["update", "--beta", "--stable"], ["update", "--check", "--dry-run"], ["repair", "--beta"], ["repair", "--stable"]):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 cli._args(arguments)
+
+    def test_new_update_operation_reports_structured_engine_journal_code(self):
+        from scripts.lifecycle_journal import begin
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            error = StringIO()
+            with patch.object(cli, "ROOT", root), patch.object(cli, "JOURNAL", journal), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, redirect_stderr(error):
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--beta"]), 4)
+            self.assertIn("OSW-LIF-001", error.getvalue())
+            self.assertTrue(journal.exists())
 
     def test_updater_bootstrap_restart_precedes_lifecycle_recovery(self):
         class Restarted(Exception):
@@ -424,7 +441,9 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_legacy.inspect_legacy",
                 return_value={**verified, "git_commit": "d" * 40}):
             self.assertEqual(cli._update_verified_beta(record, cli._args(["update"])), 0)
-            execute.assert_called_once_with("update_manager.py", "--beta")
+            execute.assert_called_once_with(
+                "update_manager.py", "--beta", "--expected-target", "d" * 40
+            )
             begin.assert_called_once()
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["git_commit"], "d" * 40)
@@ -725,6 +744,93 @@ class LifecycleCliTests(unittest.TestCase):
             self.assertFalse(journal.exists())
             self.assertEqual(m.read(metadata), target)
 
+    def test_beta_update_resume_retries_only_untouched_preflight_across_beta_versions(self):
+        from scripts.lifecycle_journal import begin, read_transaction
+        old_commit, target_commit = "a" * 40, "d" * 40
+        for version in ("2026.11-beta", "2026.12-beta"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as work:
+                record = {**fixture("beta"), "version": version,
+                          "git_commit": old_commit, "compose_project": "osw-existing"}
+                target = {**record, "git_commit": target_commit,
+                          "last_successful_operation": "update"}
+                folder = Path(work) / ".opensigweave"
+                journal = folder / "lifecycle-transaction.json"
+                metadata = folder / "lifecycle.json"
+                m.atomic_write(metadata, record)
+                begin(journal, operation="update", target_channel="beta",
+                      target_commit=target_commit)
+                with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(
+                        cli, "METADATA", metadata), patch(
+                        "scripts.deploy_common.exclusive_lock") as lock, patch(
+                        "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                        "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                        "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                        "scripts.deploy_common.pristine"), patch(
+                        "scripts.deploy_common.current_sha", return_value=old_commit), patch(
+                        "scripts.deploy_common.remote_sha", return_value=target_commit), patch(
+                        "scripts.deploy_common.parse_env", return_value={}), patch(
+                        "scripts.lifecycle_compose.assert_beta_pinned"), patch.object(
+                        cli, "_execute", return_value=0) as execute, patch(
+                        "scripts.lifecycle_legacy.inspect_legacy", side_effect=[record, target]):
+                    lock.return_value.__enter__ = lambda *a: None
+                    lock.return_value.__exit__ = lambda *a: None
+                    self.assertEqual(cli.main(["update", "--resume"]), 0)
+                    execute.assert_called_once_with(
+                        "update_manager.py", "--beta", "--expected-target", target_commit
+                    )
+                self.assertFalse(journal.exists())
+                self.assertEqual(m.read(metadata), target)
+
+    def test_preflight_resume_preserves_engine_journal_when_target_moved(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        target_commit = "d" * 40
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal, metadata = folder / "lifecycle-transaction.json", folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit=target_commit)
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch(
+                    "scripts.deploy_common.remote_sha", return_value="e" * 40), patch.object(
+                    cli, "_execute") as execute:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+                execute.assert_not_called()
+            self.assertTrue(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_preflight_resume_requires_old_deployment_identity_and_preflight_stage(self):
+        from scripts.lifecycle_journal import begin, advance
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal, metadata = folder / "lifecycle-transaction.json", folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            advance(journal, expected_stage="preflight", next_stage="backup-verified")
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch(
+                    "scripts.lifecycle_legacy.read_update_journal", return_value=None), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=record["git_commit"]), patch.object(
+                    cli, "_execute") as execute:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+                execute.assert_not_called()
+            self.assertTrue(journal.exists())
+
     def test_beta_update_resume_does_not_override_legacy_incomplete_migration(self):
         from scripts.lifecycle_journal import begin
         record = {**fixture("beta"), "compose_project": "osw-existing"}
@@ -735,14 +841,80 @@ class LifecycleCliTests(unittest.TestCase):
             m.atomic_write(metadata, record)
             begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
             with patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), patch(
-                    "scripts.deploy_common.exclusive_lock") as lock, patch(
-                    "scripts.lifecycle_legacy.read_update_journal",
-                    return_value={"stage": "migration-snapshot"}), patch.object(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch.object(
+                    journal_api, "read_updater_transaction", return_value={
+                        "channel": "beta", "stage": "migration-snapshot",
+                        "installed": record["git_commit"], "target": "d" * 40,
+                        "backup": {"status": "verified"},
+                    }), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value="d" * 40), patch.object(
                     cli, "_execute") as execute:
                 lock.return_value.__enter__ = lambda *a: None
                 lock.return_value.__exit__ = lambda *a: None
                 self.assertEqual(cli.main(["update", "--resume"]), 4)
                 execute.assert_not_called()
+            self.assertTrue(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_beta_update_resume_delegates_matching_completed_engine_migration(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        target_commit = "d" * 40
+        target = {**record, "git_commit": target_commit,
+                  "last_successful_operation": "update"}
+        inner = {"channel": "beta", "stage": "migration-complete",
+                 "installed": record["git_commit"], "target": target_commit,
+                 "backup": {"status": "verified"}}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal, metadata = folder / "lifecycle-transaction.json", folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit=target_commit)
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch.object(
+                    journal_api, "read_updater_transaction", return_value=inner), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=target_commit), patch.object(
+                    cli, "_execute", return_value=0) as execute, patch(
+                    "scripts.lifecycle_legacy.inspect_legacy", return_value=target):
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 0)
+                execute.assert_called_once_with("update_manager.py", "--resume")
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), target)
+
+    def test_completed_engine_resume_keeps_journals_when_health_recovery_fails(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        target_commit = "d" * 40
+        inner = {"channel": "beta", "stage": "restart-verify",
+                 "installed": record["git_commit"], "target": target_commit,
+                 "backup": {"status": "verified"}}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / ".opensigweave"
+            journal, metadata = folder / "lifecycle-transaction.json", folder / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit=target_commit)
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), patch.object(
+                    cli, "METADATA", metadata), patch(
+                    "scripts.deploy_common.exclusive_lock") as lock, patch.object(
+                    journal_api, "read_updater_transaction", return_value=inner), patch(
+                    "scripts.deploy_common.bundle_mode", return_value=False), patch(
+                    "scripts.deploy_common.current_channel", return_value="beta"), patch(
+                    "scripts.deploy_common.pristine"), patch(
+                    "scripts.deploy_common.current_sha", return_value=target_commit), patch.object(
+                    cli, "_execute", return_value=7) as execute:
+                lock.return_value.__enter__ = lambda *a: None
+                lock.return_value.__exit__ = lambda *a: None
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+                execute.assert_called_once_with("update_manager.py", "--resume")
             self.assertTrue(journal.exists())
             self.assertEqual(m.read(metadata), record)
 

@@ -42,12 +42,109 @@ journal creation, **do not remove this journal manually to retry**.
 
 The newer lifecycle journal and the older updater's
 `.git/opensigweave-update-state.json` are separate. If the older journal is
-present, `update --resume` refuses to override it. Follow the verified
-existing updater recovery process instead. Neither unified resume command
-reruns Alembic, performs a source checkout, changes containers, or repairs
-damaged data. Both only close a lifecycle transaction after independently
-verifying that the running target is already healthy and matches the approved
-source/Compose/image identity.
+present, the unified resume path accepts only a matching Beta update journal
+whose stage is `migration-complete` or `restart-verify`. It delegates to the
+legacy updater's existing integrity-checked resume, then independently
+verifies the live target before closing the outer Engine journal. It does not
+resume a Mailcow adapter migration or alter adapter journals.
+
+An Engine update transaction still at `preflight` can be retried only when the
+legacy updater journal is absent, source and live deployment still match the
+previously recorded Engine metadata, the transaction is for the same Beta
+target currently published, and all image, schema, Compose and health checks
+pass. The retry retains the original journal and target commit. A stage beyond
+`preflight`, a changed target, changed deployment identity or any Engine
+updater journal outside the two verified completion stages blocks recovery.
+The Engine journal is never removed to make a retry possible.
+
+The Mailcow adapter transaction is a third, independent state: its journal is
+under the Mailcow root at `data/conf/.osw-adapter-migration/journal.json`.
+Engine lifecycle recovery neither reads nor clears that file. Adapter
+recovery must use the adapter's verified code and preserve its quarantine and
+credentials.
+
+Neither unified resume path repeats Alembic, performs a source checkout on a
+preflight retry, or clears an adapter journal. It does not repair damaged
+data. If migration completion is not proven, preserve both Engine journals,
+the verified backup, images and any Mailcow quarantine for isolated review.
+
+### Read-only transaction diagnostics
+
+Run these commands in the Engine checkout root. They show only transaction
+identity and permission metadata; they do not print `.env`, backup contents,
+credential material or journal integrity snapshots.
+
+```bash
+sudo stat -c '%n type=%F uid=%u gid=%g mode=%a size=%s' \
+  .opensigweave/lifecycle-transaction.json \
+  .opensigweave/lifecycle.json \
+  .git/opensigweave-update-state.json \
+  .git/opensigweave-deployment.lock 2>/dev/null || true
+sudo python3 - <<'PY'
+import json, os, stat
+from pathlib import Path
+
+for name in (".opensigweave/lifecycle-transaction.json",
+             ".opensigweave/lifecycle.json",
+             ".git/opensigweave-update-state.json"):
+    path = Path(name)
+    directory_fd = file_fd = None
+    try:
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        file_fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536:
+            print(f"{name}: unsafe type/mode/size; leave untouched")
+            continue
+        with os.fdopen(file_fd, "r", encoding="utf-8") as handle:
+            file_fd = None
+            data = json.load(handle)
+    except FileNotFoundError:
+        print(f"{name}: absent")
+        continue
+    except (OSError, ValueError, UnicodeError):
+        print(f"{name}: unreadable or invalid; leave untouched")
+        continue
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
+    if name.endswith("lifecycle-transaction.json"):
+        fields = ("format", "operation", "stage", "target_channel", "target_commit")
+    elif name.endswith("lifecycle.json"):
+        fields = ("schema", "channel", "version", "git_commit", "image_id",
+                  "database_schema_version", "effective_compose_sha256")
+    else:
+        fields = ("channel", "stage", "installed", "target")
+        backup = data.get("backup") if isinstance(data, dict) else None
+        print(f"{name}: backup_status={backup.get('status', 'unknown') if isinstance(backup, dict) else 'unknown'}")
+    if isinstance(data, dict):
+        print(name + ": " + " ".join(f"{key}={data.get(key, '<absent>')}" for key in fields))
+        if name.endswith("lifecycle.json"):
+            print(name + f": compose_project_present={bool(data.get('compose_project'))}")
+    else:
+        print(f"{name}: invalid record shape; leave untouched")
+PY
+```
+
+To inspect Mailcow adapter state, run `stat` on
+`<MAILCOW_ROOT>/data/conf/.osw-adapter-migration/journal.json` and the
+quarantine directory on the Mailcow host. Do not `cat`, edit, delete, move or
+change permissions on either journal or the quarantine. Their absence does
+not prove that an Engine transaction completed, and their presence does not
+authorize clearing an Engine journal.
+
+### Supported resume procedure
+
+After the exact Engine updater code has passed CI and is available on the
+approved Beta channel, use `./osw.sh update --resume` with no channel or
+deployment flags. It resumes only a healthy, verified target, a legacy Engine
+updater state with proven migration completion, or an untouched outer
+preflight as described above. For any other stage, do not run
+`./osw.sh update --beta`, `./osw.sh repair`, or lower-level migration
+commands. Preserve the journal and quarantine and follow the installed
+backup/runbook escalation process.
 
 ### Manual escalation cases
 

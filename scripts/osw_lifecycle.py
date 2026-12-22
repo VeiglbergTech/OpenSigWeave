@@ -31,6 +31,11 @@ class LifecycleBlocked(Exception):
     pass
 
 
+def _recovery_block(reason: str) -> LifecycleBlocked:
+    """Return the stable host lifecycle diagnostic without exposing state."""
+    return LifecycleBlocked(f"OSW-LIF-001 {reason}")
+
+
 def _execute(script: str, *args: str) -> int:
     """Delegate only to existing audited managers, preserving exit status."""
     code_root = Path(os.environ.get("OSW_CODE_ROOT", ROOT)).resolve()
@@ -67,7 +72,10 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     read_mode.add_argument("--check", action="store_true")
     read_mode.add_argument("--dry-run", action="store_true")
     read_mode.add_argument("--prefetch", action="store_true")
-    read_mode.add_argument("--resume", action="store_true")
+    read_mode.add_argument(
+        "--resume", action="store_true",
+        help="Resume a verified healthy Beta update or retry an untouched preflight transaction",
+    )
     update.add_argument("--yes", action="store_true")
     update.add_argument("--approve-breaking", action="store_true")
     update.add_argument("--continue-without-backup", action="store_true")
@@ -230,7 +238,8 @@ def _install_verified_beta() -> None:
     finalize(JOURNAL, METADATA, inspected)
 
 
-def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
+def _update_verified_beta(record: dict, args: argparse.Namespace, *,
+                          pending_target: str | None = None) -> int:
     """Commit a same-channel Beta update only after the legacy updater's own
     backup, migration integrity, image identity, health and journal gates pass.
 
@@ -240,16 +249,16 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     try:
         from scripts import deploy_common as host
         from scripts.lifecycle_compose import assert_beta_pinned
-        from scripts.lifecycle_journal import begin, advance, finalize
+        from scripts.lifecycle_journal import begin, advance, finalize, read_transaction
         from scripts.lifecycle_legacy import inspect_legacy
     except ModuleNotFoundError:
         import deploy_common as host
         from lifecycle_compose import assert_beta_pinned
-        from lifecycle_journal import begin, advance, finalize
+        from lifecycle_journal import begin, advance, finalize, read_transaction
         from lifecycle_legacy import inspect_legacy
     if host.bundle_mode() or host.current_channel() != "beta":
         raise LifecycleBlocked("Managed Beta updates require the authorized Beta source checkout")
-    if args.skip_start or args.resume:
+    if args.skip_start or (args.resume and pending_target is None):
         raise LifecycleBlocked("Managed Beta updates require verified post-update health before committing metadata")
     # Explicitly refuse insecure source selectors or environment overrides.
     host.pristine()
@@ -263,6 +272,18 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
         pass
     if not isinstance(remote, str) or not __import__("re").fullmatch(r"[a-f0-9]{40}", remote):
         raise LifecycleBlocked("Beta target is not an exact Git commit")
+    if pending_target is not None:
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None or transaction["operation"] != "update"
+                or transaction["stage"] != "preflight"
+                or transaction["target_channel"] != "beta"
+                or transaction["target_commit"] != pending_target):
+            raise _recovery_block("pending Engine transaction is not an untouched Beta update preflight")
+        if remote != pending_target:
+            raise _recovery_block(
+                "authorized Beta target changed since the pending transaction; preserve the journal for review"
+            )
+        remote = pending_target
     options: list[str] = ["--beta"]
     for enabled, flag in (
         (args.yes, "--yes"),
@@ -274,16 +295,20 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     if args.continue_without_backup and not args.yes:
         raise LifecycleBlocked("An explicit unbacked update requires --yes")
     # Provenance and lifecycle transaction identity are durable before the
-    # audited updater may check out any source or touch persistent data.
-    begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
-    result = _execute("update_manager.py", *options)
+    # audited updater may check out any source or touch persistent data. A
+    # recovery retry retains the original outer journal and target.
+    if pending_target is None:
+        begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
+    result = _execute("update_manager.py", *options, "--expected-target", remote)
     if result != 0:
-        raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
+        raise _recovery_block(
+            "Beta updater did not complete; retain Engine and legacy updater journals for verified recovery"
+        )
     inspected = inspect_legacy()
     if (inspected["channel"] != "beta"
             or inspected["git_commit"] != remote
             or inspected.get("compose_project") != record["compose_project"]):
-        raise LifecycleBlocked("Updated Beta provenance differs from approved target")
+            raise _recovery_block("updated Beta provenance differs from the pending transaction target")
     inspected["last_successful_operation"] = "update"
     # The legacy updater already verified backup policy, migration integrity,
     # image and running container before returning a successful exit code.
@@ -495,22 +520,21 @@ def _resume_verified_beta_repair(record: dict) -> int:
 
 
 def _resume_verified_beta_update(record: dict) -> int:
-    """Complete an interrupted outer Beta transaction only if the legacy
-    updater already finished and the exact target is running and healthy.
+    """Resume only an evidenced Beta transaction without repeating migration.
 
-    It must NEVER repeat a migration, fetch code, rebuild images or clear the
-    older update journal. A pending legacy journal requires its own separate
-    verified recovery procedure before this one can finish.
+    The legacy updater may finish a migration-complete/restart-verify state
+    under its own gates. An untouched outer preflight may retry only when the
+    previous deployment remains exactly verified and no inner journal exists.
     """
     import re
     try:
         from scripts import deploy_common as host
-        from scripts.lifecycle_journal import advance, finalize, read_transaction
-        from scripts.lifecycle_legacy import inspect_legacy, read_update_journal
+        from scripts.lifecycle_journal import advance, finalize, read_transaction, read_updater_transaction
+        from scripts.lifecycle_legacy import inspect_legacy
     except ModuleNotFoundError:
         import deploy_common as host
-        from lifecycle_journal import advance, finalize, read_transaction
-        from lifecycle_legacy import inspect_legacy, read_update_journal
+        from lifecycle_journal import advance, finalize, read_transaction, read_updater_transaction
+        from lifecycle_legacy import inspect_legacy
     with host.exclusive_lock():
         transaction = read_transaction(JOURNAL)
         if (transaction is None or transaction["operation"] != "update"
@@ -521,19 +545,65 @@ def _resume_verified_beta_update(record: dict) -> int:
         target = transaction["target_commit"]
         if not re.fullmatch(r"[a-f0-9]{40}", target):
             raise LifecycleBlocked("Untrusted Beta recovery target")
-        if read_update_journal() is not None:
-            raise LifecycleBlocked(
-                "Legacy update journal still exists; verified migration recovery must finish first"
-            )
         if host.bundle_mode() or host.current_channel() != "beta":
             raise LifecycleBlocked("Cannot verify official Beta checkout for recovery")
         host.pristine()
-        if host.current_sha() != target:
-            raise LifecycleBlocked("Actual source revision differs from pending target")
+        current = host.current_sha()
         for key in ("OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
                     "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
             if key in os.environ:
                 raise LifecycleBlocked("Beta update recovery refuses Docker/Compose host override: " + key)
+        try:
+            engine_update = read_updater_transaction(
+                ROOT / ".git" / "opensigweave-update-state.json"
+            )
+        except Exception as exc:
+            raise _recovery_block(
+                "Engine updater journal is invalid or unreadable; preserve it for review"
+            ) from exc
+        if engine_update is not None:
+            if (engine_update["channel"] != "beta"
+                    or engine_update["target"] != target
+                    or engine_update["installed"] != record["git_commit"]):
+                raise _recovery_block(
+                    "Engine updater journal identity differs from the outer transaction; preserve both journals"
+                )
+            if engine_update["stage"] not in ("migration-complete", "restart-verify"):
+                raise _recovery_block(
+                    "Engine updater journal does not prove migration completion; preserve journals and "
+                    "use isolated recovery review"
+                )
+            if current != target:
+                raise _recovery_block(
+                    "Engine updater journal proves migration completion but the source is not its exact target"
+                )
+            # The legacy updater independently rechecks its integrity snapshot,
+            # config fingerprint, target provenance and health before it can
+            # clear its own journal. The outer Engine journal stays in place
+            # until that strict resume and a second deployment inspection pass.
+            result = _execute("update_manager.py", "--resume")
+            if result != 0:
+                raise _recovery_block(
+                    "verified Engine updater resume did not complete; both journals are retained"
+                )
+        elif current == record["git_commit"]:
+            # The outer Engine transaction is still at its initial stage and
+            # the previously committed deployment is unchanged. With no
+            # lower-level updater journal, this proves the updater never
+            # crossed its durable source-switch boundary. Reuse the same
+            # journal and exact target; never begin a second transaction.
+            if transaction["stage"] != "preflight":
+                raise _recovery_block(
+                    "source is still at the previous deployment but the Engine journal is beyond preflight"
+                )
+            _verify_recorded_deployment(record)
+            print("Verified untouched Engine update preflight; retrying the recorded Beta target")
+            return _update_verified_beta(record, _args(["update", "--resume"]),
+                                         pending_target=target)
+        elif current != target:
+            raise _recovery_block(
+                "source matches neither the previous deployment nor the pending Beta target"
+            )
         # The independent observer checks a healthy running target, OCI
         # provenance, matching Compose image, PostgreSQL and Alembic head.
         actual = inspect_legacy()
@@ -618,7 +688,10 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
                     or args.continue_without_backup or args.skip_start):
                 raise LifecycleBlocked("Update resume cannot include channel or deployment mutation flags")
             return _resume_verified_beta_update(record)
-        raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
+        raise _recovery_block(
+            "unresolved Engine lifecycle transaction: inspect recovery state; use update --resume "
+            "only for a verified healthy target or an untouched preflight retry"
+        )
     record = read(METADATA)
     if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
         raise LifecycleBlocked("No interrupted lifecycle transaction exists")

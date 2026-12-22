@@ -23,6 +23,48 @@ def record():
 
 
 class JournalTests(unittest.TestCase):
+    def test_updater_journal_read_is_strict_and_keeps_historical_backup_shape(self):
+        import json
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "private"
+            folder.mkdir(mode=0o700)
+            path = folder / "opensigweave-update-state.json"
+            data = {"channel": "beta", "stage": "migration-complete",
+                    "installed": "a" * 40, "target": "b" * 40, "backup": "backup-key"}
+            path.write_text(json.dumps(data))
+            path.chmod(0o600)
+            actual = j.read_updater_transaction(path)
+            self.assertEqual(actual["stage"], "migration-complete")
+            self.assertEqual(actual["backup"], {"status": "verified", "file_key": "backup-key"})
+            self.assertEqual(json.loads(path.read_text()), data)
+
+    def test_updater_journal_rejects_bad_permissions_identity_and_symlinks(self):
+        import json
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "private"
+            folder.mkdir(mode=0o700)
+            path = folder / "opensigweave-update-state.json"
+            valid = {"channel": "beta", "stage": "migration-complete",
+                     "installed": "a" * 40, "target": "b" * 40,
+                     "backup": {"status": "verified"}}
+            path.write_text(json.dumps(valid))
+            path.chmod(0o644)
+            with self.assertRaises(MetadataError):
+                j.read_updater_transaction(path)
+            path.chmod(0o600)
+            for key, value in (("stage", "invalid"), ("target", "untrusted"),
+                               ("channel", "stable")):
+                bad = dict(valid)
+                bad[key] = value
+                path.write_text(json.dumps(bad))
+                path.chmod(0o600)
+                with self.subTest(key=key), self.assertRaises(MetadataError):
+                    j.read_updater_transaction(path)
+            path.unlink()
+            path.symlink_to(folder)
+            with self.assertRaises(MetadataError):
+                j.read_updater_transaction(path)
+
     def test_create_private_and_block_duplicate(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "private"

@@ -19,9 +19,52 @@ except ImportError:
     from lifecycle_metadata import MetadataError, atomic_write, read, validate
 
 MAX_BYTES = 16384
+UPDATE_MAX_BYTES = 65536
 STAGES = frozenset({"preflight", "backup-verified", "artifact-verified",
                     "migration", "restart-verify", "commit-metadata"})
 OPERATIONS = frozenset({"install", "update", "switch", "repair", "legacy-adoption"})
+UPDATE_STAGES = frozenset({"source-switch", "migration", "migration-snapshot",
+                           "migration-complete", "restart-verify"})
+
+
+def read_updater_transaction(path: Path) -> dict | None:
+    """Strictly inspect the legacy Engine updater journal without changing it."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise MetadataError("Unsafe update journal")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise MetadataError("Unsafe update journal") from exc
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode)
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size > UPDATE_MAX_BYTES):
+            raise MetadataError("Untrusted update journal file type, mode or size")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            record = json.load(handle)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        raise MetadataError("Unreadable update journal") from exc
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if not isinstance(record, dict):
+        raise MetadataError("Invalid update journal format")
+    if (record.get("channel") not in ("dev", "beta", "main")
+            or record.get("stage") not in UPDATE_STAGES
+            or any(not isinstance(record.get(key), str) or not re.fullmatch(
+                r"[a-f0-9]{40,64}", record[key]) for key in ("installed", "target"))):
+        raise MetadataError("Invalid update journal revision or stage")
+    backup = record.get("backup", {})
+    if isinstance(backup, str):  # Historical journal written before structured status.
+        backup = {"status": "verified", "file_key": backup} if backup else {"status": "unknown"}
+        record["backup"] = backup
+    if not isinstance(backup, dict):
+        raise MetadataError("Invalid update recovery metadata")
+    return record
 
 
 def read_transaction(path: Path) -> dict | None:

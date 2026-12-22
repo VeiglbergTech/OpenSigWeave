@@ -34,41 +34,13 @@ UPDATE_JOURNAL = ROOT / (".opensigweave" if bundle_mode() else ".git") / "opensi
 def read_update_journal() -> dict | None:
     """Read only a private, bounded regular file; never follow journal links."""
     try:
-        fd = os.open(UPDATE_JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise DeploymentError("Unsafe update journal; manual inspection required", 8) from exc
+        from scripts.lifecycle_journal import MetadataError, read_updater_transaction
+    except ModuleNotFoundError:
+        from lifecycle_journal import MetadataError, read_updater_transaction
     try:
-        metadata = os.fstat(fd)
-        if (not stat.S_ISREG(metadata.st_mode) or
-                stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_size > 65536):
-            raise DeploymentError("Untrusted update journal file type, mode or size", 8)
-        with os.fdopen(fd, "r", encoding="utf-8") as file:
-            fd = -1
-            record = json.load(file)
-    except (OSError, UnicodeError, ValueError, TypeError) as exc:
-        raise DeploymentError("Unreadable update journal; manual inspection required", 8) from exc
-    finally:
-        if fd != -1:
-            os.close(fd)
-    if not isinstance(record, dict):
-        raise DeploymentError("Invalid update journal format", 8)
-    if (record.get("channel") not in ("dev", "beta", "main")
-            or record.get("stage") not in (
-                "source-switch", "migration", "migration-snapshot",
-                "migration-complete", "restart-verify"
-            )
-            or any(not isinstance(record.get(key), str) or not re.fullmatch(
-                r"[a-f0-9]{40,64}", record[key]) for key in ("installed", "target"))):
-        raise DeploymentError("Invalid update journal revision or stage", 8)
-    backup = record.get("backup", {})
-    if isinstance(backup, str):  # Historical journal written before structured status.
-        backup = {"status": "verified", "file_key": backup} if backup else {"status": "unknown"}
-        record["backup"] = backup
-    if not isinstance(backup, dict):
-        raise DeploymentError("Invalid update recovery metadata", 8)
-    return record
+        return read_updater_transaction(UPDATE_JOURNAL)
+    except MetadataError as exc:
+        raise DeploymentError(str(exc) + "; manual inspection required", 8) from exc
 
 
 def ensure_no_incomplete_update() -> None:
@@ -938,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approve-breaking", action="store_true", help="Explicitly approve reviewed critical paths")
     parser.add_argument("--continue-without-backup", action="store_true",
                         help="Explicitly override a failed configured backup; requires --yes")
+    parser.add_argument("--expected-target", metavar="COMMIT", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.beta and args.stable:
@@ -954,6 +927,11 @@ def main(argv: list[str] | None = None) -> int:
         installed_channel = current_channel()
         channel = "beta" if args.beta else ("main" if args.stable else installed_channel)
         installed = current_sha()
+        if args.expected_target is not None:
+            if not re.fullmatch(r"[a-f0-9]{40}", args.expected_target):
+                raise DeploymentError("Invalid expected update target", 4)
+            if channel != "beta" or any((args.check, args.dry_run, args.prefetch, args.resume)):
+                raise DeploymentError("Expected update target is valid only for a managed Beta update", 4)
         if args.version:
             print(f"OpenSigWeave version: {git('describe', '--tags', '--always', '--dirty')} | channel: {installed_channel} | commit: {installed}")
             return 0
@@ -961,6 +939,10 @@ def main(argv: list[str] | None = None) -> int:
         pristine()
         release_tag = latest_release() if channel == "main" else None
         remote = release_tag_sha(release_tag) if release_tag else remote_sha(channel)
+        if args.expected_target is not None and remote != args.expected_target:
+            raise DeploymentError(
+                "Authorized Beta target changed before update; no deployment change made", 4
+            )
         allow_divergent = (channel != installed_channel) or bool(release_tag)
         if args.check:
             critical = [] if remote == installed else None
