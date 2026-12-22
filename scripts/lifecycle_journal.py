@@ -46,6 +46,11 @@ def read_updater_transaction(path: Path) -> dict | None:
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
             fd = -1
             record = json.load(handle)
+    except MetadataError:
+        # Preserve the specific validation failure (for example an unsafe
+        # permission mode) for callers and diagnostics. MetadataError derives
+        # from ValueError, so it must be handled before the parse-error clause.
+        raise
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         raise MetadataError("Unreadable update journal") from exc
     finally:
