@@ -33,6 +33,13 @@ from scripts.check_tumbleweed_security import (
     rpm_inventory,
     verify as verify_tumbleweed_security,
 )
+from scripts.tumbleweed_base_mirror import (
+    DEFAULT_LOCK as TUMBLEWEED_MIRROR_LOCK,
+    MIRROR_IMAGE as TUMBLEWEED_MIRROR_IMAGE,
+    UPSTREAM_IMAGE as TUMBLEWEED_UPSTREAM_IMAGE,
+    load_lock as load_tumbleweed_mirror_lock,
+    verify_lock_and_dockerfile as verify_tumbleweed_mirror_pin,
+)
 
 SECURITY_BRANCH_RE = re.compile(
     r"^security/(20\d\d\.(?:0[1-9]|1[0-2])(?:\.[1-9]\d*)?)-sec([1-9]\d*)$"
@@ -105,23 +112,12 @@ def validate_security_patch_paths(changed_paths: list[str]) -> None:
 
 
 def verify_dockerfile_pin_and_mirror_policy(dockerfile_text: str) -> dict[str, str]:
-    """Require matching digest pins and signed official openSUSE mirrors only."""
-    from_match = re.search(
-        r"(?m)^FROM\s+registry\.opensuse\.org/opensuse/tumbleweed@(sha256:[0-9a-f]{64})\s+AS\s+osw-builder\b",
-        dockerfile_text,
-    )
-    label_match = re.search(
-        r'org\.opencontainers\.image\.base\.digest="(sha256:[0-9a-f]{64})"',
-        dockerfile_text,
-    )
-    if not from_match or not label_match:
-        raise RuntimeSecurityError("Dockerfile must digest-pin registry.opensuse.org/opensuse/tumbleweed and label it")
-    from_digest = from_match.group(1)
-    label_digest = label_match.group(1)
-    if from_digest != label_digest:
-        raise RuntimeSecurityError(
-            f"Dockerfile base digest mismatch: FROM={from_digest} label={label_digest}"
-        )
+    """Require the current retained mirror digest and official-origin labels."""
+    lock = load_tumbleweed_mirror_lock(TUMBLEWEED_MIRROR_LOCK)
+    try:
+        verified_pin = verify_tumbleweed_mirror_pin(dockerfile_text, lock)
+    except RuntimeError as exc:
+        raise RuntimeSecurityError(str(exc)) from exc
     lowered = dockerfile_text.lower()
     for forbidden in (
         "--no-gpg-checks",
@@ -137,7 +133,11 @@ def verify_dockerfile_pin_and_mirror_policy(dockerfile_text: str) -> dict[str, s
         parsed = urlsplit(url)
         if parsed.hostname not in ALLOWED_MIRROR_HOSTS:
             raise RuntimeSecurityError(f"Disallowed mirror URL in Dockerfile: {url}")
-    return {"base_image": "registry.opensuse.org/opensuse/tumbleweed", "pinned_base_digest": from_digest}
+    return {
+        "base_image": TUMBLEWEED_UPSTREAM_IMAGE,
+        "mirror_image": TUMBLEWEED_MIRROR_IMAGE,
+        "pinned_base_digest": verified_pin["digest"],
+    }
 
 
 def _run_git(repo_dir: Path, *args: str) -> str:
@@ -568,6 +568,7 @@ def evaluate_upstream_watch(
         "schema_version": 2,
         "detection_timestamp": detected_at,
         "base_image": pin_info["base_image"],
+        "mirror_image": pin_info["mirror_image"],
         "pinned_base_digest": pinned_digest,
         "upstream_base_digest": observed_upstream,
         "upstream_check_status": upstream_status,
@@ -1161,12 +1162,18 @@ def classify_update_determinism(
     findings: list[dict[str, object]],
     pinned_base_digest: str,
     upstream_base_digest: str | None,
+    retained_base_digests: set[str] | frozenset[str] | None = None,
 ) -> dict[str, object]:
     """Separate deterministic base-image/dependency updates from non-deterministic application CVEs."""
     deterministic_base = bool(
         upstream_base_digest
         and DIGEST_RE.fullmatch(upstream_base_digest)
         and upstream_base_digest != pinned_base_digest
+    )
+    mirror_digest_approved = bool(
+        upstream_base_digest
+        and retained_base_digests is not None
+        and upstream_base_digest in retained_base_digests
     )
     manual_app_findings: list[dict[str, object]] = []
     deterministic_findings: list[dict[str, object]] = []
@@ -1181,7 +1188,8 @@ def classify_update_determinism(
         "deterministic_findings": deterministic_findings,
         "manual_review_findings": manual_app_findings,
         "requires_manual_review": bool(manual_app_findings),
-        "auto_pr_eligible": deterministic_base and not manual_app_findings,
+        "mirror_digest_approved": mirror_digest_approved,
+        "auto_pr_eligible": deterministic_base and mirror_digest_approved and not manual_app_findings,
     }
 
 
@@ -1211,6 +1219,15 @@ def prepare_deterministic_security_pr(
     """
     if not DIGEST_RE.fullmatch(upstream_base_digest):
         raise RuntimeSecurityError(f"Invalid upstream base digest for auto-PR: {upstream_base_digest!r}")
+    approved_lock = load_tumbleweed_mirror_lock(TUMBLEWEED_MIRROR_LOCK)
+    if (
+        upstream_base_digest != approved_lock["current_digest"]
+        or pinned_base_digest != approved_lock["current_digest"]
+    ):
+        raise RuntimeSecurityError(
+            "Upstream digest is not the approved retained mirror pin; verify and attest the immutable mirror copy, "
+            "then update the reviewed Dockerfile and mirror lock together"
+        )
     if base_branch == "main":
         if not dev_source_sha or not SHA40_RE.fullmatch(dev_source_sha):
             raise RuntimeSecurityError(

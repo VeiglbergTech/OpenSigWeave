@@ -157,6 +157,13 @@ jobs:
           ref: ${{ needs.verify.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Reconfirm tagged commit and protected main after release approval
         shell: bash
         env:
@@ -325,6 +332,13 @@ jobs:
           ref: ${{ needs.verify.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Reconfirm tagged commit and protected main after release approval
         shell: bash
         env:

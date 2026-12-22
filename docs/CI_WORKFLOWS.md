@@ -86,7 +86,8 @@ The existing `tests.yml` jobs for Python/host regression, Chromium/container int
   Skipped required jobs must never pass the gate.
 - `release.yml` separates GHCR tag publishing from installer uploads
   using event-specific job conditions. Native `amd64` and `arm64` builds are scanned and pushed per architecture, verified against exact manifest and multi-architecture index digests before updating the moving channel alias atomically, and installer approval remains scoped to contents-write only; each uses its own read-only provenance verifier and `ghcr-release` environment. See [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md).
-- `security.yml` includes a daily scheduled run (`17 4 * * *`) and the `tumbleweed-security-watch` job to detect upstream Tumbleweed base-image digest changes, verify signed RPM inventories on both architectures, and record detection timestamps.
+- `security.yml` runs every 30 minutes (`*/30 * * * *`) and includes the `tumbleweed-security-watch` job to detect upstream Tumbleweed base-image digest changes, verify signed RPM inventories on both architectures, and record detection timestamps.
+  Its digest-pinned Tumbleweed base comes from the access-controlled, append-only GHCR mirror. CI checks retained AMD64/ARM64 manifests and Cosign provenance before every image build. See [Tumbleweed base-image mirror requirements and refresh](TUMBLEWEED_BASE_IMAGE_MIRROR.md).
 - The protection rules in GitHub **must** be checked after consolidation.
   If they require the removed workflow identity
   `Release - Branch Promotion Policy`, replace that required check with

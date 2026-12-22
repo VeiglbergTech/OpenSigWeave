@@ -263,8 +263,14 @@ def _write_build_adapter(tool_dir: Path) -> None:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", base_digest):
             raise SystemExit("Verified Tumbleweed base digest is missing")
         dockerfile, from_count = re.subn(
-            r"(?m)^(FROM registry\\.opensuse\\.org/opensuse/tumbleweed@)sha256:[0-9a-f]{64}( AS osw-builder)$",
-            lambda match: match.group(1) + base_digest + match.group(2), dockerfile,
+            r"(?m)^(FROM )(?:registry\\.opensuse\\.org/opensuse/tumbleweed|ghcr\\.io/veiglbergtech/opensigweave-tumbleweed-base)@sha256:[0-9a-f]{64}( AS osw-builder)$",
+            lambda match: (
+                match.group(1)
+                + "ghcr.io/veiglbergtech/opensigweave-tumbleweed-base@"
+                + base_digest
+                + match.group(2)
+            ),
+            dockerfile,
         )
         dockerfile, label_count = re.subn(
             r'(?m)^(\\s+org\\.opencontainers\\.image\\.base\\.digest=\")sha256:[0-9a-f]{64}(\"$)',

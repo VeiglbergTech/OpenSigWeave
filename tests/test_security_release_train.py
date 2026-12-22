@@ -135,6 +135,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                 upstream_digest=PINNED_DIGEST,
             )
             self.assertFalse(clean["digest_drift_detected"])
+            self.assertEqual(clean["mirror_image"], "ghcr.io/veiglbergtech/opensigweave-tumbleweed-base")
             self.assertEqual(clean["detection_timestamp"], "2026-12-17T10:00:00Z")
             self.assertEqual(clean["verified_packages"]["amd64"]["krb5"], "1.22.3-2.1")
 
@@ -1147,6 +1148,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             findings=[{"id": "CVE-2027-1001", "package": "openssl", "kind": "os_package"}],
             pinned_base_digest=PINNED_DIGEST,
             upstream_base_digest=new_digest,
+            retained_base_digests={new_digest},
         )
         self.assertTrue(det["auto_pr_eligible"])
         self.assertFalse(det["requires_manual_review"])
@@ -1155,9 +1157,34 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             findings=[{"id": "CVE-2027-2002", "package": "opensigweave", "kind": "application"}],
             pinned_base_digest=PINNED_DIGEST,
             upstream_base_digest=new_digest,
+            retained_base_digests={new_digest},
         )
         self.assertFalse(manual["auto_pr_eligible"])
         self.assertTrue(manual["requires_manual_review"])
+        unretained = classify_update_determinism(
+            findings=[{"id": "CVE-2027-1001", "package": "openssl", "kind": "os_package"}],
+            pinned_base_digest=PINNED_DIGEST,
+            upstream_base_digest=new_digest,
+            retained_base_digests={PINNED_DIGEST},
+        )
+        self.assertTrue(unretained["deterministic_base_image_update"])
+        self.assertFalse(unretained["mirror_digest_approved"])
+        self.assertFalse(unretained["auto_pr_eligible"])
+        with self.assertRaisesRegex(RuntimeSecurityError, "approved retained mirror pin"):
+            prepare_deterministic_security_pr(
+                {},
+                repo="VeiglbergTech/OpenSigWeave",
+                token="test-token",
+                base_branch="dev",
+                base_version="2027.05.2",
+                pinned_base_digest=PINNED_DIGEST,
+                upstream_base_digest=new_digest,
+                release_plan={"mode": "both"},
+                detection_timestamp="2027-05-01T01:00:00Z",
+                upstream_fix_timestamp="2027-05-01T01:05:00Z",
+                batch_key="unretained-upstream-digest",
+                github_request=lambda *_args, **_kwargs: self.fail("Unretained upstream digest must not write GitHub state"),
+            )
 
         # 2. Automated deterministic security branch + PR creation with deduplication
         df_bytes = (ROOT / "Dockerfile").read_bytes()
@@ -1193,7 +1220,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             base_branch="dev",
             base_version="2027.05.2",
             pinned_base_digest=PINNED_DIGEST,
-            upstream_base_digest=new_digest,
+            upstream_base_digest=PINNED_DIGEST,
             release_plan=plan,
             detection_timestamp="2027-05-01T01:00:00Z",
             upstream_fix_timestamp="2027-05-01T01:05:00Z",
@@ -1215,7 +1242,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
             base_branch="dev",
             base_version="2027.05.2",
             pinned_base_digest=PINNED_DIGEST,
-            upstream_base_digest=new_digest,
+            upstream_base_digest=PINNED_DIGEST,
             release_plan=plan,
             detection_timestamp="2027-05-01T01:30:00Z",
             upstream_fix_timestamp="2027-05-01T01:05:00Z",
@@ -1279,7 +1306,7 @@ class SecurityReleaseTrainTests(unittest.TestCase):
                 base_branch="main",
                 base_version="2027.05.2",
                 pinned_base_digest=PINNED_DIGEST,
-                upstream_base_digest=new_digest,
+                upstream_base_digest=PINNED_DIGEST,
                 release_plan=plan,
                 detection_timestamp="2027-05-01T01:00:00Z",
                 upstream_fix_timestamp="2027-05-01T01:05:00Z",

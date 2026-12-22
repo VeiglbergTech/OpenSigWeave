@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "upstream_image": "registry.opensuse.org/opensuse/tumbleweed",
+  "discovery_tag": "latest",
+  "mirror_image": "ghcr.io/veiglbergtech/opensigweave-tumbleweed-base",
+  "current_digest": "sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a",
+  "retained_digests": [
+    "sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a"
+  ],
+  "manifests": {
+    "sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a": {
+      "verified_from_official_on": "2026-12-22",
+      "platforms": {
+        "linux/amd64": "sha256:9cef4b7221f2858a39e1196ed1569870205c29822bd8fc75b7ef41128b399fb4",
+        "linux/arm64": "sha256:13dd40cdab440131e2586deb07ce3e077b2ae2793c6fec38dd72c0bad0f70c51"
+      }
+    }
+  },
+  "attestation": {
+    "predicate_type": "https://opensigweave.dev/attestation/tumbleweed-base/v1",
+    "signer_workflow": ".github/workflows/security.yml",
+    "signer_ref": "refs/heads/dev",
+    "oidc_issuer": "https://token.actions.githubusercontent.com"
+  },
+  "retention_policy": {
+    "mode": "append_only_digest_catalog",
+    "require_private_package": true,
+    "require_repository_reader": "VeiglbergTech/OpenSigWeave",
+    "require_no_automatic_cleanup": true,
+    "require_delete_permission_restricted": true,
+    "required_replicas": 1,
+    "manual_refresh_environment": "tumbleweed-base-mirror"
+  }
+}

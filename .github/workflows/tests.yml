@@ -22,6 +22,9 @@ concurrency:
 jobs:
   unit:
     name: Python and host regressions (${{ matrix.arch }})
+    permissions:
+      contents: read
+      packages: read
     # Both native hosted architectures; Ubuntu apt is a HOST test dependency.
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -86,10 +89,11 @@ jobs:
       - name: Check installer/updater shell entrypoints
         run: |
           bash -n osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh
+          bash -n scripts/verify_tumbleweed_base_mirror.sh
           python3 -m py_compile scripts/deploy_common.py scripts/config_manager.py scripts/install_manager.py scripts/update_manager.py
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh scripts/osw-adapter.sh adapters/mailcow/osw-adapter.sh
+          shellcheck osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh scripts/verify_tumbleweed_base_mirror.sh scripts/osw-adapter.sh adapters/mailcow/osw-adapter.sh
       - name: Verify retired host backup stack is absent
         run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
@@ -195,6 +199,13 @@ jobs:
           SESSION_COOKIE_NAME: __Host-opensigweave-session
           SESSION_COOKIE_SECURE: "true"
         run: python -m unittest discover -s tests -v
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Verify disposable Compose external policy bind lifecycle
         run: |
           sudo env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PATH_SEPARATOR -u COMPOSE_PROFILES \
@@ -471,6 +482,9 @@ jobs:
 
   release_backup:
     name: Release installer and encrypted backup/restore (${{ matrix.arch }})
+    permissions:
+      contents: read
+      packages: read
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -487,6 +501,13 @@ jobs:
         with:
           fetch-depth: 0 # The Docker lifecycle test builds the real pre-bootstrap Beta commit.
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -536,6 +557,9 @@ jobs:
 
   native_https:
     name: Native HTTPS certificate, redirect and Docker smoke (${{ matrix.arch }})
+    permissions:
+      contents: read
+      packages: read
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -552,6 +576,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Build and verify native HTTPS on alternate host ports
         run: |
           set -Eeuo pipefail

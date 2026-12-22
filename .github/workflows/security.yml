@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [dev, beta, main]
   workflow_dispatch:
+    inputs:
+      tumbleweed_source_digest:
+        description: "Exact official openSUSE multi-architecture digest to copy and attest"
+        required: false
+        type: string
   schedule:
     - cron: '*/30 * * * *'
 
@@ -248,6 +253,9 @@ jobs:
     name: Scan built application Docker image (${{ matrix.arch }})
     if: github.event_name != 'push' || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -262,6 +270,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Verify retained Tumbleweed mirror, retention and signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify_tumbleweed_base_mirror.sh
       - name: Build the production image
         shell: bash
         run: |
@@ -382,6 +397,83 @@ jobs:
             echo 'Unfixed HIGH/CRITICAL findings still require documented maintainer triage and risk acceptance before Release 2.'
             echo 'A green scan does not mean zero image vulnerabilities.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  tumbleweed-base-mirror-refresh:
+    name: Trusted Tumbleweed mirror refresh and provenance
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'VeiglbergTech/OpenSigWeave' && github.ref == 'refs/heads/dev' && inputs.tumbleweed_source_digest != ''
+    runs-on: ubuntu-latest
+    environment: tumbleweed-base-mirror
+    concurrency:
+      group: osw-tumbleweed-base-mirror-writer
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    steps:
+      - name: Check out protected dev source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.1.7'
+      - name: Install the pinned registry inspection client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+      - name: Authenticate to the access-controlled mirror
+        env:
+          GH_TOKEN: ${{ secrets.OSW_TUMBLEWEED_MIRROR_WRITE_TOKEN }}
+          GH_USERNAME: ${{ secrets.OSW_TUMBLEWEED_MIRROR_WRITER }}
+        run: |
+          set -Eeuo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Protected mirror write credential is unavailable"; exit 1; }
+          test -n "$GH_USERNAME" || { echo "::error::Protected mirror writer identity is unavailable"; exit 1; }
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_USERNAME" --password-stdin >/dev/null
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$RUNNER_TEMP/osw-registry-auth.json" \
+            -u "$GH_USERNAME" --password-stdin ghcr.io
+          echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/osw-registry-auth.json" >> "$GITHUB_ENV"
+      - name: Copy and verify the exact official manifest digest
+        env:
+          SOURCE_DIGEST: ${{ inputs.tumbleweed_source_digest }}
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/tumbleweed_base_mirror.py refresh \
+            --lock security/tumbleweed-base-image.json \
+            --source-digest "$SOURCE_DIGEST" \
+            --receipt "$RUNNER_TEMP/tumbleweed-base-provenance.json"
+      - name: Sign and verify copy provenance on the exact mirror digest
+        env:
+          SOURCE_DIGEST: ${{ inputs.tumbleweed_source_digest }}
+        run: |
+          set -Eeuo pipefail
+          predicate_type='https://opensigweave.dev/attestation/tumbleweed-base/v1'
+          identity='https://github.com/VeiglbergTech/OpenSigWeave/.github/workflows/security.yml@refs/heads/dev'
+          receipt="$RUNNER_TEMP/tumbleweed-base-provenance.json"
+          verified="$RUNNER_TEMP/tumbleweed-base-verified-attestations.json"
+          subject="ghcr.io/veiglbergtech/opensigweave-tumbleweed-base@$SOURCE_DIGEST"
+          platforms="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["platforms"],sort_keys=True,separators=(",",":")))' "$receipt")"
+          cosign attest --yes --type "$predicate_type" --predicate "$receipt" "$subject"
+          cosign verify-attestation --type "$predicate_type" \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --output json "$subject" > "$verified"
+          python3 scripts/tumbleweed_base_mirror.py verify-attestation \
+            --lock security/tumbleweed-base-image.json \
+            --source-digest "$SOURCE_DIGEST" \
+            --platforms-json "$platforms" \
+            --attestation-json "$verified"
+      - name: Upload the redacted, verified mirror receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tumbleweed-base-mirror-receipt-${{ inputs.tumbleweed_source_digest }}
+          path: ${{ runner.temp }}/tumbleweed-base-provenance.json
+          if-no-files-found: error
+          retention-days: 90
 
   tumbleweed-security-watch:
     name: Tumbleweed upstream digest and security watch
