@@ -7,8 +7,10 @@ checkout branch with verified installed channel metadata.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -29,6 +31,127 @@ JOURNAL = ROOT / ".opensigweave" / "lifecycle-transaction.json"
 
 class LifecycleBlocked(Exception):
     pass
+
+
+def _osw_docker_resources_present(host) -> bool:
+    """Read-only bounded inventory for resources created by a fresh Beta install.
+
+    A disposable rehearsal's Compose project is named ``osw-beta-<random>``.
+    Any matching object makes cleanup unsafe. Inventory/inspect errors are
+    allowed to propagate so callers retain the journal when absence cannot be
+    proved.
+    """
+    commands = (
+        ("container", ("container", "ls", "--all", "--quiet", "--no-trunc")),
+        ("volume", ("volume", "ls", "--quiet")),
+        ("network", ("network", "ls", "--quiet")),
+    )
+    for kind, command in commands:
+        raw_ids = host.docker(*command)
+        ids = [line.strip() for line in raw_ids.splitlines() if line.strip()]
+        if len(ids) > 1024:
+            raise LifecycleBlocked("Cannot prove fresh-install Docker inventory is empty")
+        for object_id in ids:
+            if kind in ("container", "network"):
+                if not re.fullmatch(r"[a-f0-9]{12,64}", object_id):
+                    raise LifecycleBlocked("Cannot verify fresh-install Docker inventory")
+            elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", object_id):
+                raise LifecycleBlocked("Cannot verify fresh-install Docker volume inventory")
+
+            if kind == "container":
+                template = "{{.Name}}|{{.Config.Image}}|{{json .Config.Labels}}"
+                fields = host.docker("container", "inspect", "--format", template, object_id)
+                name, separator, remainder = fields.partition("|")
+                image, separator2, labels_raw = remainder.partition("|")
+                if not separator or not separator2:
+                    raise LifecycleBlocked("Cannot verify fresh-install container metadata")
+            elif kind == "volume":
+                template = "{{.Name}}|{{json .Labels}}"
+                fields = host.docker("volume", "inspect", "--format", template, object_id)
+                name, separator, labels_raw = fields.partition("|")
+                image = ""
+                if not separator:
+                    raise LifecycleBlocked("Cannot verify fresh-install volume metadata")
+            else:
+                template = "{{.Name}}|{{json .Labels}}"
+                fields = host.docker("network", "inspect", "--format", template, object_id)
+                name, separator, labels_raw = fields.partition("|")
+                image = ""
+                if not separator:
+                    raise LifecycleBlocked("Cannot verify fresh-install network metadata")
+            try:
+                labels = json.loads(labels_raw)
+            except (TypeError, ValueError) as exc:
+                raise LifecycleBlocked("Cannot verify fresh-install Docker labels") from exc
+            if labels is None:
+                labels = {}
+            if (not isinstance(labels, dict)
+                    or any(not isinstance(key, str) or not isinstance(value, str)
+                           for key, value in labels.items())):
+                raise LifecycleBlocked("Cannot verify fresh-install Docker labels")
+
+            project = labels.get("com.docker.compose.project", "")
+            if not isinstance(project, str):
+                raise LifecycleBlocked("Cannot verify fresh-install Compose project")
+            normalized_name = name.lstrip("/")
+            if (project.startswith(("osw-beta-", "opensigweave"))
+                    or normalized_name.startswith(("osw-beta-", "opensigweave"))
+                    or image.startswith("opensigweave-beta:")
+                    or image.startswith("ghcr.io/veiglbergtech/opensigweave")):
+                return True
+    return False
+
+
+def _discard_failed_fresh_preflight_install(revision: str) -> bool:
+    """Clear only this invocation's preflight journal after proving no effects.
+
+    Fresh installation credentials are created only after proxy/host/port
+    validation. A later failure may already have written them or started
+    Docker, so the journal is retained unless every relevant absence is
+    independently verified.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import read_transaction
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import read_transaction
+
+    expected = {
+        "format": "osw-lifecycle-journal-v1", "operation": "install",
+        "stage": "preflight", "target_channel": "beta", "target_commit": revision,
+    }
+    try:
+        if any(os.environ.get(key) for key in (
+                "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT")):
+            return False
+        if read_transaction(JOURNAL) != expected:
+            return False
+        # These paths can contain newly generated credentials or prove that
+        # install_manager progressed beyond its read-only configuration phase.
+        for path in (ROOT / ".env", ROOT / ".admin-setup-token",
+                     ROOT / ".admin-recovery-credentials", METADATA):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            else:
+                return False
+        if _osw_docker_resources_present(host):
+            return False
+        # Re-read identity after the external inventory, then unlink only the
+        # unchanged, validated journal. Never clean a later or foreign transaction.
+        if read_transaction(JOURNAL) != expected:
+            return False
+        JOURNAL.unlink()
+        directory_fd = os.open(JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+        return True
+    except Exception:
+        return False
 
 
 def _execute(script: str, *args: str) -> int:
@@ -215,6 +338,11 @@ def _install_verified_beta() -> None:
         else:
             os.environ["OSW_MANAGED_LIFECYCLE"] = previous
     if result != 0:
+        if _discard_failed_fresh_preflight_install(revision):
+            raise LifecycleBlocked(
+                "Beta installer failed before persistent preflight side effects; "
+                "the empty install journal was cleared and a corrected install may be retried"
+            )
         raise LifecycleBlocked("Beta installer did not complete; recovery journal retained")
     inspected = inspect_legacy()
     if inspected["channel"] != "beta" or inspected["git_commit"] != revision:
