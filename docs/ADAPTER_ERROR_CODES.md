@@ -71,6 +71,32 @@ After the verified old state is journaled and quarantined, the activation transa
 
 `OSW-ADP-030` marks a preflight or evidence read that could not be verified. `OSW-ADP-031` identifies prepare, Compose delta validation, rollback, finalization, or quarantine cleanup. Both include a stable phase and safe reason; filesystem failures include a quoted path where the operating system supplied one. Recovery permission failures include the path, expected and actual mode, UID, GID, and ACL fingerprints; ACL bytes are never printed. An inventory change during rollback or cleanup includes the first changed path. These codes do not authorize a retry, repair, ownership change, journal edit, or quarantine deletion.
 
+## Mailcow Compose command failures (`OSW-ADP-032`)
+
+Compose failures now report only `operation`, `stage`, a bounded reason token, `exit_status`, and a read-only follow-up action. Stages distinguish baseline preflight, generated-override candidate validation, effective mount config, temporary Rspamd `configtest`, Rspamd recreation, post-activation `configtest`, and rollback recreation/checks. The adapter intentionally suppresses Compose stdout and stderr because either can contain resolved environment values or secrets. Review the failing stage on the host without copying raw output or changing ACLs. The checks do not modify Mailcow ownership or permissions and do not weaken the existing candidate/live mount comparisons.
+
+For baseline checks, run from a root shell in the Mailcow directory. The wrapper prints only a check label and success or exit status; all Compose output stays redirected. A generated-override candidate is temporary and is not retained after the adapter exits, so use its reported stage to identify the failing validation rather than trying to recreate or edit the temporary file.
+
+```sh
+cd /opt/mailcow-dockerized
+compose_check() {
+  local label="$1" status
+  shift
+  if env -i PATH="$PATH" HOME=/root LANG=C docker --host unix:///var/run/docker.sock compose "$@" >/dev/null 2>&1; then
+    printf '%s: ok\n' "$label"
+  else
+    status=$?
+    printf '%s: failed exit_status=%s\n' "$label" "$status"
+  fi
+}
+compose_check compose_config config --format json
+compose_check rspamd_container_query ps -q rspamd-mailcow
+compose_check rspamd_version exec -T rspamd-mailcow rspamd --version
+compose_check rspamd_identity_uid exec -T rspamd-mailcow id -u _rspamd
+compose_check rspamd_identity_gid exec -T rspamd-mailcow id -g _rspamd
+compose_check rspamd_configtest exec -T rspamd-mailcow rspamadm configtest
+```
+
 Use the following read-only commands for `OSW-ADP-030` and `OSW-ADP-031`. They show mount and filesystem metadata only; they do not print Compose environment values, adapter credentials, or migration-journal contents:
 
 ```sh

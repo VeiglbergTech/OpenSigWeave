@@ -42,6 +42,8 @@ MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024
 OWNER = 0
 MAILCOW_ROOT = None
+COMPOSE_OPERATION = "preflight"
+COMPOSE_STAGE = "compose_command"
 
 
 class Refused(Exception):
@@ -387,10 +389,41 @@ def legacy_present(root, store, managed=False):
 def compose(root, *args):
     # No inherited COMPOSE_FILE/DOCKER_HOST may select a different deployment.
     env = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"}
-    result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "compose", *args], cwd=root, env=env,
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
-    require(result.returncode == 0, "Mailcow Docker Compose preflight failed; inspect locally")
+    operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
+    stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
+
+    def failed(reason, status):
+        raise Refused(
+            "OSW-ADP-032 "
+            f"operation={operation} stage={stage} reason={reason} exit_status={status} "
+            "action=inspect_compose_and_rspamd_state_read_only"
+        ) from None
+
+    try:
+        result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "compose", *args], cwd=root, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
+    except FileNotFoundError:
+        failed("docker_cli_unavailable", "unavailable")
+    except PermissionError:
+        failed("docker_execution_denied", "unavailable")
+    except subprocess.TimeoutExpired:
+        failed("compose_timeout", "timeout")
+    except OSError:
+        failed("compose_execution_error", "unavailable")
+    if result.returncode != 0:
+        failed("compose_exit_status", result.returncode)
     return result.stdout
+
+
+def compose_at(root, stage, *args):
+    """Run Compose with a fixed, safe operation stage for failure reporting."""
+    global COMPOSE_STAGE
+    previous = COMPOSE_STAGE
+    COMPOSE_STAGE = stage
+    try:
+        return compose(root, *args)
+    finally:
+        COMPOSE_STAGE = previous
 
 
 def _migration_reason_token(message):
@@ -444,6 +477,9 @@ def _migration_failure_record(error, fallback_phase="migration"):
     code = re.search(r"\b(OSW-[A-Z]+-[0-9]{3})\b", message)
     phase = re.search(r"\bphase=([a-z0-9_]+)\b", message)
     reason = re.search(r"\breason=([a-z0-9_]+)\b", message)
+    operation = _structured_failure_field(message, "operation")
+    stage = _structured_failure_field(message, "stage")
+    exit_status = _structured_failure_field(message, "exit_status")
     path = None
     path_match = re.search(r'\bpath=("(?:\\.|[^"\\])*")', message)
     if path_match:
@@ -455,11 +491,14 @@ def _migration_failure_record(error, fallback_phase="migration"):
                 and len(candidate) <= 4096):
             path = re.sub(r"oswadp_[0-9a-f_]+", "<redacted>", candidate, flags=re.IGNORECASE)
     detail = _migration_safe_detail(message)
-    return {"code": code.group(1) if code else "OSW-ADP-031",
-            "phase": phase.group(1) if phase else fallback_phase,
-            "reason": reason.group(1) if reason else _migration_exception_reason(error),
-            "detail": detail or "migration failed; inspect local state",
-            **({"path": path} if path is not None else {})}
+    record = {"code": code.group(1) if code else "OSW-ADP-031",
+              "phase": phase.group(1) if phase else fallback_phase,
+              "reason": reason.group(1) if reason else _migration_exception_reason(error),
+              "detail": detail or "migration failed; inspect local state",
+              **({"path": path} if path is not None else {})}
+    if operation and stage and exit_status:
+        record.update(operation=operation, stage=stage, exit_status=exit_status)
+    return record
 
 
 def _acl_fingerprint(value):
@@ -517,6 +556,10 @@ def _combine_migration_failures(original, rollback):
     fields.extend((f"original_code={original['code']}", f"original_phase={original['phase']}",
                    f"original_reason={original['reason']}",
                    "original_detail=" + json.dumps(original["detail"], ensure_ascii=True)))
+    for name in ("operation", "stage", "exit_status"):
+        value = original.get(name)
+        if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}|-?[0-9]{1,3}|timeout|unavailable", value):
+            fields.append(f"original_{name}={value}")
     if original.get("path") is not None:
         fields.append("original_path=" + json.dumps(original["path"], ensure_ascii=True))
     fields.append("action=preserve_quarantine_and_review_host_state")
@@ -656,18 +699,18 @@ def host_worker_gid(identity):
 
 @migration_diagnostics("worker_identity", "OSW-ADP-030", "inspect_live_rspamd_identity_and_namespace_maps")
 def worker_identity(root):
-    version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
+    version = compose_at(root, "rspamd_version_query", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
     match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
     require(match is not None, "Unable to determine installed Rspamd version")
     require(re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", match.group(1)),
             "Rspamd version has not been qualified for the controller runtime; no changes made")
-    uid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
-    gid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
+    uid = compose_at(root, "worker_uid_query", "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
+    gid = compose_at(root, "worker_gid_query", "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
     require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
             "Cannot determine non-root Rspamd worker identity")
-    project = strict_json(compose(root, "config", "--format", "json"))
+    project = strict_json(compose_at(root, "worker_compose_project_query", "config", "--format", "json"))
     project_name = project.get("name")
-    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode("ascii").split()
+    ids = compose_at(root, "worker_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode("ascii").split()
     require(isinstance(project_name, str) and len(ids) == 1
             and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]),
             "Cannot identify the running Mailcow Rspamd container")
@@ -713,14 +756,14 @@ def preflight(root):
         require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
     if os.path.lexists(root / "docker-compose.override.yml"):
         regular(root / "docker-compose.override.yml", allow_empty=True)
-    config = strict_json(compose(root, "config", "--format", "json"))
+    config = strict_json(compose_at(root, "preflight_compose_config", "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd Compose service")
-    compose(root, "version", "--short")
-    version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
+    compose_at(root, "preflight_compose_version", "version", "--short")
+    version = compose_at(root, "preflight_rspamd_version", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
     require(re.search(r"(?m)^Rspamd daemon version [0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\s*$", version),
             "Unable to determine installed Rspamd version")
-    compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+    compose_at(root, "preflight_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
 
 
 @migration_diagnostics("legacy_service_preflight", "OSW-ADP-030", "inspect_mailcow_service_and_mount_state_read_only")
@@ -730,8 +773,8 @@ def legacy_service_preflight(root):
     for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
                  "compose.override.yaml", "docker-compose.override.yaml"):
         require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
-    compose(root, "version", "--short")
-    compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+    compose_at(root, "legacy_compose_version", "version", "--short")
+    compose_at(root, "legacy_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
 
 
 @migration_diagnostics("empty_quarantine_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
@@ -1130,14 +1173,14 @@ class Lifecycle:
         # before mutating the existing override. Compare every non-OSW field.
         if previous is None and not old_active:
             return
-        baseline = strict_json(compose(self.root, "config", "--format", "json"))
+        baseline = strict_json(compose_at(self.root, "candidate_baseline_config", "config", "--format", "json"))
         with tempfile.NamedTemporaryFile(dir=self.root, prefix=".osw-compose-", suffix=".yml") as candidate:
             args = ["-f", "docker-compose.yml"]
             if proposed is not None:
                 candidate.write(proposed)
                 candidate.flush()
                 args += ["-f", candidate.name]
-            result = strict_json(compose(self.root, *args, "config", "--format", "json"))
+            result = strict_json(compose_at(self.root, "generated_override_candidate_config", *args, "config", "--format", "json"))
         expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
         def remove_managed(value, active):
             service = value.get("services", {}).get("rspamd-mailcow")
@@ -1222,7 +1265,7 @@ class Lifecycle:
         for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
                      "compose.override.yaml", "docker-compose.override.yaml"):
             require(not os.path.lexists(self.root / name), "Unexpected alternate Compose file; untouched")
-        value = strict_json(compose(self.root, "config", "--format", "json"))
+        value = strict_json(compose_at(self.root, "effective_adapter_compose_config", "config", "--format", "json"))
         services = value.get("services", {})
         service = services.get("rspamd-mailcow")
         require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd service")
@@ -1271,17 +1314,17 @@ class Lifecycle:
 
     def activate(self, active):
         project = self.config(active)
-        compose(self.root, "run", "--rm", "--no-deps", "--entrypoint", "rspamadm", "rspamd-mailcow", "configtest")
-        compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
-        compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+        compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps", "--entrypoint", "rspamadm", "rspamd-mailcow", "configtest")
+        compose_at(self.root, "rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
+        compose_at(self.root, "post_activation_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         self.verify_live(project, active)
         if active:
             identity = str(self.worker["worker_uid"]) + ":" + str(self.worker["worker_gid"])
-            compose(self.root, "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
+            compose_at(self.root, "runtime_policy_access_probe", "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
                     "test -r /etc/opensigweave-policy/policy.json && test -w /etc/opensigweave-policy/runtime && test ! -w /etc/opensigweave-policy/policy.json")
 
     def verify_live(self, project, active):
-        ids = compose(self.root, "ps", "-q", "rspamd-mailcow").decode().split()
+        ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected Rspamd container identity")
         result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True, timeout=30, check=True,
                                 env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
@@ -1656,7 +1699,7 @@ def legacy_container(root, expected, protected, *, optional_expected=None, forbi
     they must be the exact read-only bind recorded by the old manager. A
     target adapter mount must never be treated as required legacy state.
     """
-    config = strict_json(compose(root, "config", "--format", "json"))
+    config = strict_json(compose_at(root, "legacy_effective_compose_config", "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged") and isinstance(config.get("name"), str),
             "Invalid legacy Rspamd Compose project")
@@ -1781,7 +1824,7 @@ def legacy_container(root, expected, protected, *, optional_expected=None, forbi
                 _legacy_mount_error("unresolved_named_volume_device", phase="compose", source=device)
             if any(overlaps(resolved_device, path) for path in protected_paths):
                 _legacy_mount_error("named_volume_exposes_managed_storage", phase="compose", source=device)
-    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode().split()
+    ids = compose_at(root, "active_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
         _legacy_mount_error("unexpected_container_identity", phase="live", observed=ids)
     result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True,
@@ -2509,12 +2552,18 @@ class LegacyMigration:
                 "Invalid reference ACL metadata in migration journal")
         failure = record.get("original_failure")
         if failure is not None:
-            require(isinstance(failure, dict) and set(failure) <= {"code", "phase", "reason", "detail", "path"}
+            failure_fields = {"code", "phase", "reason", "detail", "path", "operation", "stage", "exit_status"}
+            transaction_fields = {"operation", "stage", "exit_status"}
+            require(isinstance(failure, dict) and set(failure) <= failure_fields
                     and {"code", "phase", "reason", "detail"} <= set(failure)
+                    and (not (transaction_fields & set(failure)) or transaction_fields <= set(failure))
                     and isinstance(failure["code"], str) and re.fullmatch(r"OSW-[A-Z]+-[0-9]{3}", failure["code"])
                     and isinstance(failure["phase"], str) and re.fullmatch(r"[a-z0-9_]{1,48}", failure["phase"])
                     and isinstance(failure["reason"], str) and re.fullmatch(r"[a-z0-9_]{1,96}", failure["reason"])
                     and isinstance(failure["detail"], str) and len(failure["detail"]) <= 180
+                    and ("operation" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,31}", failure["operation"]))
+                    and ("stage" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,47}", failure["stage"]))
+                    and ("exit_status" not in failure or re.fullmatch(r"-?[0-9]{1,3}|timeout|unavailable", failure["exit_status"]))
                     and ("path" not in failure or (isinstance(failure["path"], str) and failure["path"].startswith("/")
                          and ".." not in Path(failure["path"]).parts and len(failure["path"]) <= 4096)),
                     "Invalid original failure metadata in migration journal")
@@ -2614,7 +2663,7 @@ class LegacyMigration:
     def validate_delta(self, baseline):
         # The old override is exclusively owned, so only its verified mounts
         # may disappear and only the new managed mounts may appear.
-        candidate = strict_json(compose(self.root, "config", "--format", "json"))
+        candidate = strict_json(compose_at(self.root, "migration_effective_compose_config", "config", "--format", "json"))
         for config, targets in ((baseline, self.expected_mounts("store" in self.read_record()["entries"])),
                                 (candidate, {v["target"]: v for v in strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]})):
             service = config["services"]["rspamd-mailcow"]
@@ -2689,8 +2738,8 @@ class LegacyMigration:
         self.life.put("reference", old, record["reference_mode"])
         self.verify_reference_acl(record, phase="rollback")
         legacy_systemctl("daemon-reload")
-        compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
-        compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+        compose_at(self.root, "rollback_rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
+        compose_at(self.root, "rollback_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         roots = tuple(self.paths[n] for n, rows in record["entries"].items() if rows["."]["kind"] == "directory")
         legacy_mounts = self.expected_mounts(record["local"])
         # Journals written before policy_mount_present existed were created
@@ -3173,7 +3222,7 @@ def parse(argv):
 
 
 def main(script, argv):
-    global MAILCOW_ROOT
+    global MAILCOW_ROOT, COMPOSE_OPERATION
     parser, args = parse(argv)
     if args.action == "help":
         parser.print_help()
@@ -3184,6 +3233,7 @@ def main(script, argv):
     MAILCOW_ROOT = root
     if args.action == "recover":
         args.action = "rollback"
+    COMPOSE_OPERATION = args.action
     trusted_directory(root)
     trusted_directory(root / "data/conf")
     life = Lifecycle(root)
