@@ -499,6 +499,11 @@ class ShellLifecycleTests(unittest.TestCase):
             row["Mounts"][0]["RW"] = True
             with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount differs"):
                 self.real_verify_live(self.life, "mailcow", True)
+            row["Mounts"][0]["RW"] = False
+            row["Mounts"] = [mount for mount in row["Mounts"]
+                             if mount["Destination"] != "/etc/opensigweave-policy"]
+            with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount count differs"):
+                self.real_verify_live(self.life, "mailcow", True)
 
     def test_failed_first_install_restores_original_files(self):
         self.activate.side_effect = [self.s.Refused("activation failed"), None]

@@ -77,8 +77,13 @@ containing fixed bind declarations. The existing Rspamd
 the mounted UCL file. Unrelated bytes and modes are preserved. Static
 module/config mounts and the administrative policy directory are read-only.
 Only the nested runtime cache is writable. The script discovers the image's
-_rspamd UID/GID and version, creates a restricted cache directory, and
-checks read/write access in the active container. Real-image behavior still
+_rspamd UID/GID and version, translates the account through the running
+container's host UID/GID maps, creates a restricted cache directory with the
+mapped host ownership, and checks read/write access in the active container.
+Legacy Rspamd module and policy paths accept only root ownership or that
+exact mapped worker identity; protected OpenSigWeave storage stays root-owned.
+The migration inventory also records and verifies file ownership and POSIX
+ACL metadata before moving and cleaning legacy files. Real-image behavior still
 requires live confirmation before production manifests may be enabled.
 
 A nonblocking lock on the Mailcow root directory serializes operations

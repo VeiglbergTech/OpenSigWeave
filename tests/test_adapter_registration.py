@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -730,8 +731,11 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 st = real_fstat(fd)
                 for target, mode in file_modes.items():
                     if st.st_ino == real_lstat(target).st_ino:
-                        return os.stat_result((stat.S_IFREG | mode, st.st_ino, st.st_dev, 1,
-                                               mod.OWNER, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                        return SimpleNamespace(
+                            st_mode=stat.S_IFREG | mode, st_ino=st.st_ino, st_dev=st.st_dev,
+                            st_nlink=1, st_uid=mod.OWNER, st_gid=st.st_gid, st_size=st.st_size,
+                            st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns,
+                        )
                 return st
 
             with patch.object(Path, "lstat", fake_lstat), patch("os.fstat", fake_fstat):
@@ -777,7 +781,7 @@ class AdapterHostLifecycleTests(unittest.TestCase):
                 self.assertTrue(mod.legacy_present(root, root / "data/conf/osw-adapter", managed=True))
 
     def test_container_owned_rspamd_conf_local_accepted_and_osw_files_strict(self):
-        """Reproduces OSW-TEST-01 rspamd.conf.local (uid=101, gid=102, mode=0600): accepted for _rspamd worker, rejected for non-worker or OSW files."""
+        """A runtime-mapped non-root Rspamd identity is accepted only at its Mailcow path."""
         mod = _load_shell_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mailcow-dockerized"
@@ -789,39 +793,48 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             osw_script.write_bytes(b"#!/bin/sh\n")
             mod.OWNER = 0
             mod.MAILCOW_ROOT = root
-            mod.WORKER_UID = 101
+            worker_uid = os.geteuid() + 123
+            worker_gid = os.getegid() + 123
+            mod.WORKER_UID = worker_uid
+            mod.WORKER_GID = worker_gid
             real_lstat = Path.lstat
             real_fstat = os.fstat
-            file_uids = {conf_local: 101, osw_script: 101}
+            file_uids = {conf_local: worker_uid, osw_script: worker_uid}
 
             def fake_lstat(path_self):
                 st = real_lstat(path_self)
-                return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
-                                       0, 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                return SimpleNamespace(
+                    st_mode=stat.S_IFDIR | 0o755, st_ino=st.st_ino, st_dev=st.st_dev,
+                    st_nlink=st.st_nlink, st_uid=0, st_gid=0, st_size=st.st_size,
+                    st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns,
+                )
 
             def fake_fstat(fd):
                 st = real_fstat(fd)
                 for target, uid in file_uids.items():
                     if st.st_ino == real_lstat(target).st_ino:
-                        return os.stat_result((stat.S_IFREG | 0o600, st.st_ino, st.st_dev, 1,
-                                               uid, 102, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                            return SimpleNamespace(
+                                st_mode=stat.S_IFREG | 0o600, st_ino=st.st_ino, st_dev=st.st_dev,
+                                st_nlink=1, st_uid=uid, st_gid=worker_gid, st_size=st.st_size,
+                                st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns,
+                            )
                 return st
 
             with patch.object(Path, "lstat", fake_lstat), patch("os.fstat", fake_fstat):
-                # Container-owned rspamd.conf.local (uid=101 == WORKER_UID) is accepted
+                # The exact mapped worker UID/GID on rspamd.conf.local is accepted.
                 self.assertEqual(mod.regular(conf_local, allow_empty=True), b"# mailcow rspamd local\n")
-                # OSW-managed file owned by uid=101 is STILL rejected with OSW-BST-002
+                # OSW-managed files remain root-only even when owned by the worker.
                 with self.assertRaises(mod.Refused) as ctx:
                     mod.regular(osw_script)
                 self.assertIn("OSW-BST-002", str(ctx.exception))
-                # rspamd.conf.local owned by unprivileged non-worker uid=1000 is rejected
-                file_uids[conf_local] = 1000
+                # The same path under any other non-root UID is rejected.
+                file_uids[conf_local] = worker_uid + 1
                 with self.assertRaises(mod.Refused) as ctx2:
                     mod.regular(conf_local, allow_empty=True)
-                self.assertIn("OSW-BST-002", str(ctx2.exception))
+                self.assertIn("OSW-ADP-029", str(ctx2.exception))
 
     def test_container_owned_rspamd_plugins_dir_accepted_and_osw_dir_strict(self):
-        """Reproduces OSW-TEST-01 data/conf/rspamd/plugins.d (uid=101, gid=102, mode=0755): accepted for _rspamd, rejected for non-worker or OSW dirs."""
+        """A runtime-mapped non-root Rspamd directory is accepted only under Mailcow."""
         mod = _load_shell_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "mailcow-dockerized"
@@ -831,25 +844,28 @@ class AdapterHostLifecycleTests(unittest.TestCase):
             osw_dir.mkdir(parents=True)
             mod.OWNER = 0
             mod.MAILCOW_ROOT = root
-            mod.WORKER_UID = 101
+            worker_uid = os.geteuid() + 123
+            worker_gid = os.getegid() + 123
+            mod.WORKER_UID = worker_uid
+            mod.WORKER_GID = worker_gid
             real_lstat = Path.lstat
-            dir_uids = {plugins_d: 101, osw_dir: 101}
+            dir_owners = {plugins_d: (worker_uid, worker_gid), osw_dir: (worker_uid, worker_gid)}
 
             def fake_lstat(path_self):
                 st = real_lstat(path_self)
-                uid = dir_uids.get(path_self, 0)
+                uid, gid = dir_owners.get(path_self, (0, 0))
                 return os.stat_result((stat.S_IFDIR | 0o755, st.st_ino, st.st_dev, st.st_nlink,
-                                       uid, 102 if uid == 101 else 0, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+                                       uid, gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
 
             with patch.object(Path, "lstat", fake_lstat):
-                # Container-owned plugins.d (uid=101 == WORKER_UID) is accepted
+                # The exact mapped worker UID/GID is accepted on plugins.d.
                 mod.trusted_directory(plugins_d)
-                # OSW-managed dir owned by uid=101 is STILL rejected with OSW-BST-002
+                # OSW-managed directories remain root-only.
                 with self.assertRaises(mod.Refused) as ctx:
                     mod.trusted_directory(osw_dir)
                 self.assertIn("OSW-BST-002", str(ctx.exception))
-                # plugins.d owned by unprivileged non-worker uid=1000 is rejected
-                dir_uids[plugins_d] = 1000
+                # The same Mailcow directory under another worker UID is rejected.
+                dir_owners[plugins_d] = (worker_uid + 1, worker_gid)
                 with self.assertRaises(mod.Refused) as ctx2:
                     mod.trusted_directory(plugins_d)
                 self.assertIn("OSW-BST-002", str(ctx2.exception))

@@ -1,5 +1,5 @@
 # Pin the CKEditor build stage to an exact Node/Alpine version; Dependabot tracks updates.
-FROM node:26.15.0-alpine3.24 AS ckeditor
+FROM node:26.15.1-alpine3.24 AS ckeditor
 
 WORKDIR /build
 COPY static/js/ckeditor-entry.js ./ckeditor-entry.js
@@ -8,13 +8,15 @@ COPY static/css/ ./static/css/
 COPY branding/logo.svg ./logo.svg
 COPY scripts/build_frontend_assets.cjs ./build_frontend_assets.cjs
 RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
-        ckeditor5@49.2.1 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
+        ckeditor5@49.3.2 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Verified multi-architecture openSUSE Tumbleweed manifest (linux/amd64 + linux/arm64).
+# Verified openSUSE Tumbleweed manifest index: sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a.
+# Platform manifests: linux/amd64 sha256:9cef4b7221f2858a39e1196ed1569870205c29822bd8fc75b7ef41128b399fb4;
+# linux/arm64/v8 sha256:13dd40cdab440131e2586deb07ce3e077b2ae2793c6fec38dd72c0bad0f70c51.
 # Changes to this index require rebuilding and revalidating BOTH architectures.
-FROM registry.opensuse.org/opensuse/tumbleweed@sha256:647bd061997345231b348d4d15786c01a79c57d71a3e6e280c312aab1c4d3896 AS osw-builder
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a AS osw-builder
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
@@ -63,9 +65,9 @@ COPY deploy/alembic.ini ./alembic.ini
 RUN test -s /app/adapters/mailcow/rspamd/opensigweave.lua \
     && test -s /app/adapters/mailcow/rspamd/opensigweave_runtime.lua \
     && test -x /app/adapters/mailcow/osw-adapter.sh
-COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
-COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/ckeditor5.css
-COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md
+COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.3.2/ckeditor5.js
+COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.3.2/ckeditor5.css
+COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.3.2/LICENSE.md
 COPY --from=ckeditor /assets/static/ /app/static/
 COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/cdn.min.js
 COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png
@@ -111,7 +113,7 @@ ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /app
 LABEL org.opencontainers.image.base.name="registry.opensuse.org/opensuse/tumbleweed" \
-      org.opencontainers.image.base.digest="sha256:647bd061997345231b348d4d15786c01a79c57d71a3e6e280c312aab1c4d3896"
+      org.opencontainers.image.base.digest="sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a"
 USER 10001:10001
 EXPOSE 8085 8443
 # Preserve the existing migration integrity preflight, Alembic order and Uvicorn.
