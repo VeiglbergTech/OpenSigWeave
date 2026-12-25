@@ -5,9 +5,15 @@ from pathlib import Path
 from contextlib import nullcontext
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import config_manager as config
 
 from scripts import lifecycle_metadata as m
 from scripts import osw_lifecycle as cli
@@ -360,6 +366,124 @@ class LifecycleCliTests(unittest.TestCase):
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "install")
             self.assertNotIn("OSW_MANAGED_LIFECYCLE", __import__("os").environ)
+
+    def test_invalid_proxy_preflight_clears_empty_journal_and_corrected_retry_succeeds(self):
+        record = fixture("beta")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            calls = []
+
+            def execute(script, *args):
+                calls.append((script, args))
+                if len(calls) == 1:
+                    with self.assertRaises(config.DeploymentError):
+                        config._trusted_proxies("0.0.0.0/0")
+                    return 4
+                self.assertEqual(config._trusted_proxies("10.20.0.0/16"), "10.20.0.0/16")
+                return 0
+
+            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", side_effect=execute), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.deploy_common.current_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.remote_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.docker", return_value=""), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=record), \
+                 patch("scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "empty install journal was cleared"):
+                    cli._install_verified_beta()
+                self.assertFalse(journal.exists())
+                self.assertEqual(cli._install_verified_beta(), None)
+
+            self.assertEqual(len(calls), 2)
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_failed_install_keeps_journal_when_configuration_was_written(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            env_file = root / ".env"
+
+            def failed_after_config(script, *args):
+                env_file.write_text("synthetic config marker\n", encoding="utf-8")
+                return 4
+
+            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", side_effect=failed_after_config), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.deploy_common.current_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.remote_sha", return_value="a" * 40), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=fixture("beta")), \
+                 patch("scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "recovery journal retained"):
+                    cli._install_verified_beta()
+            self.assertTrue(journal.is_file())
+            self.assertTrue(env_file.is_file())
+
+    def test_failed_install_keeps_journal_when_osw_container_exists(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+
+            def docker(*args):
+                if args[:4] == ("container", "ls", "--all", "--quiet"):
+                    return "a" * 64
+                if args[:2] == ("container", "inspect"):
+                    return (
+                        "/osw-beta-abcdef123456-opensigweave-1|opensigweave-beta:local|"
+                        '{"com.docker.compose.project":"osw-beta-abcdef123456"}'
+                    )
+                self.fail("inventory must stop after finding an OSW container")
+
+            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", return_value=4), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.deploy_common.current_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.remote_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.docker", side_effect=docker), \
+                 patch("scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "recovery journal retained"):
+                    cli._install_verified_beta()
+            self.assertTrue(journal.is_file())
+
+    def test_failed_install_keeps_journal_when_osw_volume_exists(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+
+            def docker(*args):
+                if args[:4] == ("container", "ls", "--all", "--quiet"):
+                    return ""
+                if args[:3] == ("volume", "ls", "--quiet"):
+                    return "osw-beta-abcdef123456_postgres_data"
+                if args[:2] == ("volume", "inspect"):
+                    return (
+                        "osw-beta-abcdef123456_postgres_data|"
+                        '{"com.docker.compose.project":"osw-beta-abcdef123456"}'
+                    )
+                self.fail("inventory must stop after finding an OSW volume")
+
+            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", return_value=4), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.deploy_common.current_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.remote_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.docker", side_effect=docker), \
+                 patch("scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "recovery journal retained"):
+                    cli._install_verified_beta()
+            self.assertTrue(journal.is_file())
 
     def test_insecure_proxy_flags_are_not_supported_on_unified_installer(self):
         for command in (["install", "--beta", "--proxy-mode"],
