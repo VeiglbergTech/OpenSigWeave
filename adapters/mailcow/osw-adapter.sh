@@ -192,6 +192,10 @@ def _is_mailcow_host_file(path):
     ) or _is_mailcow_rspamd_dir(path.parent)
 
 
+def _is_mailcow_override(path):
+    return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "docker-compose.override.yml"
+
+
 def _is_rspamd_local_conf(path):
     return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local"
 
@@ -760,15 +764,43 @@ OVERRIDE_BEGIN = "# BEGIN OpenSigWeave shell compose mounts"
 OVERRIDE_END = "# END OpenSigWeave shell compose mounts"
 
 
-def atomic(path, data, mode=0o600):
+def _override_metadata(path):
+    info = path.lstat()
+    require(_is_mailcow_override(path) and stat.S_ISREG(info.st_mode)
+            and info.st_uid == OWNER and info.st_nlink == 1 and not info.st_mode & 0o002,
+            f"OSW-BST-002 path={path}: Unsafe Mailcow Compose override metadata")
+    acl = _legacy_acl_metadata(path, "file")["access_acl"]
+    return {"uid": info.st_uid, "gid": info.st_gid, "access_acl": acl}
+
+
+def _valid_override_metadata(metadata):
+    return (isinstance(metadata, dict) and set(metadata) == {"uid", "gid", "access_acl"}
+            and type(metadata["uid"]) is int and metadata["uid"] == OWNER
+            and type(metadata["gid"]) is int and 0 <= metadata["gid"] < 2**32
+            and (metadata["access_acl"] is None
+                 or (isinstance(metadata["access_acl"], str) and len(metadata["access_acl"]) <= 131072
+                     and len(metadata["access_acl"]) % 2 == 0
+                     and re.fullmatch(r"[0-9a-f]*", metadata["access_acl"]))))
+
+
+def atomic(path, data, mode=0o600, *, file_metadata=None):
     trusted_directory(path.parent)
     orig_stat = None
     original_acl = None
+    preserve_host_metadata = _is_rspamd_local_conf(path) or _is_mailcow_override(path)
+    if file_metadata is not None:
+        require(_is_mailcow_override(path) and _valid_override_metadata(file_metadata),
+                f"OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission path={json.dumps(str(path), ensure_ascii=True)} "
+                "detail=invalid_override_metadata action=preserve_quarantine_and_review_host_state")
     if os.path.lexists(path):
         regular(path, LIMIT_JOURNAL, allow_empty=True)
-        if _is_rspamd_local_conf(path):
+        if preserve_host_metadata:
             orig_stat = path.lstat()
             original_acl = _legacy_acl_metadata(path, "file")["access_acl"]
+        if file_metadata is not None:
+            require(_override_metadata(path) == file_metadata,
+                    f"OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission path={json.dumps(str(path), ensure_ascii=True)} "
+                    "detail=override_metadata_changed action=preserve_quarantine_and_review_host_state")
     if data is None:
         path.unlink(missing_ok=True)
     else:
@@ -782,16 +814,22 @@ def atomic(path, data, mode=0o600):
                         pass
                 target_mode = stat.S_IMODE(orig_stat.st_mode) if orig_stat is not None else mode
                 os.fchmod(stream.fileno(), target_mode)
-                if orig_stat is not None:
+                if file_metadata is not None:
+                    target_uid, target_gid = file_metadata["uid"], file_metadata["gid"]
+                    temporary_stat = os.fstat(stream.fileno())
+                    if (temporary_stat.st_uid, temporary_stat.st_gid) != (target_uid, target_gid):
+                        os.fchown(stream.fileno(), target_uid, target_gid)
+                elif orig_stat is not None:
                     temporary_stat = os.fstat(stream.fileno())
                     if (temporary_stat.st_uid, temporary_stat.st_gid) != (orig_stat.st_uid, orig_stat.st_gid):
                         os.fchown(stream.fileno(), orig_stat.st_uid, orig_stat.st_gid)
-                if orig_stat is not None:
+                if file_metadata is not None or orig_stat is not None:
                     try:
-                        if original_acl is None:
+                        acl_hex = file_metadata["access_acl"] if file_metadata is not None else original_acl
+                        if acl_hex is None:
                             os.removexattr(temporary, "system.posix_acl_access", follow_symlinks=False)
                         else:
-                            os.setxattr(temporary, "system.posix_acl_access", bytes.fromhex(original_acl),
+                            os.setxattr(temporary, "system.posix_acl_access", bytes.fromhex(acl_hex),
                                         follow_symlinks=False)
                     except OSError as error:
                         if original_acl is None and error.errno in (errno.ENODATA, errno.ENOTSUP,
@@ -971,12 +1009,13 @@ class Lifecycle:
     def read(self, name):
         return read_optional(self.paths[name])
 
-    def put(self, name, data, mode=None):
+    def put(self, name, data, mode=None, override_metadata=None):
         path = self.paths[name]
         if data is not None:
             ensure_directory(path.parent)
         if path.parent.exists():
-            atomic(path, data, self.mode(name) if mode is None else mode)
+            atomic(path, data, self.mode(name) if mode is None else mode,
+                   file_metadata=override_metadata)
 
     def override(self):
         volumes = []
@@ -1286,7 +1325,12 @@ class Lifecycle:
             before = self.read(name)
             mode = stat.S_IMODE(self.paths[name].stat().st_mode) if before is not None else self.mode(name)
             if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
-                rows[name] = {"before": encoded(before), "after": encoded(data), "mode": mode}
+                row = {"before": encoded(before), "after": encoded(data), "mode": mode}
+                if name == "override" and before is not None:
+                    # Preserve host metadata if this transaction removes the
+                    # override before an interrupted rollback has to recreate it.
+                    row["override_metadata"] = _override_metadata(self.paths[name])
+                rows[name] = row
         if not rows:
             if recreate:
                 self.activate(new_active)
@@ -1301,7 +1345,11 @@ class Lifecycle:
             for name, row in rows.items():
                 require(self.read(name) == (None if row["before"] is None else base64.b64decode(row["before"])),
                         "Managed file changed during transaction")
-                self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None)
+                if name == "override" and "override_metadata" in row:
+                    require(_override_metadata(self.paths[name]) == row["override_metadata"],
+                            "Mailcow Compose override metadata changed during transaction")
+                self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None,
+                         override_metadata=row.get("override_metadata") if name == "override" else None)
             if recreate:
                 if migration is not None:
                     migration.validate_delta(baseline)
@@ -1328,7 +1376,9 @@ class Lifecycle:
                 and all(type(record.get(key)) is bool for key in ("old_active", "new_active", "recreate")), "Invalid transaction journal")
         restored = []
         for name, row in record["rows"].items():
-            require(name in self.paths and isinstance(row, dict) and set(row) == {"before", "after", "mode"},
+            require(name in self.paths and isinstance(row, dict)
+                    and (set(row) == {"before", "after", "mode"}
+                         or (name == "override" and set(row) == {"before", "after", "mode", "override_metadata"})),
                     "Unknown or invalid recovery target")
             old = None if row["before"] is None else base64.b64decode(row["before"], validate=True)
             new = None if row["after"] is None else base64.b64decode(row["after"], validate=True)
@@ -1342,6 +1392,22 @@ class Lifecycle:
             actual_uid = info.st_uid if info is not None else None
             actual_gid = info.st_gid if info is not None else None
             mode_valid = type(row["mode"]) is int and 0 <= row["mode"] <= 0o777
+            override_metadata = row.get("override_metadata")
+            if name == "override" and override_metadata is not None:
+                metadata_valid = _valid_override_metadata(override_metadata)
+                actual_metadata = _override_metadata(path) if info is not None and metadata_valid else None
+                if not metadata_valid or (info is not None and actual_metadata != override_metadata):
+                    raise Refused(_permission_diagnostic(
+                        path, phase="rollback", reason="unsafe_recovery_permission",
+                        expected_mode=row["mode"] if mode_valid else "0..0777",
+                        actual_mode=actual_mode,
+                        expected_uid=override_metadata.get("uid") if isinstance(override_metadata, dict) else "root",
+                        actual_uid=actual_uid,
+                        expected_gid=override_metadata.get("gid") if isinstance(override_metadata, dict) else "verified_mailcow_group",
+                        actual_gid=actual_gid,
+                        expected_acl=override_metadata.get("access_acl") if isinstance(override_metadata, dict) else "verified_acl",
+                        actual_acl=_permission_acl_value(path, "system.posix_acl_access") if info is not None else None,
+                        detail="Compose override ownership or ACL differs from the transaction record"))
             if name == "reference" and migration_record is not None:
                 expected_mode = migration_record.get("reference_mode")
                 worker = migration_record.get("worker")
@@ -1374,8 +1440,13 @@ class Lifecycle:
                         expected_gid=expected_gid, actual_gid=actual_gid,
                         expected_acl=expected_acl, actual_acl=actual_acl,
                         detail="Migration reference mode, mapped owner, or ACL differs from verified legacy metadata"))
-            elif (not mode_valid or row["mode"] & 0o022
-                  or (actual_mode is not None and actual_mode & ~row["mode"])):
+            # Mailcow's canonical Compose override is the sole host-file
+            # exception: its established 0664 mode is accepted exactly, while
+            # world-write and group-write on every other target remain denied.
+            elif (not mode_valid
+                  or (row["mode"] & 0o022 and not (name == "override" and row["mode"] == 0o664))
+                  or (actual_mode is not None and (
+                      actual_mode != row["mode"] if name == "override" else bool(actual_mode & ~row["mode"])))):
                 expected_uid = (f"{OWNER}_or_{WORKER_UID}" if name == "reference" and WORKER_UID is not None else OWNER)
                 expected_gid = (f"{OWNER}_or_{WORKER_GID}" if name == "reference" and WORKER_GID is not None else OWNER)
                 raise Refused(_permission_diagnostic(
@@ -1384,9 +1455,9 @@ class Lifecycle:
                     actual_mode=actual_mode, expected_uid=expected_uid, actual_uid=actual_uid,
                     expected_gid=expected_gid, actual_gid=actual_gid,
                     detail="Transaction mode is unsafe or grants permissions beyond the recorded mode"))
-            restored.append((name, old, row["mode"]))
-        for name, old, mode in restored:
-            self.put(name, old, mode)
+            restored.append((name, old, row["mode"], override_metadata))
+        for name, old, mode, override_metadata in restored:
+            self.put(name, old, mode, override_metadata=override_metadata if name == "override" else None)
         if record["recreate"] and activate_runtime:
             self.activate(record["old_active"])
         atomic(self.journal, None)

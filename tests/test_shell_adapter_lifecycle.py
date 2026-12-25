@@ -5,12 +5,15 @@ No mailserver, live credentials, SMTP delivery or Rspamd acceptance is implied.
 import contextlib
 import copy
 import base64
+import errno
 import io
+import json
 import secrets
 import os
 from pathlib import Path
 import stat
 import subprocess
+import struct
 import tempfile
 import time
 import types
@@ -472,6 +475,130 @@ class ShellLifecycleTests(unittest.TestCase):
         self.run_action("rollback")
         self.assertFalse(self.life.journal.exists())
         self.assertEqual(self.life.read("reference"), before)
+
+    def test_interrupted_uninstall_recovers_0664_override_and_preserves_metadata(self):
+        path = self.life.paths["override"]
+        original = b"services: {}\n"
+        path.write_bytes(original)
+        path.chmod(0o664)
+        named_uid = 65534 if os.getuid() != 65534 else 65533
+        acl_entries = (
+            (0x01, 0x06, 0xFFFFFFFF),  # ACL_USER_OBJ
+            (0x02, 0x04, named_uid),   # ACL_USER
+            (0x04, 0x04, 0xFFFFFFFF),  # ACL_GROUP_OBJ
+            (0x10, 0x06, 0xFFFFFFFF),  # ACL_MASK
+            (0x20, 0x04, 0xFFFFFFFF),  # ACL_OTHER
+        )
+        access_acl = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", *entry) for entry in acl_entries
+        )
+        real_getxattr, real_setxattr, real_removexattr = os.getxattr, os.setxattr, os.removexattr
+        acl_by_inode = {}
+
+        def inode_key(path_or_fd):
+            info = os.fstat(path_or_fd) if isinstance(path_or_fd, int) else os.stat(path_or_fd, follow_symlinks=False)
+            return info.st_dev, info.st_ino
+
+        def fake_getxattr(path_or_fd, attribute, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                try:
+                    return acl_by_inode[inode_key(path_or_fd)]
+                except KeyError:
+                    raise OSError(errno.ENODATA, "No synthetic POSIX ACL") from None
+            if isinstance(path_or_fd, int):
+                return real_getxattr(path_or_fd, attribute)
+            return real_getxattr(path_or_fd, attribute, follow_symlinks=follow_symlinks)
+
+        def fake_setxattr(path_or_fd, attribute, value, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                acl_by_inode[inode_key(path_or_fd)] = value
+                return None
+            if isinstance(path_or_fd, int):
+                return real_setxattr(path_or_fd, attribute, value)
+            return real_setxattr(path_or_fd, attribute, value, follow_symlinks=follow_symlinks)
+
+        def fake_removexattr(path_or_fd, attribute, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                acl_by_inode.pop(inode_key(path_or_fd), None)
+                return None
+            if isinstance(path_or_fd, int):
+                return real_removexattr(path_or_fd, attribute)
+            return real_removexattr(path_or_fd, attribute, follow_symlinks=follow_symlinks)
+
+        acl_by_inode[inode_key(path)] = access_acl
+        path.chmod(0o664)
+        original_stat = path.stat()
+        journal_records = []
+
+        def fail_first_activation(_active):
+            if not journal_records:
+                journal_records.append(json.loads(self.life.journal.read_bytes()))
+                raise self.s.Refused("synthetic activation failure")
+
+        self.activate.side_effect = fail_first_activation
+        with patch.object(self.s, "MAILCOW_ROOT", self.root), \
+             patch.object(os, "getxattr", side_effect=fake_getxattr), \
+             patch.object(os, "setxattr", side_effect=fake_setxattr), \
+             patch.object(os, "removexattr", side_effect=fake_removexattr):
+            with self.assertRaisesRegex(self.s.Refused, "synthetic activation failure"):
+                self.life.transaction({"override": None}, True, False, True)
+
+        row = journal_records[0]["rows"]["override"]
+        self.assertEqual(row["mode"], 0o664)
+        self.assertIsNone(row["after"])
+        self.assertEqual(row["override_metadata"],
+                         {"uid": original_stat.st_uid, "gid": original_stat.st_gid,
+                          "access_acl": access_acl.hex()})
+        self.assertEqual(path.read_bytes(), original)
+        restored = path.stat()
+        self.assertEqual((restored.st_uid, restored.st_gid, stat.S_IMODE(restored.st_mode)),
+                         (original_stat.st_uid, original_stat.st_gid, 0o664))
+        self.assertEqual(acl_by_inode[inode_key(path)], access_acl)
+        self.assertFalse(self.life.journal.exists())
+
+    def test_legacy_mode_only_journal_recovers_missing_0664_override(self):
+        path = self.life.paths["override"]
+        self.assertFalse(path.exists())
+        original = b"services: {}\n"
+        journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                   "rows": {"override": {"before": base64.b64encode(original).decode(),
+                                           "after": None, "mode": 0o664}}}
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+        with patch.object(self.s, "MAILCOW_ROOT", self.root):
+            self.life.recover(activate_runtime=False)
+
+        self.assertEqual(path.read_bytes(), original)
+        info = path.stat()
+        self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                         (self.s.OWNER, os.getgid(), 0o664))
+        self.assertFalse(self.life.journal.exists())
+
+    def test_recovery_rejects_unsafe_override_and_other_group_writable_targets(self):
+        cases = (("override", 0o666), ("state", 0o664))
+        for name, mode in cases:
+            with self.subTest(name=name, mode=oct(mode)):
+                path = self.life.paths[name]
+                path.unlink(missing_ok=True)
+                original = b"synthetic previous content\n"
+                journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                           "rows": {name: {"before": base64.b64encode(original).decode(),
+                                           "after": None, "mode": mode}}}
+                self.life.store.mkdir(mode=0o700)
+                self.s.harden_osw_directory(self.life.store, 0o700)
+                self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+                with patch.object(self.s, "MAILCOW_ROOT", self.root), \
+                     self.assertRaises(self.s.Refused) as raised:
+                    self.life.recover(activate_runtime=False)
+
+                self.assertIn("reason=unsafe_recovery_permission", str(raised.exception))
+                self.assertFalse(path.exists())
+                self.assertTrue(self.life.journal.exists())
+                self.s.atomic(self.life.journal, None)
+                self.life.remove_empty_directories()
 
     def test_effective_mount_conflicts_and_read_only_requirements(self):
         config = {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": []}}}
