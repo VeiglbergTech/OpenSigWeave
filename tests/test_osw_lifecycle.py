@@ -349,7 +349,7 @@ class LifecycleCliTests(unittest.TestCase):
     @patch.object(cli, "_execute", return_value=0)
     def test_fresh_beta_requires_approved_source_and_records_verified_install(self, execute):
         record = fixture("beta")
-        with tempfile.TemporaryDirectory() as work, patch.object(cli, "ROOT", Path(work)), patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
+        with tempfile.TemporaryDirectory() as work, patch.dict("os.environ", {}, clear=True), patch.object(cli, "ROOT", Path(work)), patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(
                 "scripts.deploy_common.current_sha", return_value="a" * 40), patch(
@@ -379,12 +379,16 @@ class LifecycleCliTests(unittest.TestCase):
                 calls.append((script, args))
                 if len(calls) == 1:
                     with self.assertRaises(config.DeploymentError):
-                        config._trusted_proxies("0.0.0.0/0")
+                        config.create_values(
+                            hostname="example.com", allowed_hosts="example.com",
+                            trusted_proxy_cidrs="0.0.0.0/0", web_setup=True,
+                        )
                     return 4
                 self.assertEqual(config._trusted_proxies("10.20.0.0/16"), "10.20.0.0/16")
                 return 0
 
-            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
                  patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", side_effect=execute), \
                  patch("scripts.deploy_common.bundle_mode", return_value=False), \
                  patch("scripts.deploy_common.current_channel", return_value="beta"), \
@@ -413,7 +417,8 @@ class LifecycleCliTests(unittest.TestCase):
                 env_file.write_text("synthetic config marker\n", encoding="utf-8")
                 return 4
 
-            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
                  patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", side_effect=failed_after_config), \
                  patch("scripts.deploy_common.bundle_mode", return_value=False), \
                  patch("scripts.deploy_common.current_channel", return_value="beta"), \
@@ -442,7 +447,8 @@ class LifecycleCliTests(unittest.TestCase):
                     )
                 self.fail("inventory must stop after finding an OSW container")
 
-            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
                  patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", return_value=4), \
                  patch("scripts.deploy_common.bundle_mode", return_value=False), \
                  patch("scripts.deploy_common.current_channel", return_value="beta"), \
@@ -472,7 +478,8 @@ class LifecycleCliTests(unittest.TestCase):
                     )
                 self.fail("inventory must stop after finding an OSW volume")
 
-            with patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", root / ".opensigweave/lifecycle.json"), \
                  patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", return_value=4), \
                  patch("scripts.deploy_common.bundle_mode", return_value=False), \
                  patch("scripts.deploy_common.current_channel", return_value="beta"), \
@@ -491,10 +498,73 @@ class LifecycleCliTests(unittest.TestCase):
             with self.subTest(command=command), self.assertRaises(SystemExit):
                 cli._args(command)
 
+    def test_external_docker_or_compose_context_is_rejected_before_journaling(self):
+        for key in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            with self.subTest(key=key), patch.dict("os.environ", {key: "synthetic-override"}, clear=True), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_journal.begin") as begin, \
+                 patch.object(cli, "_execute") as execute:
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "external Docker/Compose override"):
+                    cli._install_verified_beta()
+                begin.assert_not_called()
+                execute.assert_not_called()
+
+    def test_existing_empty_preflight_journal_is_cleared_before_corrected_install(self):
+        record = fixture("beta")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            from scripts.lifecycle_journal import begin
+            begin(journal, operation="install", target_channel="beta", target_commit="a" * 40)
+
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "_execute", return_value=0), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.deploy_common.current_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.remote_sha", return_value="a" * 40), \
+                 patch("scripts.deploy_common.docker", return_value=""), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.lifecycle_legacy.recover_legacy_beta_pin"), \
+                 patch("scripts.lifecycle_legacy.inspect_legacy", return_value=record), \
+                 patch("scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                self.assertEqual(cli._dispatch_locked(["install", "--beta"]), 0)
+
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_existing_preflight_journal_with_config_remains_blocked(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            env_file = root / ".env"
+            from scripts.lifecycle_journal import begin
+            begin(journal, operation="install", target_channel="beta", target_commit="a" * 40)
+            env_file.write_text("synthetic config marker\n", encoding="utf-8")
+
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch.object(cli, "ROOT", root), patch.object(cli, "METADATA", metadata), \
+                 patch.object(cli, "JOURNAL", journal), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.lifecycle_legacy.recover_legacy_beta_pin"):
+                with self.assertRaisesRegex(cli.LifecycleBlocked, "Unresolved lifecycle transaction"):
+                    cli._dispatch_locked(["install", "--beta"])
+
+            self.assertTrue(journal.is_file())
+            self.assertTrue(env_file.is_file())
+
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "_execute")
     def test_noninteractive_default_https_refuses_before_creating_journal(self, execute):
-        with tempfile.TemporaryDirectory() as work, patch.object(cli, "ROOT", Path(work)), patch(
+        with tempfile.TemporaryDirectory() as work, patch.dict("os.environ", {}, clear=True), patch.object(cli, "ROOT", Path(work)), patch(
                 "scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(

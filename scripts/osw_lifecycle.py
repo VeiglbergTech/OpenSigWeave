@@ -102,8 +102,8 @@ def _osw_docker_resources_present(host) -> bool:
     return False
 
 
-def _discard_failed_fresh_preflight_install(revision: str) -> bool:
-    """Clear only this invocation's preflight journal after proving no effects.
+def _discard_failed_fresh_preflight_install(revision: str | None = None) -> bool:
+    """Clear a failed preflight journal only after proving no install effects.
 
     Fresh installation credentials are created only after proxy/host/port
     validation. A later failure may already have written them or started
@@ -117,15 +117,18 @@ def _discard_failed_fresh_preflight_install(revision: str) -> bool:
         import deploy_common as host
         from lifecycle_journal import read_transaction
 
-    expected = {
-        "format": "osw-lifecycle-journal-v1", "operation": "install",
-        "stage": "preflight", "target_channel": "beta", "target_commit": revision,
-    }
     try:
         if any(os.environ.get(key) for key in (
                 "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT")):
             return False
-        if read_transaction(JOURNAL) != expected:
+        transaction = read_transaction(JOURNAL)
+        if (transaction is None
+                or set(transaction) != {"format", "operation", "stage", "target_channel", "target_commit"}
+                or transaction.get("format") != "osw-lifecycle-journal-v1"
+                or transaction.get("operation") != "install"
+                or transaction.get("stage") != "preflight"
+                or transaction.get("target_channel") != "beta"
+                or (revision is not None and transaction.get("target_commit") != revision)):
             return False
         # These paths can contain newly generated credentials or prove that
         # install_manager progressed beyond its read-only configuration phase.
@@ -141,7 +144,7 @@ def _discard_failed_fresh_preflight_install(revision: str) -> bool:
             return False
         # Re-read identity after the external inventory, then unlink only the
         # unchanged, validated journal. Never clean a later or foreign transaction.
-        if read_transaction(JOURNAL) != expected:
+        if read_transaction(JOURNAL) != transaction:
             return False
         JOURNAL.unlink()
         directory_fd = os.open(JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -314,6 +317,9 @@ def _install_verified_beta() -> None:
     for name, value in BETA_SELECTORS.items():
         if name in os.environ and os.environ[name] != value:
             raise LifecycleBlocked("Conflicting host environment override for managed Beta: " + name)
+    for name in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+        if os.environ.get(name):
+            raise LifecycleBlocked("Fresh Beta install refuses external Docker/Compose override: " + name)
     revision = host.current_sha()
     if host.remote_sha("beta") != revision:
         raise LifecycleBlocked("Beta checkout must match the exact current approved Beta branch HEAD")
@@ -732,21 +738,24 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
     with host.exclusive_lock():
         recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
-        # Resume never deploys or migrates: it only validates an already
-        # healthy exact target before clearing a journal.
-        if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
-            if args.cleanup_old_image:
-                raise LifecycleBlocked("Cleanup cannot be combined with recovery resume")
-            record = read(METADATA)
-            if record is None:
-                raise LifecycleBlocked("Cannot resume without previous installed deployment identity")
-            if args.command == "repair":
-                return _resume_verified_beta_repair(record)
-            if (args.beta or args.stable or args.yes or args.approve_breaking
-                    or args.continue_without_backup or args.skip_start):
-                raise LifecycleBlocked("Update resume cannot include channel or deployment mutation flags")
-            return _resume_verified_beta_update(record)
-        raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
+        if _discard_failed_fresh_preflight_install():
+            print("Cleared verified side-effect-free failed Beta install preflight journal")
+        else:
+            # Resume never deploys or migrates: it only validates an already
+            # healthy exact target before clearing a journal.
+            if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
+                if args.cleanup_old_image:
+                    raise LifecycleBlocked("Cleanup cannot be combined with recovery resume")
+                record = read(METADATA)
+                if record is None:
+                    raise LifecycleBlocked("Cannot resume without previous installed deployment identity")
+                if args.command == "repair":
+                    return _resume_verified_beta_repair(record)
+                if (args.beta or args.stable or args.yes or args.approve_breaking
+                        or args.continue_without_backup or args.skip_start):
+                    raise LifecycleBlocked("Update resume cannot include channel or deployment mutation flags")
+                return _resume_verified_beta_update(record)
+            raise LifecycleBlocked("Unresolved lifecycle transaction: inspect recovery state before any new operation")
     record = read(METADATA)
     if (args.command == "repair" and args.resume) or (args.command == "update" and args.resume):
         raise LifecycleBlocked("No interrupted lifecycle transaction exists")
