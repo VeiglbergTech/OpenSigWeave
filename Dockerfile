@@ -8,7 +8,7 @@ COPY static/css/ ./static/css/
 COPY branding/logo.svg ./logo.svg
 COPY scripts/build_frontend_assets.cjs ./build_frontend_assets.cjs
 RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
-        ckeditor5@49.2.1 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
+        ckeditor5@49.3.2 esbuild@0.28.2 @alpinejs/csp@3.17.5 sharp@0.35.6 \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
@@ -65,9 +65,9 @@ COPY deploy/alembic.ini ./alembic.ini
 RUN test -s /app/adapters/mailcow/rspamd/opensigweave.lua \
     && test -s /app/adapters/mailcow/rspamd/opensigweave_runtime.lua \
     && test -x /app/adapters/mailcow/osw-adapter.sh
-COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.2.1/ckeditor5.js
-COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.2.1/ckeditor5.css
-COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.2.1/LICENSE.md
+COPY --from=ckeditor /assets/ckeditor5.js /app/static/vendor/ckeditor5/49.3.2/ckeditor5.js
+COPY --from=ckeditor /assets/ckeditor5.css /app/static/vendor/ckeditor5/49.3.2/ckeditor5.css
+COPY --from=ckeditor /assets/LICENSE.md /app/static/vendor/ckeditor5/49.3.2/LICENSE.md
 COPY --from=ckeditor /assets/static/ /app/static/
 COPY --from=ckeditor /assets/alpine-csp.min.js /app/static/vendor/alpine/3.17.5/cdn.min.js
 COPY --from=ckeditor /assets/favicon.png /app/branding/favicon.png

@@ -37,7 +37,7 @@ which intentionally strips unsupported Outlook/VML content. The design does
 not promise byte-for-byte HTML preservation *after* editing visually, nor that
 raw Outlook VML survives sanitization into delivered email.
 
-The application pins CKEditor 5 to **49.1.0**. The Dockerfile builds the browser bundle in a Node 22 Alpine stage with esbuild and copies the generated JavaScript, CSS and license into the application image. CKEditor is served locally from `/static/vendor/ckeditor5/49.1.0/`; there is no runtime dependency on a CKEditor CDN or cloud service.
+The application pins CKEditor 5 to **49.3.2**. The Dockerfile builds the browser bundle in a Node 22 Alpine stage with esbuild and copies the generated JavaScript, CSS and license into the application image. CKEditor is served locally from `/static/vendor/ckeditor5/49.3.2/`; there is no runtime dependency on a CKEditor CDN or cloud service.
 
 The shared `OpenSigWeaveEditor` adapter is used by:
 - The user's personal signature editor.
