@@ -503,6 +503,30 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertEqual(journal['original_failure']['reason'], 'mount_inventory_incomplete')
         self.assertNotIn(token, self.s.canonical(journal).decode('ascii'))
 
+    def test_migration_journal_accepts_safe_compose_failure_context(self):
+        self.populate(local=False)
+        credentials = {'engine_url': self.f.engine, 'key': self.f.key}
+        record, _ = self.migration.audit(credentials, self.f.manifest, self.f.settings)
+        self.migration.prepare(record)
+        record['original_failure'] = {
+            'code': 'OSW-ADP-032',
+            'phase': 'migration',
+            'reason': 'compose_exit_status',
+            'detail': 'Compose command failed; output suppressed',
+            'operation': 'install',
+            'stage': 'temporary_rspamd_configtest',
+            'exit_status': '17',
+        }
+        self.s.atomic(self.migration.journal, self.s.canonical(record))
+
+        loaded = self.migration.read_record()
+
+        self.assertEqual(loaded['original_failure']['code'], 'OSW-ADP-032')
+        self.assertEqual(loaded['original_failure']['operation'], 'install')
+        self.assertEqual(loaded['original_failure']['stage'], 'temporary_rspamd_configtest')
+        self.assertEqual(loaded['original_failure']['exit_status'], '17')
+        self.assertEqual(loaded['original_failure']['detail'], 'Compose command failed; output suppressed')
+
     def test_namespace_id_translation_uses_live_mapping_ranges(self):
         namespace_id = secrets.randbelow(30000) + 20000
         host_start = secrets.randbelow(40000) + 120000

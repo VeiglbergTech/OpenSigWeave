@@ -62,6 +62,8 @@ class ShellLifecycleTests(unittest.TestCase):
         stack.enter_context(patch.object(self.s, "legacy_present", return_value=False))
         self.real_config = self.s.Lifecycle.config
         self.real_verify_live = self.s.Lifecycle.verify_live
+        self.real_activate = self.s.Lifecycle.activate
+        self.real_delta = self.s.Lifecycle.validate_override_delta
         self.activate = stack.enter_context(patch.object(self.s.Lifecycle, "activate"))
         self.delta = stack.enter_context(patch.object(self.s.Lifecycle, "validate_override_delta"))
         stack.enter_context(patch.object(self.s.Lifecycle, "config", return_value="mailcow"))
@@ -85,6 +87,66 @@ class ShellLifecycleTests(unittest.TestCase):
         self.root_script = self.root / "osw-adapter.sh"
         self.root_script.write_bytes(self.assets[self.s.SCRIPT])
         self.root_script.chmod(0o700)
+
+    def test_candidate_compose_failure_reports_stage_status_and_redacts_output(self):
+        candidate_secret = b"ENGINE_API_KEY=synthetic-compose-secret"
+        baseline = self.s.canonical({"services": {"rspamd-mailcow": {"image": "rspamd"}}})
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if any(".osw-compose-" in item for item in command):
+                return subprocess.CompletedProcess(command, 23, candidate_secret, candidate_secret)
+            return subprocess.CompletedProcess(command, 0, baseline, b"")
+
+        proposed = self.life.combined_override(b"# administrator mailcow override\n")
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_delta(self.life,
+                    b"# administrator mailcow override\n", proposed, False, True,
+                )
+
+        message = str(raised.exception)
+        self.assertIn("OSW-ADP-032", message)
+        self.assertIn("operation=install", message)
+        self.assertIn("stage=generated_override_candidate_config", message)
+        self.assertIn("reason=compose_exit_status", message)
+        self.assertIn("exit_status=23", message)
+        self.assertNotIn(candidate_secret.decode(), message)
+        self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[-1][1]["env"], {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+        self.assertEqual(calls[-1][1]["cwd"], self.root)
+
+    def test_temporary_rspamd_container_failure_has_distinct_stage(self):
+        secret_output = b"resolved environment: ENGINE_API_KEY=synthetic-secret"
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 17, secret_output, secret_output)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_activate(self.life, True)
+
+        message = str(raised.exception)
+        self.assertIn("OSW-ADP-032", message)
+        self.assertIn("operation=install", message)
+        self.assertIn("stage=temporary_rspamd_configtest", message)
+        self.assertIn("exit_status=17", message)
+        self.assertNotIn(secret_output.decode(), message)
+        self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
+
+    def test_migration_journal_preserves_safe_compose_context(self):
+        failure = self.s.Refused(
+            "OSW-ADP-032 operation=install stage=temporary_rspamd_configtest "
+            "reason=compose_exit_status exit_status=17 action=inspect_compose_and_rspamd_state_read_only"
+        )
+        record = self.s._migration_failure_record(failure)
+        self.assertEqual(record["code"], "OSW-ADP-032")
+        self.assertEqual(record["operation"], "install")
+        self.assertEqual(record["stage"], "temporary_rspamd_configtest")
+        self.assertEqual(record["exit_status"], "17")
 
     def make_manifest(self, revision):
         identity = [{"path": asset, "size": len(self.assets[logical]),

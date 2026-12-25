@@ -206,7 +206,7 @@ ENGINE_CODES = {
 
 # Existing client/host codes are registered here without changing their meaning.
 EXTERNAL_CODES = {
-    "OSW-ADP-007", "OSW-ADP-029", "OSW-ADP-030", "OSW-ADP-031",
+    "OSW-ADP-007", "OSW-ADP-029", "OSW-ADP-030", "OSW-ADP-031", "OSW-ADP-032",
     "OSW-NET-001", "OSW-NET-002",
     "OSW-UI-001", "OSW-UI-002", "OSW-WS-002",
     "OSW-BST-001", "OSW-BST-002", "OSW-BST-003",
