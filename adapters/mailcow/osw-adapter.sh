@@ -1393,6 +1393,9 @@ class Lifecycle:
             actual_gid = info.st_gid if info is not None else None
             mode_valid = type(row["mode"]) is int and 0 <= row["mode"] <= 0o777
             override_metadata = row.get("override_metadata")
+            actual_mode_unsafe = (actual_mode is not None and mode_valid and (
+                actual_mode != row["mode"] if override_metadata is not None
+                else bool(actual_mode & ~row["mode"])))
             if name == "override" and override_metadata is not None:
                 metadata_valid = _valid_override_metadata(override_metadata)
                 actual_metadata = _override_metadata(path) if info is not None and metadata_valid else None
@@ -1445,8 +1448,7 @@ class Lifecycle:
             # world-write and group-write on every other target remain denied.
             elif (not mode_valid
                   or (row["mode"] & 0o022 and not (name == "override" and row["mode"] == 0o664))
-                  or (actual_mode is not None and (
-                      actual_mode != row["mode"] if name == "override" else bool(actual_mode & ~row["mode"])))):
+                  or actual_mode_unsafe):
                 expected_uid = (f"{OWNER}_or_{WORKER_UID}" if name == "reference" and WORKER_UID is not None else OWNER)
                 expected_gid = (f"{OWNER}_or_{WORKER_GID}" if name == "reference" and WORKER_GID is not None else OWNER)
                 raise Refused(_permission_diagnostic(
