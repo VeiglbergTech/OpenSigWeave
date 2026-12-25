@@ -71,6 +71,10 @@ class BackupRuntimeDB(Base):
     id = Column(Integer, primary_key=True)
     active_run_id = Column(String(32), nullable=True)
 
+DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES = 15
+MAX_IMAGE_REFRESH_INTERVAL_MINUTES = 2**31 - 1
+
+
 class DomainDB(Base):
     __tablename__ = "domains"
     id = Column(Integer, primary_key=True, index=True)
@@ -82,6 +86,11 @@ class DomainDB(Base):
     strip_device_signatures = Column(Boolean, default=False)
     signature_required = Column(Boolean, nullable=False, default=False, server_default="false")
     inline_image_mode = Column(String(8), CheckConstraint("inline_image_mode IN ('cid', 'external')", name="ck_domain_inline_image_mode"), nullable=False, default="cid", server_default="cid")
+    image_refresh_interval_minutes = Column(
+        Integer, CheckConstraint("image_refresh_interval_minutes > 0", name="ck_domain_image_refresh_interval"),
+        nullable=False, default=DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES,
+        server_default=str(DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES),
+    )
     template_html = Column(Text, default="<p>Best Regards,</p><p><br></p><p><strong>{{ first_name }} {{ last_name }}</strong></p><p>{{ title }} | {{ domain_name }}</p>")
     template_html_source = Column(Text, nullable=True)
     identity_provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="SET NULL"), nullable=True, index=True)

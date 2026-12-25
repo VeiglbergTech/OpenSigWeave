@@ -214,6 +214,22 @@ class DomainFallbackDatabaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main.DomainUpdate(**settings, inline_image_mode="unsupported")
 
+    def test_image_refresh_interval_is_independent_per_domain(self):
+        settings = dict(is_active=True, allow_overrides=True, inject_on_replies=False,
+                        trim_whitespace=True, strip_device_signatures=False)
+        with patch.object(main, "is_admin_user", return_value=True):
+            first = main.create_domain(main.DomainCreate(domain_name="first.example.org"), None, self.db)
+            second = main.create_domain(main.DomainCreate(domain_name="second.example.org",
+                                                         image_refresh_interval_minutes=30), None, self.db)
+            self.assertEqual(first.image_refresh_interval_minutes, 15)
+            main.update_domain(first.id, main.DomainUpdate(**settings, image_refresh_interval_minutes=5), None, self.db)
+            main.update_domain(first.id, main.DomainUpdate(**settings), None, self.db)
+            self.assertEqual(second.image_refresh_interval_minutes, 30)
+            self.assertEqual([row["image_refresh_interval_minutes"] for row in main.read_domains(None, self.db)], [5, 30])
+        for invalid in (False, 0, -1, "5", 2**31):
+            with self.subTest(interval=invalid), self.assertRaises(ValidationError):
+                main.DomainUpdate(**settings, image_refresh_interval_minutes=invalid)
+
     def test_admin_api_rejects_reserved_email_fallback(self):
         with self.assertRaises(ValidationError):
             main.DomainCreate(domain_name="example.org", fallback_values={"email": "forged@example.org"})

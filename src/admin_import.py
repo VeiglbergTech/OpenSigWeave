@@ -22,6 +22,8 @@ from admin_export import (
     MAX_EXPORT_BYTES,
 )
 from models import (
+    DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES,
+    MAX_IMAGE_REFRESH_INTERVAL_MINUTES,
     DomainDB,
     IdentityProviderDB,
     OIDCGroupRoleMappingDB,
@@ -197,7 +199,8 @@ def _domain_signature(domain: DomainDB) -> tuple:
     source = domain.template_html_source if domain.template_html_source is not None else domain.template_html
     return (
         domain.is_active, domain.allow_overrides, domain.inject_on_replies,
-        domain.trim_whitespace, domain.strip_device_signatures, domain.signature_required, domain.inline_image_mode, source,
+        domain.trim_whitespace, domain.strip_device_signatures, domain.signature_required, domain.inline_image_mode,
+        domain.image_refresh_interval_minutes, source,
         domain.identity_provider_id, domain.authentication_provider_id,
         domain.fallback_values or {},
     )
@@ -208,6 +211,14 @@ def _domain_inline_image_mode(row: dict) -> str:
     if mode not in ("cid", "external"):
         raise AdminImportError("Domain inline image mode is invalid")
     return mode
+
+
+def _domain_image_refresh_interval(row: dict, default: int = DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES) -> int:
+    interval = _integer(row.get("image_refresh_interval_minutes", default),
+                        "Domain image refresh interval", minimum=1)
+    if interval > MAX_IMAGE_REFRESH_INTERVAL_MINUTES:
+        raise AdminImportError("Domain image refresh interval is invalid")
+    return interval
 
 
 def _domain_fallback_values(row: dict) -> dict[str, str]:
@@ -382,6 +393,9 @@ def inspect_admin_import(
                 for label in labels
             ):
                 raise AdminImportError("Domain name is invalid")
+            existing = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == name).first()
+            image_refresh_default = (existing.image_refresh_interval_minutes if existing is not None
+                                     else DEFAULT_IMAGE_REFRESH_INTERVAL_MINUTES)
             expected = (
                 _boolean(row.get("is_active"), "domain active state"),
                 _boolean(row.get("allow_overrides"), "domain override policy"),
@@ -390,11 +404,11 @@ def inspect_admin_import(
                 _boolean(row.get("strip_device_signatures"), "domain device-signature policy"),
                 _boolean(row.get("signature_required", False), "domain signature-required policy"),
                 _domain_inline_image_mode(row),
+                _domain_image_refresh_interval(row, image_refresh_default),
                 _string(row.get("template_html"), "domain template", 65536, empty=True),
                 row.get("identity_provider_id"), row.get("authentication_provider_id"),
                 _domain_fallback_values(row),
             )
-            existing = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == name).first()
             if existing:
                 if _domain_signature(existing) != expected:
                     conflicts.append(f"Domain already exists with different settings: {name}")
@@ -703,6 +717,7 @@ def apply_admin_import(
                     strip_device_signatures=row["strip_device_signatures"],
                     signature_required=row.get("signature_required", False),
                     inline_image_mode=_domain_inline_image_mode(row),
+                    image_refresh_interval_minutes=_domain_image_refresh_interval(row),
                     template_html=sanitize_signature_html(template),
                     template_html_source=template,
                     identity_provider_id=row["identity_provider_id"],

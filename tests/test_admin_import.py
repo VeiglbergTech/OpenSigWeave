@@ -94,6 +94,7 @@ class AdminImportTests(unittest.TestCase):
         source = self.db.query(DomainDB).filter_by(domain_name="source.example.test").one()
         source.fallback_values = {"first_name": "Fallback", "company": "Example"}
         source.inline_image_mode = "external"
+        source.image_refresh_interval_minutes = 45
         self.db.commit()
         archive = build_admin_export(self.db, self.store, ["domains"])[0]
 
@@ -110,6 +111,7 @@ class AdminImportTests(unittest.TestCase):
                 imported = target.query(DomainDB).one()
                 self.assertEqual(imported.fallback_values, {"first_name": "Fallback", "company": "Example"})
                 self.assertEqual(imported.inline_image_mode, "external")
+                self.assertEqual(imported.image_refresh_interval_minutes, 45)
             finally:
                 target.close()
                 target_engine.dispose()
