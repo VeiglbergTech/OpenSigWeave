@@ -382,7 +382,11 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
   const themeScript = fs.readFileSync("static/js/theme.js", "utf8");
   const portalCss = fs.readFileSync("static/css/portal.css", "utf8");
-  assert.match(template, /id="theme-toggle"/, "Portal must expose an appearance toggle");
+  assert.match(template, /include 'theme_toggle.html'/, "Portal must expose the shared appearance toggle");
+  const themeToggle = fs.readFileSync("templates/theme_toggle.html", "utf8");
+  assert.match(themeToggle, /id="theme-toggle"/);
+  assert.match(themeToggle, /data-theme-icon="light"/);
+  assert.match(themeToggle, /data-theme-icon="dark"/);
   assert.match(template, /src="\/static\/js\/theme.js\?v=[^"]+"/, "Theme must initialize before first paint");
   assert.match(themeScript, /opensigweave\.theme\.v1/, "Browser should retain the selected theme");
   assert.match(themeScript, /aria-pressed/, "Toggle must advertise its active state");

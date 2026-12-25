@@ -22,7 +22,7 @@
 
     <div x-data="toastManager" @notify.window="add($event)" class="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
         <template x-for="toast in toasts" :key="toast.id">
-            <div class="animate-toast px-4 py-3 rounded shadow-lg text-white font-medium text-sm pointer-events-auto flex items-center gap-2" :class="toast.type === 'error' ? 'bg-red-600' : 'bg-green-600'" @mouseenter="pause(toast.id)" @mouseleave="resume(toast.id)" role="status"><span x-text="toast.msg"></span></div>
+            <div class="animate-toast px-4 py-3 rounded shadow-lg text-white font-medium text-sm pointer-events-auto flex items-center gap-2" :class="toast.type === 'error' ? 'bg-red-700' : 'bg-green-700'" @mouseenter="pause(toast.id)" @mouseleave="resume(toast.id)" role="status"><span x-text="toast.msg"></span></div>
         </template>
     </div>
 
@@ -38,7 +38,7 @@
                 {% if is_user %}<button :aria-pressed="tab === 'personal'" @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>{% endif %}
                 {% if is_admin %}<button :aria-pressed="tab === 'admin'" @click="openAdmin()" :class="tab === 'admin' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2">Admin</button>{% endif %}
             </div>
-            <button id="theme-toggle" type="button" aria-label="Switch to light mode" aria-pressed="false" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">Light mode</button>
+            {% include 'theme_toggle.html' %}
             <div class="h-6 w-px bg-gray-600"></div>
             <div class="text-sm"><span class="text-gray-400 block">{{ user.email }}</span><button type="button" id="logout-button" class="text-blue-400 hover:text-blue-300 text-xs">Sign out</button></div>
         </div>
@@ -101,7 +101,7 @@
                         <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                             <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                             <div class="flex gap-2">
-                                <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-green-700 hover:bg-green-600 border border-green-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
                                 </button>
                                 <button @click="previewUserSignature()" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Preview Signature</button>
@@ -828,7 +828,7 @@
                 </div>
                 <ul class="list-disc pl-5 text-xs text-gray-400"><template x-for="(item, index) in preview.excluded" :key="index"><li x-text="item"></li></template></ul>
                 <div class="flex justify-end">
-                    <button @click="applyImport()" :disabled="busy || !preview || !preview.can_apply" class="px-4 py-2 rounded bg-green-700 hover:bg-green-600 disabled:opacity-50 text-sm font-medium">Apply Reviewed Import</button>
+                    <button @click="applyImport()" :disabled="busy || !preview || !preview.can_apply" class="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-sm font-medium">Apply Reviewed Import</button>
                 </div>
             </div>
             <div x-show="importComplete" x-cloak class="rounded border border-green-700 bg-green-950/30 p-4 text-sm text-green-200">
@@ -1525,7 +1525,7 @@
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                                     <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                                     <div class="flex gap-2">
-                                        <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-green-700 hover:bg-green-600 border border-green-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                        <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
                                         </button>
                                         <button @click="previewAdminSignature(editingUserEmail)" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Live Preview</button>

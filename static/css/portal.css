@@ -49,7 +49,6 @@ main, section { min-width: 0; }
     --osw-border: #3b3b43;
     --osw-muted: #a1a1aa;
     --osw-red: #e04436;
-    --osw-orange: #f07832;
     --osw-accent: #ff7043;
     --osw-text: #f4f4f5;
     --osw-heading: #fff;
@@ -68,8 +67,7 @@ main, section { min-width: 0; }
     --osw-switch-thumb: #d3ccc4;
     --osw-switch-thumb-on: #2a211e;
     --osw-brand-chosen: var(--osw-accent);
-    --osw-brand-action: var(--osw-ui-accent);
-    --osw-brand-text: var(--osw-heading);
+    --osw-button-accent: var(--osw-ui-accent);
     --osw-focus: var(--osw-ui-accent);
 }
 body { background: var(--osw-bg) !important; color: var(--osw-text); }
@@ -118,11 +116,12 @@ body.osw-application-page, body.osw-auth-page {
 .text-gray-500 { color: #92929c !important; }
 .text-gray-400 { color: #b0b0b8 !important; }
 .text-gray-300 { color: #d4d4d8 !important; }
-.bg-green-700, .bg-green-600 { background-color: #bd3d2d !important; }
-.hover\:bg-green-600:hover { background-color: var(--osw-orange) !important; }
-.ck.ck-toolbar .ck-button:focus, .ck.ck-toolbar .ck-dropdown__button:focus { border-color: var(--osw-orange) !important; box-shadow: 0 0 0 2px rgba(240, 120, 50, .25) !important; }
+.ck.ck-toolbar :is(.ck-button, .ck-dropdown__button):focus {
+    border-color: var(--osw-button-accent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--osw-button-accent) 25%, transparent) !important;
+}
 .ck.ck-editor__main > .ck-editor__editable { border-color: var(--osw-border) !important; }
-.ck.ck-editor__main > .ck-editor__editable.ck-focused { border-color: var(--osw-orange) !important; box-shadow: 0 0 0 1px var(--osw-orange) !important; }
+.ck.ck-editor__main > .ck-editor__editable.ck-focused { border-color: var(--osw-ui-accent) !important; box-shadow: 0 0 0 1px var(--osw-ui-accent) !important; }
 
 /* Fixed-size branding previews; uploaded files and their intrinsic ratios stay intact. */
 .osw-branding-logo-preview, .osw-branding-favicon-preview {
@@ -355,12 +354,18 @@ body { color: var(--osw-text) !important; }
    inherited off-white dark-theme text from falling below WCAG AA. */
 :is(button, a):is(.bg-blue-600, .bg-blue-700) { color: #fff !important; }
 .hover\:bg-blue-500:hover, .hover\:bg-blue-700:hover { background-color: var(--osw-action-hover) !important; }
+:is(button, a):is(.bg-blue-600, .bg-blue-700):active:not(:disabled) {
+    background-color: var(--osw-action-hover) !important;
+}
+:is(button, [role="button"], a.bg-blue-600, a.bg-blue-700) {
+    --osw-focus: var(--osw-button-accent);
+}
 .text-blue-300, .text-blue-400, .text-blue-500 { color: var(--osw-link) !important; }
 .hover\:text-blue-300:hover, .hover\:text-blue-400:hover { color: var(--osw-readable-accent) !important; }
 .border-blue-500, .border-blue-600, .border-green-600 { border-color: var(--osw-ui-accent) !important; }
 .focus\:border-blue-500:focus, .focus\:ring-blue-500:focus {
-  --tw-ring-color: var(--osw-ui-accent) !important;
-  border-color: var(--osw-ui-accent) !important;
+  --tw-ring-color: var(--osw-focus) !important;
+  border-color: var(--osw-focus) !important;
 }
 .app-brand { color: var(--osw-readable-accent) !important; }
 
@@ -374,8 +379,19 @@ body select, body textarea {
 }
 body select option, body select optgroup { background-color: var(--osw-input); color: var(--osw-text); }
 body input::placeholder, body textarea::placeholder { color: var(--osw-muted); opacity: 1; }
-body :is(input, select, textarea, button):focus-visible { outline-color: var(--osw-ui-accent); }
-#theme-toggle { white-space: nowrap; }
+body :is(input, select, textarea, button):focus-visible { outline-color: var(--osw-focus); }
+.osw-theme-toggle {
+    display: inline-grid; place-items: center; flex: 0 0 auto;
+    width: 2.5rem; height: 2.5rem; border: 1px solid var(--osw-border);
+    border-radius: .375rem; background: var(--osw-panel); color: var(--osw-button-accent);
+}
+.osw-theme-toggle:is(:hover, :active) {
+    background: var(--osw-panel-raised); border-color: var(--osw-button-accent);
+}
+.osw-theme-toggle:focus-visible { outline: 2px solid var(--osw-focus); outline-offset: 2px; }
+.osw-theme-toggle svg { width: 1.125rem; height: 1.125rem; }
+:root[data-theme="dark"] .osw-theme-toggle [data-theme-icon="dark"],
+:root[data-theme="light"] .osw-theme-toggle [data-theme-icon="light"] { display: none; }
 
 /* Light surfaces: navigation, content cards, list headers, rows and dialogs.
    Existing bg-gray utility mapping remains the sole surface architecture. */
@@ -450,7 +466,7 @@ html[data-theme="light"] .border-green-700 { border-color: #86b89b !important; }
 html[data-theme="light"] :is(.border-blue-800, .border-blue-900) { border-color: #c5d7ec !important; }
 html[data-theme="light"] :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--osw-ui-accent); }
 html[data-theme="light"] :is(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--osw-ui-accent);
+  outline: 2px solid var(--osw-focus);
   outline-offset: 2px;
 }
 html[data-theme="light"] :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus {
@@ -1935,7 +1951,7 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
     background-color: var(--osw-panel-raised);
 }
 .osw-signature-marker-copy:focus-visible {
-    outline: 2px solid var(--osw-accent, #60a5fa);
+    outline: 2px solid var(--osw-focus);
     outline-offset: 2px;
 }
 

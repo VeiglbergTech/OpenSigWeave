@@ -472,8 +472,16 @@ async function main() {
     // Appearance is stored in this browser, not with any signature.
     checkpoint("appearance: light/dark and CKEditor dropdown contrast");
     const themeToggle = page.locator("#theme-toggle");
-    await themeToggle.click();
+    assert.equal(await themeToggle.textContent().then(text => text.trim()), "");
+    assert.equal(await themeToggle.getAttribute("title"), "Switch to light mode");
+    assert.equal(await themeToggle.locator('[data-theme-icon="light"]').isVisible(), true);
+    assert.equal(await themeToggle.locator('[data-theme-icon="dark"]').isVisible(), false);
+    await themeToggle.press("Enter");
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    assert.equal(await themeToggle.getAttribute("aria-label"), "Switch to dark mode");
+    assert.equal(await themeToggle.getAttribute("title"), "Switch to dark mode");
+    assert.equal(await themeToggle.locator('[data-theme-icon="dark"]').isVisible(), true);
+    assert.equal(await themeToggle.locator('[data-theme-icon="light"]').isVisible(), false);
     assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.theme.v1")), "light");
     await assertThemePalette("personal light");
     await captureTheme("personal-light");
@@ -2183,6 +2191,8 @@ async function main() {
         stored: root.getPropertyValue("--osw-brand-chosen").trim(),
         buttonFill: getComputedStyle(button).backgroundColor,
         expectedButtonFill: root.getPropertyValue("--osw-action-accent").trim(),
+        toggleColor: getComputedStyle(document.getElementById("theme-toggle")).color,
+        expectedToggleColor: root.getPropertyValue("--osw-button-accent").trim(),
         linkColor: getComputedStyle(link).color,
         expectedLinkColor: root.getPropertyValue("--osw-link").trim(),
         headingColor: getComputedStyle(heading).color,
@@ -2197,6 +2207,8 @@ async function main() {
     assert.equal(appliedColors.stored, "#f97316", "branding must retain the user's chosen swatch");
     assert.equal(appliedColors.buttonFill, rgbFromHex(appliedColors.expectedButtonFill),
       "branding must visibly control primary button fill");
+    assert.equal(appliedColors.toggleColor, rgbFromHex(appliedColors.expectedToggleColor),
+      "branding must visibly control the theme button icon");
     assert.notEqual(appliedColors.buttonFill, rgbFromHex("#a63b1b"),
       "custom button branding must differ from the default action color");
     assert.equal(appliedColors.linkColor, rgbFromHex(appliedColors.expectedLinkColor),
