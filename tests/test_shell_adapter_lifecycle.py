@@ -576,6 +576,26 @@ class ShellLifecycleTests(unittest.TestCase):
                          (self.s.OWNER, os.getgid(), 0o664))
         self.assertFalse(self.life.journal.exists())
 
+    def test_legacy_mode_only_journal_keeps_more_restrictive_override_mode(self):
+        path = self.life.paths["override"]
+        original = b"services: {}\n"
+        after = b"services: { x-osw: true }\n"
+        path.write_bytes(after)
+        path.chmod(0o600)
+        journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                   "rows": {"override": {"before": base64.b64encode(original).decode(),
+                                           "after": base64.b64encode(after).decode(), "mode": 0o664}}}
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+        with patch.object(self.s, "MAILCOW_ROOT", self.root):
+            self.life.recover(activate_runtime=False)
+
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertFalse(self.life.journal.exists())
+
     def test_recovery_rejects_unsafe_override_and_other_group_writable_targets(self):
         cases = (("override", 0o666), ("state", 0o664))
         for name, mode in cases:
