@@ -60,7 +60,7 @@ class ImageImportTests(unittest.TestCase):
 
     def test_private_dns_and_mixed_dns_are_rejected_without_connecting(self):
         with patch("signature_image_import.socket.create_connection") as connect:
-            for ip in ("127.0.0.1", "10.35.10.16", "169.254.169.254", "::1", "fc00::1"):
+            for ip in ("127.0.0.1", "10.0.0.16", "169.254.169.254", "::1", "fc00::1"):
                 with self.subTest(ip=ip), patch("signature_image_import.socket.getaddrinfo",
                     return_value=[(socket.AF_INET, 1, 6, "", (ip, 443))]):
                     with self.assertRaises(SignatureImageImportError):

@@ -46,8 +46,10 @@ class AdminDomainParityTests(unittest.TestCase):
         self.assertIn('x-model="form.time_limited"', HTML)
 
     def test_admin_headings_are_uniform(self):
-        for section in ("Branding", "Import / Export", "Backup Management", "System Status"):
+        for section in ("Branding", "Import / Export", "Backup Management", "Mailserver"):
             self.assertIn('class="text-2xl font-semibold">' + section + '</h2>', HTML)
+        self.assertIn('id="osw-mail-status"', HTML)
+        self.assertIn('id="osw-mail-tab-status"', HTML)
 
 
 if __name__ == "__main__":

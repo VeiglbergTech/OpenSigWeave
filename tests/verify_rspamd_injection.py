@@ -4,6 +4,11 @@ from email.parser import BytesParser
 from pathlib import Path
 import sys
 
+# CI fixture evidence must not turn green when PYTHONOPTIMIZE=1 removes all
+# plain "assert" checks. Fail BEFORE reading the fixture in that mode.
+if not __debug__:
+    raise SystemExit("Fixture validation requires Python assertions enabled")
+
 root = Path(sys.argv[1])
 
 def read(name):
@@ -40,7 +45,7 @@ assert sogo_html.count("OpenSigWeave Footer") == 2, "quoted signature lost or du
 assert sogo_html.index("test 4") < sogo_html.index("OpenSigWeave Footer") < sogo_html.index(attribution), (
     "new signature inserted after SOGo quote attribution instead of before it"
 )
-assert sogo_html.index(attribution) < sogo_html.index("hi martin"), "quoted reply was damaged"
+assert sogo_html.index(attribution) < sogo_html.index("hi user"), "quoted reply was damaged"
 
 sogo_paragraph = read("flat_sogo_paragraph_reply.eml")
 paragraph_html = sogo_paragraph.get_content()
@@ -64,7 +69,7 @@ for part in sogo_alternatives:
     assert body.index(attribution) < body.rindex("OpenSigWeave Footer"), (
         f"{part.get_content_type()}: prior signature moved outside quoted history"
     )
-    assert "hi martin" in body
+    assert "hi user" in body
 
 
 # Reproduce the 2026-11-24 SOGo 5.12.13 plain/HTML reply chain.
@@ -101,3 +106,30 @@ forward = read("flat_forward.eml")
 assert forward.get_content().index("OpenSigWeave Footer") < forward.get_content().index("gmail_quote")
 assert forward.get_content().count("OpenSigWeave Footer") == 1
 print("Rspamd callback matrix passed: flat plain/HTML, charset, folded headers, links, idempotency, quoted reply")
+
+
+# Check the actual decoded adapter output, not merely a matching heuristic.
+for client, boundary, closing in (
+    ("apple_mail", '<blockquote type="cite">', "</blockquote>"),
+    ("gmail", '<div class="gmail_quote">', "</div>"),
+    ("outlook", '<div id="divRplyFwdMsg">', "</div>"),
+):
+    for kind in ("new", "reply", "forward"):
+        name = f"client_{client}_{kind}.eml"
+        message = read(name)
+        assert message.get_content_type() == "text/html", name
+        body = message.get_content()
+        authored = "Current authored message"
+        signature = "OpenSigWeave Footer"
+        assert body.count(authored) == 1, name
+        assert body.index(authored) < body.index(signature), name
+        if kind == "new":
+            assert body.count(signature) == 1, name
+            assert "Historical message" not in body, name
+        else:
+            assert body.count(signature) == 2, name
+            assert body.index(signature) < body.index(boundary), name
+            history = (boundary + 'Historical message <b>OpenSigWeave Footer</b> '
+                       '<a href="https://example.test/contact">Contact</a>' + closing)
+            assert history in body, (name, "quoted history modified")
+        print(f"Mail client compatibility: {client} / {kind} passed")

@@ -1,0 +1,3 @@
+# Independent adapter release procedure (retired)
+
+PR #57 removes the separate adapter release/publisher/signing pipeline. The [former procedure](https://github.com/VeiglbergTech/OpenSigWeave/blob/d3815496b4c669097fbf81bb1d25930d5c769bd3/docs/ADAPTER_RELEASE_PROCESS.md) is archived solely for historical migration and audit. Do not provision a signing environment, publish a separate adapter tag, or generate a publisher key for the current design. Existing Engine release, signing and security gates are unaffected. See [Engine-owned distribution](ADAPTER_DISTRIBUTION_TRANSITION.md), [shell lifecycle](MAILCOW_SHELL_LIFECYCLE.md) and [isolated acceptance build](MAILCOW_SETUP_ACCEPTANCE.md).

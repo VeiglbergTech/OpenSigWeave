@@ -1,4 +1,4 @@
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 
 local captured_request = nil
 local registered_callback = nil
@@ -26,7 +26,11 @@ package.preload['rspamd_util'] = function()
   }
 end
 package.preload['opensigweave_mime'] = function()
-  return { rewrite=function() return nil, 'not-called' end, preflight=function() return true end }
+  return {
+    rewrite=function() return nil, 'not-called' end,
+    preflight=function() return true end,
+    system_mail_skip_reason=function() return nil end,
+  }
 end
 
 rspamd_config = {
@@ -43,7 +47,7 @@ rspamd_config = {
   end,
 }
 
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 assert(type(registered_callback) == 'function', 'plugin callback not registered')
 
 local function text_part(content, html)
@@ -56,8 +60,8 @@ end
 local function run(parts)
   captured_request = nil
   local task = {
-    get_from=function() return {{addr='martin@example.test'}} end,
-    get_user=function() return 'martin@example.test' end,
+    get_from=function() return {{addr='user@example.test'}} end,
+    get_user=function() return 'user@example.test' end,
     get_header_raw=function() return nil end,
     get_header_count=function() return 0 end,
     get_text_parts=function() return parts end,
@@ -80,19 +84,42 @@ assert(headers['X-OpenSigWeave-Signature'] == 'Sales',
   'identical marker across MIME alternatives must remain valid')
 assert(headers['X-OpenSigWeave-Signature-Code'] == 'a1b2')
 
--- Conflicting selectors across alternatives must remain fail-closed.
+-- The HTML representation selects the last visible marker, even when plain
+-- text carries a different marker. MIME alternatives are not separate emails.
 headers = run({
   text_part('Hello\r\n<---[Sales]--[a1b2]--->', false),
   text_part('<html><body><---[Support]--[c3d4]---></body></html>', true),
 })
-assert(headers['X-OpenSigWeave-Signature'] == '')
-assert(headers['X-OpenSigWeave-Signature-Code'] == '')
+assert(headers['X-OpenSigWeave-Signature'] == 'Support')
+assert(headers['X-OpenSigWeave-Signature-Code'] == 'c3d4')
 
--- Two marker occurrences inside one representation are still ambiguous.
+-- Repeated markers are intentional: the last marker wins.
 headers = run({
   text_part(marker .. '\r\n' .. marker, false),
 })
-assert(headers['X-OpenSigWeave-Signature'] == '')
-assert(headers['X-OpenSigWeave-Signature-Code'] == '')
+assert(headers['X-OpenSigWeave-Signature'] == 'Sales')
+assert(headers['X-OpenSigWeave-Signature-Code'] == 'a1b2')
+
+-- Two different markers must choose the last authored selector.
+local support = '<---[Support]--[c3d4]--->'
+headers = run({ text_part(marker .. '\r\n' .. support, false) })
+assert(headers['X-OpenSigWeave-Signature'] == 'Support')
+assert(headers['X-OpenSigWeave-Signature-Code'] == 'c3d4')
+headers = run({ text_part(support .. '\r\n' .. marker, false) })
+assert(headers['X-OpenSigWeave-Signature'] == 'Sales')
+
+-- The HTML alternative takes priority in a multipart/alternative message.
+headers = run({
+  text_part(marker .. '\r\n' .. support, false),
+  text_part('<html><body>' .. support .. '<br>' .. marker .. '</body></html>', true),
+})
+assert(headers['X-OpenSigWeave-Signature'] == 'Sales')
+
+-- Quoted markers do not override the newly written selector.
+headers = run({
+  text_part('<html><body>' .. marker .. '<div class="gmail_quote">'
+    .. support .. '</div></body></html>', true),
+})
+assert(headers['X-OpenSigWeave-Signature'] == 'Sales')
 
 io.write('rspamd marker selector tests passed\n')

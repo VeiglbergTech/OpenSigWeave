@@ -1,0 +1,753 @@
+"""Shell entry point and real local transactions with mocked Engine/Docker.
+
+No mailserver, live credentials, SMTP delivery or Rspamd acceptance is implied.
+"""
+import contextlib
+import copy
+import base64
+import errno
+import io
+import json
+import secrets
+import os
+from pathlib import Path
+import stat
+import subprocess
+import struct
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+from core import adapter_manifest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "adapters/mailcow/osw-adapter.sh"
+
+
+def load_shell():
+    text = SCRIPT.read_text()
+    body = text.split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+    module = types.ModuleType("shell_lifecycle_test")
+    exec(compile(body, str(SCRIPT), "exec"), module.__dict__)
+    return module
+
+
+class ShellLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.s = load_shell()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.root = folder / "mailcow"
+        rspamd = self.root / "data/conf/rspamd"
+        rspamd.mkdir(parents=True)
+        (rspamd / "rspamd.conf.local").write_bytes(b"# unrelated setting\n")
+        (self.root / "docker-compose.yml").write_text("services: {}\n")
+        (self.root / "mailcow.conf").write_text("MAILCOW_HOSTNAME=example.test\n")
+        # Unprivileged CI uses a private fixture below /tmp. Do not change
+        # production root checks or allow a configurable ownership bypass.
+        def fixture_directory(path):
+            self.s.require(path == folder or folder in path.parents, "Fixture escaped")
+            for directory in (path, *path.parents):
+                if directory == folder.parent:
+                    break
+                info = directory.lstat()
+                self.s.require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                               and not info.st_mode & 0o022, "Unsafe fixture directory")
+        stack.enter_context(patch.object(self.s, "trusted_directory", fixture_directory))
+        stack.enter_context(patch.object(self.s, "OWNER", os.getuid()))
+        stack.enter_context(patch.object(self.s.os, "geteuid", return_value=0))
+        stack.enter_context(patch.object(self.s, "legacy_present", return_value=False))
+        self.real_config = self.s.Lifecycle.config
+        self.real_verify_live = self.s.Lifecycle.verify_live
+        self.real_activate = self.s.Lifecycle.activate
+        self.real_delta = self.s.Lifecycle.validate_override_delta
+        self.activate = stack.enter_context(patch.object(self.s.Lifecycle, "activate"))
+        self.delta = stack.enter_context(patch.object(self.s.Lifecycle, "validate_override_delta"))
+        stack.enter_context(patch.object(self.s.Lifecycle, "config", return_value="mailcow"))
+        stack.enter_context(patch.object(self.s.Lifecycle, "verify_live"))
+        stack.enter_context(patch.object(self.s, "preflight"))
+        self.worker = {"worker_uid": os.getuid(), "worker_gid": os.getgid(), "rspamd_version": "4.2.3"}
+        stack.enter_context(patch.object(self.s, "worker_identity", return_value=self.worker))
+        self.reports = stack.enter_context(patch.object(self.s, "post_report"))
+        self.life = self.s.Lifecycle(self.root)
+        self.life.worker = self.worker
+        self.key = secrets.token_hex(32)
+        self.engine = "https://engine.example.test/api/v1/engine/signatures/"
+        self.assets = {path: (path.encode() + b"\n") for path in self.s.FILES}
+        self.assets[self.s.SCRIPT] = SCRIPT.read_bytes()
+        self.manifest = self.make_manifest("a" * 40)
+        self.settings = self.make_settings("enabled")
+        self.policy = {"format": "opensigweave-domain-policy-v2", "generated_at": int(time.time()),
+                       "domains": {"example.test": True}}
+        self.policy["policy_version"] = self.s.sha(self.s.canonical(self.policy["domains"]))
+        self.fetch = stack.enter_context(patch.object(self.s, "fetch", side_effect=self.response))
+        self.root_script = self.root / "osw-adapter.sh"
+        self.root_script.write_bytes(self.assets[self.s.SCRIPT])
+        self.root_script.chmod(0o700)
+
+    def test_candidate_compose_failure_reports_stage_status_and_redacts_output(self):
+        candidate_secret = b"ENGINE_API_KEY=synthetic-compose-secret"
+        baseline = self.s.canonical({"services": {"rspamd-mailcow": {"image": "rspamd"}}})
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if any(".osw-compose-" in item for item in command):
+                return subprocess.CompletedProcess(command, 23, candidate_secret, candidate_secret)
+            return subprocess.CompletedProcess(command, 0, baseline, b"")
+
+        proposed = self.life.combined_override(b"# administrator mailcow override\n")
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_delta(self.life,
+                    b"# administrator mailcow override\n", proposed, False, True,
+                )
+
+        message = str(raised.exception)
+        self.assertIn("OSW-ADP-032", message)
+        self.assertIn("operation=install", message)
+        self.assertIn("stage=generated_override_candidate_config", message)
+        self.assertIn("reason=compose_exit_status", message)
+        self.assertIn("exit_status=23", message)
+        self.assertNotIn(candidate_secret.decode(), message)
+        self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[-1][1]["env"], {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+        self.assertEqual(calls[-1][1]["cwd"], self.root)
+
+    def test_temporary_rspamd_container_failure_has_distinct_stage(self):
+        secret_output = b"resolved environment: ENGINE_API_KEY=synthetic-secret"
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 17, secret_output, secret_output)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_activate(self.life, True)
+
+        message = str(raised.exception)
+        self.assertIn("OSW-ADP-032", message)
+        self.assertIn("operation=install", message)
+        self.assertIn("stage=temporary_rspamd_configtest", message)
+        self.assertIn("exit_status=17", message)
+        self.assertNotIn(secret_output.decode(), message)
+        self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
+
+    def test_temporary_rspamd_configtest_initializes_image_local_lua_dependency(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, b"syntax OK\n", b"")
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", side_effect=fake_run):
+            self.real_activate(self.life, True)
+
+        self.assertTrue(calls)
+        temporary = calls[0]
+        self.assertIn("--entrypoint", temporary)
+        self.assertIn("/bin/sh", temporary)
+        command_text = " ".join(temporary)
+        self.assertIn("liblua5.1-cjson.so.0.0.0", command_text)
+        self.assertIn("/usr/lib/rspamd/cjson.so", command_text)
+        self.assertIn("/proc/self/mountinfo", command_text)
+        self.assertIn("exec rspamadm configtest", command_text)
+        self.assertNotIn("/etc/rspamd", command_text)
+
+    def test_migration_journal_preserves_safe_compose_context(self):
+        failure = self.s.Refused(
+            "OSW-ADP-032 operation=install stage=temporary_rspamd_configtest "
+            "reason=compose_exit_status exit_status=17 action=inspect_compose_and_rspamd_state_read_only"
+        )
+        record = self.s._migration_failure_record(failure)
+        self.assertEqual(record["code"], "OSW-ADP-032")
+        self.assertEqual(record["operation"], "install")
+        self.assertEqual(record["stage"], "temporary_rspamd_configtest")
+        self.assertEqual(record["exit_status"], "17")
+
+    def make_manifest(self, revision):
+        identity = [{"path": asset, "size": len(self.assets[logical]),
+                     "sha256": self.s.sha(self.assets[logical])}
+                    for logical, asset in zip(self.s.FILES, self.s.ASSETS)]
+        return {"schema_version": 1, "repository": self.s.REPOSITORY, "adapter_type": "mailcow_rspamd",
+                "engine_version": "2026.12-beta", "channel": "beta", "source_commit": revision,
+                "content_sha256": self.s.sha(self.s.canonical(identity)), "engine_api": "v1", "policy_write": "v2",
+                "installable": True, "files": [dict(row, url=f"https://raw.githubusercontent.com/{self.s.REPOSITORY}/{revision}/{row['path']}")
+                                               for row in identity]}
+
+    def make_settings(self, failure):
+        settings = {"mailcow_root": str(self.root), "engine_url": self.engine, "failure_policy": failure,
+                    "policy_sync_interval_seconds": 30}
+        return {"schema_version": 1, "adapter_type": "mailcow_rspamd", "settings": settings,
+                "config_revision": self.s.sha(self.s.canonical(settings))}
+
+    def response(self, url, limit, key=None):
+        if url.startswith("https://raw.githubusercontent.com/"):
+            self.assertIsNone(key, "Engine credential must not reach GitHub")
+            path = next(row["path"] for row in self.manifest["files"] if row["url"] == url)
+            return self.assets[self.s.ASSET_TO_FILE[path]]
+        self.assertEqual(key, self.key)
+        if url.endswith("/adapter-manifest"):
+            return self.s.canonical(self.manifest)
+        if url.endswith("/compatibility"):
+            return self.s.canonical({k: self.manifest[k] for k in ("schema_version", "engine_version", "source_commit", "engine_api", "policy_write")})
+        if url.endswith("/adapter-config"):
+            return self.s.canonical(self.settings)
+        if url.endswith("/domain-policy"):
+            return self.s.canonical(self.policy)
+        self.fail("Unexpected URL")
+
+    def run_action(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result = self.s.main(str(self.root_script), list(args))
+        self.assertEqual(result, 0)
+        self.assertNotIn(self.key, output.getvalue())
+        return output.getvalue()
+
+    def install(self):
+        # Feed the exact bootstrap FD without including credentials in argv.
+        real_fdopen = self.s.os.fdopen
+        def fdopen(fd, *args, **kwargs):
+            if fd == 3 and kwargs.get("closefd") is False:
+                return io.BytesIO((self.key + "\n").encode())
+            return real_fdopen(fd, *args, **kwargs)
+        with patch.object(self.s.os, "fdopen", side_effect=fdopen), patch.object(self.s.os, "isatty", return_value=False):
+            return self.run_action("install", "--engine-url", self.engine, "--key-stdin", "--commit", self.manifest["source_commit"],
+                                   "--channel", "beta", "--engine-version", "2026.12-beta", "--script-sha256", self.manifest["files"][-1]["sha256"])
+
+    def test_repair_reinstalls_owned_damaged_files_and_preserves_binding(self):
+        from core.adapter_runtime import RuntimeReport
+        self.install()
+        first_id = self.life.state()["installation_id"]
+        self.assets[self.s.FILES[0]] = b"updated module"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+        rollback = self.life.load("rollback")[0]
+        module = self.life.paths["active/" + self.s.FILES[0]]
+        module.write_bytes(b"damaged module")
+        self.life.paths["ucl"].write_bytes(b"damaged configuration")
+        self.fetch.reset_mock()
+        self.activate.reset_mock()
+        self.run_action("repair")
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.assertEqual(module.read_bytes(), self.assets[self.s.FILES[0]])
+        self.assertEqual(self.life.load("rollback")[0], rollback)
+        self.assertEqual(self.activate.call_count, 1)
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).event, "repair")
+        self.assertEqual(sum(call.args[0].startswith("https://raw.githubusercontent.com/")
+                             for call in self.fetch.call_args_list), len(self.s.FILES))
+        self.run_action("verify")
+
+    def test_repair_refuses_foreign_files_and_unavailable_candidate(self):
+        self.install()
+        foreign = self.life.store / "foreign.txt"
+        foreign.write_text("keep")
+        with self.assertRaisesRegex(self.s.Refused, "Foreign file"):
+            self.run_action("repair")
+        self.assertEqual(foreign.read_text(), "keep")
+        foreign.unlink()
+        self.activate.reset_mock()
+        before = self.life.read("ucl")
+        self.assets[self.s.FILES[0]] = b"tampered"
+        with self.assertRaisesRegex(self.s.Refused, "SHA-256 mismatch"):
+            self.run_action("repair")
+        self.assertEqual(self.life.read("ucl"), before)
+        self.activate.assert_not_called()
+
+    def test_repeated_install_and_reinstall_after_full_removal(self):
+        self.install()
+        first_id = self.life.state()["installation_id"]
+        self.install()
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.assertEqual(self.activate.call_count, 1)
+        self.run_action("uninstall")
+        self.install()
+        self.assertEqual(self.life.state()["installation_id"], first_id)
+        self.run_action("uninstall", "--all")
+        self.assertFalse(self.life.store.exists())
+        self.root_script.write_bytes(self.assets[self.s.SCRIPT])
+        self.root_script.chmod(0o700)
+        self.install()
+        self.assertNotEqual(self.life.state()["installation_id"], first_id)
+        self.assertTrue(self.life.state()["active"])
+
+    def test_install_transport_auth_and_compatibility_failures_are_nonmutating(self):
+        from urllib.error import HTTPError, URLError
+        original = self.life.read("reference")
+        for marker, failure in (
+                ("/adapter-manifest", URLError("unreachable engine")),
+                ("/adapter-manifest", HTTPError(self.engine, 401, "Unauthorized", {}, None)),
+                ("https://raw.githubusercontent.com/", URLError("unreachable GitHub")),
+                ("/compatibility", None)):
+            with self.subTest(marker=marker, failure=type(failure).__name__):
+                def faulty(url, limit, key=None):
+                    if marker in url:
+                        if failure is not None:
+                            raise failure
+                        result = self.s.strict_json(self.response(url, limit, key))
+                        result["engine_api"] = "incompatible"
+                        return self.s.canonical(result)
+                    return self.response(url, limit, key)
+                self.fetch.side_effect = faulty
+                with self.assertRaises((OSError, self.s.Refused)):
+                    self.install()
+                self.assertEqual(self.life.read("reference"), original)
+                self.assertFalse(self.life.store.exists())
+                self.activate.assert_not_called()
+        self.fetch.side_effect = self.response
+
+    def test_wrong_root_invalid_settings_and_lock_refuse_without_activation(self):
+        invalid = copy.deepcopy(self.settings)
+        invalid["settings"]["mailcow_root"] = str(self.root / "wrong")
+        invalid["config_revision"] = self.s.sha(self.s.canonical(invalid["settings"]))
+        original = self.settings
+        self.settings = invalid
+        with self.assertRaises(self.s.Refused):
+            self.install()
+        self.settings = original
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.s.fcntl.flock(fd, self.s.fcntl.LOCK_EX | self.s.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(self.s.Refused, "Another adapter operation"):
+                self.install()
+        finally:
+            os.close(fd)
+        self.activate.assert_not_called()
+        self.assertFalse(self.life.store.exists())
+
+    def test_sync_repairs_only_protected_admin_snapshot(self):
+        self.install()
+        path = self.life.paths["policy"]
+        for corrupt in (True, False):
+            with self.subTest(corrupt=corrupt):
+                if corrupt:
+                    path.write_bytes(b"invalid")
+                else:
+                    path.unlink()
+                with self.assertRaises((ValueError, self.s.Refused, OSError)):
+                    self.run_action("verify")
+                self.fetch.reset_mock()
+                self.run_action("sync")
+                self.assertEqual(path.read_bytes(), self.s.canonical(self.policy))
+                self.assertFalse(any("adapter-manifest" in call.args[0] or call.args[0].startswith("https://raw.")
+                                     for call in self.fetch.call_args_list))
+                self.assertEqual(self.activate.call_count, 1)
+        path.unlink()
+        self.fetch.side_effect = OSError("Engine unavailable")
+        with self.assertRaises(OSError):
+            self.run_action("sync")
+        self.assertFalse(path.exists())
+        payload = self.reports.call_args.args[2]
+        self.assertEqual(payload["integrity"], "failed")
+        self.assertEqual(payload["last_sync_result"], "failed")
+        self.assertIsNone(payload["policy_version"])
+        self.fetch.side_effect = self.response
+        path.symlink_to(self.life.paths["credentials"])
+        before = self.life.paths["credentials"].read_bytes()
+        with self.assertRaises((OSError, self.s.Refused)):
+            self.run_action("sync")
+        self.assertEqual(self.life.paths["credentials"].read_bytes(), before)
+
+    def test_shell_help_and_inventory_agree(self):
+        result = subprocess.run(["bash", str(SCRIPT), "help"], capture_output=True, text=True, check=True)
+        wrapper = subprocess.run(["bash", str(ROOT / "scripts/osw-adapter.sh"), "help"],
+                                 capture_output=True, text=True, check=True)
+        for cmd in ("uninstall", "recover", "--registration-token-stdin"):
+            self.assertIn(cmd, result.stdout)
+            self.assertIn(cmd, wrapper.stdout)
+        for removed in ("authorize-mailcow-admin", "revoke-mailcow-admin", "list-mailcow-admins"):
+            self.assertNotIn(removed, result.stdout)
+        self.assertEqual(tuple(adapter_manifest.FILES), self.s.ASSETS)
+
+    def test_install_update_same_content_sync_rollback_uninstall(self):
+        self.install()
+        self.assertTrue(self.life.state()["active"])
+        self.assertEqual(stat.S_IMODE(self.life.paths["credentials"].stat().st_mode), 0o600)
+        self.assertIn(self.s.REF, self.life.read("reference"))
+        self.assertEqual(self.activate.call_count, 1)
+        self.manifest = self.make_manifest("b" * 40)
+        self.fetch.reset_mock()
+        self.run_action("update")
+        self.assertEqual(self.activate.call_count, 1)
+        self.assertFalse(any(call.args[0].startswith("https://raw.") for call in self.fetch.call_args_list))
+        self.settings = self.make_settings("disabled")
+        self.fetch.reset_mock()
+        self.run_action("sync")
+        self.assertEqual(self.activate.call_count, 2)
+        self.assertFalse(any("adapter-manifest" in call.args[0] or call.args[0].startswith("https://raw.")
+                             for call in self.fetch.call_args_list))
+        self.assets[self.s.FILES[0]] = b"updated module"
+        self.assets[self.s.SCRIPT] += b"\n# new script\n"
+        self.manifest = self.make_manifest("c" * 40)
+        self.run_action("update")
+        self.assertEqual(self.root_script.read_bytes(), self.assets[self.s.SCRIPT])
+        self.assertEqual(self.life.load("active")[0]["source_commit"], "c" * 40)
+        self.run_action("rollback")
+        self.assertEqual(self.root_script.read_bytes(), SCRIPT.read_bytes())
+        self.assertEqual(self.life.load("active")[0]["source_commit"], "a" * 40)
+        self.assertEqual(self.life.credentials()["key"], self.key)
+        with self.life.paths["reference"].open("ab") as stream:
+            stream.write(b"# foreign later edit\n")
+        self.run_action("uninstall")
+        self.assertEqual(self.life.read("reference"), b"# unrelated setting\n# foreign later edit\n")
+        self.assertFalse(self.life.state()["active"])
+        self.assertTrue(self.root_script.exists())
+        self.assertEqual(self.life.credentials()["key"], self.key)
+        self.run_action("uninstall", "--all")
+        self.assertFalse(self.life.store.exists())
+        self.assertFalse(self.root_script.exists())
+        self.assertTrue((self.root / "docker-compose.yml").exists())
+
+    def test_foreign_override_preserved_on_uninstall_and_full_removal(self):
+        original = b"services:\n  rspamd-mailcow:\n    environment:\n      EXAMPLE: value\n    volumes:\n      - /srv/example:/example:ro\n  postfix-mailcow:\n    restart: always\n"
+        path = self.life.paths["override"]
+        path.write_bytes(original)
+        path.chmod(0o640)
+        self.install()
+        self.assertIn(self.s.OVERRIDE_BEGIN.encode(), path.read_bytes())
+        self.assertEqual(self.life.base_override(True), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        updated = path.read_bytes().replace(b"EXAMPLE: value", b"EXAMPLE: changed")
+        path.write_bytes(updated)
+        self.run_action("uninstall", "--all")
+        self.assertEqual(path.read_bytes(), original.replace(b"EXAMPLE: value", b"EXAMPLE: changed"))
+        self.assertFalse(self.life.store.exists())
+        self.assertEqual(self.delta.call_count, 2)
+
+    def test_override_ambiguous_format_is_refused_without_changes(self):
+        original = b"services: {rspamd-mailcow: {volumes: []}}\n"
+        path = self.life.paths["override"]
+        path.write_bytes(original)
+        with self.assertRaises(self.s.Refused):
+            self.install()
+        self.assertEqual(path.read_bytes(), original)
+        self.activate.assert_not_called()
+
+    def test_runtime_cache_and_admin_report_contract(self):
+        from core.adapter_runtime import RuntimeReport
+        self.install()
+        report = RuntimeReport.model_validate(self.reports.call_args.args[2])
+        self.assertEqual(report.event, "install")
+        self.assertEqual(report.last_sync_result, "success")
+        self.assertEqual(report.applied_config_revision, self.settings["config_revision"])
+        self.assertEqual(stat.S_IMODE(self.life.runtime_cache.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.life.runtime_cache.parent.stat().st_mode), 0o755)
+        mounts = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+        self.assertTrue(next(m for m in mounts if m["target"] == "/etc/opensigweave-policy")["read_only"])
+        self.assertFalse(next(m for m in mounts if m["target"] == "/etc/opensigweave-policy/runtime")["read_only"])
+        cache = self.life.runtime_cache / "policy.json"
+        cache.write_bytes(self.s.canonical(self.policy))
+        cache.chmod(0o600)
+        self.run_action("sync")
+        self.assertTrue(cache.exists())
+        self.run_action("verify")
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).event, "verify")
+        self.run_action("uninstall", "--all")
+        self.assertEqual(RuntimeReport.model_validate(self.reports.call_args.args[2]).installation_state, "uninstalled")
+        self.assertFalse(cache.exists())
+
+    def test_failed_activation_automatically_restores_prior_generation(self):
+        self.install()
+        previous = self.life.load("active")[0]
+        original = self.root_script.read_bytes()
+        self.assets[self.s.SCRIPT] += b"\n# candidate\n"
+        self.manifest = self.make_manifest("b" * 40)
+        self.activate.side_effect = [self.s.Refused("activation failed"), None]
+        with self.assertRaisesRegex(self.s.Refused, "activation failed"):
+            self.run_action("update")
+        self.assertEqual(self.life.load("active")[0], previous)
+        self.assertEqual(self.root_script.read_bytes(), original)
+        self.assertFalse(self.life.journal.exists())
+
+    def test_bad_manifest_or_download_never_activates(self):
+        self.manifest["installable"] = False
+        with self.assertRaisesRegex(self.s.Refused, "not installable"):
+            self.install()
+        self.assertFalse(self.life.store.exists())
+        self.manifest["installable"] = True
+        self.assets[self.s.FILES[0]] = b"tampered"
+        with self.assertRaisesRegex(self.s.Refused, "SHA-256 mismatch"):
+            self.install()
+        self.activate.assert_not_called()
+        self.assertFalse(self.life.store.exists())
+
+    def test_manifest_strict_origin_and_duplicates(self):
+        for change in ("https://evil.example/asset", "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/dev/adapters/mailcow/rspamd/opensigweave.lua"):
+            bad = copy.deepcopy(self.manifest)
+            bad["files"][0]["url"] = change
+            with self.assertRaises(self.s.Refused):
+                self.s.validate_manifest(bad)
+
+    def test_existing_generation_manifest_keeps_legacy_paths_for_rollback(self):
+        legacy = copy.deepcopy(self.manifest)
+        identity = []
+        generation = self.life.store / "rollback"
+        generation.mkdir(parents=True)
+        for row, logical in zip(legacy["files"], self.s.FILES):
+            row["path"] = logical
+            row["url"] = (f"https://raw.githubusercontent.com/{self.s.REPOSITORY}/"
+                          f"{legacy['source_commit']}/{logical}")
+            payload = self.assets[logical]
+            (generation / logical).parent.mkdir(parents=True, exist_ok=True)
+            (generation / logical).write_bytes(payload)
+            identity.append({key: row[key] for key in ("path", "size", "sha256")})
+        legacy["content_sha256"] = self.s.sha(self.s.canonical(identity))
+        (generation / "manifest.json").write_bytes(self.s.canonical(legacy))
+        (generation / "settings.json").write_bytes(self.s.canonical(self.settings))
+
+        with self.assertRaisesRegex(self.s.Refused, "Unexpected adapter file inventory"):
+            self.s.validate_manifest(legacy)
+        loaded, settings = self.life.load("rollback")
+        self.assertEqual(loaded, legacy)
+        self.assertEqual(settings, self.settings)
+        with self.assertRaisesRegex(self.s.Refused, "Duplicate"):
+            self.s.strict_json(b'{"key":1,"key":2}')
+        with self.assertRaises(self.s.Refused):
+            self.s.endpoint("https://user:password@engine.example.test/api/v1/engine/signatures/")
+
+    def test_foreign_files_and_modified_reference_are_not_removed(self):
+        self.install()
+        foreign = self.life.store / "foreign.txt"
+        foreign.write_text("keep")
+        with self.assertRaisesRegex(self.s.Refused, "Foreign file"):
+            self.run_action("uninstall", "--all")
+        self.assertEqual(foreign.read_text(), "keep")
+        foreign.unlink()
+        self.life.paths["override"].write_bytes(b"# foreign replacement\n")
+        with self.assertRaisesRegex(self.s.Refused, "Changed Compose override"):
+            self.run_action("uninstall", "--all")
+        self.assertEqual(self.life.paths["override"].read_bytes(), b"# foreign replacement\n")
+
+    def test_symlink_and_tampered_software_refused(self):
+        self.install()
+        module = self.life.paths["active/" + self.s.FILES[0]]
+        module.unlink()
+        module.symlink_to(self.life.paths["credentials"])
+        with self.assertRaises(OSError):
+            self.run_action("verify")
+        module.unlink()
+        module.write_bytes(b"modified")
+        with self.assertRaisesRegex(self.s.Refused, "integrity mismatch|Unsafe managed file"):
+            self.run_action("verify")
+
+    def test_release_channel_mismatch_refused(self):
+        self.install()
+        self.manifest.update(channel="stable", engine_version="2026.12")
+        with self.assertRaisesRegex(self.s.Refused, "channel differs"):
+            self.run_action("update")
+        self.assertEqual(self.life.load("active")[0]["channel"], "beta")
+
+    def test_interrupted_transaction_refuses_external_edits_and_recovers(self):
+        self.install()
+        before = self.life.read("reference")
+        after = before + b"# candidate\n"
+        journal = {"schema": 1, "old_active": True, "new_active": True, "recreate": False,
+                   "rows": {"reference": {"before": base64.b64encode(before).decode(),
+                                          "after": base64.b64encode(after).decode(), "mode": 0o644}}}
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+        self.life.paths["reference"].write_bytes(b"# foreign edit\n")
+        with self.assertRaisesRegex(self.s.Refused, "External change"):
+            self.run_action("rollback")
+        self.assertTrue(self.life.journal.exists())
+        self.assertEqual(self.life.read("reference"), b"# foreign edit\n")
+        self.life.paths["reference"].write_bytes(after)
+        self.run_action("rollback")
+        self.assertFalse(self.life.journal.exists())
+        self.assertEqual(self.life.read("reference"), before)
+
+    def test_interrupted_uninstall_recovers_0664_override_and_preserves_metadata(self):
+        path = self.life.paths["override"]
+        original = b"services: {}\n"
+        path.write_bytes(original)
+        path.chmod(0o664)
+        named_uid = 65534 if os.getuid() != 65534 else 65533
+        acl_entries = (
+            (0x01, 0x06, 0xFFFFFFFF),  # ACL_USER_OBJ
+            (0x02, 0x04, named_uid),   # ACL_USER
+            (0x04, 0x04, 0xFFFFFFFF),  # ACL_GROUP_OBJ
+            (0x10, 0x06, 0xFFFFFFFF),  # ACL_MASK
+            (0x20, 0x04, 0xFFFFFFFF),  # ACL_OTHER
+        )
+        access_acl = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", *entry) for entry in acl_entries
+        )
+        real_getxattr, real_setxattr, real_removexattr = os.getxattr, os.setxattr, os.removexattr
+        acl_by_inode = {}
+
+        def inode_key(path_or_fd):
+            info = os.fstat(path_or_fd) if isinstance(path_or_fd, int) else os.stat(path_or_fd, follow_symlinks=False)
+            return info.st_dev, info.st_ino
+
+        def fake_getxattr(path_or_fd, attribute, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                try:
+                    return acl_by_inode[inode_key(path_or_fd)]
+                except KeyError:
+                    raise OSError(errno.ENODATA, "No synthetic POSIX ACL") from None
+            if isinstance(path_or_fd, int):
+                return real_getxattr(path_or_fd, attribute)
+            return real_getxattr(path_or_fd, attribute, follow_symlinks=follow_symlinks)
+
+        def fake_setxattr(path_or_fd, attribute, value, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                acl_by_inode[inode_key(path_or_fd)] = value
+                return None
+            if isinstance(path_or_fd, int):
+                return real_setxattr(path_or_fd, attribute, value)
+            return real_setxattr(path_or_fd, attribute, value, follow_symlinks=follow_symlinks)
+
+        def fake_removexattr(path_or_fd, attribute, *, follow_symlinks=True):
+            if attribute == "system.posix_acl_access":
+                acl_by_inode.pop(inode_key(path_or_fd), None)
+                return None
+            if isinstance(path_or_fd, int):
+                return real_removexattr(path_or_fd, attribute)
+            return real_removexattr(path_or_fd, attribute, follow_symlinks=follow_symlinks)
+
+        acl_by_inode[inode_key(path)] = access_acl
+        path.chmod(0o664)
+        original_stat = path.stat()
+        journal_records = []
+
+        def fail_first_activation(_active):
+            if not journal_records:
+                journal_records.append(json.loads(self.life.journal.read_bytes()))
+                raise self.s.Refused("synthetic activation failure")
+
+        self.activate.side_effect = fail_first_activation
+        with patch.object(self.s, "MAILCOW_ROOT", self.root), \
+             patch.object(os, "getxattr", side_effect=fake_getxattr), \
+             patch.object(os, "setxattr", side_effect=fake_setxattr), \
+             patch.object(os, "removexattr", side_effect=fake_removexattr):
+            with self.assertRaisesRegex(self.s.Refused, "synthetic activation failure"):
+                self.life.transaction({"override": None}, True, False, True)
+
+        row = journal_records[0]["rows"]["override"]
+        self.assertEqual(row["mode"], 0o664)
+        self.assertIsNone(row["after"])
+        self.assertEqual(row["override_metadata"],
+                         {"uid": original_stat.st_uid, "gid": original_stat.st_gid,
+                          "access_acl": access_acl.hex()})
+        self.assertEqual(path.read_bytes(), original)
+        restored = path.stat()
+        self.assertEqual((restored.st_uid, restored.st_gid, stat.S_IMODE(restored.st_mode)),
+                         (original_stat.st_uid, original_stat.st_gid, 0o664))
+        self.assertEqual(acl_by_inode[inode_key(path)], access_acl)
+        self.assertFalse(self.life.journal.exists())
+
+    def test_legacy_mode_only_journal_recovers_missing_0664_override(self):
+        path = self.life.paths["override"]
+        self.assertFalse(path.exists())
+        original = b"services: {}\n"
+        journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                   "rows": {"override": {"before": base64.b64encode(original).decode(),
+                                           "after": None, "mode": 0o664}}}
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+        with patch.object(self.s, "MAILCOW_ROOT", self.root):
+            self.life.recover(activate_runtime=False)
+
+        self.assertEqual(path.read_bytes(), original)
+        info = path.stat()
+        self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)),
+                         (self.s.OWNER, os.getgid(), 0o664))
+        self.assertFalse(self.life.journal.exists())
+
+    def test_legacy_mode_only_journal_keeps_more_restrictive_override_mode(self):
+        path = self.life.paths["override"]
+        original = b"services: {}\n"
+        after = b"services: { x-osw: true }\n"
+        path.write_bytes(after)
+        path.chmod(0o600)
+        journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                   "rows": {"override": {"before": base64.b64encode(original).decode(),
+                                           "after": base64.b64encode(after).decode(), "mode": 0o664}}}
+        self.life.store.mkdir(mode=0o700)
+        self.s.harden_osw_directory(self.life.store, 0o700)
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+        with patch.object(self.s, "MAILCOW_ROOT", self.root):
+            self.life.recover(activate_runtime=False)
+
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertFalse(self.life.journal.exists())
+
+    def test_recovery_rejects_unsafe_override_and_other_group_writable_targets(self):
+        cases = (("override", 0o666), ("state", 0o664))
+        for name, mode in cases:
+            with self.subTest(name=name, mode=oct(mode)):
+                path = self.life.paths[name]
+                path.unlink(missing_ok=True)
+                original = b"synthetic previous content\n"
+                journal = {"schema": 1, "old_active": False, "new_active": False, "recreate": False,
+                           "rows": {name: {"before": base64.b64encode(original).decode(),
+                                           "after": None, "mode": mode}}}
+                self.life.store.mkdir(mode=0o700)
+                self.s.harden_osw_directory(self.life.store, 0o700)
+                self.s.atomic(self.life.journal, self.s.canonical(journal))
+
+                with patch.object(self.s, "MAILCOW_ROOT", self.root), \
+                     self.assertRaises(self.s.Refused) as raised:
+                    self.life.recover(activate_runtime=False)
+
+                self.assertIn("reason=unsafe_recovery_permission", str(raised.exception))
+                self.assertFalse(path.exists())
+                self.assertTrue(self.life.journal.exists())
+                self.s.atomic(self.life.journal, None)
+                self.life.remove_empty_directories()
+
+    def test_effective_mount_conflicts_and_read_only_requirements(self):
+        config = {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": []}}}
+        with patch.object(self.s, "compose", side_effect=lambda *args: self.s.canonical(config)):
+            self.assertEqual(self.real_config(self.life, False), "mailcow")
+            volumes = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+            config["services"]["rspamd-mailcow"]["volumes"] = volumes
+            self.assertEqual(self.real_config(self.life, True), "mailcow")
+            volumes[0]["read_only"] = False
+            with self.assertRaisesRegex(self.s.Refused, "Conflicting"):
+                self.real_config(self.life, True)
+            volumes[0]["read_only"] = True
+            config["services"]["foreign"] = {"volumes": [{"type": "bind", "source": str(self.life.store), "target": "/foreign"}]}
+            with self.assertRaisesRegex(self.s.Refused, "Foreign bind"):
+                self.real_config(self.life, True)
+            config["services"].pop("foreign")
+            config["services"]["rspamd-mailcow"]["volumes"] = volumes + [{
+                "type": "bind", "source": str(self.root / "foreign-runtime"),
+                "target": "/usr/lib/rspamd", "read_only": False,
+            }]
+            with self.assertRaisesRegex(self.s.Refused, "temporary Rspamd initialization path"):
+                self.real_config(self.life, True)
+
+    def test_live_mount_check_does_not_trust_effective_config_alone(self):
+        volumes = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+        row = {"State": {"Running": True}, "HostConfig": {"Privileged": False},
+               "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
+               "Mounts": [{"Type": "bind", "Source": v["source"], "Destination": v["target"], "RW": not v["read_only"]} for v in volumes]}
+        with patch.object(self.s, "compose", return_value=b"a" * 64), \
+             patch.object(self.s.subprocess, "run", side_effect=lambda *args, **kwargs: types.SimpleNamespace(stdout=self.s.canonical([row]))):
+            self.real_verify_live(self.life, "mailcow", True)
+            row["Mounts"][0]["RW"] = True
+            with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount differs"):
+                self.real_verify_live(self.life, "mailcow", True)
+            row["Mounts"][0]["RW"] = False
+            row["Mounts"] = [mount for mount in row["Mounts"]
+                             if mount["Destination"] != "/etc/opensigweave-policy"]
+            with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount count differs"):
+                self.real_verify_live(self.life, "mailcow", True)
+
+    def test_failed_first_install_restores_original_files(self):
+        self.activate.side_effect = [self.s.Refused("activation failed"), None]
+        with self.assertRaisesRegex(self.s.Refused, "activation failed"):
+            self.install()
+        self.assertFalse(self.life.store.exists())
+        self.assertFalse(self.life.paths["override"].exists())
+        self.assertEqual(self.life.read("reference"), b"# unrelated setting\n")
+        self.assertEqual(self.root_script.read_bytes(), SCRIPT.read_bytes())

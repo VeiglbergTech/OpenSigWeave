@@ -4,7 +4,9 @@ updates:
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
+      interval: daily
+      time: "07:00"
+      timezone: Europe/Berlin
       day: monday
     open-pull-requests-limit: 5
     groups:
@@ -13,7 +15,7 @@ updates:
           - "*"
 
   - package-ecosystem: pip
-    directory: /
+    directory: /deploy
     target-branch: dev
     schedule:
       interval: weekly
@@ -33,5 +35,19 @@ updates:
     open-pull-requests-limit: 5
     groups:
       github-actions:
+        patterns:
+          - "*"
+
+  # Track the Vue/TypeScript experiment separately; production CKEditor
+  # bundles are pinned in Dockerfile and still require an explicit build review.
+  - package-ecosystem: npm
+    directory: /experiments/vue3-admin
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      vue-experiment:
         patterns:
           - "*"

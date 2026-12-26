@@ -65,7 +65,7 @@ class ConfigTests(unittest.TestCase):
     def test_new_install_auto_generates_independent_secrets_and_scrypt(self):
         from auth_config import verify_local_admin_password
         with patch.object(cfg.sys, "stdin", Terminal(True)), \
-             patch.object(cfg, "prompt", side_effect=["signature.example.test", "admin@example.test", "signature.example.test, localhost", "10.35.32.5,2001:db8::/64", "0.0.0.0"]), \
+             patch.object(cfg, "prompt", side_effect=["signature.example.test", "admin@example.test", "signature.example.test, localhost", "10.0.0.5,2001:db8::/64", "0.0.0.0"]), \
              patch.object(cfg, "getpass", side_effect=["correct horse battery staple"] * 2), \
              patch.object(cfg, "_free_port", return_value=8085):
             values = cfg.create_values()
@@ -80,7 +80,7 @@ class ConfigTests(unittest.TestCase):
         ))
         self.assertNotIn("BACKUP_AGE_RECIPIENT", values)
         self.assertEqual(values["APP_ALLOWED_HOSTS"], "signature.example.test,localhost")
-        self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "10.35.32.5/32,2001:db8::/64")
+        self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "10.0.0.5/32,2001:db8::/64")
         self.assertEqual(values["APP_BIND_ADDRESS"], "0.0.0.0")
 
     def test_local_defaults_and_headless_generated_admin_password(self):
@@ -90,7 +90,7 @@ class ConfigTests(unittest.TestCase):
             values = cfg.create_values(generate_admin_password=True)
         self.assertEqual(values["APP_ALLOWED_HOSTS"], "localhost")
         self.assertEqual(values["TRUSTED_PROXY_CIDRS"], "")
-        self.assertEqual(values["APP_BIND_ADDRESS"], "0.0.0.0")
+        self.assertEqual(values["APP_BIND_ADDRESS"], "127.0.0.1")
         self.assertEqual(values["LOCAL_ADMIN_EMAIL"], "admin@localhost.localdomain")
         self.assertIn("_GENERATED_ADMIN_PASSWORD", values)
 
@@ -106,12 +106,12 @@ class ConfigTests(unittest.TestCase):
                 cfg.create_config(
                     hostname="portal.example.test", admin_email="admin@example.test",
                     allowed_hosts="portal.example.test, localhost",
-                    trusted_proxy_cidrs="10.35.32.8, 2001:db8::/64",
+                    trusted_proxy_cidrs="10.0.0.8, 2001:db8::/64",
                     generate_admin_password=True,
                 )
                 saved = common.parse_env(path)
                 self.assertEqual(saved["APP_ALLOWED_HOSTS"], "portal.example.test,localhost")
-                self.assertEqual(saved["TRUSTED_PROXY_CIDRS"], "10.35.32.8/32,2001:db8::/64")
+                self.assertEqual(saved["TRUSTED_PROXY_CIDRS"], "10.0.0.8/32,2001:db8::/64")
                 self.assertEqual(saved["APP_BIND_ADDRESS"], "192.0.2.45")
                 common.validate_config(saved)
                 cfg.migrate_config()  # Other safe defaults may be appended once.
@@ -136,14 +136,14 @@ class ConfigTests(unittest.TestCase):
                         hostname="portal.example.test", admin_email="admin@example.test",
                         allowed_hosts=invalid, generate_admin_password=True
                     )
-            for invalid in ("*", "evil.invalid", "10.0.0.0/0", "::/0", "192.168.1.999"):
+            for invalid in ("*", "evil.invalid", "0.0.0.0/0", "10.0.0.0/0", "::/0", "192.168.1.999"):
                 with self.subTest(proxies=invalid), self.assertRaises(common.DeploymentError):
                     cfg.create_values(
                         hostname="portal.example.test", admin_email="admin@example.test",
                         trusted_proxy_cidrs=invalid, generate_admin_password=True
                     )
         valid = sample_env()
-        valid["TRUSTED_PROXY_CIDRS"] = "10.35.32.8/32,2001:db8::/64"
+        valid["TRUSTED_PROXY_CIDRS"] = "10.0.0.8/32,2001:db8::/64"
         common.validate_config(valid)
         for invalid in ("not-an-ip", "0.0.0.0/0", "10.1.2.3,"):
             with self.subTest(existing_config=invalid), self.assertRaises(common.DeploymentError):
@@ -163,7 +163,7 @@ class ConfigTests(unittest.TestCase):
             select_port.assert_called_once_with("127.0.0.1")
             self.assertEqual(prompt.call_args.args[0],
                              "Application bind IP (0.0.0.0 = all IPv4 interfaces)")
-            self.assertEqual(prompt.call_args.args[1], "0.0.0.0")
+            self.assertEqual(prompt.call_args.args[1], "127.0.0.1")
         for invalid in ("example.com", "127.0.0.1:8085", "not-an-ip"):
             with self.subTest(bind=invalid), patch.object(
                 cfg, "prompt", side_effect=["portal.example.test", "", invalid]
@@ -179,6 +179,7 @@ class ConfigTests(unittest.TestCase):
         ), patch.object(cfg, "create_config") as create:
             self.assertEqual(cfg.main(["--generate-admin-password"]), 0)
             self.assertNotIn("bind_address", create.call_args.kwargs)
+            self.assertIs(create.call_args.kwargs["native_https"], True)
         with self.assertRaises(SystemExit) as exited:
             cfg.main(["--bind-address", "127.0.0.1"])
         self.assertEqual(exited.exception.code, 2)
@@ -231,7 +232,7 @@ class ConfigTests(unittest.TestCase):
         del existing["APP_BIND_ADDRESS"]
         additions = cfg.missing_options(existing)
         self.assertEqual(additions["APP_BIND_ADDRESS"], "127.0.0.1")
-        self.assertEqual(cfg.DEFAULTS["APP_BIND_ADDRESS"], "0.0.0.0")
+        self.assertEqual(cfg.DEFAULTS["APP_BIND_ADDRESS"], "127.0.0.1")
 
     def test_migrate_replaces_empty_backup_key_without_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -299,13 +300,50 @@ class ConfigTests(unittest.TestCase):
             common.validate_config({"SECRET_KEY": "REPLACE_WITH_ANYTHING"})
 
 
+class FirstInstallHealthcheckTests(unittest.TestCase):
+    def test_setup_redirect_does_not_break_install_readiness_probe(self):
+        # A fresh browser-bootstrap install redirects /login to /setup.
+        # The deployment manager must use /readyz, not /login.
+        healthy = Mock(status=200)
+        connection = Mock()
+        connection.getresponse.return_value = healthy
+        with patch.object(common, "service_state"), \
+             patch.object(common, "check_migration", return_value="0020_system_setup"), \
+             patch.object(common, "compose"), \
+             patch.object(common, "HTTPConnection", return_value=connection):
+            common.healthcheck(sample_env())
+        connection.request.assert_called_once_with(
+            "GET", "/readyz", headers={"Host": "localhost"}
+        )
+        healthy.read.assert_called_once_with(512)
+        connection.close.assert_called_once()
+
+    def test_readiness_redirect_is_not_accepted_as_healthy(self):
+        redirected = Mock(status=303)
+        connection = Mock()
+        connection.getresponse.return_value = redirected
+        with patch.object(common, "service_state"), \
+             patch.object(common, "check_migration", return_value="0020_system_setup"), \
+             patch.object(common, "compose"), \
+             patch.object(common, "HTTPConnection", return_value=connection), \
+             self.assertRaises(common.DeploymentError):
+            common.healthcheck(sample_env())
+
+
 class ReleaseImageTests(unittest.TestCase):
     def test_published_image_ref_validation(self):
         env = sample_env()
         self.assertEqual(common.release_image_ref(env),
                          "ghcr.io/veiglbergtech/opensigweave:alpha")
         env["OSW_IMAGE_TAG"] = "2026.11-alpha1"
-        with patch.object(common, "docker", return_value="a" * 40):
+        def inspected(*args, **kwargs):
+            template = args[3]
+            if "image.revision" in template:
+                return "a" * 40
+            if "image.version" in template:
+                return "2026.11-alpha1"
+            return "OSW_RELEASE_SHA=" + "a" * 40 + "\nOSW_RELEASE_TAG=2026.11-alpha1\n"
+        with patch.object(common, "docker", side_effect=inspected):
             common.verify_release_image(env, "a" * 40)
         with patch.object(common, "docker", return_value="b" * 40):
             with self.assertRaises(common.DeploymentError):
@@ -314,19 +352,61 @@ class ReleaseImageTests(unittest.TestCase):
         with self.assertRaises(common.DeploymentError):
             common.release_image_ref(env)
 
+
+    def test_release_image_rejects_mutable_alias_wrong_version_or_build_identity(self):
+        env = sample_env()
+        with patch.object(common, "docker") as inspect:
+            with self.assertRaisesRegex(common.DeploymentError, "exact published version"):
+                common.verify_release_image(env, "a" * 40)
+            inspect.assert_not_called()
+        env["OSW_IMAGE_TAG"] = "2026.11"
+        def inspected(*args, **kwargs):
+            template = args[3]
+            if "image.revision" in template:
+                return "a" * 40
+            if "image.version" in template:
+                return "2026.10"
+            return "OSW_RELEASE_SHA=" + "a" * 40 + "\\nOSW_RELEASE_TAG=2026.11\\n"
+        with patch.object(common, "docker", side_effect=inspected):
+            with self.assertRaisesRegex(common.DeploymentError, "metadata differs"):
+                common.verify_release_image(env, "a" * 40)
+
+    def test_running_container_must_use_exact_verified_local_image(self):
+        env = sample_env() | {"OSW_IMAGE_TAG": "2026.11"}
+        iid = "sha256:" + "1" * 64
+        cid = "2" * 64
+        def docker(*args, **kwargs):
+            return iid if args[0] == "image" else iid
+        with patch.object(common, "docker", side_effect=docker), \
+             patch.object(common, "compose", return_value=cid):
+            common.verify_running_release_container(env)
+        with patch.object(common, "docker", side_effect=lambda *a, **k:
+                          iid if a[0] == "image" else "sha256:" + "3" * 64), \
+             patch.object(common, "compose", return_value=cid):
+            with self.assertRaisesRegex(common.DeploymentError, "does not use"):
+                common.verify_running_release_container(env)
+
     def test_main_uses_no_build_overlay(self):
-        with patch.dict(os.environ, {"COMPOSE_FILE": ""}), patch.object(
-            common, "current_channel", return_value="main"
-        ), patch.object(common, "docker", return_value="") as docker:
+        # A host .env (or one left by Docker CI) must not leak into this
+        # source-overlay unit test. The mode-specific .env is tested separately.
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
+             patch.object(common, "ROOT", Path(temp)), \
+             patch.object(common, "current_channel", return_value="main"), \
+             patch.object(common, "docker", return_value="") as docker:
             common.compose("config", "--quiet")
             self.assertNotIn("compose.build.yaml", docker.call_args.args)
+            self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
 
     def test_dev_uses_build_overlay(self):
-        with patch.dict(os.environ, {"COMPOSE_FILE": ""}), patch.object(
-            common, "current_channel", return_value="dev"
-        ), patch.object(common, "docker", return_value="") as docker:
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.dict(os.environ, {"COMPOSE_FILE": ""}), \
+             patch.object(common, "ROOT", Path(temp)), \
+             patch.object(common, "current_channel", return_value="dev"), \
+             patch.object(common, "docker", return_value="") as docker:
             common.compose("config", "--quiet")
             self.assertIn("compose.build.yaml", docker.call_args.args)
+            self.assertNotIn("compose.native-https.yaml", docker.call_args.args)
 
 
 class InstallTests(unittest.TestCase):
@@ -354,6 +434,39 @@ class InstallTests(unittest.TestCase):
             probe.connect_ex.assert_called_once_with(("192.0.2.22", 8085))
             probe.bind.assert_not_called()
 
+    def test_fresh_installer_rejects_proxy_mode_option(self):
+        with self.assertRaises(SystemExit) as caught:
+            install.main(["--proxy-mode"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_fresh_installer_requires_https_and_prompts_from_existing_wizard(self):
+        class ConfigReached(Exception):
+            pass
+
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(True)), patch.object(
+                install, "create_config", side_effect=ConfigReached) as create:
+            with self.assertRaises(ConfigReached):
+                install.perform_install("dev")
+            self.assertTrue(create.call_args.kwargs["native_https"])
+            self.assertIsNone(create.call_args.kwargs["trusted_proxy_cidrs"])
+
+    def test_fresh_noninteractive_installer_never_falls_back_to_plaintext(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), patch.object(
+                install, "pristine"), patch.object(
+                install, "current_channel", return_value="dev"), patch.object(
+                install, "system_checks"), patch.object(
+                install, "ENV", Mock(**{"exists.return_value": False, "is_symlink.return_value": False})), patch.object(
+                install.sys, "stdin", Terminal(False)), patch.object(
+                install, "create_config") as create, self.assertRaisesRegex(
+                    common.DeploymentError, "interactive console"):
+            install.perform_install("dev")
+        create.assert_not_called()
+
     def test_installer_uses_interactive_config_without_bind_flag(self):
         with patch.object(install, "perform_install") as perform:
             self.assertEqual(install.main([]), 0)
@@ -375,6 +488,264 @@ class InstallTests(unittest.TestCase):
             install.perform_install(None)
             create.assert_not_called()
             compose.assert_not_called()
+
+
+class DisposableBetaOnboardingTests(unittest.TestCase):
+    def test_explicit_rehearsal_required_before_host_checks_or_secrets(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "current_channel", return_value="beta"), \
+             patch.object(install, "ENV", Mock(**{"exists.return_value": False})), \
+             patch.object(install, "system_checks") as checks, \
+             patch.object(install, "create_config") as create:
+            with self.assertRaisesRegex(common.DeploymentError, "disposable-rehearsal"):
+                install.perform_install("beta")
+            checks.assert_not_called()
+            create.assert_not_called()
+
+    def test_non_beta_rehearsal_flag_rejected_before_changes(self):
+        with patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "current_channel", return_value="main"), \
+             patch.object(install, "system_checks") as checks, \
+             self.assertRaisesRegex(common.DeploymentError, "exclusively"):
+            install.perform_install("main", disposable_rehearsal=True)
+            checks.assert_not_called()
+
+    def test_rehearsal_project_persists_privately_without_default_volume_namespace(self):
+        with tempfile.TemporaryDirectory() as work:
+            env_file = Path(work) / ".env"
+            setup_code = Path(work) / ".admin-setup-token"
+            with patch.object(cfg, "ENV", env_file), \
+                 patch.object(cfg, "ADMIN_BOOTSTRAP_FILE", setup_code), \
+                 patch.object(cfg, "_free_port", return_value=8085), \
+                 patch.object(cfg, "prompt", return_value="127.0.0.1"), \
+                 patch.object(cfg.sys, "stdin", Terminal(False)), \
+                 patch.dict(os.environ, {}, clear=True):
+                project = install._beta_rehearsal_project(explicit=True)
+                self.assertRegex(project, r"^osw-beta-[a-f0-9]{12}$")
+                cfg.create_config(hostname="beta-lab.example.test",
+                                  allowed_hosts="beta-lab.example.test",
+                                  web_setup=True, compose_project_name=project)
+                config = common.parse_env(env_file)
+                self.assertEqual(config["COMPOSE_PROJECT_NAME"], project)
+                self.assertEqual(config["APP_BIND_ADDRESS"], "127.0.0.1")
+                self.assertEqual(config["LOCAL_ADMIN_PASSWORD_HASH"], "")
+                self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(setup_code.stat().st_mode), 0o600)
+                self.assertNotEqual(config["POSTGRES_PASSWORD"], config["ENGINE_API_KEY"])
+                install._check_existing_rehearsal_environment(config)
+                self.assertNotEqual(install._beta_rehearsal_project(explicit=True), project)
+
+    def test_disposable_beta_rejects_external_docker_or_compose_context(self):
+        for key in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"):
+            with self.subTest(key=key), patch.dict(
+                os.environ, {key: "remote-production"}, clear=True
+            ), self.assertRaisesRegex(common.DeploymentError, "override"):
+                install._beta_rehearsal_project(explicit=True)
+        for name in ("beta", "opensigweave", "osw-beta-", "osw-beta-UNSAFE",
+                     "osw-beta-" + "0" * 11 + "!"):
+            with self.subTest(name=name), patch.dict(os.environ, {}, clear=True), \
+                 self.assertRaises(common.DeploymentError):
+                install._check_existing_rehearsal_environment(
+                    {"COMPOSE_PROJECT_NAME": name if name.startswith("osw-beta-") else
+                     "osw-beta-" + name})
+        with patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "existing"}, clear=True), \
+             self.assertRaisesRegex(common.DeploymentError, "override"):
+            install._check_existing_rehearsal_environment(
+                {"COMPOSE_PROJECT_NAME": "osw-beta-" + "a" * 12})
+
+    def test_disposable_beta_project_does_not_change_stable_bundle(self):
+        with patch.object(install, "current_channel", return_value="main"), \
+             patch.object(install, "ENV", Mock(**{"exists.return_value": False})), \
+             patch.object(install, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(install, "pristine"), \
+             patch.object(install, "system_checks"), \
+             patch.object(install, "bundle_mode", return_value=True), \
+             patch.object(install, "ensure_no_incomplete_update"), \
+             patch.object(install, "create_config") as create, \
+             patch("release_bundle.read_manifest", return_value={
+                 "tag": "2026.11", "revision": "a" * 40,
+             }), patch("release_bundle.release_commit_sha", return_value="b" * 40), \
+             patch.object(install, "current_sha", return_value="a" * 40), \
+             self.assertRaisesRegex(common.DeploymentError, "approved published release"):
+            install.perform_install("main")
+            create.assert_not_called()
+
+
+class BetaRebuildContractTests(unittest.TestCase):
+    def test_beta_rebuild_is_not_skipped_on_matching_git_commit(self):
+        # The checkout may match beta while the running container is still alpha.
+        sha = "a" * 40
+
+        def fake_git(*args):
+            if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
+                return sha
+            return ""
+
+        with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(update, "ensure_no_incomplete_update"), \
+             patch.object(update, "preflight", return_value=sample_env()), \
+             patch.object(update, "current_sha", return_value=sha), \
+             patch.object(update, "current_channel", return_value="beta"), \
+             patch.object(update, "beta_image_current", return_value=False), \
+             patch.object(update, "docker", return_value=sha), \
+             patch.object(update, "git", side_effect=fake_git), \
+             patch.object(update, "validate_target", return_value=[]), \
+             patch.object(update, "show_plan"), \
+             patch.object(update, "select_backup_for_update", return_value={"status": "not_configured"}), \
+             patch.object(update, "write_update_journal"), \
+             patch.object(update, "checkout_target_channel"), \
+             patch.object(update, "parse_env", return_value=sample_env()), \
+             patch.object(update, "validate_config"), \
+             patch.object(update, "migrate_config"), \
+             patch.object(update, "clear_update_journal"), \
+             patch.multiple(update, _env_sha256=Mock(return_value="a" * 64),
+                            assert_pinned_running_image=Mock(), healthcheck=Mock()), \
+             patch.object(update, "capture_migration_integrity", return_value={
+                 "format": "opensigweave-migration-integrity-v1",
+                 "source_revision": "0017_backup_rule_management",
+                 "target_revision": "0023_mail_failure_policy",
+                 "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+             }), \
+             patch.object(update, "verify_migration_integrity"), \
+             patch.object(update, "compose", return_value="0020_system_setup") as compose:
+            update.apply_update("beta", sha, yes=True, approve_breaking=False,
+                                skip_start=False)
+        self.assertTrue(any(call.args[:3] == ("build", "--pull", "opensigweave")
+                            for call in compose.call_args_list),
+                        "Matching beta Git SHA must still build the local image")
+
+
+class BetaImageAndMigrationTests(unittest.TestCase):
+    def test_up_to_date_beta_has_no_backup_or_build(self):
+        sha = "a" * 40
+        with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(update, "ensure_no_incomplete_update"), \
+             patch.object(update, "preflight", return_value=sample_env()), \
+             patch.object(update, "current_sha", return_value=sha), \
+             patch.object(update, "current_channel", return_value="beta"), \
+             patch.object(update, "beta_image_current", return_value=True) as image, \
+             patch.object(update, "select_backup_for_update") as backup, \
+             patch.object(update, "compose") as compose, \
+             patch.object(update, "git") as git:
+            update.apply_update("beta", sha, yes=True, approve_breaking=False,
+                                skip_start=False)
+        image.assert_called_once_with(sha)
+        backup.assert_not_called()
+        compose.assert_not_called()
+        git.assert_not_called()
+
+    def test_local_image_requires_matching_label_and_runtime_image(self):
+        revision = "a" * 40
+        def docker(*args):
+            if args[:2] == ("image", "inspect"):
+                if "Config.Env" in args[3]:
+                    return f"OSW_RELEASE_TAG={update.BETA_ENGINE_TAG}\nOSW_RELEASE_SHA={revision}"
+                return revision if "Config.Labels" in args[3] else "sha256:expected"
+            return "sha256:expected"
+        with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
+             patch.object(update, "compose", return_value="container-id"):
+            self.assertTrue(update.beta_image_current(revision))
+        with patch.object(update, "docker", side_effect=docker), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE), \
+             patch.object(update, "compose", return_value=""):
+            self.assertFalse(update.beta_image_current(revision))
+        with patch.object(update, "docker", return_value="old-commit"), \
+             patch.object(update, "beta_local_image", return_value=update.BETA_LOCAL_IMAGE):
+            self.assertFalse(update.beta_image_current(revision))
+
+    def test_integrity_parser_rejects_missing_ambiguous_and_invalid_records(self):
+        manifest = {
+            "format": "opensigweave-migration-integrity-v1",
+            "source_revision": "0017_backup_rule_management",
+            "target_revision": "0023_mail_failure_policy",
+            "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+        }
+        line = update.MIGRATION_INTEGRITY_PREFIX + json.dumps(manifest)
+        self.assertEqual(update._parse_integrity_result("#1 DONE\n" + line), manifest)
+        for malformed in ("#1 DONE", line + "\n" + line, line + "invalid", "OSW_MIGRATION_INTEGRITY:{}"):
+            with self.subTest(malformed=malformed[:45]), self.assertRaises(common.DeploymentError):
+                update._parse_integrity_result(malformed)
+
+    def test_snapshot_verification_fails_closed_before_further_updates(self):
+        manifest = {
+            "format": "opensigweave-migration-integrity-v1",
+            "source_revision": "0017_backup_rule_management",
+            "target_revision": "0023_mail_failure_policy",
+            "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+        }
+        with patch.object(update, "compose", return_value="") as compose:
+            with self.assertRaises(common.DeploymentError):
+                update.capture_migration_integrity()
+            compose.assert_called_once()
+        bad = update.MIGRATION_INTEGRITY_PREFIX + json.dumps({
+            **manifest, "status": "verified", "verified_tables": [],
+        })
+        with patch.object(update, "compose", return_value=bad):
+            with self.assertRaises(common.DeploymentError):
+                update.verify_migration_integrity(manifest)
+        good = update.MIGRATION_INTEGRITY_PREFIX + json.dumps({
+            **manifest, "status": "verified", "verified_tables": ["domains"],
+        })
+        with patch.object(update, "compose", return_value=good):
+            update.verify_migration_integrity(manifest)
+
+    def test_migration_parser_ignores_build_logs(self):
+        buildkit = (
+            "#1 [internal] load local bake definitions\n"
+            "#1 DONE 0.0s\n"
+            "0020_system_setup (head)\n"
+        )
+        self.assertEqual(update.parse_alembic_revision(buildkit), "0020_system_setup")
+        with self.assertRaises(common.DeploymentError):
+            update.parse_alembic_revision("#1 DONE 0.0s\n")
+        with self.assertRaises(common.DeploymentError):
+            update.parse_alembic_revision("0019_previous\n0020_system_setup (head)\n")
+
+    def test_persistent_beta_image_selection_has_safe_legacy_defaults(self):
+        base = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
+        self.assertIn("OSW_IMAGE_REF:-ghcr.io/veiglbergtech/opensigweave:", base)
+        self.assertIn("OSW_PULL_POLICY:-missing", base)
+        self.assertIn("OSW_LOCAL_IMAGE:-opensigweave-source-test:local", overlay)
+
+    def test_overlay_does_not_auto_build_on_migration_run(self):
+        overlay = (ROOT / "compose.build.yaml").read_text(encoding="utf-8")
+        self.assertIn("pull_policy: never", overlay)
+        self.assertIn("org.opencontainers.image.revision:", overlay)
+
+
+class BetaLocalImageSelectionTests(unittest.TestCase):
+    def test_managed_beta_resolves_persisted_image_without_legacy_fallback(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text(
+                'OSW_IMAGE_REF="opensigweave-beta:local"\n'
+                'OSW_LOCAL_IMAGE="opensigweave-beta:local"\n'
+                'OSW_PULL_POLICY="never"\n',
+                encoding="utf-8",
+            )
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path):
+                self.assertEqual(update.beta_local_image(), "opensigweave-beta:local")
+
+    def test_legacy_beta_keeps_previous_local_image(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text('APP_PORT="8085"\n', encoding="utf-8")
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path):
+                self.assertEqual(update.beta_local_image(), update.BETA_LOCAL_IMAGE)
+
+    def test_incomplete_managed_beta_configuration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / ".env"
+            path.write_text('OSW_IMAGE_REF="opensigweave-beta:local"\n', encoding="utf-8")
+            path.chmod(0o600)
+            with patch.object(update, "ENV", path), self.assertRaisesRegex(__import__("scripts.lifecycle_compose", fromlist=["DeploymentError"]).DeploymentError, "Managed Beta requires persistent local Compose image selection"):
+                update.beta_local_image()
 
 
 class UpdateTests(unittest.TestCase):
@@ -531,12 +902,22 @@ class UpdateTests(unittest.TestCase):
              patch.object(update, "validate_config"), \
              patch.object(update, "migrate_config"), \
              patch.object(update, "compose", side_effect=compose), \
-             patch.object(update, "healthcheck"):
+             patch.object(update, "capture_migration_integrity", return_value={
+                 "format": "opensigweave-migration-integrity-v1",
+                 "source_revision": "0017_backup_rule_management",
+                 "target_revision": "0023_mail_failure_policy",
+                 "tables": {"domains": {"count": 1, "sha256": "a" * 64, "columns": ["id"]}},
+             }), \
+             patch.object(update, "verify_migration_integrity") as verified, \
+             patch.multiple(update, _env_sha256=Mock(return_value="a" * 64),
+                            assert_pinned_running_image=Mock(), healthcheck=Mock()):
             update.apply_update("dev", "b" * 40, yes=True,
                                 approve_breaking=False, skip_start=False)
         self.assertEqual([c["stage"] for c in calls],
-                         ["source-switch", "migration", "migration-complete"])
+                         ["source-switch", "migration", "migration-snapshot", "migration-complete"])
         self.assertTrue(all(c["backup"]["status"] == "not_configured" for c in calls))
+        self.assertIn("migration_integrity", calls[2])
+        verified.assert_called_once_with(calls[2]["migration_integrity"])
 
     def test_failure_before_backup_never_changes_git_or_volumes(self):
         with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
@@ -549,13 +930,26 @@ class UpdateTests(unittest.TestCase):
             compose.assert_not_called()
 
     def test_no_update_never_attempts_backup(self):
-        with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
-             patch.object(update, "preflight", return_value={}), \
-             patch.object(update, "current_sha", return_value="a" * 40), \
-             patch.object(update, "select_backup_for_update") as backup:
-            update.apply_update("dev", "a" * 40, yes=True,
-                                approve_breaking=False, skip_start=False)
-            backup.assert_not_called()
+        # The test must not depend on the CI checkout branch: the same
+        # deployment suite runs on dev, beta and main. An unchanged beta
+        # installation is current only when its running image is current.
+        for channel in ("dev", "beta"):
+            with self.subTest(channel=channel), \
+                 patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+                 patch.object(update, "preflight", return_value={}), \
+                 patch.object(update, "current_sha", return_value="a" * 40), \
+                 patch.object(update, "current_channel", return_value=channel), \
+                 patch.object(update, "beta_image_current", return_value=True) as image_current, \
+                 patch.object(update, "select_backup_for_update") as backup, \
+                 patch.object(update, "git") as git:
+                update.apply_update(channel, "a" * 40, yes=True,
+                                    approve_breaking=False, skip_start=False)
+                backup.assert_not_called()
+                git.assert_not_called()
+                if channel == "beta":
+                    image_current.assert_called_once_with("a" * 40)
+                else:
+                    image_current.assert_not_called()
 
     def test_migration_failure_disallows_unsafe_rollback(self):
         self.assertIn("No verified recovery point", update.recovery_guidance(
@@ -564,6 +958,15 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("fresh-target restore", update.recovery_guidance(
             {"status": "verified", "file_key": "real.age", "location_name": "local"}
         ))
+
+    def test_stable_tag_key_orders_security_and_patch_versions_numerically(self):
+        self.assertLess(update.stable_tag_key("2026.11"), update.stable_tag_key("2026.11-sec1"))
+        self.assertLess(update.stable_tag_key("2026.11-sec1"), update.stable_tag_key("2026.11-sec2"))
+        self.assertLess(update.stable_tag_key("2026.11-sec2"), update.stable_tag_key("2026.11-sec10"))
+        self.assertLess(update.stable_tag_key("2026.11.2"), update.stable_tag_key("2026.11.10"))
+        for bad in ("2026.11-sec0", "2026.11-beta", "2026.11-rehearsal1"):
+            with self.subTest(bad=bad), self.assertRaises(common.DeploymentError):
+                update.stable_tag_key(bad)
 
 
 if __name__ == "__main__":

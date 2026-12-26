@@ -1,0 +1,30 @@
+5585f515756fc9a88a080b580b004d466d5878bb:tests/test_adapter_bootstrap.py:opensigweave-hardcoded-engine-key:38
+9455af218efceb1244d235992f88d2cfbba5238a:tests/beta_context_docker_smoke.py:opensigweave-hardcoded-engine-key:82
+f8928b9c0849eb069039d703a11c50300eda529d:tests/beta_context_docker_smoke.py:opensigweave-hardcoded-engine-key:82
+25814407232b0d24f7c728dec89180404c1b3d8e:tests/beta_context_docker_smoke.py:opensigweave-hardcoded-engine-key:82
+cc7f198f075a54730fb6b9aee2fb63fd413c2120:tests/beta_context_docker_smoke.py:opensigweave-hardcoded-engine-key:82
+
+# Six synthetic generic-api-key matches in the legacy migration unit tests.
+# Each source line assembles a deterministic oswadp fixture from the fixed
+# test prefix plus a repeated character; install_with_registration patches the
+# exchange function to return that fixture and uses only example.test data.
+# The cases are, by line: successful global migration, rollback, interrupted
+# handoff recovery, local legacy layout, unknown-sibling refusal, and
+# symlink/hardlink refusal. No fixture value is loaded from a host or service.
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:167
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:183
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:200
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:218
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:255
+c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:generic-api-key:271
+
+# Rebase replay of the same six synthetic fixtures above in PR #110. The
+# source commit and its rebased copy have identical Git trees; only the
+# commit-scoped fingerprints differ. The mocked registration exchange and
+# example.test endpoint keep these values confined to test data.
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:167
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:183
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:200
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:218
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:255
+74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:271

@@ -4,7 +4,7 @@ import unittest
 import urllib.request
 from unittest.mock import patch
 import ssl
-from adapters.postfix_milter import (
+from adapters.postfix.milter import (
     EngineRequestError,
     MAX_HEADER_BYTES,
     MAX_HEADER_COUNT,
@@ -16,6 +16,12 @@ from adapters.postfix_milter import (
 )
 
 class PostfixMilterAdapterTests(unittest.TestCase):
+    def test_legacy_module_path_is_the_canonical_module(self):
+        import adapters.postfix.milter as canonical
+        import adapters.postfix_milter as legacy
+
+        self.assertIs(legacy, canonical)
+
     def test_plain_text_signature_precedes_quote(self):
         result = rewrite_message([("Content-Type", "text/plain; charset=utf-8")],
             b"Antwort\n\nOn Monday Alice wrote:\n> previous", "<p>Viele Grüße</p>", inject_on_replies=True)
@@ -119,6 +125,91 @@ class PostfixMilterAdapterTests(unittest.TestCase):
         attachment = next(part for part in parsed.walk() if part.get_filename() == "data.bin")
         self.assertEqual(attachment.get_payload(decode=True), binary)
 
+    def test_postfix_preflight_rejects_malformed_multipart_alternative_atomically(self):
+        headers = [("MIME-Version", "1.0"),
+                   ("Content-Type", 'multipart/alternative; boundary="alt"')]
+        for unsafe in (
+            "charset=not-a-real-charset",
+            "charset=utf-8\r\nContent-Transfer-Encoding: unknown-encoded",
+        ):
+            with self.subTest(unsafe=unsafe):
+                body = (
+                    "--alt\r\nContent-Type: text/plain; " + unsafe
+                    + "\r\n\r\nPlain alternative\r\n"
+                    + "--alt\r\nContent-Type: text/html; charset=utf-8"
+                    + "\r\n\r\n<html><body>HTML alternative</body></html>\r\n"
+                    + "--alt--\r\n"
+                ).encode("ascii")
+                original = bytes(body)
+                with self.assertRaises(ValueError):
+                    rewrite_message(headers, body, "<p>Signature</p>",
+                                    inject_on_replies=True)
+                self.assertEqual(body, original)
+
+    def test_postfix_preflight_rejects_invalid_utf8_without_silent_replacement(self):
+        headers = [("MIME-Version", "1.0"),
+                   ("Content-Type", 'multipart/alternative; boundary="alt"')]
+        original = (
+            b"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+            b"Hello\xff world\r\n"
+            b"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body>Valid HTML</body></html>\r\n--alt--\r\n"
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be decoded safely"):
+            rewrite_message(headers, original, "<p>Signature</p>",
+                            inject_on_replies=True)
+        self.assertIn(b"\xff", original)
+
+    def test_postfix_preflight_rejects_corrupted_base64_text_part(self):
+        headers = [("Content-Type", "text/plain; charset=utf-8"),
+                   ("Content-Transfer-Encoding", "base64")]
+        malformed = b"!!!"
+        with self.assertRaisesRegex(ValueError, "cannot be decoded safely"):
+            rewrite_message(headers, malformed, "<p>Signature</p>",
+                            inject_on_replies=True)
+        self.assertEqual(malformed, b"!!!")
+
+    def test_postfix_preflight_rejects_unrepresentable_signature_charset(self):
+        headers = [("Content-Type", "text/plain; charset=iso-8859-1")]
+        body = b"Hallo fuer Outlook"
+        with self.assertRaisesRegex(ValueError, "cannot encode"):
+            rewrite_message(headers, body, "<p>Signatur 🌍</p>",
+                            inject_on_replies=True)
+        self.assertEqual(body, b"Hallo fuer Outlook")
+
+    def test_postfix_preflight_preserves_binary_attachment_when_all_alternatives_valid(self):
+        import base64
+        from email import policy
+        from email.parser import BytesParser
+        original_file = bytes(range(256))
+        encoded = base64.b64encode(original_file)
+        headers = [("MIME-Version", "1.0"),
+                   ("Content-Type", 'multipart/mixed; boundary="mix"')]
+        body = (
+            b"--mix\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n"
+            b"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello\r\n"
+            b"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body>Hello</body></html>\r\n--alt--\r\n"
+            b"--mix\r\nContent-Type: application/octet-stream\r\n"
+            b"Content-Disposition: attachment; filename=proof.bin\r\n"
+            b"Content-Transfer-Encoding: base64\r\n\r\n"
+            + encoded + b"\r\n--mix--\r\n"
+        )
+        result = rewrite_message(headers, body, "<p>Signature</p>", inject_on_replies=True)
+        self.assertTrue(result.changed)
+        parsed = BytesParser(policy=policy.default).parsebytes(
+            b'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="mix"\r\n\r\n'
+            + result.body
+        )
+        self.assertFalse(parsed.defects)
+        alternatives = [part for part in parsed.walk() if part.get_content_type()
+                        in {"text/plain", "text/html"}]
+        self.assertEqual(len(alternatives), 2)
+        self.assertTrue(all("Signature" in part.get_content() for part in alternatives))
+        attachment = next(part for part in parsed.walk() if part.get_filename() == "proof.bin")
+        self.assertEqual(attachment.get_payload(decode=True), original_file)
+
     def test_engine_url_requires_https(self):
         with self.assertRaises(EngineRequestError):
             fetch_signature("http://engine.local", "x" * 40, "sender@example.org")
@@ -158,7 +249,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                 return Response()
 
         opener = Opener()
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=opener):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=opener):
             result = fetch_signature(
                 "https://engine.example/",
                 "k" * 40,
@@ -202,7 +293,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()) as build:
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()) as build:
             fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
         handlers = build.call_args.args
@@ -226,7 +317,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
@@ -254,7 +345,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
                     return Response()
 
             with self.subTest(field=field):
-                with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+                with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
                     with self.assertRaises(EngineRequestError):
                         fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
@@ -274,12 +365,12 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
     def test_engine_client_rejects_oversized_response(self):
-        from adapters.postfix_milter import MAX_ENGINE_RESPONSE_BYTES
+        from adapters.postfix.milter import MAX_ENGINE_RESPONSE_BYTES
 
         class Response:
             status = 200
@@ -294,7 +385,7 @@ class PostfixMilterAdapterTests(unittest.TestCase):
             def open(self, request, timeout):
                 return Response()
 
-        with patch("adapters.postfix_milter.urllib.request.build_opener", return_value=Opener()):
+        with patch("adapters.postfix.milter.urllib.request.build_opener", return_value=Opener()):
             with self.assertRaises(EngineRequestError):
                 fetch_signature("https://engine.example", "k" * 40, "sender@example.org")
 
