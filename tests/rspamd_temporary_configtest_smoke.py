@@ -63,7 +63,7 @@ def main() -> None:
             "    volumes:\n"
             "      - type: bind\n"
             "        source: ./cjson_probe.lua\n"
-            "        target: /etc/rspamd/plugins.d/osw-init-regression.lua\n"
+            "        target: /etc/rspamd/rspamd.local.lua\n"
             "        read_only: true\n"
             "        bind:\n"
             "          create_host_path: false\n",
