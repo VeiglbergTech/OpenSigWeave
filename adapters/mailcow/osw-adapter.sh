@@ -801,6 +801,28 @@ MODULE_TARGETS = {
     FILES[3]: "/etc/rspamd/lua/opensigweave_mime.lua",
     FILES[4]: "/etc/rspamd/lua/opensigweave_runtime.lua",
 }
+# Mailcow 4.2.3's entrypoint creates cjson.so in the image's writable layer.
+# A Compose run container gets a fresh layer, so recreate only this link before
+# configtest; never rerun Mailcow initialization against host bind mounts.
+TEMP_RSPAMD_CONFIGTEST_SCRIPT = r'''set -eu
+target="/usr/lib/$(uname -m)-linux-gnu/liblua5.1-cjson.so.0.0.0"
+link="/usr/lib/rspamd/cjson.so"
+test -f "$target"
+while read -r mount_id parent_id device root mount_point rest; do
+    case "$mount_point" in
+        /usr|/usr/lib|/usr/lib/rspamd|/usr/lib/rspamd/cjson.so|/usr/lib/rspamd/cjson.so/*) exit 78 ;;
+    esac
+done < /proc/self/mountinfo
+if [ -L "$link" ]; then
+    test "$(readlink "$link")" = "$target"
+    test -f "$link"
+elif [ -e "$link" ]; then
+    exit 78
+else
+    ln -s "$target" "$link"
+fi
+exec rspamadm configtest
+'''
 LIMIT_JOURNAL = 32 * 1024 * 1024
 IGNORE = b"# OpenSigWeave shell adapter private data\n*\n"
 OVERRIDE_BEGIN = "# BEGIN OpenSigWeave shell compose mounts"
@@ -1288,6 +1310,12 @@ class Lifecycle:
                     found.add(target)
                 else:
                     require(isinstance(target, str) and target.startswith("/") and ".." not in Path(target).parts, "Invalid mount target")
+                    if service_name == "rspamd-mailcow":
+                        target_path = Path(target)
+                        init_link = Path("/usr/lib/rspamd/cjson.so")
+                        require(not (target_path == init_link or target_path in init_link.parents
+                                     or init_link in target_path.parents),
+                                "Foreign mount overlaps temporary Rspamd initialization path")
                     if service_name == "rspamd-mailcow" and mount.get("type") != "bind":
                         require(not any(Path(target) in Path(item).parents or Path(item) in Path(target).parents for item in expected),
                                 "Foreign non-bind mount overlaps adapter target")
@@ -1314,7 +1342,8 @@ class Lifecycle:
 
     def activate(self, active):
         project = self.config(active)
-        compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps", "--entrypoint", "rspamadm", "rspamd-mailcow", "configtest")
+        compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps",
+                   "--entrypoint", "/bin/sh", "rspamd-mailcow", "-ec", TEMP_RSPAMD_CONFIGTEST_SCRIPT)
         compose_at(self.root, "rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
         compose_at(self.root, "post_activation_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         self.verify_live(project, active)
