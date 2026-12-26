@@ -304,7 +304,12 @@ const portalTabData = (() => {
             // Inline settings fields are a live form (not an editing modal).
             // Preserve unsaved changes even after the snapshot TTL expires.
             const root = document.querySelector('[x-data="brandingManager"]');
-            const dirty = () => { view.draftDirty = true; };
+            const dirty = event => {
+                view.draftDirty = true;
+                const model = event.target?.getAttribute("x-model");
+                if (model?.startsWith("settings."))
+                    manager.draftFields.add(model.slice("settings.".length));
+            };
             root?.addEventListener("input", dirty);
             root?.addEventListener("change", dirty);
         }
@@ -336,7 +341,12 @@ const portalTabData = (() => {
     return {
         register, activate, invalidate,
         markDraft(section) { const view = views.get(section); if (view) view.draftDirty = true; },
-        markClean(section) { const view = views.get(section); if (view) view.draftDirty = false; }
+        markClean(section) {
+            const view = views.get(section);
+            if (!view) return;
+            view.draftDirty = false;
+            view.manager.draftFields?.clear();
+        }
     };
 })();
 
@@ -2128,12 +2138,20 @@ function identityProviderManager() { return {
             return {
                 init() { portalTabData.register("branding", this, "fetchSettings"); },
                 settings: { app_name: 'OpenSigWeave', app_color: '#ff7043', logo_url: '/branding/logo.png', dark_logo_url: '/branding/logo-dark.png', has_custom_dark_logo: false, favicon_url: '/branding/favicon' },
+                draftFields: new Set(),
                 logoDataUrl: null, darkLogoDataUrl: null, faviconDataUrl: null, logoFileName: '', darkLogoFileName: '', faviconFileName: '', resetLogo: false, resetDarkLogo: false, resetFavicon: false, cacheKey: Date.now(), saving: false,
                 async fetchSettings() {
                     try {
                         const response = await fetch('/api/admin/branding', { cache: 'no-store' });
                         if (!response.ok) throw oswHttpError(response);
-                        this.settings = await response.json();
+                        const settings = await response.json();
+                        // A first load can still be in flight when an admin
+                        // starts editing. Keep those live draft values while
+                        // filling the other fields from the server snapshot.
+                        for (const field of this.draftFields) {
+                            if (Object.hasOwn(settings, field)) settings[field] = this.settings[field];
+                        }
+                        this.settings = settings;
                         this.cacheKey = Date.now();
                         return true;
                     } catch (error) {
