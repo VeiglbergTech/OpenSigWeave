@@ -75,9 +75,34 @@ module.exports = async function lazyTabLoadingSmoke({ browser, baseURL, adminCoo
     await visit("Signatures", "signatures");
     assert.equal(await filter.inputValue(), "draft-not-saved", "form state lost");
     assert.equal(count("/api/admin/signatures"), 3, "warm form-navigation refetched");
-    await visit("Branding", "branding");
+    let releaseInitialBrandingSettings;
+    let signalInitialBrandingRequest;
+    const initialBrandingSettingsGate = new Promise(resolve => {
+      releaseInitialBrandingSettings = resolve;
+    });
+    const initialBrandingRequestStarted = new Promise(resolve => {
+      signalInitialBrandingRequest = resolve;
+    });
+    await page.route("**/api/admin/branding", async route => {
+      const response = await route.fetch();
+      signalInitialBrandingRequest();
+      await initialBrandingSettingsGate;
+      await route.fulfill({ response });
+    });
+    await page.getByRole("navigation", {name:"Administration sections"})
+      .getByRole("button", {name:"Branding", exact:true}).click();
+    await page.waitForFunction(() => location.pathname === "/admin/branding");
+    await initialBrandingRequestStarted;
     const appName = page.locator('[x-data="brandingManager"] input[x-model="settings.app_name"]');
     await appName.fill("Unsubmitted branding draft");
+    const brandingRequestFinished = page.waitForEvent("requestfinished", request =>
+      new URL(request.url()).pathname === "/api/admin/branding");
+    releaseInitialBrandingSettings();
+    await brandingRequestFinished;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    await page.unroute("**/api/admin/branding");
+    assert.equal(await appName.inputValue(), "Unsubmitted branding draft",
+      "initial settings response overwrote an unsaved branding draft");
     const brandingRequests = count("/api/admin/branding");
     await page.evaluate(() => window.dispatchEvent(new Event("osw-live-branding")));
     await visit("Domains", "domains");
