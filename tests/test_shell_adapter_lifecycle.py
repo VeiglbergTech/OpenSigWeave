@@ -137,6 +137,57 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertNotIn(secret_output.decode(), message)
         self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
 
+    def test_temporary_rspamd_failure_classifies_guarded_initialization_without_output(self):
+        secret = "engine-key-fixture-" + secrets.token_urlsafe(32)
+        secret_output = (b"OSW_RSPAMD_INIT_FAILURE reason=cjson_library_missing\n"
+                         + f"ENGINE_API_KEY={secret} ".encode() + b"x" * (128 * 1024))
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 1, b"", secret_output)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_activate(self.life, True)
+
+        message = str(raised.exception)
+        self.assertIn("reason=compose_exit_status", message)
+        self.assertIn("diagnostic=rspamd_init_cjson_library_missing", message)
+        self.assertNotIn("ENGINE_API_KEY", message)
+        self.assertNotIn(secret, message)
+        self.assertLess(len(message), 512)
+
+    def test_temporary_rspamd_failure_distinguishes_configtest_failure(self):
+        secret = "rspamd-value-fixture-" + secrets.token_urlsafe(32)
+        secret_output = (b"OSW_RSPAMD_CONFIGTEST_STARTED\n"
+                         + f'configuration error near "{secret}"\n'.encode())
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 1, secret_output, b"")):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_activate(self.life, True)
+
+        message = str(raised.exception)
+        self.assertIn("diagnostic=rspamd_configtest_failed", message)
+        self.assertNotIn(secret, message)
+
+    def test_temporary_rspamd_failure_without_wrapper_marker_is_container_initialization(self):
+        secret = "engine-key-fixture-" + secrets.token_urlsafe(32)
+        secret_output = f"compose could not start service with ENGINE_API_KEY={secret}".encode()
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 125, b"", secret_output)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.real_activate(self.life, True)
+
+        message = str(raised.exception)
+        self.assertIn("diagnostic=temporary_container_initialization_failed", message)
+        self.assertNotIn("ENGINE_API_KEY", message)
+        self.assertNotIn(secret, message)
+
     def test_temporary_rspamd_configtest_initializes_image_local_lua_dependency(self):
         calls = []
 
@@ -156,19 +207,23 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertIn("liblua5.1-cjson.so.0.0.0", command_text)
         self.assertIn("/usr/lib/rspamd/cjson.so", command_text)
         self.assertIn("/proc/self/mountinfo", command_text)
+        self.assertIn("OSW_RSPAMD_INIT_FAILURE", command_text)
+        self.assertIn("OSW_RSPAMD_CONFIGTEST_STARTED", command_text)
         self.assertIn("exec rspamadm configtest", command_text)
         self.assertNotIn("/etc/rspamd", command_text)
 
     def test_migration_journal_preserves_safe_compose_context(self):
         failure = self.s.Refused(
             "OSW-ADP-032 operation=install stage=temporary_rspamd_configtest "
-            "reason=compose_exit_status exit_status=17 action=inspect_compose_and_rspamd_state_read_only"
+            "reason=compose_exit_status exit_status=17 diagnostic=rspamd_configtest_failed "
+            "action=inspect_compose_and_rspamd_state_read_only"
         )
         record = self.s._migration_failure_record(failure)
         self.assertEqual(record["code"], "OSW-ADP-032")
         self.assertEqual(record["operation"], "install")
         self.assertEqual(record["stage"], "temporary_rspamd_configtest")
         self.assertEqual(record["exit_status"], "17")
+        self.assertEqual(record["diagnostic"], "rspamd_configtest_failed")
 
     def make_manifest(self, revision):
         identity = [{"path": asset, "size": len(self.assets[logical]),
@@ -463,6 +518,25 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertEqual(self.life.load("active")[0], previous)
         self.assertEqual(self.root_script.read_bytes(), original)
         self.assertFalse(self.life.journal.exists())
+
+    def test_temporary_configtest_diagnostic_survives_rollback_failure(self):
+        self.activate.side_effect = self.s.Refused(
+            "OSW-ADP-032 operation=install stage=temporary_rspamd_configtest "
+            "reason=compose_exit_status exit_status=1 diagnostic=rspamd_configtest_failed "
+            "action=inspect_compose_and_rspamd_state_read_only"
+        )
+        rollback_failure = self.s.Refused(
+            "OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission "
+            "action=preserve_quarantine_and_review_host_state"
+        )
+
+        with patch.object(self.s.Lifecycle, "recover", side_effect=rollback_failure):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.install()
+
+        self.assertIn("original_stage=temporary_rspamd_configtest", str(raised.exception))
+        self.assertIn("original_diagnostic=rspamd_configtest_failed", str(raised.exception))
+        self.assertTrue(self.life.journal.exists())
 
     def test_bad_manifest_or_download_never_activates(self):
         self.manifest["installable"] = False
