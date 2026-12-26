@@ -137,6 +137,28 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertNotIn(secret_output.decode(), message)
         self.assertEqual(self.s.COMPOSE_STAGE, "compose_command")
 
+    def test_temporary_rspamd_configtest_initializes_image_local_lua_dependency(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, b"syntax OK\n", b"")
+
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", side_effect=fake_run):
+            self.real_activate(self.life, True)
+
+        self.assertTrue(calls)
+        temporary = calls[0]
+        self.assertIn("--entrypoint", temporary)
+        self.assertIn("/bin/sh", temporary)
+        command_text = " ".join(temporary)
+        self.assertIn("liblua5.1-cjson.so.0.0.0", command_text)
+        self.assertIn("/usr/lib/rspamd/cjson.so", command_text)
+        self.assertIn("/proc/self/mountinfo", command_text)
+        self.assertIn("exec rspamadm configtest", command_text)
+        self.assertNotIn("/etc/rspamd", command_text)
+
     def test_migration_journal_preserves_safe_compose_context(self):
         failure = self.s.Refused(
             "OSW-ADP-032 operation=install stage=temporary_rspamd_configtest "
@@ -695,6 +717,13 @@ class ShellLifecycleTests(unittest.TestCase):
             volumes[0]["read_only"] = True
             config["services"]["foreign"] = {"volumes": [{"type": "bind", "source": str(self.life.store), "target": "/foreign"}]}
             with self.assertRaisesRegex(self.s.Refused, "Foreign bind"):
+                self.real_config(self.life, True)
+            config["services"].pop("foreign")
+            config["services"]["rspamd-mailcow"]["volumes"] = volumes + [{
+                "type": "bind", "source": str(self.root / "foreign-runtime"),
+                "target": "/usr/lib/rspamd", "read_only": False,
+            }]
+            with self.assertRaisesRegex(self.s.Refused, "temporary Rspamd initialization path"):
                 self.real_config(self.life, True)
 
     def test_live_mount_check_does_not_trust_effective_config_alone(self):
