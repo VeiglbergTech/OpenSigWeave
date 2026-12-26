@@ -386,16 +386,34 @@ def legacy_present(root, store, managed=False):
     return bool(legacy_artifacts(root, store, managed=managed))
 
 
+def _temporary_rspamd_failure_diagnostic(result):
+    """Reduce temporary Rspamd output to a fixed, secret-safe diagnostic token."""
+    output = b"\n".join(value if isinstance(value, bytes) else
+                       value.encode("utf-8", "ignore") if isinstance(value, str) else b""
+                       for value in (getattr(result, "stdout", None), getattr(result, "stderr", None)))
+    init = re.search(rb"OSW_RSPAMD_INIT_FAILURE reason=([a-z0-9_]{1,48})(?:\r?\n|$)", output)
+    if init:
+        allowed = {"architecture_unavailable", "cjson_library_missing", "mountinfo_unavailable",
+                   "mount_overlap", "cjson_link_read_failed", "cjson_link_target_mismatch",
+                   "cjson_link_target_missing", "cjson_path_occupied", "cjson_link_create_failed"}
+        reason = init.group(1).decode("ascii")
+        return "rspamd_init_" + (reason if reason in allowed else "guard_failed")
+    if b"OSW_RSPAMD_CONFIGTEST_STARTED" in output:
+        return "rspamd_configtest_failed"
+    return "temporary_container_initialization_failed"
+
+
 def compose(root, *args):
     # No inherited COMPOSE_FILE/DOCKER_HOST may select a different deployment.
     env = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"}
     operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
     stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
 
-    def failed(reason, status):
+    def failed(reason, status, diagnostic=None):
+        diagnostic_field = f" diagnostic={diagnostic}" if diagnostic is not None else ""
         raise Refused(
             "OSW-ADP-032 "
-            f"operation={operation} stage={stage} reason={reason} exit_status={status} "
+            f"operation={operation} stage={stage} reason={reason} exit_status={status}{diagnostic_field} "
             "action=inspect_compose_and_rspamd_state_read_only"
         ) from None
 
@@ -411,7 +429,9 @@ def compose(root, *args):
     except OSError:
         failed("compose_execution_error", "unavailable")
     if result.returncode != 0:
-        failed("compose_exit_status", result.returncode)
+        diagnostic = (_temporary_rspamd_failure_diagnostic(result)
+                      if stage == "temporary_rspamd_configtest" else None)
+        failed("compose_exit_status", result.returncode, diagnostic=diagnostic)
     return result.stdout
 
 
@@ -480,6 +500,7 @@ def _migration_failure_record(error, fallback_phase="migration"):
     operation = _structured_failure_field(message, "operation")
     stage = _structured_failure_field(message, "stage")
     exit_status = _structured_failure_field(message, "exit_status")
+    diagnostic = _structured_failure_field(message, "diagnostic")
     path = None
     path_match = re.search(r'\bpath=("(?:\\.|[^"\\])*")', message)
     if path_match:
@@ -498,6 +519,8 @@ def _migration_failure_record(error, fallback_phase="migration"):
               **({"path": path} if path is not None else {})}
     if operation and stage and exit_status:
         record.update(operation=operation, stage=stage, exit_status=exit_status)
+    if diagnostic and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", diagnostic):
+        record["diagnostic"] = diagnostic
     return record
 
 
@@ -530,7 +553,7 @@ def _structured_failure_field(message, name):
     return match.group(1) if match else None
 
 
-def _combine_migration_failures(original, rollback):
+def _combine_migration_failures(original, rollback, *, action="preserve_quarantine_and_review_host_state"):
     original = original if isinstance(original, dict) else _migration_failure_record(original)
     rollback_message = str(rollback)
     code = _structured_failure_field(rollback_message, "code") or "OSW-ADP-031"
@@ -556,13 +579,16 @@ def _combine_migration_failures(original, rollback):
     fields.extend((f"original_code={original['code']}", f"original_phase={original['phase']}",
                    f"original_reason={original['reason']}",
                    "original_detail=" + json.dumps(original["detail"], ensure_ascii=True)))
+    diagnostic = original.get("diagnostic")
+    if isinstance(diagnostic, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", diagnostic):
+        fields.append(f"original_diagnostic={diagnostic}")
     for name in ("operation", "stage", "exit_status"):
         value = original.get(name)
         if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}|-?[0-9]{1,3}|timeout|unavailable", value):
             fields.append(f"original_{name}={value}")
     if original.get("path") is not None:
         fields.append("original_path=" + json.dumps(original["path"], ensure_ascii=True))
-    fields.append("action=preserve_quarantine_and_review_host_state")
+    fields.append("action=" + action)
     return " ".join(fields)
 
 
@@ -805,22 +831,30 @@ MODULE_TARGETS = {
 # A Compose run container gets a fresh layer, so recreate only this link before
 # configtest; never rerun Mailcow initialization against host bind mounts.
 TEMP_RSPAMD_CONFIGTEST_SCRIPT = r'''set -eu
-target="/usr/lib/$(uname -m)-linux-gnu/liblua5.1-cjson.so.0.0.0"
+init_failure() {
+    printf 'OSW_RSPAMD_INIT_FAILURE reason=%s\n' "$1" >&2
+    exit 78
+}
+arch=$(uname -m) || init_failure architecture_unavailable
+target="/usr/lib/$arch-linux-gnu/liblua5.1-cjson.so.0.0.0"
 link="/usr/lib/rspamd/cjson.so"
-test -f "$target"
+test -f "$target" || init_failure cjson_library_missing
+[ -r /proc/self/mountinfo ] || init_failure mountinfo_unavailable
 while read -r mount_id parent_id device root mount_point rest; do
     case "$mount_point" in
-        /usr|/usr/lib|/usr/lib/rspamd|/usr/lib/rspamd/cjson.so|/usr/lib/rspamd/cjson.so/*) exit 78 ;;
+        /usr|/usr/lib|/usr/lib/rspamd|/usr/lib/rspamd/cjson.so|/usr/lib/rspamd/cjson.so/*) init_failure mount_overlap ;;
     esac
 done < /proc/self/mountinfo
 if [ -L "$link" ]; then
-    test "$(readlink "$link")" = "$target"
-    test -f "$link"
+    link_target=$(readlink "$link") || init_failure cjson_link_read_failed
+    [ "$link_target" = "$target" ] || init_failure cjson_link_target_mismatch
+    test -f "$link" || init_failure cjson_link_target_missing
 elif [ -e "$link" ]; then
-    exit 78
+    init_failure cjson_path_occupied
 else
-    ln -s "$target" "$link"
+    ln -s "$target" "$link" || init_failure cjson_link_create_failed
 fi
+printf 'OSW_RSPAMD_CONFIGTEST_STARTED\n' >&2
 exec rspamadm configtest
 '''
 LIMIT_JOURNAL = 32 * 1024 * 1024
@@ -1426,12 +1460,18 @@ class Lifecycle:
                 if migration is not None:
                     migration.validate_delta(baseline)
                 self.activate(new_active)
-        except BaseException:
+        except BaseException as original_error:
             if migration is not None:
                 # The outer migration restores the previous adapter before
                 # recreating Rspamd; never activate an unsigned intermediate.
                 raise
-            self.recover()
+            try:
+                self.recover()
+            except BaseException as rollback_error:
+                original_failure = _migration_failure_record(original_error)
+                raise Refused(_combine_migration_failures(
+                    original_failure, rollback_error,
+                    action="preserve_transaction_and_review_host_state")) from None
             if self.read("state") is None and self.read("ignore") is None:
                 self.clear_runtime()
                 self.check_inventory()
@@ -2581,7 +2621,7 @@ class LegacyMigration:
                 "Invalid reference ACL metadata in migration journal")
         failure = record.get("original_failure")
         if failure is not None:
-            failure_fields = {"code", "phase", "reason", "detail", "path", "operation", "stage", "exit_status"}
+            failure_fields = {"code", "phase", "reason", "detail", "path", "operation", "stage", "exit_status", "diagnostic"}
             transaction_fields = {"operation", "stage", "exit_status"}
             require(isinstance(failure, dict) and set(failure) <= failure_fields
                     and {"code", "phase", "reason", "detail"} <= set(failure)
@@ -2593,6 +2633,7 @@ class LegacyMigration:
                     and ("operation" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,31}", failure["operation"]))
                     and ("stage" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,47}", failure["stage"]))
                     and ("exit_status" not in failure or re.fullmatch(r"-?[0-9]{1,3}|timeout|unavailable", failure["exit_status"]))
+                    and ("diagnostic" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", failure["diagnostic"]))
                     and ("path" not in failure or (isinstance(failure["path"], str) and failure["path"].startswith("/")
                          and ".." not in Path(failure["path"]).parts and len(failure["path"]) <= 4096)),
                     "Invalid original failure metadata in migration journal")

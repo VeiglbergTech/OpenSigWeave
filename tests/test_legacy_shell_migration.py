@@ -503,6 +503,22 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertEqual(journal['original_failure']['reason'], 'mount_inventory_incomplete')
         self.assertNotIn(token, self.s.canonical(journal).decode('ascii'))
 
+    def test_rollback_error_preserves_safe_temporary_configtest_diagnostic(self):
+        original = self.s._migration_failure_record(self.s.Refused(
+            'OSW-ADP-032 operation=install stage=temporary_rspamd_configtest '
+            'reason=compose_exit_status exit_status=1 diagnostic=rspamd_configtest_failed '
+            'action=inspect_compose_and_rspamd_state_read_only'
+        ))
+
+        combined = self.s._combine_migration_failures(
+            original,
+            self.s.Refused('OSW-ADP-031 phase=rollback reason=rollback_failed action=preserve_quarantine_and_review_host_state'),
+        )
+
+        self.assertIn('original_stage=temporary_rspamd_configtest', combined)
+        self.assertIn('original_diagnostic=rspamd_configtest_failed', combined)
+        self.assertNotIn('raw_rspamd_output', combined)
+
     def test_migration_journal_accepts_safe_compose_failure_context(self):
         self.populate(local=False)
         credentials = {'engine_url': self.f.engine, 'key': self.f.key}
@@ -516,6 +532,7 @@ class LegacyMigrationTests(unittest.TestCase):
             'operation': 'install',
             'stage': 'temporary_rspamd_configtest',
             'exit_status': '17',
+            'diagnostic': 'rspamd_configtest_failed',
         }
         self.s.atomic(self.migration.journal, self.s.canonical(record))
 
@@ -525,6 +542,7 @@ class LegacyMigrationTests(unittest.TestCase):
         self.assertEqual(loaded['original_failure']['operation'], 'install')
         self.assertEqual(loaded['original_failure']['stage'], 'temporary_rspamd_configtest')
         self.assertEqual(loaded['original_failure']['exit_status'], '17')
+        self.assertEqual(loaded['original_failure']['diagnostic'], 'rspamd_configtest_failed')
         self.assertEqual(loaded['original_failure']['detail'], 'Compose command failed; output suppressed')
 
     def test_namespace_id_translation_uses_live_mapping_ranges(self):

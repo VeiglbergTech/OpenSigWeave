@@ -59,6 +59,7 @@ class AdapterManagementTests(unittest.TestCase):
             self.assertIn("--max-redirs 0", command)
             self.assertIn("--noproxy", command)
             self.assertIn("--proto =https --tlsv1.2", command)
+            self.assertIn(self.target["files"][0]["url"], command)
             self.assertIn(self.target["source_commit"], command)
             self.assertLess(command.index("sha256sum -c"), command.index('sudo "$d/osw-adapter.sh"'))
             self.assertIn(f'sudo "$d/osw-adapter.sh" {action} --root /opt/mailcow', command)
