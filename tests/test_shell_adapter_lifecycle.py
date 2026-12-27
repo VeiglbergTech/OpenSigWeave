@@ -713,8 +713,10 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertEqual(self.life.read("reference"), before)
 
     def test_interrupted_uninstall_recovers_0664_override_and_preserves_metadata(self):
+        self.install()
+        self.activate.reset_mock()
         path = self.life.paths["override"]
-        original = b"services: {}\n"
+        original = self.life.legacy_override()
         path.write_bytes(original)
         path.chmod(0o664)
         named_uid = 65534 if os.getuid() != 65534 else 65533
@@ -785,7 +787,7 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertEqual(row["override_metadata"],
                          {"uid": original_stat.st_uid, "gid": original_stat.st_gid,
                           "access_acl": access_acl.hex()})
-        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.read_bytes(), self.life.override())
         restored = path.stat()
         self.assertEqual((restored.st_uid, restored.st_gid, stat.S_IMODE(restored.st_mode)),
                          (original_stat.st_uid, original_stat.st_gid, 0o664))
@@ -923,6 +925,17 @@ class ShellLifecycleTests(unittest.TestCase):
                 with patch.object(self.s, "compose_at", return_value=self.s.canonical(value)):
                     self.assertEqual(self.real_config(self.life, True), "mailcow")
 
+    def test_live_container_verification_accepts_legacy_mounts_for_upgrade(self):
+        layout = self.life.override_layouts()[1]
+        row = {"State": {"Running": True}, "HostConfig": {"Privileged": False},
+               "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
+               "Mounts": [{"Type": "bind", "Source": volume["source"], "Destination": volume["target"],
+                           "RW": not volume["read_only"]} for volume in layout.values()]}
+        with patch.object(self.s, "compose", return_value=b"a" * 64), \
+             patch.object(self.s.subprocess, "run",
+                          side_effect=lambda *args, **kwargs: types.SimpleNamespace(stdout=self.s.canonical([row]))):
+            self.real_verify_live(self.life, "mailcow", True)
+
     def test_legacy_override_is_replaced_without_losing_foreign_bytes(self):
         path = self.life.paths["override"]
         foreign = b"# administrator-owned Compose settings\n"
@@ -943,6 +956,27 @@ class ShellLifecycleTests(unittest.TestCase):
         with patch.object(self.s, "compose_at", side_effect=[
                 self.s.canonical(baseline), self.s.canonical(candidate)]):
             self.real_delta(self.life, self.life.legacy_override(), self.life.override(), True, True)
+
+    def test_legacy_interrupted_transaction_without_override_row_normalizes_layout(self):
+        self.install()
+        override = self.life.paths["override"]
+        override.write_bytes(self.life.legacy_override())
+        before = self.life.read("state")
+        module_dir = self.life.store / "active/rspamd"
+        module_dir.chmod(0o700)
+        after = self.s.canonical(dict(self.life.state(), active=False))
+        journal = {"schema": 1, "old_active": True, "new_active": True, "recreate": True,
+                   "rows": {"state": {"before": base64.b64encode(before).decode(),
+                                      "after": base64.b64encode(after).decode(),
+                                      "mode": stat.S_IMODE(self.life.paths["state"].stat().st_mode)}}}
+        self.s.atomic(self.life.journal, self.s.canonical(journal))
+        self.life.recover()
+        targets = {row["target"] for row in
+                   self.s.strict_json(override.read_bytes())["services"]["rspamd-mailcow"]["volumes"]}
+        self.assertIn("/etc/osw-adapter/lua", targets)
+        self.assertNotIn("/etc/rspamd/lua/opensigweave_mime.lua", targets)
+        self.assertEqual(stat.S_IMODE(module_dir.stat().st_mode), 0o755)
+        self.assertFalse(self.life.journal.exists())
 
     def test_install_repair_and_update_migrate_legacy_mounts(self):
         self.install()

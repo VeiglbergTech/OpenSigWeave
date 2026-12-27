@@ -67,13 +67,13 @@ def main() -> None:
             "opensigweave.lua", "opensigweave_cid.lua", "opensigweave_domain_policy.lua",
             "opensigweave_mime.lua", "opensigweave_runtime.lua",
         )
-        module_dir = root / "osw-lua"
-        module_dir.mkdir(mode=0o755)
+        adapter = adapter_module()
+        life = adapter.Lifecycle(root)
+        module_dir = life.store / "active/rspamd"
+        module_dir.mkdir(parents=True, mode=0o755)
         mailcow_lua = root / "mailcow-lua"
         mailcow_lua.mkdir(mode=0o755)
         (mailcow_lua / "mailcow-placeholder.lua").write_text("-- synthetic Mailcow Lua tree\n", encoding="ascii")
-        (root / "opensigweave.lua").write_bytes((module_root / "opensigweave.lua").read_bytes())
-        (root / "opensigweave.lua").chmod(0o644)
         for module_name in module_names:
             destination = module_dir / module_name
             shutil.copyfile(module_root / module_name, destination)
@@ -84,7 +84,8 @@ def main() -> None:
             '.include(try=false) "/etc/osw-adapter/opensigweave.conf"\n', encoding="ascii"
         )
         (root / "rspamd.conf.local").chmod(0o644)
-        (root / "opensigweave.conf").write_text(
+        (life.paths["ucl"]).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        life.paths["ucl"].write_text(
             "opensigweave {\n"
             '  api_url = "https://engine.example.test/api/v1/engine/signatures/";\n'
             f'  engine_api_key = "{engine_key}";\n'
@@ -103,9 +104,9 @@ def main() -> None:
             "}\n",
             encoding="ascii",
         )
-        (root / "opensigweave.conf").chmod(0o600)
+        life.paths["ucl"].chmod(0o600)
 
-        policy_root = root / "policy"
+        policy_root = life.store / "policy"
         runtime_root = policy_root / "runtime"
         runtime_root.mkdir(parents=True, mode=0o700)
         domains = {"example.test": True}
@@ -122,9 +123,6 @@ def main() -> None:
         common_mounts = [
             ("./rspamd.conf.local", "/etc/rspamd/rspamd.conf.local", True),
             ("./rspamd.local.lua", "/etc/rspamd/rspamd.local.lua", True),
-            ("./opensigweave.conf", "/etc/osw-adapter/opensigweave.conf", True),
-            ("./policy", "/etc/opensigweave-policy", True),
-            ("./policy/runtime", "/etc/opensigweave-policy/runtime", False),
         ]
 
         def write_compose(mounts):
@@ -138,18 +136,11 @@ def main() -> None:
             (root / "compose.yaml").write_text("\n".join(compose_lines) + "\n", encoding="ascii")
 
         parent_mount = ("./mailcow-lua", "/etc/rspamd/lua", True)
-        plugin_mount = ("./opensigweave.lua", "/etc/rspamd/plugins.d/opensigweave.lua", True)
-        fixed_mounts = [
-            parent_mount, plugin_mount,
-            ("./osw-lua", "/etc/osw-adapter/lua", True),
-            ("./osw-lua", "/etc/opensigweave-runtime", True),
-            *common_mounts,
-        ]
-        legacy_nested_mounts = [
-            parent_mount, plugin_mount,
-            *(("./osw-lua/" + name, "/etc/rspamd/lua/" + name, True) for name in module_names[1:]),
-            *common_mounts,
-        ]
+        managed_volumes = adapter.strict_json(life.override())["services"]["rspamd-mailcow"]["volumes"]
+        legacy_volumes = adapter.strict_json(life.legacy_override())["services"]["rspamd-mailcow"]["volumes"]
+        as_mount = lambda volume: (volume["source"], volume["target"], volume["read_only"])
+        fixed_mounts = [parent_mount, *(as_mount(volume) for volume in managed_volumes), *common_mounts]
+        legacy_nested_mounts = [parent_mount, *(as_mount(volume) for volume in legacy_volumes), *common_mounts]
         write_compose(fixed_mounts)
 
         try:
@@ -185,9 +176,8 @@ def main() -> None:
             if bypassed.returncode == 0 or b"cjson" not in output:
                 raise SystemExit("Entry-point bypass did not reproduce the missing cjson failure")
 
-            adapter = adapter_module()
             adapter.COMPOSE_OPERATION = "install"
-            fixed_volumes = adapter.strict_json(adapter.Lifecycle(root).override())["services"]["rspamd-mailcow"]["volumes"]
+            fixed_volumes = adapter.strict_json(life.override())["services"]["rspamd-mailcow"]["volumes"]
             fixed_targets = {volume["target"] for volume in fixed_volumes}
             if "/etc/osw-adapter/lua" not in fixed_targets or "/etc/opensigweave-runtime" not in fixed_targets:
                 raise SystemExit("Adapter override omits the dedicated or rollback-compatible Lua directory mount")
