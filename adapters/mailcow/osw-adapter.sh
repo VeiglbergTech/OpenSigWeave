@@ -920,6 +920,9 @@ def clear_empty_migration_quarantine(migration):
 REF = b'\n# BEGIN OpenSigWeave shell adapter\n.include(try=false) "/etc/osw-adapter/opensigweave.conf"\n# END OpenSigWeave shell adapter\n'
 MODULE_TARGETS = {
     FILES[0]: "/etc/rspamd/plugins.d/opensigweave.lua",
+}
+LEGACY_MODULE_TARGETS = {
+    FILES[0]: "/etc/rspamd/plugins.d/opensigweave.lua",
     FILES[1]: "/etc/rspamd/lua/opensigweave_cid.lua",
     FILES[2]: "/etc/rspamd/lua/opensigweave_domain_policy.lua",
     FILES[3]: "/etc/rspamd/lua/opensigweave_mime.lua",
@@ -1214,11 +1217,20 @@ class Lifecycle:
             atomic(path, data, self.mode(name) if mode is None else mode,
                    file_metadata=override_metadata)
 
-    def override(self):
+    def _override_volumes(self, *, legacy=False):
+        targets = LEGACY_MODULE_TARGETS if legacy else MODULE_TARGETS
         volumes = []
-        for name, target in MODULE_TARGETS.items():
+        for name, target in targets.items():
             volumes.append({"type": "bind", "source": str(self.paths["active/" + name]), "target": target,
                             "read_only": True, "bind": {"create_host_path": False}})
+        if not legacy:
+            # One directory bind avoids creating nested targets under Mailcow's
+            # read-only /etc/rspamd/lua mount. Keep the prior runtime path as a
+            # read-only alias so the previous signed generation can roll back.
+            source = str(self.store / "active/rspamd")
+            for target in ("/etc/osw-adapter/lua", "/etc/opensigweave-runtime"):
+                volumes.append({"type": "bind", "source": source, "target": target,
+                                "read_only": True, "bind": {"create_host_path": False}})
         volumes.append({"type": "bind", "source": str(self.paths["ucl"]), "target": "/etc/osw-adapter/opensigweave.conf",
                         "read_only": True, "bind": {"create_host_path": False}})
         # Independent writer paths: admin snapshot read-only; only the
@@ -1227,9 +1239,19 @@ class Lifecycle:
                         "read_only": True, "bind": {"create_host_path": False}})
         volumes.append({"type": "bind", "source": str(self.runtime_cache), "target": "/etc/opensigweave-policy/runtime",
                         "read_only": False, "bind": {"create_host_path": False}})
-        return canonical({"services": {"rspamd-mailcow": {"volumes": volumes}}}) + b"\n"
+        return volumes
 
-    def override_block(self, indent, kind):
+    def override(self):
+        return canonical({"services": {"rspamd-mailcow": {"volumes": self._override_volumes()}}}) + b"\n"
+
+    def legacy_override(self):
+        return canonical({"services": {"rspamd-mailcow": {"volumes": self._override_volumes(legacy=True)}}}) + b"\n"
+
+    def override_layouts(self):
+        return tuple({volume["target"]: volume for volume in strict_json(value)["services"]["rspamd-mailcow"]["volumes"]}
+                     for value in (self.override(), self.legacy_override()))
+
+    def override_block(self, indent, kind, value=None):
         # Insert a strictly bounded YAML block into an existing block-style
         # override. Existing bytes are neither parsed and reserialized nor
         # removed. Compose itself validates the resulting semantic delta.
@@ -1244,7 +1266,8 @@ class Lifecycle:
         if kind in ("services", "service", "volumes"):
             lines.append(prefix + "volumes:")
             prefix += "  "
-        for volume in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]:
+        raw = self.override() if value is None else value
+        for volume in strict_json(raw)["services"]["rspamd-mailcow"]["volumes"]:
             lines.append(prefix + "- " + canonical(volume).decode("ascii"))
         lines.append(" " * indent + OVERRIDE_END)
         return ("\n".join(lines) + "\n").encode("utf-8")
@@ -1304,23 +1327,35 @@ class Lifecycle:
         return ("".join(lines[:where]).encode("utf-8") + self.override_block(indent, kind)
                 + "".join(lines[where:]).encode("utf-8"))
 
-    def base_override(self, active):
-        raw = self.read("override")
+    def base_override_data(self, raw, active):
         if not active:
             require(raw is None or (OVERRIDE_BEGIN.encode() not in raw and OVERRIDE_END.encode() not in raw),
                     "Untracked managed Compose markers")
             return raw
-        if raw == self.override():
+        if raw in (self.override(), self.legacy_override()):
             return None
         require(raw is not None, "Changed Compose override")
-        # Strip only an exact generated block, preserving edits elsewhere.
+        # Strip only an exact current or legacy generated block, preserving edits elsewhere.
         require(raw.count(OVERRIDE_BEGIN.encode()) == raw.count(OVERRIDE_END.encode()) == 1,
                 "Changed Compose override")
-        for indent, kind in ((0,"services"),(2,"service"),(4,"volumes"),(6,"items")):
-            block = self.override_block(indent, kind)
-            if raw.count(block) == 1:
-                return raw.replace(block, b"", 1)
+        for value in (self.override(), self.legacy_override()):
+            for indent, kind in ((0,"services"),(2,"service"),(4,"volumes"),(6,"items")):
+                block = self.override_block(indent, kind, value)
+                if raw.count(block) == 1:
+                    return raw.replace(block, b"", 1)
         raise Refused("Changed Compose override; managed block no longer matches")
+
+    def base_override(self, active):
+        return self.base_override_data(self.read("override"), active)
+
+    def normalize_active_override(self):
+        raw = self.read("override")
+        normalized = self.combined_override(self.base_override_data(raw, True))
+        if normalized != raw:
+            path = self.paths["override"]
+            metadata = _override_metadata(path)
+            mode = stat.S_IMODE(path.lstat().st_mode)
+            self.put("override", normalized, mode, override_metadata=metadata)
 
     def validate_override_delta(self, previous, proposed, old_active, new_active):
         # Ask Compose to resolve the actual candidate in a temporary file
@@ -1335,8 +1370,9 @@ class Lifecycle:
                 candidate.flush()
                 args += ["-f", candidate.name]
             result = strict_json(compose_at(self.root, "generated_override_candidate_config", *args, "config", "--format", "json"))
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
-        def remove_managed(value, active):
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
+        def remove_managed(value, active, allowed_layouts):
             service = value.get("services", {}).get("rspamd-mailcow")
             require(isinstance(service, dict), "Missing Rspamd service in override preflight")
             rows = service.get("volumes", [])
@@ -1344,22 +1380,38 @@ class Lifecycle:
             kept = []
             for row in rows:
                 target = row.get("target")
-                if target not in expected:
+                if target not in known_targets:
                     kept.append(row)
                     continue
-                wanted = expected[target]
-                require(active and target not in found and row.get("type") == "bind"
-                        and row.get("source") == wanted["source"] and row.get("read_only", False) == wanted["read_only"],
+                valid = any(target in expected and row.get("type") == "bind"
+                            and row.get("source") == expected[target]["source"]
+                            and row.get("read_only", False) == expected[target]["read_only"]
+                            for expected in allowed_layouts)
+                require(active and target not in found and valid,
                         "Foreign Compose override conflicts with adapter mounts")
                 found.add(target)
-            require(found == (set(expected) if active else set()), "Candidate override mount mismatch")
+            expected_sets = [set(layout) for layout in allowed_layouts]
+            require((active and found in expected_sets) or (not active and not found),
+                    "Candidate override mount mismatch")
             if kept:
                 service["volumes"] = kept
             else:
                 service.pop("volumes", None)
             return value
-        require(remove_managed(baseline, old_active) == remove_managed(result, new_active),
-                "Compose override would change unrelated configuration; untouched")
+        baseline = remove_managed(baseline, old_active, layouts if old_active else ())
+        result = remove_managed(result, new_active, (layouts[0],) if new_active else ())
+        require(baseline == result, "Compose override would change unrelated configuration; untouched")
+
+    def prepare_module_directory(self):
+        path = self.store / "active/rspamd"
+        ensure_directory(path)
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022,
+                "OSW-BST-002: Unsafe verified Lua module directory")
+        # These verified Lua sources contain no credentials. Rspamd's mapped
+        # worker must be able to traverse the read-only directory bind.
+        harden_osw_directory(path, 0o755)
+        trusted_directory(path)
 
     def prepare_runtime(self):
         require(self.worker is not None, "Rspamd worker identity unavailable")
@@ -1425,7 +1477,8 @@ class Lifecycle:
         services = value.get("services", {})
         service = services.get("rspamd-mailcow")
         require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd service")
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
         for volume in value.get("volumes", {}).values():
             device = (volume.get("driver_opts") or {}).get("device", "")
             if isinstance(device, str) and device.startswith("/"):
@@ -1437,10 +1490,12 @@ class Lifecycle:
             for mount in spec.get("volumes", []):
                 require(isinstance(mount, dict), "Unresolved Compose mount")
                 source, target = mount.get("source", ""), mount.get("target", "")
-                if service_name == "rspamd-mailcow" and target in expected:
-                    wanted = expected[target]
-                    require(active and target not in found and mount.get("type") == "bind" and source == wanted["source"]
-                            and mount.get("read_only", False) == wanted["read_only"], "Conflicting Rspamd adapter mount")
+                if service_name == "rspamd-mailcow" and target in known_targets:
+                    valid = any(target in expected and mount.get("type") == "bind"
+                                and source == expected[target]["source"]
+                                and mount.get("read_only", False) == expected[target]["read_only"]
+                                for expected in layouts)
+                    require(active and target not in found and valid, "Conflicting Rspamd adapter mount")
                     found.add(target)
                 else:
                     require(isinstance(target, str) and target.startswith("/") and ".." not in Path(target).parts, "Invalid mount target")
@@ -1451,7 +1506,7 @@ class Lifecycle:
                                      or init_link in target_path.parents),
                                 "Foreign mount overlaps temporary Rspamd initialization path")
                     if service_name == "rspamd-mailcow" and mount.get("type") != "bind":
-                        require(not any(Path(target) in Path(item).parents or Path(item) in Path(target).parents for item in expected),
+                        require(not any(Path(target) in Path(item).parents or Path(item) in Path(target).parents for item in known_targets),
                                 "Foreign non-bind mount overlaps adapter target")
                     if mount.get("type") != "bind":
                         continue
@@ -1462,7 +1517,7 @@ class Lifecycle:
                             "Foreign bind exposes adapter storage")
                     if service_name == "rspamd-mailcow":
                         target_path = Path(target)
-                        for item in expected:
+                        for item in known_targets:
                             item_path = Path(item)
                             if item_path in target_path.parents:
                                 raise Refused("Foreign mount shadows adapter target")
@@ -1470,7 +1525,9 @@ class Lifecycle:
                                 require(str(target_path).startswith("/etc/rspamd") and source_path ==
                                         self.root / "data/conf/rspamd" / target_path.relative_to("/etc/rspamd"),
                                         "Foreign parent mount overlaps adapter target")
-        require(found == (set(expected) if active else set()), "Effective Compose mount inventory does not match")
+        valid_sets = [set(layout) for layout in layouts]
+        require((active and found in valid_sets) or (not active and not found),
+                "Effective Compose mount inventory does not match")
         require(isinstance(value.get("name"), str) and bool(value["name"]), "Missing Compose project identity")
         if active and isinstance(service.get("volumes", []), list):
             COMPOSE_DEBUG_MOUNTS = [dict((key, mount[key]) for key in ("type", "source", "target", "read_only")
@@ -1500,9 +1557,14 @@ class Lifecycle:
         require(row.get("State", {}).get("Running") is True and labels.get("com.docker.compose.project") == project
                 and labels.get("com.docker.compose.service") == "rspamd-mailcow"
                 and not row.get("HostConfig", {}).get("Privileged"), "Unexpected running Rspamd container")
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
-        matches = [m for m in row.get("Mounts", []) if m.get("Destination") in expected]
-        require(len(matches) == (len(expected) if active else 0) and len({m["Destination"] for m in matches}) == len(matches), "Active Rspamd adapter mount count differs")
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
+        matches = [m for m in row.get("Mounts", []) if m.get("Destination") in known_targets]
+        destinations = {m["Destination"] for m in matches}
+        valid_sets = [set(layout) for layout in layouts]
+        require(len(matches) == len(destinations) and ((active and destinations in valid_sets) or (not active and not matches)),
+                "Active Rspamd adapter mount count differs")
+        expected = next((layout for layout in layouts if set(layout) == destinations), {})
         for mount in row.get("Mounts", []):
             if mount in matches:
                 continue
@@ -1513,7 +1575,7 @@ class Lifecycle:
                 require(not (path == self.store or path in self.store.parents or self.store in path.parents),
                         "Live bind exposes private adapter storage")
             target_path = Path(target)
-            for item in expected:
+            for item in known_targets:
                 item_path = Path(item)
                 require(item_path not in target_path.parents, "Live mount shadows adapter target")
                 if target_path in item_path.parents:
@@ -1542,6 +1604,8 @@ class Lifecycle:
                     row["override_metadata"] = _override_metadata(self.paths[name])
                 rows[name] = row
         if not rows:
+            if new_active:
+                self.prepare_module_directory()
             if recreate:
                 self.activate(new_active)
             return
@@ -1560,6 +1624,8 @@ class Lifecycle:
                             "Mailcow Compose override metadata changed during transaction")
                 self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None,
                          override_metadata=row.get("override_metadata") if name == "override" else None)
+            if new_active:
+                self.prepare_module_directory()
             if recreate:
                 if migration is not None:
                     migration.validate_delta(baseline)
@@ -1599,6 +1665,8 @@ class Lifecycle:
             old = None if row["before"] is None else base64.b64decode(row["before"], validate=True)
             new = None if row["after"] is None else base64.b64decode(row["after"], validate=True)
             require(self.read(name) in (old, new), "External change during interrupted transaction; manual recovery required")
+            if name == "override" and record["old_active"] and old is not None:
+                old = self.combined_override(self.base_override_data(old, True))
             path = self.paths[name]
             try:
                 info = path.lstat()
@@ -1676,6 +1744,11 @@ class Lifecycle:
             restored.append((name, old, row["mode"], override_metadata))
         for name, old, mode, override_metadata in restored:
             self.put(name, old, mode, override_metadata=override_metadata if name == "override" else None)
+        if record["old_active"]:
+            # Also normalize journals from older versions that did not touch the
+            # override. Convert only the exact legacy managed block and retain
+            # its host mode, ownership and ACL before Rspamd is recreated.
+            self.normalize_active_override()
         if record["recreate"] and activate_runtime:
             self.activate(record["old_active"])
         atomic(self.journal, None)
@@ -3580,8 +3653,12 @@ def main(script, argv):
             prior_files = life.files("rollback")
             changes.update(life.generation("active", previous, prior_settings, prior_files))
             refreshed = dict(state, **life.worker)
+            original_override = life.base_override(True)
+            override = life.combined_override(original_override)
+            if override != life.read("override"):
+                life.validate_override_delta(life.read("override"), override, True, True)
             changes.update(script=prior_files[SCRIPT], state=canonical(refreshed),
-                           ucl=ucl(prior_settings, credentials["key"], previous, refreshed))
+                           ucl=ucl(prior_settings, credentials["key"], previous, refreshed), override=override)
             life.transaction(changes, True, True, True)
             report_action("rollback", refreshed, previous, prior_settings, credentials,
                           validate_policy(strict_json(life.read("policy")), fresh=False))
@@ -3603,10 +3680,15 @@ def main(script, argv):
             # rollback generation untouched, and restore config on failure.
             refreshed = dict(state, **life.worker)
             changed = desired != settings or refreshed != state
+            original_override = life.base_override(True)
+            override = life.combined_override(original_override)
+            if override != life.read("override"):
+                life.validate_override_delta(life.read("override"), override, True, True)
             try:
                 life.transaction({"active/settings.json": canonical(desired), "state": canonical(refreshed),
                                   "ucl": ucl(desired, credentials["key"], manifest, refreshed),
-                                  "policy": canonical(policy)}, True, True, changed)
+                                  "policy": canonical(policy), "override": override},
+                                 True, True, changed or override != life.read("override"))
             except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                 if not os.path.lexists(life.journal):
                     report_action("sync", state, manifest, settings, credentials,
@@ -3652,8 +3734,8 @@ def main(script, argv):
         import secrets
         installed = {"schema": 2, "active": True, "installation_id": state["installation_id"] if state else secrets.token_hex(16), **life.worker}
         original_override = life.base_override(active)
-        override = life.read("override") if active and not repairing else life.combined_override(original_override)
-        if (not active and original_override is not None) or (repairing and active and override != life.read("override")):
+        override = life.combined_override(original_override)
+        if override != life.read("override"):
             life.validate_override_delta(life.read("override"), override, active, True)
         changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical(installed),
                         "script": files[SCRIPT], "ucl": ucl(desired, key, target, installed), "override": override,

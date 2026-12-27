@@ -4,6 +4,24 @@
 
 The Engine publishes the immutable six-file inventory: one shell and five Lua modules. The existing Mailcow Rspamd service owns signature insertion, periodic authenticated policy refresh and host heartbeats. No extra permanent service or container is required. The root script manages verified source, settings, mounts and recovery under the Mailcow directory. Manual administrative changes use the copyable commands; policy updates do not apply administrative settings or fetch software.
 
+## Managed Lua mounts
+
+The adapter mounts its verified helper modules as one root-owned, read-only
+directory at `/etc/osw-adapter/lua`. It keeps a second read-only alias at
+`/etc/opensigweave-runtime` so the previously signed active generation can
+load its modules during rollback. The plugin entrypoint remains at its existing
+Rspamd target. The adapter does not add individual helper-file mounts under
+`/etc/rspamd/lua`, because Mailcow may bind that directory read-only and the
+container runtime cannot create missing nested mountpoints there.
+
+The layout change is part of the adapter transaction. Existing exact legacy
+mount blocks are recognized and replaced during install, update, repair,
+synchronization, or rollback. Failed transactions restore the prior verified
+generation while retaining the safe directory mount layout and the Compose
+override's existing mode, ownership, and access ACL. The Lua source directory
+is root-owned, contains only manifest-verified code, and is readable by the
+Rspamd worker through its read-only container bind.
+
 ## Supported MIME scope
 
 For supported outgoing SMTP submissions, the adapter uses Rspamd's parsed MIME parts rather than regular expressions over encoded message bodies. It rewrites `text/plain` and `text/html` leaves of `multipart/alternative`, `multipart/related` and `multipart/mixed` messages (including nested combinations); non-text parts, binary attachments and inline image/CID parts are carried through unchanged. Text is decoded through Rspamd and re-encoded as UTF-8 quoted-printable. Standalone `text/plain` is currently converted to `multipart/alternative`; this is intentional existing behavior, and the HTML-only path remains HTML-only. Validate the converted output explicitly with the sending mail clients. Recognized reply boundaries use the existing SOGo, Outlook and Thunderbird placement logic. Messages over 20 MiB, multipart messages with over 256 MIME parts and messages with over 256 KiB of headers are skipped before the engine call to bound memory/CPU exposure.

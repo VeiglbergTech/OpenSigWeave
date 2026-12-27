@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Reproduce Mailcow 4.2.3's one-off Rspamd initialization requirement.
+"""Reproduce Mailcow 4.2.3's Rspamd initialization and read-only Lua mount behavior.
 
 This test uses a synthetic Lua probe and the official immutable multi-arch
-Mailcow Rspamd image. It proves that bypassing the image entrypoint leaves the
-Lua cjson module unavailable, then exercises the exact initialization script
-used by the adapter. No Mailcow host files, credentials, or persistent volumes
-are mounted.
+Mailcow Rspamd image. It first demonstrates the nested-file bind failure under
+a read-only /etc/rspamd/lua parent, then verifies directory mounts, cjson setup,
+and the exact adapter configtest script. No host Mailcow files, credentials, or
+persistent volumes are mounted.
 """
 from __future__ import annotations
 
@@ -67,12 +67,17 @@ def main() -> None:
             "opensigweave.lua", "opensigweave_cid.lua", "opensigweave_domain_policy.lua",
             "opensigweave_mime.lua", "opensigweave_runtime.lua",
         )
-        module_mounts = []
+        module_dir = root / "osw-lua"
+        module_dir.mkdir(mode=0o755)
+        mailcow_lua = root / "mailcow-lua"
+        mailcow_lua.mkdir(mode=0o755)
+        (mailcow_lua / "mailcow-placeholder.lua").write_text("-- synthetic Mailcow Lua tree\n", encoding="ascii")
+        (root / "opensigweave.lua").write_bytes((module_root / "opensigweave.lua").read_bytes())
+        (root / "opensigweave.lua").chmod(0o644)
         for module_name in module_names:
-            shutil.copyfile(module_root / module_name, root / module_name)
-            (root / module_name).chmod(0o644)
-            target = "/etc/rspamd/plugins.d/opensigweave.lua" if module_name == "opensigweave.lua" else f"/etc/rspamd/lua/{module_name}"
-            module_mounts.append((f"./{module_name}", target, True))
+            destination = module_dir / module_name
+            shutil.copyfile(module_root / module_name, destination)
+            destination.chmod(0o644)
 
         engine_key = secrets.token_urlsafe(48)
         (root / "rspamd.conf.local").write_text(
@@ -114,22 +119,38 @@ def main() -> None:
         (policy_root / "policy.json").write_text(json.dumps(policy, separators=(",", ":")), encoding="ascii")
         (policy_root / "policy.json").chmod(0o644)
 
-        mounts = [
+        common_mounts = [
             ("./rspamd.conf.local", "/etc/rspamd/rspamd.conf.local", True),
             ("./rspamd.local.lua", "/etc/rspamd/rspamd.local.lua", True),
             ("./opensigweave.conf", "/etc/osw-adapter/opensigweave.conf", True),
             ("./policy", "/etc/opensigweave-policy", True),
             ("./policy/runtime", "/etc/opensigweave-policy/runtime", False),
-            *module_mounts,
         ]
-        compose_lines = ["services:", "  rspamd-mailcow:", f"    image: {IMAGE}", "    volumes:"]
-        for source, target, read_only in mounts:
-            compose_lines.extend((
-                "      - type: bind", f"        source: {source}", f"        target: {target}",
-                f"        read_only: {'true' if read_only else 'false'}", "        bind:",
-                "          create_host_path: false",
-            ))
-        (root / "compose.yaml").write_text("\n".join(compose_lines) + "\n", encoding="ascii")
+
+        def write_compose(mounts):
+            compose_lines = ["services:", "  rspamd-mailcow:", f"    image: {IMAGE}", "    volumes:"]
+            for source, target, read_only in mounts:
+                compose_lines.extend((
+                    "      - type: bind", f"        source: {source}", f"        target: {target}",
+                    f"        read_only: {'true' if read_only else 'false'}", "        bind:",
+                    "          create_host_path: false",
+                ))
+            (root / "compose.yaml").write_text("\n".join(compose_lines) + "\n", encoding="ascii")
+
+        parent_mount = ("./mailcow-lua", "/etc/rspamd/lua", True)
+        plugin_mount = ("./opensigweave.lua", "/etc/rspamd/plugins.d/opensigweave.lua", True)
+        fixed_mounts = [
+            parent_mount, plugin_mount,
+            ("./osw-lua", "/etc/osw-adapter/lua", True),
+            ("./osw-lua", "/etc/opensigweave-runtime", True),
+            *common_mounts,
+        ]
+        legacy_nested_mounts = [
+            parent_mount, plugin_mount,
+            *(("./osw-lua/" + name, "/etc/rspamd/lua/" + name, True) for name in module_names[1:]),
+            *common_mounts,
+        ]
+        write_compose(fixed_mounts)
 
         try:
             rspamd_version = run_compose(
@@ -139,6 +160,23 @@ def main() -> None:
             if rspamd_version.returncode != 0 or b"4.2.3" not in rspamd_version.stdout + rspamd_version.stderr:
                 raise SystemExit("Pinned Rspamd image did not report version 4.2.3")
 
+            # Reproduce the live failure: individual helper-file binds target
+            # missing paths inside Mailcow's read-only parent Lua bind. runc
+            # cannot create those mountpoints in the read-only mounted parent.
+            write_compose(legacy_nested_mounts)
+            nested_failure = run_compose(
+                root, project, "run", "--rm", "--no-deps", "--entrypoint", "/bin/true",
+                "rspamd-mailcow",
+            )
+            failure_text = (nested_failure.stdout + nested_failure.stderr).decode("utf-8", errors="replace").lower()
+            if nested_failure.returncode == 0:
+                raise SystemExit("Legacy nested Lua binds unexpectedly initialized under the read-only parent")
+            if not any(marker in failure_text for marker in ("read-only file system", "permission denied")):
+                raise SystemExit("Legacy nested Lua bind did not report the expected read-only mountpoint failure")
+            if not any(marker in failure_text for marker in ("mount", "mkdir", "runc")):
+                raise SystemExit("Legacy nested Lua bind failure did not identify container mount initialization")
+
+            write_compose(fixed_mounts)
             bypassed = run_compose(
                 root, project, "run", "--rm", "--no-deps", "--entrypoint", "rspamadm",
                 "rspamd-mailcow", "configtest",
@@ -149,6 +187,12 @@ def main() -> None:
 
             adapter = adapter_module()
             adapter.COMPOSE_OPERATION = "install"
+            fixed_volumes = adapter.strict_json(adapter.Lifecycle(root).override())["services"]["rspamd-mailcow"]["volumes"]
+            fixed_targets = {volume["target"] for volume in fixed_volumes}
+            if "/etc/osw-adapter/lua" not in fixed_targets or "/etc/opensigweave-runtime" not in fixed_targets:
+                raise SystemExit("Adapter override omits the dedicated or rollback-compatible Lua directory mount")
+            if any(target.startswith("/etc/rspamd/lua/opensigweave_") for target in fixed_targets):
+                raise SystemExit("Adapter override still nests individual helpers under Mailcow's Lua mount")
             fixed_output = adapter.compose_at(
                 root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps",
                 "--entrypoint", "/bin/sh", "rspamd-mailcow", "-ec",

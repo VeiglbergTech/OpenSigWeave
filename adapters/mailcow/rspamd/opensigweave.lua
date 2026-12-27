@@ -2,10 +2,10 @@ local rspamd_logger = require "rspamd_logger"
 local rspamd_http = require "rspamd_http"
 local ucl = require "ucl"
 local rspamd_util = require "rspamd_util"
--- Resolve OpenSigWeave sibling modules from the root-owned read-only runtime
--- mount first so writable Mailcow directories cannot shadow OSW modules.
--- Keep /etc/rspamd/lua as trailing fallback for existing installations.
-package.path = "/etc/opensigweave-runtime/?.lua;" .. package.path .. ";/etc/rspamd/lua/?.lua"
+-- Resolve OpenSigWeave sibling modules from a dedicated root-owned read-only
+-- directory mount. Keep the prior runtime path for rollback generations and
+-- /etc/rspamd/lua as a fallback for existing Mailcow installations.
+package.path = "/etc/osw-adapter/lua/?.lua;/etc/opensigweave-runtime/?.lua;" .. package.path .. ";/etc/rspamd/lua/?.lua"
 local mime_rewriter = require "opensigweave_mime"
 local sogo_quote = (function()
 -- Locale-neutral recognition of SOGo forwarded headers and standard reply attribution.
