@@ -1406,8 +1406,11 @@ class Lifecycle:
         path = self.store / "active/rspamd"
         ensure_directory(path)
         info = path.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022,
-                "OSW-BST-002: Unsafe verified Lua module directory")
+        expected = {self.paths["active/" + name] for name in FILES[:5]}
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022
+                and set(path.iterdir()) == expected, "OSW-BST-002: Unsafe verified Lua module directory")
+        # Verify the full signed generation before exposing its Lua directory.
+        self.load("active")
         # These verified Lua sources contain no credentials. Rspamd's mapped
         # worker must be able to traverse the read-only directory bind.
         harden_osw_directory(path, 0o755)
@@ -1749,6 +1752,7 @@ class Lifecycle:
             # override. Convert only the exact legacy managed block and retain
             # its host mode, ownership and ACL before Rspamd is recreated.
             self.normalize_active_override()
+            self.prepare_module_directory()
         if record["recreate"] and activate_runtime:
             self.activate(record["old_active"])
         atomic(self.journal, None)
