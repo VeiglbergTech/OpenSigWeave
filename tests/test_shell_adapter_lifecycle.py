@@ -188,6 +188,56 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertNotIn("ENGINE_API_KEY", message)
         self.assertNotIn(secret, message)
 
+    def test_local_compose_debug_reports_bounded_redacted_stderr_and_exact_arguments(self):
+        secret = "engine-key-fixture-" + secrets.token_urlsafe(32)
+        stderr = (b"unable to create task for rspamd-mailcow: permission denied\n"
+                  b"rspamadm configtest: cannot read /etc/rspamd/local.d/opensigweave.conf\n"
+                  b"smtp_pass='short-secret-fixture'\n"
+                  + f"ENGINE_API_KEY={secret}\n".encode() + b"detail=" + b"x" * (32 * 1024))
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+        self.s.COMPOSE_DEBUG_FAILURES.clear()
+        self.s.COMPOSE_DEBUG = True
+        self.s.COMPOSE_DEBUG_REVISION = "a" * 40
+        effective = {"name": "mailcow", "services": {"rspamd-mailcow": {
+            "volumes": self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]}}}
+        config_command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "config", "--format", "json"]
+
+        with patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                config_command, 0, json.dumps(effective).encode(), b"")):
+            self.assertEqual(self.real_config(self.life, True), "mailcow")
+        with patch.object(self.s, "COMPOSE_OPERATION", "install"), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 1, b"ignored stdout", stderr)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.s.compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps",
+                                  "--entrypoint", "/bin/sh", "rspamd-mailcow", "-ec",
+                                  self.s.TEMP_RSPAMD_CONFIGTEST_SCRIPT)
+
+        report = self.s._compose_debug_output()
+        self.assertIn("adapter_revision=" + "a" * 40, report)
+        self.assertIn("stage=temporary_rspamd_configtest", report)
+        self.assertIn("exit_status=1", report)
+        self.assertIn('"-ec"', report)
+        self.assertRegex(report, r"<inline-script bytes=[0-9]+ sha256=[0-9a-f]{64}>")
+        self.assertIn('"target":"/etc/opensigweave-policy"', report)
+        self.assertIn("unable to create task for rspamd-mailcow", report)
+        self.assertIn("cannot read /etc/rspamd/local.d/opensigweave.conf", report)
+        self.assertIn("ENGINE_API_KEY=<redacted>", report)
+        self.assertIn("smtp_pass=<redacted>", report)
+        self.assertNotIn("short-secret-fixture", report)
+        self.assertNotIn(secret, report)
+        self.assertNotIn("ignored stdout", report)
+        self.assertNotIn("exec rspamadm configtest", report)
+        self.assertIn("<stderr truncated>", report)
+        self.assertLess(len(report), 8192)
+        self.assertIn("OSW-ADP-032", str(raised.exception))
+
+    def test_compose_debug_is_explicit_and_disabled_by_default(self):
+        _, default_args = self.s.parse(["install"])
+        _, debug_args = self.s.parse(["install", "--debug-compose"])
+        self.assertFalse(default_args.debug_compose)
+        self.assertTrue(debug_args.debug_compose)
+
     def test_temporary_rspamd_configtest_initializes_image_local_lua_dependency(self):
         calls = []
 
@@ -264,7 +314,7 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertNotIn(self.key, output.getvalue())
         return output.getvalue()
 
-    def install(self):
+    def install(self, debug=False):
         # Feed the exact bootstrap FD without including credentials in argv.
         real_fdopen = self.s.os.fdopen
         def fdopen(fd, *args, **kwargs):
@@ -272,8 +322,11 @@ class ShellLifecycleTests(unittest.TestCase):
                 return io.BytesIO((self.key + "\n").encode())
             return real_fdopen(fd, *args, **kwargs)
         with patch.object(self.s.os, "fdopen", side_effect=fdopen), patch.object(self.s.os, "isatty", return_value=False):
-            return self.run_action("install", "--engine-url", self.engine, "--key-stdin", "--commit", self.manifest["source_commit"],
-                                   "--channel", "beta", "--engine-version", "2026.12-beta", "--script-sha256", self.manifest["files"][-1]["sha256"])
+            args = ["install", "--engine-url", self.engine, "--key-stdin", "--commit", self.manifest["source_commit"],
+                    "--channel", "beta", "--engine-version", "2026.12-beta", "--script-sha256", self.manifest["files"][-1]["sha256"]]
+            if debug:
+                args.append("--debug-compose")
+            return self.run_action(*args)
 
     def test_repair_reinstalls_owned_damaged_files_and_preserves_binding(self):
         from core.adapter_runtime import RuntimeReport
@@ -536,6 +589,29 @@ class ShellLifecycleTests(unittest.TestCase):
 
         self.assertIn("original_stage=temporary_rspamd_configtest", str(raised.exception))
         self.assertIn("original_diagnostic=rspamd_configtest_failed", str(raised.exception))
+        self.assertTrue(self.life.journal.exists())
+
+    def test_local_compose_debug_stderr_survives_rollback_failure(self):
+        self.s.COMPOSE_DEBUG_FAILURES.clear()
+        self.activate.side_effect = lambda active: self.real_activate(self.life, active)
+        stderr = b"rspamadm configtest: cannot open /etc/rspamd/local.d/opensigweave.conf: permission denied\n"
+        command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", "run"]
+        rollback_failure = self.s.Refused(
+            "OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission "
+            "action=preserve_transaction_and_review_host_state"
+        )
+
+        with patch.object(self.s.Lifecycle, "recover", side_effect=rollback_failure), \
+             patch.object(self.s.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 command, 1, b"", stderr)):
+            with self.assertRaises(self.s.Refused) as raised:
+                self.install(debug=True)
+
+        self.assertIn("phase=rollback", str(raised.exception))
+        report = self.s._compose_debug_output()
+        self.assertIn("adapter_revision=" + self.manifest["source_commit"], report)
+        self.assertIn("stage=temporary_rspamd_configtest", report)
+        self.assertIn("cannot open /etc/rspamd/local.d/opensigweave.conf", report)
         self.assertTrue(self.life.journal.exists())
 
     def test_bad_manifest_or_download_never_activates(self):

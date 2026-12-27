@@ -44,10 +44,103 @@ OWNER = 0
 MAILCOW_ROOT = None
 COMPOSE_OPERATION = "preflight"
 COMPOSE_STAGE = "compose_command"
+COMPOSE_DEBUG = False
+COMPOSE_DEBUG_REVISION = "unverified"
+COMPOSE_DEBUG_MOUNTS = []
+COMPOSE_DEBUG_FAILURES = []
+COMPOSE_DEBUG_MAX_FAILURES = 4
+COMPOSE_DEBUG_MAX_STDERR = 4096
 
 
 class Refused(Exception):
     pass
+
+
+def _compose_debug_redact(value):
+    """Bound and redact a local-only Compose/Rspamd diagnostic string."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    elif not isinstance(value, str):
+        value = ""
+    value = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", value)
+    value = re.sub(r"(?is)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+                   "<private-key-redacted>", value)
+    value = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1<redacted>@", value)
+    value = re.sub(
+        r"(?i)([\"']?[A-Za-z0-9_.-]*(?:api[_-]?key|engine[_-]?key|access[_-]?key|client[_-]?secret|"
+        r"private[_-]?key|authorization|password|passwd|pass|pwd|credential|token|secret|sasl|auth|key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)"
+        r"(\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)",
+        r"\1<redacted>", value)
+    value = re.sub(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*", "<authorization-redacted>", value)
+    value = re.sub(r"(?i)\b(?:oswadp|oswreg)_[A-Za-z0-9_-]{12,}\b", "<credential-redacted>", value)
+    value = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+                   "<jwt-redacted>", value)
+    value = re.sub(r"(?<![A-Za-z0-9/+=._-])[A-Za-z0-9_+/-]{40,}={0,2}(?![A-Za-z0-9/+=._-])",
+                   "<long-token-redacted>", value)
+    value = "".join(character for character in value if character in "\r\n\t" or ord(character) >= 0x20 and ord(character) != 0x7f)
+    if len(value) > COMPOSE_DEBUG_MAX_STDERR:
+        value = value[:COMPOSE_DEBUG_MAX_STDERR] + "\n<stderr truncated>"
+    return value.rstrip()
+
+
+def _compose_debug_argv(command):
+    summary = []
+    for argument in command[:32]:
+        if argument == TEMP_RSPAMD_CONFIGTEST_SCRIPT:
+            data = argument.encode("utf-8")
+            summary.append(f"<inline-script bytes={len(data)} sha256={sha(data)}>")
+        else:
+            summary.append(_compose_debug_redact(str(argument))[:256])
+    rendered = json.dumps(summary, ensure_ascii=True)
+    return rendered if len(rendered) <= 2048 else rendered[:2048] + "<truncated>"
+
+
+def _compose_debug_mount_snapshot():
+    if not isinstance(COMPOSE_DEBUG_MOUNTS, list):
+        return "[]"
+    rows = []
+    for mount in COMPOSE_DEBUG_MOUNTS[:64]:
+        if not isinstance(mount, dict):
+            continue
+        row = {}
+        for key in ("type", "source", "target"):
+            value = mount.get(key)
+            if isinstance(value, str):
+                row[key] = _compose_debug_redact(value)[:512]
+        if type(mount.get("read_only")) is bool:
+            row["read_only"] = mount["read_only"]
+        rows.append(row)
+    rendered = json.dumps(rows, ensure_ascii=True, separators=(",", ":"))
+    return rendered if len(rendered) <= 2048 else rendered[:2048] + "<truncated>"
+
+
+def _record_compose_debug_failure(command, root, status, stderr):
+    if not COMPOSE_DEBUG:
+        return
+    operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
+    stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
+    revision = COMPOSE_DEBUG_REVISION if isinstance(COMPOSE_DEBUG_REVISION, str) and COMMIT.fullmatch(COMPOSE_DEBUG_REVISION) else "unverified"
+    report = {"operation": operation, "stage": stage, "revision": revision,
+              "status": str(status)[:32], "cwd": _compose_debug_redact(str(root))[:512],
+              "argv": _compose_debug_argv(command), "mounts": _compose_debug_mount_snapshot(),
+              "stderr": _compose_debug_redact(stderr) or "<no stderr captured>"}
+    if len(COMPOSE_DEBUG_FAILURES) < COMPOSE_DEBUG_MAX_FAILURES:
+        COMPOSE_DEBUG_FAILURES.append(report)
+
+
+def _compose_debug_output():
+    if not COMPOSE_DEBUG or not COMPOSE_DEBUG_FAILURES:
+        return ""
+    sections = ["OpenSigWeave local Compose debug (credentials redacted; stderr capped per command):"]
+    for report in COMPOSE_DEBUG_FAILURES:
+        sections.extend((f"adapter_revision={report['revision']} operation={report['operation']} "
+                         f"stage={report['stage']} exit_status={report['status']}",
+                         f"cwd={json.dumps(report['cwd'], ensure_ascii=True)}",
+                         f"argv={report['argv']}", f"rspamd_mounts={report['mounts']}",
+                         "compose_and_attached_rspamd_stderr:", report["stderr"]))
+    if len(COMPOSE_DEBUG_FAILURES) == COMPOSE_DEBUG_MAX_FAILURES:
+        sections.append("Compose failure capture reached the local four-command limit.")
+    return "\n".join(sections) + "\n"
 
 
 def require(condition, message):
@@ -320,11 +413,13 @@ def validate_manifest(value, *, allow_legacy_paths=False):
 
 
 def retrieve_manifest(base, key):
+    global COMPOSE_DEBUG_REVISION
     manifest = validate_manifest(strict_json(fetch(base + "/api/v1/engine/adapter-manifest", MAX_JSON, key)))
     facts = strict_json(fetch(base + "/api/v1/engine/compatibility", MAX_JSON, key))
     require(isinstance(facts, dict) and all(facts.get(k) == manifest[k] for k in
             ("schema_version", "engine_version", "source_commit", "engine_api", "policy_write")),
             "Engine identity or compatibility changed during request")
+    COMPOSE_DEBUG_REVISION = manifest["source_commit"]
     return manifest
 
 
@@ -408,8 +503,10 @@ def compose(root, *args):
     env = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"}
     operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
     stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
+    command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", *args]
 
-    def failed(reason, status, diagnostic=None):
+    def failed(reason, status, diagnostic=None, stderr=b""):
+        _record_compose_debug_failure(command, root, status, stderr)
         diagnostic_field = f" diagnostic={diagnostic}" if diagnostic is not None else ""
         raise Refused(
             "OSW-ADP-032 "
@@ -418,20 +515,20 @@ def compose(root, *args):
         ) from None
 
     try:
-        result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "compose", *args], cwd=root, env=env,
+        result = subprocess.run(command, cwd=root, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
     except FileNotFoundError:
         failed("docker_cli_unavailable", "unavailable")
     except PermissionError:
         failed("docker_execution_denied", "unavailable")
-    except subprocess.TimeoutExpired:
-        failed("compose_timeout", "timeout")
+    except subprocess.TimeoutExpired as error:
+        failed("compose_timeout", "timeout", stderr=error.stderr or b"")
     except OSError:
         failed("compose_execution_error", "unavailable")
     if result.returncode != 0:
         diagnostic = (_temporary_rspamd_failure_diagnostic(result)
                       if stage == "temporary_rspamd_configtest" else None)
-        failed("compose_exit_status", result.returncode, diagnostic=diagnostic)
+        failed("compose_exit_status", result.returncode, diagnostic=diagnostic, stderr=result.stderr)
     return result.stdout
 
 
@@ -1318,6 +1415,8 @@ class Lifecycle:
         return rest
 
     def config(self, active):
+        global COMPOSE_DEBUG_MOUNTS
+        COMPOSE_DEBUG_MOUNTS = []
         for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
                      "compose.override.yaml", "docker-compose.override.yaml"):
             require(not os.path.lexists(self.root / name), "Unexpected alternate Compose file; untouched")
@@ -1372,6 +1471,10 @@ class Lifecycle:
                                         "Foreign parent mount overlaps adapter target")
         require(found == (set(expected) if active else set()), "Effective Compose mount inventory does not match")
         require(isinstance(value.get("name"), str) and bool(value["name"]), "Missing Compose project identity")
+        if active and isinstance(service.get("volumes", []), list):
+            COMPOSE_DEBUG_MOUNTS = [dict((key, mount[key]) for key in ("type", "source", "target", "read_only")
+                                         if key in mount)
+                                    for mount in service["volumes"][:64] if isinstance(mount, dict)]
         return value["name"]
 
     def activate(self, active):
@@ -1577,12 +1680,14 @@ class Lifecycle:
         atomic(self.journal, None)
 
     def load(self, generation, *, verify_files=True):
+        global COMPOSE_DEBUG_REVISION
         manifest = validate_manifest(
             strict_json(regular(self.paths[generation + "/manifest.json"], MAX_JSON)),
             allow_legacy_paths=True,
         )
         if verify_files:
             check_generation(self.store / generation, manifest, generation_storage=True)
+            COMPOSE_DEBUG_REVISION = manifest["source_commit"]
         settings = strict_json(regular(self.paths[generation + "/settings.json"], MAX_JSON))
         return manifest, settings
 
@@ -3277,6 +3382,8 @@ def parse(argv):
     parser.add_argument("--engine-version")
     parser.add_argument("--script-sha256")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--debug-compose", action="store_true",
+                        help="Print bounded, redacted Compose and Rspamd stderr diagnostics after a failure")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
     require(sum(map(bool, (args.registration_token_stdin, args.registration_token_prompt, args.key_stdin))) <= 1,
@@ -3292,8 +3399,12 @@ def parse(argv):
 
 
 def main(script, argv):
-    global MAILCOW_ROOT, COMPOSE_OPERATION
+    global MAILCOW_ROOT, COMPOSE_OPERATION, COMPOSE_DEBUG, COMPOSE_DEBUG_REVISION, COMPOSE_DEBUG_MOUNTS
     parser, args = parse(argv)
+    COMPOSE_DEBUG = args.debug_compose
+    COMPOSE_DEBUG_REVISION = "unverified"
+    COMPOSE_DEBUG_MOUNTS = []
+    COMPOSE_DEBUG_FAILURES.clear()
     if args.action == "help":
         parser.print_help()
         return 0
@@ -3557,5 +3668,8 @@ if __name__ == "__main__":
     except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         # Never reflect raw network bodies, environment variables or credentials.
         print("OpenSigWeave: " + (str(error) if isinstance(error, Refused) else "Operation failed; no success claimed"), file=sys.stderr)
+        debug_output = _compose_debug_output()
+        if debug_output:
+            print(debug_output, file=sys.stderr, end="")
         sys.exit(4)
 PY
