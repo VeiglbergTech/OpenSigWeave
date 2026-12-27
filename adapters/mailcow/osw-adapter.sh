@@ -482,6 +482,15 @@ def legacy_present(root, store, managed=False):
     return bool(legacy_artifacts(root, store, managed=managed))
 
 
+def _legacy_artifact_failure(paths, *, phase, reason, action):
+    # The candidate set is fixed by legacy_artifacts(); report only JSON-quoted
+    # paths, never file contents, credentials, or configuration values.
+    detail = json.dumps(sorted(set(paths)), ensure_ascii=True, separators=(",", ":"))
+    return Refused(
+        f"OSW-ADP-033 phase={phase} reason={reason} paths={detail} action={action}"
+    )
+
+
 def _temporary_rspamd_failure_diagnostic(result):
     """Reduce temporary Rspamd output to a fixed, secret-safe diagnostic token."""
     output = b"\n".join(value if isinstance(value, bytes) else
@@ -3076,7 +3085,12 @@ class LegacyMigration:
         new_state = {"schema": 2, "active": True, "installation_id": record["installation_id"] or secrets.token_hex(16), **self.life.worker}
         try:
             self.prepare(record)
-            require(not legacy_present(self.root, self.life.store), "Legacy references remain; refusing activation")
+            remaining_legacy = legacy_artifacts(self.root, self.life.store)
+            if remaining_legacy:
+                raise _legacy_artifact_failure(
+                    remaining_legacy, phase="migration", reason="legacy_references_remain",
+                    action="preserve_quarantine_and_review",
+                )
             changes = self.life.generation("active", target, desired, files)
             changes.update(ignore=IGNORE, credentials=canonical(credentials), state=canonical(new_state), script=files[SCRIPT],
                            ucl=ucl(desired, credentials["key"], target, new_state), override=self.life.override(),
@@ -3526,10 +3540,18 @@ def main(script, argv):
                      or rspamd_identity_required(root))):
             life.worker = worker_identity(root)
             bind_rspamd_identity(life.worker)
-        if legacy_present(root, life.store, managed=True):
-            require(args.action in ("install", "repair"), "Legacy installation detected; run a complete Engine-generated install or repair command after old manager verify")
-            require(not os.path.lexists(life.paths["state"]) and not os.path.lexists(life.journal),
-                    "Mixed old/new adapter installation; recover before migration")
+        detected_legacy = legacy_artifacts(root, life.store, managed=True)
+        if detected_legacy:
+            if args.action not in ("install", "repair"):
+                raise _legacy_artifact_failure(
+                    detected_legacy, phase="preflight", reason="legacy_state_detected",
+                    action="review_listed_paths_before_migration",
+                )
+            if os.path.lexists(life.paths["state"]) or os.path.lexists(life.journal):
+                raise _legacy_artifact_failure(
+                    detected_legacy, phase="preflight", reason="mixed_legacy_managed_state",
+                    action="preserve_state_and_review",
+                )
             # Get the complete authenticated candidate before stopping the old
             # timer or making changes to the running integration.
             credentials = bootstrap_credentials(script, args)
@@ -3563,7 +3585,12 @@ def main(script, argv):
         # commands never recreate a service as a side effect.
         if os.path.lexists(life.journal):
             require(args.action not in ("status", "verify"), "Interrupted transaction; run rollback to recover")
-            require(not legacy_present(root, life.store, managed=True), "Mixed legacy state; recovery requires review")
+            recovery_legacy = legacy_artifacts(root, life.store, managed=True)
+            if recovery_legacy:
+                raise _legacy_artifact_failure(
+                    recovery_legacy, phase="recovery", reason="mixed_legacy_state",
+                    action="preserve_journal_and_review",
+                )
             life.recover()
             if life.read("state") is None and life.read("ignore") is None:
                 life.clear_runtime()
@@ -3574,8 +3601,12 @@ def main(script, argv):
                 print("Interrupted transaction recovered; SMTP unverified")
                 return 0
         state = life.state()
-        require(not legacy_present(root, life.store, managed=state is not None),
-                "Legacy or mixed installation detected; retain it and review migration before removal")
+        remaining_legacy = legacy_artifacts(root, life.store, managed=state is not None)
+        if remaining_legacy:
+            raise _legacy_artifact_failure(
+                remaining_legacy, phase="state_check", reason="legacy_or_mixed_state_detected",
+                action="preserve_installation_and_review",
+            )
         active = state is not None and state["active"]
         if state is not None:
             life.check_inventory()

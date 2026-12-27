@@ -59,6 +59,7 @@ class ShellLifecycleTests(unittest.TestCase):
         stack.enter_context(patch.object(self.s, "trusted_directory", fixture_directory))
         stack.enter_context(patch.object(self.s, "OWNER", os.getuid()))
         stack.enter_context(patch.object(self.s.os, "geteuid", return_value=0))
+        self.real_legacy_present = self.s.legacy_present
         stack.enter_context(patch.object(self.s, "legacy_present", return_value=False))
         self.real_config = self.s.Lifecycle.config
         self.real_verify_live = self.s.Lifecycle.verify_live
@@ -329,6 +330,46 @@ class ShellLifecycleTests(unittest.TestCase):
             if debug:
                 args.append("--debug-compose")
             return self.run_action(*args)
+
+    def test_fresh_install_status_verify_update_repair_uses_managed_inventory(self):
+        self.install()
+        original_credentials = self.life.read("credentials")
+        original_reference = self.life.read("reference")
+
+        with patch.object(self.s, "legacy_present", self.real_legacy_present):
+            self.assertFalse(self.real_legacy_present(self.root, self.life.store, managed=True))
+            status = self.run_action("status")
+            self.assertIn('"installation_state": "installed"', status)
+            self.run_action("verify")
+            self.run_action("update")
+            self.run_action("repair")
+
+        self.assertEqual(self.life.read("credentials"), original_credentials)
+        self.assertEqual(self.life.read("reference"), original_reference)
+        self.assertTrue(self.life.state()["active"])
+
+    def test_genuine_legacy_artifact_reports_path_and_blocks_mixed_repair(self):
+        self.install()
+        legacy = self.root / "data/conf/rspamd/lua/opensigweave_cid.lua"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(b"synthetic stale legacy module")
+        state_before = self.life.read("state")
+        credentials_before = self.life.read("credentials")
+
+        with patch.object(self.s, "legacy_present", self.real_legacy_present), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaises(self.s.Refused) as raised:
+            self.s.main(str(self.root_script), ["repair"])
+
+        message = str(raised.exception)
+        self.assertIn("OSW-ADP-033", message)
+        self.assertIn("phase=preflight", message)
+        self.assertIn("reason=mixed_legacy_managed_state", message)
+        self.assertIn(json.dumps(str(legacy)), message)
+        self.assertNotIn(self.key, message)
+        self.assertEqual(self.life.read("state"), state_before)
+        self.assertEqual(self.life.read("credentials"), credentials_before)
+        self.assertEqual(legacy.read_bytes(), b"synthetic stale legacy module")
 
     def test_repair_reinstalls_owned_damaged_files_and_preserves_binding(self):
         from core.adapter_runtime import RuntimeReport

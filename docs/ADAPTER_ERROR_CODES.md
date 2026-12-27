@@ -31,6 +31,10 @@ Codes are not authorization tokens. Do not retry secret-bearing commands automat
 - `OSW-ADP-023` — Engine credential unavailable. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
 - `OSW-ADP-024` — Host integrity requires administrative review. Check the saved adapter configuration, the corresponding installation state and Engine logs; do not bypass verification.
 
+## Managed and legacy state conflicts (`OSW-ADP-033`)
+
+A host-side adapter preflight may report `phase`, a fixed `reason`, an `action`, and a JSON-quoted `paths` array. The list identifies only the fixed legacy artifact paths that blocked the operation. It does not include file contents, configuration values, credentials, or tokens. Inspect every listed path and preserve the managed state; do not remove or ignore artifacts until their ownership and provenance are verified.
+
 ## Host-side legacy migration inventory (`OSW-ADP-029`)
 
 `OSW-ADP-029` reports an entry whose owner does not match the legacy root-owner rule, the exact UID/GID of the verified running Mailcow Rspamd worker for a Rspamd path, an unreadable ACL record, a nested host mount, an unknown entry, a Docker bind mismatch, a source/quarantine filesystem boundary, or the path that would exceed the 4,096-entry or 256 MiB legacy inventory limits. Mount diagnostics name the Compose, live Docker, or prepare phase and include expected, observed, and missing targets or safe source metadata. The container identity is read from the live `_rspamd` account and translated through that container's `/proc/<pid>/{uid,gid}_map`; UID 101 is not assumed. The owner and POSIX ACL metadata of legacy Rspamd files and directories are recorded and rechecked during migration and rollback. Protected OpenSigWeave storage and the separately verified registration credential remain root-owned. Paths are JSON-quoted so unusual characters cannot disguise the diagnostic. The authenticated registration credential is tracked separately from legacy inventory accounting, but remains in the integrity and rollback record. No other legacy entry is exempt.
