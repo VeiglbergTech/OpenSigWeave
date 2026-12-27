@@ -33,7 +33,7 @@ Codes are not authorization tokens. Do not retry secret-bearing commands automat
 
 ## Managed and legacy state conflicts (`OSW-ADP-033`)
 
-A host-side adapter preflight may report `phase`, a fixed `reason`, an `action`, and a JSON-quoted `paths` array. The list identifies only the fixed legacy artifact paths that blocked the operation. It does not include file contents, configuration values, credentials, or tokens. Inspect every listed path and preserve the managed state; do not remove or ignore artifacts until their ownership and provenance are verified.
+A host-side adapter preflight may report `phase`, a fixed `reason`, an `action`, and a JSON-quoted `paths` array. The list identifies only the fixed legacy artifact paths that blocked the operation. It does not include file contents, configuration values, credentials, or tokens. Inspect every listed path and preserve the managed state; do not remove or ignore artifacts until their ownership and provenance are verified. A single `data/conf/rspamd/plugins.d/opensigweave.lua` candidate is ignored only when it is a zero-byte root-owned regular file with mode `0644` and one link. Acceptance also requires active signed state, while the effective Compose configuration and running Rspamd container must prove the exact parent-directory bind and read-only managed-file overlay. Nonempty files, symlinks, metadata mismatches, missing, duplicate, or unexpected mounts remain blocked with `OSW-ADP-033`.
 
 ## Host-side legacy migration inventory (`OSW-ADP-029`)
 
