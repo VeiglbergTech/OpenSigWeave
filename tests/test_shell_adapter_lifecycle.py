@@ -217,6 +217,8 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertIn("adapter_revision=" + "a" * 40, report)
         self.assertIn("stage=temporary_rspamd_configtest", report)
         self.assertIn("exit_status=1", report)
+        self.assertIn("process_environment_keys=[HOME,LANG,PATH]", report)
+        self.assertIn("timeout_seconds=45", report)
         self.assertIn('"-ec"', report)
         self.assertRegex(report, r"<inline-script bytes=[0-9]+ sha256=[0-9a-f]{64}>")
         self.assertIn('"target":"/etc/opensigweave-policy"', report)

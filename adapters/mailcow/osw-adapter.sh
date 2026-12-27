@@ -136,6 +136,7 @@ def _compose_debug_output():
         sections.extend((f"adapter_revision={report['revision']} operation={report['operation']} "
                          f"stage={report['stage']} exit_status={report['status']}",
                          f"cwd={json.dumps(report['cwd'], ensure_ascii=True)}",
+                         "process_environment_keys=[HOME,LANG,PATH] stdin=DEVNULL capture_output=true timeout_seconds=45",
                          f"argv={report['argv']}", f"rspamd_mounts={report['mounts']}",
                          "compose_and_attached_rspamd_stderr:", report["stderr"]))
     if len(COMPOSE_DEBUG_FAILURES) == COMPOSE_DEBUG_MAX_FAILURES:
