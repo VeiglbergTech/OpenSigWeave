@@ -331,13 +331,82 @@ class ShellLifecycleTests(unittest.TestCase):
                 args.append("--debug-compose")
             return self.run_action(*args)
 
-    def test_fresh_install_status_verify_update_repair_uses_managed_inventory(self):
+    def _install_with_docker_plugin_mountpoint(self, *, content=b"", mode=0o644, symlink=False):
         self.install()
+        plugin_dir = self.root / "data/conf/rspamd/plugins.d"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        placeholder = plugin_dir / "opensigweave.lua"
+        if symlink:
+            placeholder.symlink_to(self.root_script)
+        else:
+            placeholder.write_bytes(content)
+            placeholder.chmod(mode)
+        return placeholder
+
+    def _docker_mountpoint_patches(self, *, compose_parent=True, live_parent=True,
+                                   compose_source=None, live_source=None,
+                                   compose_read_only=True, live_rw=None, duplicate_compose=False):
+        plugin_dir = self.root / "data/conf/rspamd/plugins.d"
+        parent_target = "/etc/rspamd/plugins.d"
+        layout = copy.deepcopy(self.life.override_layouts()[0])
+        compose_mounts = list(layout.values())
+        if compose_parent:
+            parent = {"type": "bind", "source": str(plugin_dir) if compose_source is None else str(compose_source),
+                      "target": parent_target, "read_only": compose_read_only}
+            compose_mounts.append(parent)
+            if duplicate_compose:
+                compose_mounts.append(copy.deepcopy(parent))
+        effective = {"name": "mailcow", "services": {"rspamd-mailcow": {"volumes": compose_mounts}}}
+        live_mounts = [{"Type": "bind", "Source": mount["source"], "Destination": mount["target"],
+                        "RW": not mount["read_only"]} for mount in layout.values()]
+        if live_parent:
+            live_mounts.append({"Type": "bind",
+                                "Source": str(plugin_dir) if live_source is None else str(live_source),
+                                "Destination": parent_target,
+                                "RW": (not compose_read_only) if live_rw is None else live_rw})
+        row = {"State": {"Running": True},
+               "Config": {"Labels": {"com.docker.compose.project": "mailcow",
+                                     "com.docker.compose.service": "rspamd-mailcow"}},
+               "HostConfig": {"Privileged": False}, "Mounts": live_mounts}
+
+        def compose_at(root, operation, *args):
+            if args and args[0] == "config":
+                return self.s.canonical(effective)
+            if args and args[0] == "ps":
+                return b"0123456789ab\n"
+            return b""
+
+        def inspect(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0, self.s.canonical([row]), b"")
+
+        return (patch.object(self.s, "compose_at", side_effect=compose_at),
+                patch.object(self.s.subprocess, "run", side_effect=inspect))
+
+    @staticmethod
+    def _host_metadata(path):
+        info = path.lstat()
+        attributes = {}
+        try:
+            for name in os.listxattr(path, follow_symlinks=False):
+                attributes[name] = os.getxattr(path, name, follow_symlinks=False)
+        except (AttributeError, OSError):
+            pass
+        return ((info.st_mode, info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+                attributes)
+
+    def test_fresh_install_docker_mountpoint_status_verify_update_repair(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        self.assertTrue(self.real_legacy_present(self.root, self.life.store, managed=True))
+        before_placeholder = self._host_metadata(placeholder)
+        before_directory = self._host_metadata(placeholder.parent)
         original_credentials = self.life.read("credentials")
         original_reference = self.life.read("reference")
+        compose_patch, inspect_patch = self._docker_mountpoint_patches()
 
-        with patch.object(self.s, "legacy_present", self.real_legacy_present):
-            self.assertFalse(self.real_legacy_present(self.root, self.life.store, managed=True))
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), \
+             compose_patch, inspect_patch:
+            self.assertEqual(self.s.lifecycle_legacy_artifacts(self.life, managed=True), [])
             status = self.run_action("status")
             self.assertIn('"installation_state": "installed"', status)
             self.run_action("verify")
@@ -347,6 +416,57 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertEqual(self.life.read("credentials"), original_credentials)
         self.assertEqual(self.life.read("reference"), original_reference)
         self.assertTrue(self.life.state()["active"])
+        self.assertEqual(self._host_metadata(placeholder), before_placeholder)
+        self.assertEqual(self._host_metadata(placeholder.parent), before_directory)
+
+    def test_docker_plugin_mountpoint_rejects_unsafe_file_metadata(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        compose_patch, inspect_patch = self._docker_mountpoint_patches()
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), \
+             compose_patch, inspect_patch:
+            cases = (
+                ("nonempty", b"untrusted legacy content", 0o644, False),
+                ("unsafe_mode", b"", 0o664, False),
+                ("symlink", b"", 0o644, True),
+            )
+            for name, content, mode, symlink in cases:
+                with self.subTest(case=name):
+                    if placeholder.exists() or placeholder.is_symlink():
+                        placeholder.unlink()
+                    if symlink:
+                        placeholder.symlink_to(self.root_script)
+                    else:
+                        placeholder.write_bytes(content)
+                        placeholder.chmod(mode)
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.s.Refused) as raised:
+                        self.s.main(str(self.root_script), ["status"])
+                    self.assertIn("OSW-ADP-033", str(raised.exception))
+                    self.assertIn("phase=preflight", str(raised.exception))
+                    self.assertIn(json.dumps(str(placeholder)), str(raised.exception))
+                    self.assertTrue(placeholder.is_symlink() if symlink else placeholder.exists())
+
+    def test_docker_plugin_mountpoint_rejects_unexpected_parent_mounts(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        wrong_source = self.root / "data/conf/rspamd/lua"
+        wrong_source.mkdir(parents=True, exist_ok=True)
+        cases = (
+            ("missing_compose_and_live", {"compose_parent": False, "live_parent": False}),
+            ("compose_source_mismatch", {"compose_source": wrong_source}),
+            ("live_source_mismatch", {"live_source": wrong_source}),
+            ("duplicate_compose_parent", {"duplicate_compose": True}),
+            ("compose_live_readonly_mismatch", {"live_rw": True}),
+        )
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live):
+            for name, options in cases:
+                with self.subTest(case=name):
+                    compose_patch, inspect_patch = self._docker_mountpoint_patches(**options)
+                    with compose_patch, inspect_patch, contextlib.redirect_stdout(io.StringIO()), \
+                         self.assertRaises(self.s.Refused) as raised:
+                        self.s.main(str(self.root_script), ["status"])
+                    self.assertIn("OSW-ADP-033", str(raised.exception))
+                    self.assertIn(json.dumps(str(placeholder)), str(raised.exception))
 
     def test_genuine_legacy_artifact_reports_path_and_blocks_mixed_repair(self):
         self.install()

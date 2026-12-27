@@ -491,6 +491,74 @@ def _legacy_artifact_failure(paths, *, phase, reason, action):
     )
 
 
+def _verified_docker_rspamd_plugin_mountpoint(life, path):
+    """Prove the one empty Mailcow source file is hidden by the managed bind."""
+    expected_path = life.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+    if path != expected_path or os.path.lexists(life.journal):
+        return False
+    try:
+        # Docker may create this host-side placeholder while preparing the
+        # nested file bind. Its exact metadata and provenance are part of the
+        # exception; a name match alone never grants an exemption.
+        trusted_directory(path.parent)
+        entry = path.lstat()
+        require(stat.S_ISREG(entry.st_mode) and entry.st_uid == OWNER
+                and stat.S_IMODE(entry.st_mode) == 0o644
+                and entry.st_nlink == 1 and entry.st_size == 0,
+                "Untrusted Docker-created Rspamd plugin mountpoint")
+        require(regular(path, limit=0, allow_empty=True) == b"",
+                "Docker-created Rspamd plugin mountpoint is not empty")
+        checked = path.lstat()
+        require((checked.st_dev, checked.st_ino, checked.st_mode, checked.st_uid, checked.st_gid,
+                 checked.st_nlink, checked.st_size, checked.st_mtime_ns, checked.st_ctime_ns) ==
+                (entry.st_dev, entry.st_ino, entry.st_mode, entry.st_uid, entry.st_gid,
+                 entry.st_nlink, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns),
+                "Docker-created Rspamd plugin mountpoint changed during inspection")
+
+        state = life.state()
+        require(state is not None and state["active"],
+                "Docker-created Rspamd plugin mountpoint lacks active managed state")
+        credentials = life.credentials()
+        life.verify(state, credentials)
+        effective = life._last_effective_compose
+        require(isinstance(effective, dict) and isinstance(effective.get("name"), str),
+                "Effective Compose state was not verified")
+        service = effective.get("services", {}).get("rspamd-mailcow")
+        require(isinstance(service, dict) and isinstance(service.get("volumes"), list),
+                "Effective Rspamd Compose mounts were not verified")
+        target = "/etc/rspamd/plugins.d"
+        compose_mounts = [mount for mount in service["volumes"]
+                          if isinstance(mount, dict) and mount.get("target") == target]
+        require(len(compose_mounts) == 1, "Expected exactly one Rspamd plugin parent Compose bind")
+        compose_mount = compose_mounts[0]
+        require(compose_mount.get("type") == "bind"
+                and Path(compose_mount.get("source", "")).resolve() == path.parent.resolve()
+                and type(compose_mount.get("read_only", False)) is bool,
+                "Unexpected Rspamd plugin parent Compose bind")
+
+        live = life.verify_live(effective["name"], True)
+        live_mounts = [mount for mount in live.get("Mounts", [])
+                       if isinstance(mount, dict) and mount.get("Destination") == target]
+        require(len(live_mounts) == 1, "Expected exactly one live Rspamd plugin parent bind")
+        live_mount = live_mounts[0]
+        require(live_mount.get("Type") == "bind"
+                and Path(live_mount.get("Source", "")).resolve() == path.parent.resolve()
+                and type(live_mount.get("RW")) is bool
+                and live_mount["RW"] == (not compose_mount.get("read_only", False)),
+                "Unexpected live Rspamd plugin parent bind")
+        return True
+    except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def lifecycle_legacy_artifacts(life, managed=False):
+    found = legacy_artifacts(life.root, life.store, managed=managed)
+    placeholder = life.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+    if found == [str(placeholder)] and _verified_docker_rspamd_plugin_mountpoint(life, placeholder):
+        return []
+    return found
+
+
 def _temporary_rspamd_failure_diagnostic(result):
     """Reduce temporary Rspamd output to a fixed, secret-safe diagnostic token."""
     output = b"\n".join(value if isinstance(value, bytes) else
@@ -1199,6 +1267,7 @@ class Lifecycle:
         self.store = root / "data/conf/osw-adapter"
         self.journal = self.store / "transaction.json"
         self.worker = None
+        self._last_effective_compose = None
         self.runtime_cache = self.store / "policy/runtime"
         self.paths = {"script": root / "osw-adapter.sh", "reference": root / "data/conf/rspamd/rspamd.conf.local",
                       "override": root / "docker-compose.override.yml", "ignore": self.store / ".gitignore",
@@ -1545,6 +1614,7 @@ class Lifecycle:
             COMPOSE_DEBUG_MOUNTS = [dict((key, mount[key]) for key in ("type", "source", "target", "read_only")
                                          if key in mount)
                                     for mount in service["volumes"][:64] if isinstance(mount, dict)]
+        self._last_effective_compose = value
         return value["name"]
 
     def activate(self, active):
@@ -1597,6 +1667,7 @@ class Lifecycle:
             v = expected[mount["Destination"]]
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
+        return row
 
     def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):
         import base64
@@ -3540,7 +3611,7 @@ def main(script, argv):
                      or rspamd_identity_required(root))):
             life.worker = worker_identity(root)
             bind_rspamd_identity(life.worker)
-        detected_legacy = legacy_artifacts(root, life.store, managed=True)
+        detected_legacy = lifecycle_legacy_artifacts(life, managed=True)
         if detected_legacy:
             if args.action not in ("install", "repair"):
                 raise _legacy_artifact_failure(
@@ -3601,7 +3672,7 @@ def main(script, argv):
                 print("Interrupted transaction recovered; SMTP unverified")
                 return 0
         state = life.state()
-        remaining_legacy = legacy_artifacts(root, life.store, managed=state is not None)
+        remaining_legacy = lifecycle_legacy_artifacts(life, managed=state is not None)
         if remaining_legacy:
             raise _legacy_artifact_failure(
                 remaining_legacy, phase="state_check", reason="legacy_or_mixed_state_detected",
