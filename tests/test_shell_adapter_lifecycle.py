@@ -356,10 +356,19 @@ class ShellLifecycleTests(unittest.TestCase):
         state_before = self.life.read("state")
         credentials_before = self.life.read("credentials")
 
-        with patch.object(self.s, "legacy_present", self.real_legacy_present), \
-             contextlib.redirect_stdout(io.StringIO()), \
-             self.assertRaises(self.s.Refused) as raised:
-            self.s.main(str(self.root_script), ["repair"])
+        with patch.object(self.s, "legacy_present", self.real_legacy_present):
+            for action in ("status", "verify"):
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.s.Refused) as raised:
+                    self.s.main(str(self.root_script), [action])
+                message = str(raised.exception)
+                self.assertIn("OSW-ADP-033", message)
+                self.assertIn("phase=preflight", message)
+                self.assertIn("reason=legacy_state_detected", message)
+                self.assertIn(json.dumps(str(legacy)), message)
+                self.assertNotIn(self.key, message)
+
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(self.s.Refused) as raised:
+                self.s.main(str(self.root_script), ["repair"])
 
         message = str(raised.exception)
         self.assertIn("OSW-ADP-033", message)
