@@ -895,6 +895,99 @@ class ShellLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount count differs"):
                 self.real_verify_live(self.life, "mailcow", True)
 
+    def test_adapter_mounts_helper_lua_from_one_read_only_directory(self):
+        volumes = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+        by_target = {volume["target"]: volume for volume in volumes}
+        helper_targets = {
+            "/etc/rspamd/lua/opensigweave_cid.lua",
+            "/etc/rspamd/lua/opensigweave_domain_policy.lua",
+            "/etc/rspamd/lua/opensigweave_mime.lua",
+            "/etc/rspamd/lua/opensigweave_runtime.lua",
+        }
+        self.assertTrue(helper_targets.isdisjoint(by_target))
+        for target in ("/etc/osw-adapter/lua", "/etc/opensigweave-runtime"):
+            self.assertEqual(by_target[target]["source"], str(self.life.store / "active/rspamd"))
+            self.assertTrue(by_target[target]["read_only"])
+        self.assertEqual(by_target["/etc/rspamd/plugins.d/opensigweave.lua"]["source"],
+                         str(self.life.paths["active/" + self.s.FILES[0]]))
+        self.install()
+        module_dir = self.life.store / "active/rspamd"
+        self.assertEqual(stat.S_IMODE(module_dir.stat().st_mode), 0o755)
+        self.assertEqual(module_dir.stat().st_uid, self.s.OWNER)
+
+    def test_compose_inventory_accepts_old_and_new_complete_mount_layouts(self):
+        for layout in self.life.override_layouts():
+            with self.subTest(targets=tuple(sorted(layout))):
+                value = {"name": "mailcow", "services": {
+                    "rspamd-mailcow": {"volumes": list(layout.values())}}}
+                with patch.object(self.s, "compose_at", return_value=self.s.canonical(value)):
+                    self.assertEqual(self.real_config(self.life, True), "mailcow")
+
+    def test_legacy_override_is_replaced_without_losing_foreign_bytes(self):
+        path = self.life.paths["override"]
+        foreign = b"# administrator-owned Compose settings\n"
+        legacy = foreign + self.life.override_block(0, "services", self.life.legacy_override())
+        path.write_bytes(legacy)
+        self.assertEqual(self.life.base_override(True), foreign)
+        migrated = self.life.combined_override(self.life.base_override(True))
+        self.assertIn(foreign, migrated)
+        self.assertIn(b"/etc/osw-adapter/lua", migrated)
+        self.assertNotIn(b"/etc/rspamd/lua/opensigweave_mime.lua", migrated)
+
+    def test_candidate_delta_accepts_exact_legacy_to_directory_mount_migration(self):
+        old_layout, new_layout = self.life.override_layouts()[1], self.life.override_layouts()[0]
+        baseline = {"name": "mailcow", "services": {
+            "rspamd-mailcow": {"image": "rspamd:4.2.3", "volumes": list(old_layout.values())}}}
+        candidate = {"name": "mailcow", "services": {
+            "rspamd-mailcow": {"image": "rspamd:4.2.3", "volumes": list(new_layout.values())}}}
+        with patch.object(self.s, "compose_at", side_effect=[
+                self.s.canonical(baseline), self.s.canonical(candidate)]):
+            self.real_delta(self.life, self.life.legacy_override(), self.life.override(), True, True)
+
+    def test_install_repair_and_update_migrate_legacy_mounts(self):
+        self.install()
+        override = self.life.paths["override"]
+        override.write_bytes(self.life.legacy_override())
+        self.run_action("repair")
+        current = self.s.strict_json(override.read_bytes())["services"]["rspamd-mailcow"]["volumes"]
+        current_targets = {row["target"] for row in current}
+        self.assertIn("/etc/osw-adapter/lua", current_targets)
+        self.assertNotIn("/etc/rspamd/lua/opensigweave_mime.lua", current_targets)
+
+        override.write_bytes(self.life.legacy_override())
+        self.assets[self.s.FILES[0]] = b"updated Lua generation\n"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+        current = self.s.strict_json(override.read_bytes())["services"]["rspamd-mailcow"]["volumes"]
+        current_targets = {row["target"] for row in current}
+        self.assertIn("/etc/osw-adapter/lua", current_targets)
+        self.assertNotIn("/etc/rspamd/lua/opensigweave_mime.lua", current_targets)
+
+    def test_rollback_migrates_legacy_mounts_and_failed_update_recovers_safely(self):
+        self.install()
+        original_manifest = self.life.load("active")[0]
+        self.assets[self.s.FILES[0]] = b"updated Lua generation\n"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+        override = self.life.paths["override"]
+        override.write_bytes(self.life.legacy_override())
+        self.run_action("rollback")
+        self.assertEqual(self.life.load("active")[0], original_manifest)
+        self.assertIn(b"/etc/osw-adapter/lua", override.read_bytes())
+
+        override.write_bytes(self.life.legacy_override())
+        self.assets[self.s.FILES[0]] = b"second Lua generation\n"
+        self.manifest = self.make_manifest("c" * 40)
+        self.activate.side_effect = [self.s.Refused("synthetic activation failure"), None]
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                self.s.Refused, "synthetic activation failure"):
+            self.s.main(str(self.root_script), ["update"])
+        self.assertEqual(self.life.load("active")[0], original_manifest)
+        migrated_targets = {row["target"] for row in
+                            self.s.strict_json(override.read_bytes())["services"]["rspamd-mailcow"]["volumes"]}
+        self.assertIn("/etc/osw-adapter/lua", migrated_targets)
+        self.assertNotIn("/etc/rspamd/lua/opensigweave_mime.lua", migrated_targets)
+
     def test_failed_first_install_restores_original_files(self):
         self.activate.side_effect = [self.s.Refused("activation failed"), None]
         with self.assertRaisesRegex(self.s.Refused, "activation failed"):
