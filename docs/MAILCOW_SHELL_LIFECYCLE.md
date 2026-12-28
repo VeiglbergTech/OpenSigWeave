@@ -49,6 +49,17 @@ without modifying them.
 | `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Ordinary repair reuses the saved per-adapter credential; an explicit credential replacement adds `--replace-credential` and redeems the separate one-time token. Copy Repair from the portal to recover an older or damaged root script. |
 | `help` | Usage without root or mailserver access. |
 
+For a managed legacy generation whose controller cannot pass current runtime
+qualification, run `update` from the corrected Engine-generated adapter
+entrypoint. It still validates local integrity, ownership, Compose state,
+container identity and live mounts, then requires full runtime qualification
+of the signed candidate before the update transaction commits. `verify`
+remains fail-closed until that update succeeds; a no-op update still requires
+full qualification of the installed controller. The empty plugin file Docker
+creates for its bind is ignored only when its ownership, mode and emptiness,
+verified managed generation, Compose bind and live bind all match; altered or
+additional legacy files remain blocking.
+
 The initial bootstrap options include `--root`, `--engine-url`,
 `--registration-token-prompt`, `--commit`, `--channel`, `--engine-version`,
 and `--script-sha256`. The prompt requires `/dev/tty` and fails closed if a
