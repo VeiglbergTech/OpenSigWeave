@@ -213,7 +213,7 @@ def resume_verified_update() -> None:
                 beta_local_image(),
             ).strip()
             if label != record["target"]:
-                raise DeploymentError("Unreleased image revision differs from recovery target", 8)
+                raise DeploymentError("Local image revision differs from recovery target", 8)
         compose("config", "--quiet")
         service_state("postgres")
         current_revision = parse_alembic_revision(compose(

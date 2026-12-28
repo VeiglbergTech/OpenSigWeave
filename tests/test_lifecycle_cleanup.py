@@ -139,7 +139,7 @@ class CleanupEligibilityTests(unittest.TestCase):
 class CleanupDockerSafetyTests(unittest.TestCase):
     def _invoke(self, *, retained_tags="null", retained_digests="null",
                 additional_container=False, old_revision_override=None,
-                interrupted=False, dirty_metadata=False):
+                interrupted=False, dirty_metadata=False, health_error=None):
         old, current = records()
         docker_calls = []
         old_id = old["image_id"]
@@ -189,7 +189,7 @@ class CleanupDockerSafetyTests(unittest.TestCase):
                     cleanup.host, "current_sha", return_value=current["git_commit"]), patch.object(
                     cleanup.host, "git", return_value="") as git, patch.object(
                     cleanup.host, "parse_env", return_value={}), patch.object(
-                    cleanup.host, "healthcheck"), patch.object(
+                    cleanup.host, "healthcheck", side_effect=health_error), patch.object(
                     cleanup.host, "compose", return_value=cid), patch.object(
                     cleanup.host, "docker", side_effect=docker):
                 status = cleanup.offer_cleanup(
@@ -197,6 +197,21 @@ class CleanupDockerSafetyTests(unittest.TestCase):
                     journal_path=journal, explicit=True,
                 )
             return status, docker_calls, git.call_args_list
+
+    def test_host_command_failures_report_a_fixed_reason_without_details(self):
+        failure = cleanup.host.DeploymentError("docker failed: secret details")
+        with self.assertRaises(cleanup.CleanupRefused) as raised:
+            with cleanup._refusal("Previous image is missing or Docker could not inspect it"):
+                raise failure
+        self.assertEqual(str(raised.exception), "Previous image is missing or Docker could not inspect it")
+
+        with redirect_stdout(StringIO()) as output:
+            status, actions, _ = self._invoke(health_error=failure)
+        self.assertEqual(status, "retained")
+        self.assertIn("OSW-CLN-002", output.getvalue())
+        self.assertIn("Running deployment did not pass its health checks", output.getvalue())
+        self.assertNotIn("secret details", output.getvalue())
+        self.assertFalse(any(action[:2] == ("image", "rm") for action in actions))
 
     def test_deletes_only_unreferenced_untagged_previous_image(self):
         status, actions, git_calls = self._invoke()
