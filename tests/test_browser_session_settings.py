@@ -340,7 +340,9 @@ class BrowserSessionPolicyTests(unittest.IsolatedAsyncioTestCase):
                 "remember_duration_seconds": 604800,
             },
         }
-        def fake_save(provider_id, display_name, provider_type, settings, is_enabled):
+        def fake_save(provider_id, display_name, provider_type, settings, is_enabled, *,
+                      route_slug=None):
+            self.assertEqual(route_slug, payload["id"])
             return {"id": provider_id, "display_name": display_name,
                     "provider_type": provider_type, "is_enabled": is_enabled,
                     "settings": settings}
