@@ -1312,6 +1312,17 @@ async function main() {
     assert.equal(await signatureDialog.isVisible(), true, "signature dialog must remain open throughout font interactions");
     await signaturePanel.getByLabel("Name").fill("Browser Smoke Signature");
     const signatureCreateEditor = signaturePanel.locator("#signature-template-editor .ck-editor__editable");
+    const validationAlert = signatureDialog.locator("#signature-template-validation");
+    await signatureCreateEditor.fill("{{ first_name )) }}");
+    await validationAlert.getByText("Invalid placeholder syntax", { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await validationAlert.locator("code").textContent(), "{{ first_name }}");
+    assert.match(await validationAlert.innerText(), /OSW-SIG-011/);
+    assert.match(await validationAlert.innerText(), /Reference: [a-f0-9]{32}/);
+    assert.doesNotMatch(await validationAlert.innerText(), /html_content/);
+    await signatureCreateEditor.fill("{% if %}Example{% endif %}");
+    await validationAlert.getByText("Invalid template block", { exact: true }).waitFor({ state: "visible" });
+    await signatureCreateEditor.fill("{{ first_name }}");
+    await validationAlert.waitFor({ state: "hidden" });
     await signatureCreateEditor.fill("Browser smoke version 1");
     await signatureCreateEditor.press("Control+A");
     await fontFamilyControl.fill("Camb");
