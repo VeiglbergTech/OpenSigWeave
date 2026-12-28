@@ -1655,7 +1655,8 @@ function identityProviderManager() { return {
                     this.resetTemplateValidation();
                     if (version.template_validation && version.template_validation.valid === false) {
                         this.templateValidationError = oswTemplateNotice(
-                            version.template_validation, response.headers?.get?.("X-OSW-Correlation-ID"));
+                            version.template_validation,
+                            response.headers?.get?.("X-OSW-Correlation-ID") || version.template_validation.correlation_id);
                     }
                 },
                 resetTemplateValidation() {

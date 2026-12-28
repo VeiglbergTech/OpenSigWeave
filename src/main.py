@@ -477,7 +477,7 @@ def _template_validation_status(html_content: str, *, field: str = "html_content
     try:
         validate_signature_template(html_content, field=field)
     except SignatureTemplateValidationError as exc:
-        return {"valid": False, **exc.to_dict()}
+        return {"valid": False, **exc.to_dict(), "correlation_id": new_reference()}
     return {"valid": True}
 
 
