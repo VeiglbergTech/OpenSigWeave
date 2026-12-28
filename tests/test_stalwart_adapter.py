@@ -173,8 +173,19 @@ class StalwartAdapterTests(unittest.TestCase):
             ],
             "Hello",
         )
-        result = build_stalwart_hook_response(payload, {"html": ""})
-        self.assertEqual(result, {"action": "accept"})
+        result = build_stalwart_hook_response(payload, {"html": "<p>Signature</p>"})
+        control_deletions = [
+            (change["name"], change["index"])
+            for change in result["modifications"]
+            if change["type"] == "deleteHeader" and change["name"].startswith("X-OpenSigWeave-")
+        ]
+        self.assertEqual(control_deletions, [
+            ("X-OpenSigWeave-Mode", 3),
+            ("X-OpenSigWeave-Mode", 2),
+            ("X-OpenSigWeave-Mode", 1),
+            ("X-OpenSigWeave-Signature", 2),
+            ("X-OpenSigWeave-Signature", 1),
+        ])
 
     def test_rejects_bare_carriage_return_in_header_value(self):
         payload = request([["From", " sender@example.org\rInjected: yes\r\n"]], "Hello")
@@ -292,10 +303,11 @@ class StalwartAdapterTests(unittest.TestCase):
         for change in result["modifications"]:
             if change["type"] == "deleteHeader":
                 target = change["name"].casefold()
-                for index, (name, _) in enumerate(effective_headers):
-                    if name.casefold() == target:
-                        effective_headers.pop(index)
-                        break
+                matching = [index for index, (name, _) in enumerate(effective_headers)
+                            if name.casefold() == target]
+                occurrence = max(1, change["index"])
+                if occurrence <= len(matching):
+                    effective_headers.pop(matching[occurrence - 1])
             elif change["type"] == "addHeader":
                 effective_headers.append((change["name"], " " + change["value"] + "\r\n"))
         raw_headers = "".join(
