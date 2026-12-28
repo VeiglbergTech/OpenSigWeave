@@ -1664,13 +1664,6 @@ class Lifecycle:
         enabled, failed = modules
         require("opensigweave" in enabled and "opensigweave" not in failed,
                 "OpenSigWeave Rspamd runtime capabilities are unavailable")
-        version = self.worker.get("rspamd_version") if isinstance(self.worker, dict) else None
-        if (isinstance(version, str)
-                and not re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", version)
-                and not self._warned_rspamd_version):
-            print("OpenSigWeave: unreviewed Rspamd version passed runtime capability checks "
-                  f"(version={version}); complete live acceptance before release", file=sys.stderr)
-            self._warned_rspamd_version = True
 
     def verify_live(self, project, active):
         ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
@@ -1727,6 +1720,13 @@ class Lifecycle:
                 require(time.monotonic() < deadline,
                         "Managed Rspamd controller runtime heartbeat is unavailable")
                 time.sleep(0.25)
+            version = self.worker.get("rspamd_version") if isinstance(self.worker, dict) else None
+            if (isinstance(version, str)
+                    and not re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", version)
+                    and not self._warned_rspamd_version):
+                print("OpenSigWeave: unreviewed Rspamd version passed runtime capability checks "
+                      f"(version={version}); complete live acceptance before release", file=sys.stderr)
+                self._warned_rspamd_version = True
         return row
 
     def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):
