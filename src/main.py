@@ -105,7 +105,7 @@ from core.branding import (
     BUILTIN_LOGO_PATH,
     BUILTIN_FAVICON_PATH,
 )
-from signature_catalog import SignatureNotFoundError, SignatureVersionNotFoundError, add_signature_version, create_signature, restore_signature_version, update_signature
+from signature_catalog import DuplicateSignatureNameError, SignatureNotFoundError, SignatureVersionNotFoundError, add_signature_version, create_signature, restore_signature_version, update_signature
 from signature_storage import SignatureFileStore, SignatureStorageError, MAX_SIGNATURE_IMAGE_BYTES, DEFAULT_SIGNATURE_IMAGE_BYTES
 from signature_deletion import (
     inspect_signature_deletion, delete_signature_with_cleanup,
@@ -4256,6 +4256,8 @@ def create_signature_endpoint(
             is_active=payload.is_active,
             created_by=user.get("email"),
         )
+    except DuplicateSignatureNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=diagnostic_headers("OSW-SIG-021")) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {
@@ -4281,6 +4283,8 @@ def update_signature_endpoint(
         )
     except SignatureNotFoundError:
         raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
+    except DuplicateSignatureNameError as exc:
+        raise HTTPException(status_code=422, detail=str(exc), headers=diagnostic_headers("OSW-SIG-021")) from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     domain_ids = [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == signature.id).order_by(SignatureDomainDB.domain_id).all()]

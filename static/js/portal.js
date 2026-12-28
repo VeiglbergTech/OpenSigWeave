@@ -2,7 +2,7 @@ const userData = JSON.parse(document.body.dataset.userData || "{}");
 const opensigweaveCsrfToken = document.body.dataset.csrfToken || "";
 const originalFetch = window.fetch.bind(window);
 // BEGIN SHARED ERROR DIAGNOSTICS (keep registry parity tests green).
-const OSW_KNOWN_CODES = new Set(["OSW-ADP-001","OSW-ADP-002","OSW-ADP-003","OSW-ADP-004","OSW-ADP-005","OSW-ADP-006","OSW-ADP-007","OSW-ADP-008","OSW-ADP-009","OSW-ADP-010","OSW-ADP-011","OSW-ADP-012","OSW-ADP-013","OSW-ADP-014","OSW-ADP-015","OSW-ADP-016","OSW-ADP-017","OSW-ADP-018","OSW-ADP-019","OSW-ADP-020","OSW-ADP-021","OSW-ADP-022","OSW-ADP-023","OSW-ADP-024","OSW-ADP-025","OSW-ADP-026","OSW-ADP-027","OSW-ADP-028","OSW-ADP-029","OSW-ADP-030","OSW-ADP-031","OSW-ADP-032","OSW-ADP-033","OSW-AUTH-001","OSW-AUTH-002","OSW-AUTH-003","OSW-AUTH-004","OSW-AUTH-005","OSW-AUTH-006","OSW-AUTH-007","OSW-AUTH-008","OSW-AUTH-009","OSW-AUTH-010","OSW-BKP-001","OSW-BKP-002","OSW-BKP-003","OSW-BKP-004","OSW-BKP-005","OSW-BKP-006","OSW-BKP-007","OSW-BKP-008","OSW-BKP-009","OSW-BKP-010","OSW-BKP-011","OSW-BKP-012","OSW-BKP-013","OSW-BKP-014","OSW-BKP-015","OSW-BKP-016","OSW-BKP-017","OSW-BKP-018","OSW-BKP-019","OSW-BKP-020","OSW-BKP-021","OSW-BRD-001","OSW-BRD-002","OSW-BRD-003","OSW-BRD-004","OSW-BRD-005","OSW-BRD-006","OSW-BST-001","OSW-BST-002","OSW-BST-003","OSW-BST-004","OSW-BST-005","OSW-BST-006","OSW-BST-007","OSW-BST-008","OSW-BST-009","OSW-DB-001","OSW-DB-002","OSW-DB-003","OSW-DOM-001","OSW-DOM-002","OSW-DOM-003","OSW-DOM-004","OSW-ENG-001","OSW-ENG-002","OSW-ENG-003","OSW-ENG-004","OSW-ENG-005","OSW-ENG-006","OSW-ENG-007","OSW-ENG-008","OSW-ENG-009","OSW-ENG-010","OSW-ENG-011","OSW-ENG-012","OSW-ENG-013","OSW-EXP-001","OSW-IDP-001","OSW-IDP-002","OSW-IDP-003","OSW-IDP-004","OSW-IDP-005","OSW-IDP-006","OSW-IDP-007","OSW-IDP-008","OSW-IDP-009","OSW-IDP-010","OSW-IDP-011","OSW-IDP-012","OSW-IDP-013","OSW-IDP-014","OSW-IDP-015","OSW-IDP-016","OSW-IMP-001","OSW-IMP-002","OSW-MIME-001","OSW-MIME-002","OSW-MIME-003","OSW-MIME-004","OSW-MIME-005","OSW-MIME-006","OSW-MIME-007","OSW-NET-001","OSW-NET-002","OSW-REQ-001","OSW-REQ-002","OSW-REQ-003","OSW-REQ-004","OSW-REQ-005","OSW-REQ-006","OSW-REQ-007","OSW-REQ-008","OSW-REQ-009","OSW-RSP-001","OSW-RSP-002","OSW-RSP-003","OSW-RSP-004","OSW-RULE-001","OSW-RULE-002","OSW-RULE-003","OSW-RULE-004","OSW-RULE-005","OSW-RULE-006","OSW-RULE-007","OSW-RULE-008","OSW-RULE-009","OSW-RULE-010","OSW-RULE-011","OSW-RULE-012","OSW-RULE-013","OSW-RULE-014","OSW-RULE-015","OSW-RULE-016","OSW-RULE-017","OSW-RULE-018","OSW-RULE-019","OSW-RULE-020","OSW-RULE-021","OSW-SIG-001","OSW-SIG-002","OSW-SIG-003","OSW-SIG-004","OSW-SIG-005","OSW-SIG-006","OSW-SIG-007","OSW-SIG-008","OSW-SIG-009","OSW-SIG-010","OSW-SIG-011","OSW-SIG-012","OSW-SIG-013","OSW-SIG-014","OSW-SIG-015","OSW-SIG-016","OSW-SIG-017","OSW-SIG-018","OSW-SIG-019","OSW-SIG-020","OSW-SNP-001","OSW-SNP-002","OSW-SNP-003","OSW-SNP-004","OSW-SNP-005","OSW-SNP-006","OSW-SYS-001","OSW-SYS-002","OSW-SYS-003","OSW-SYS-004","OSW-UI-001","OSW-UI-002","OSW-USR-001","OSW-USR-002","OSW-USR-003","OSW-WS-001","OSW-WS-002"]);
+const OSW_KNOWN_CODES = new Set(["OSW-ADP-001","OSW-ADP-002","OSW-ADP-003","OSW-ADP-004","OSW-ADP-005","OSW-ADP-006","OSW-ADP-007","OSW-ADP-008","OSW-ADP-009","OSW-ADP-010","OSW-ADP-011","OSW-ADP-012","OSW-ADP-013","OSW-ADP-014","OSW-ADP-015","OSW-ADP-016","OSW-ADP-017","OSW-ADP-018","OSW-ADP-019","OSW-ADP-020","OSW-ADP-021","OSW-ADP-022","OSW-ADP-023","OSW-ADP-024","OSW-ADP-025","OSW-ADP-026","OSW-ADP-027","OSW-ADP-028","OSW-ADP-029","OSW-ADP-030","OSW-ADP-031","OSW-ADP-032","OSW-ADP-033","OSW-AUTH-001","OSW-AUTH-002","OSW-AUTH-003","OSW-AUTH-004","OSW-AUTH-005","OSW-AUTH-006","OSW-AUTH-007","OSW-AUTH-008","OSW-AUTH-009","OSW-AUTH-010","OSW-BKP-001","OSW-BKP-002","OSW-BKP-003","OSW-BKP-004","OSW-BKP-005","OSW-BKP-006","OSW-BKP-007","OSW-BKP-008","OSW-BKP-009","OSW-BKP-010","OSW-BKP-011","OSW-BKP-012","OSW-BKP-013","OSW-BKP-014","OSW-BKP-015","OSW-BKP-016","OSW-BKP-017","OSW-BKP-018","OSW-BKP-019","OSW-BKP-020","OSW-BKP-021","OSW-BRD-001","OSW-BRD-002","OSW-BRD-003","OSW-BRD-004","OSW-BRD-005","OSW-BRD-006","OSW-BST-001","OSW-BST-002","OSW-BST-003","OSW-BST-004","OSW-BST-005","OSW-BST-006","OSW-BST-007","OSW-BST-008","OSW-BST-009","OSW-DB-001","OSW-DB-002","OSW-DB-003","OSW-DOM-001","OSW-DOM-002","OSW-DOM-003","OSW-DOM-004","OSW-ENG-001","OSW-ENG-002","OSW-ENG-003","OSW-ENG-004","OSW-ENG-005","OSW-ENG-006","OSW-ENG-007","OSW-ENG-008","OSW-ENG-009","OSW-ENG-010","OSW-ENG-011","OSW-ENG-012","OSW-ENG-013","OSW-EXP-001","OSW-IDP-001","OSW-IDP-002","OSW-IDP-003","OSW-IDP-004","OSW-IDP-005","OSW-IDP-006","OSW-IDP-007","OSW-IDP-008","OSW-IDP-009","OSW-IDP-010","OSW-IDP-011","OSW-IDP-012","OSW-IDP-013","OSW-IDP-014","OSW-IDP-015","OSW-IDP-016","OSW-IMP-001","OSW-IMP-002","OSW-MIME-001","OSW-MIME-002","OSW-MIME-003","OSW-MIME-004","OSW-MIME-005","OSW-MIME-006","OSW-MIME-007","OSW-NET-001","OSW-NET-002","OSW-REQ-001","OSW-REQ-002","OSW-REQ-003","OSW-REQ-004","OSW-REQ-005","OSW-REQ-006","OSW-REQ-007","OSW-REQ-008","OSW-REQ-009","OSW-RSP-001","OSW-RSP-002","OSW-RSP-003","OSW-RSP-004","OSW-RULE-001","OSW-RULE-002","OSW-RULE-003","OSW-RULE-004","OSW-RULE-005","OSW-RULE-006","OSW-RULE-007","OSW-RULE-008","OSW-RULE-009","OSW-RULE-010","OSW-RULE-011","OSW-RULE-012","OSW-RULE-013","OSW-RULE-014","OSW-RULE-015","OSW-RULE-016","OSW-RULE-017","OSW-RULE-018","OSW-RULE-019","OSW-RULE-020","OSW-RULE-021","OSW-SIG-001","OSW-SIG-002","OSW-SIG-003","OSW-SIG-004","OSW-SIG-005","OSW-SIG-006","OSW-SIG-007","OSW-SIG-008","OSW-SIG-009","OSW-SIG-010","OSW-SIG-011","OSW-SIG-012","OSW-SIG-013","OSW-SIG-014","OSW-SIG-015","OSW-SIG-016","OSW-SIG-017","OSW-SIG-018","OSW-SIG-019","OSW-SIG-020","OSW-SIG-021","OSW-SNP-001","OSW-SNP-002","OSW-SNP-003","OSW-SNP-004","OSW-SNP-005","OSW-SNP-006","OSW-SYS-001","OSW-SYS-002","OSW-SYS-003","OSW-SYS-004","OSW-UI-001","OSW-UI-002","OSW-USR-001","OSW-USR-002","OSW-USR-003","OSW-WS-001","OSW-WS-002"]);
 const OSW_HTTP_CODES = {400:"OSW-REQ-001",401:"OSW-AUTH-003",403:"OSW-AUTH-001",
     404:"OSW-REQ-002",405:"OSW-REQ-003",409:"OSW-REQ-004",413:"OSW-REQ-005",
     415:"OSW-REQ-006",422:"OSW-REQ-007",429:"OSW-REQ-008",502:"OSW-SYS-003",
@@ -23,20 +23,37 @@ function oswFormatError(code, reference = "") {
     return "Error: " + (OSW_KNOWN_CODES.has(code) ? code : "OSW-UI-001") +
         (oswReference(reference) ? " · Ref: " + reference : "");
 }
+const OSW_ACTIONABLE_ERRORS = {
+    "OSW-REQ-004": "The request conflicts with existing settings. Review the current values before retrying.",
+    "OSW-REQ-007": "Review the form for missing or invalid values, then try again.",
+    "OSW-IDP-005": "This group mapping already exists for the provider. Edit the existing mapping or choose another group.",
+    "OSW-IDP-009": "This provisioning group already exists for the provider. Edit the existing group or choose another group.",
+    "OSW-IDP-013": "This provider ID is already in use. Choose a different ID or edit the existing provider.",
+    "OSW-IDP-014": "Create a provider of the desired type. An existing provider's type cannot be changed.",
+    "OSW-IDP-016": "Unassign this provider from all domains before deleting it.",
+    "OSW-BKP-002": "A backup location already uses this name. Choose a different name.",
+    "OSW-BKP-011": "A backup rule already uses this name. Choose a different name.",
+    "OSW-SIG-015": "This group slug is already in use. Choose a different slug.",
+    "OSW-SIG-021": "A signature already uses this name. Choose a different name or edit the existing signature.",
+};
+function oswActionableError(code, reference = "") {
+    const diagnostic = oswFormatError(code, reference);
+    return Object.hasOwn(OSW_ACTIONABLE_ERRORS, code) ? OSW_ACTIONABLE_ERRORS[code] + " " + diagnostic : diagnostic;
+}
 function oswResponseError(response, data = null, adapter = false) {
     const headerCode = response?.headers?.get?.("X-OSW-Error-Code");
     const headerReference = response?.headers?.get?.("X-OSW-Correlation-ID");
     if (OSW_KNOWN_CODES.has(headerCode)) {
         const matchingReference = data?.error_code === headerCode ? data.correlation_id : "";
-        return oswFormatError(headerCode, oswReference(headerReference) || matchingReference);
+        return oswActionableError(headerCode, oswReference(headerReference) || matchingReference);
     }
     if (OSW_KNOWN_CODES.has(data?.error_code))
-        return oswFormatError(data.error_code, data.correlation_id);
+        return oswActionableError(data.error_code, data.correlation_id);
     if (adapter && Object.hasOwn(OSW_LEGACY_ADAPTER_CODES, data?.code))
         return oswFormatError(OSW_LEGACY_ADAPTER_CODES[data.code], data.correlation_id);
     const status = response?.status;
     const fallback = adapter ? ({409:"OSW-ADP-003",422:"OSW-ADP-001"})[status] : null;
-    return oswFormatError(fallback || OSW_HTTP_CODES[status] ||
+    return oswActionableError(fallback || OSW_HTTP_CODES[status] ||
         (response?.ok === true ? "OSW-NET-002" : status === 0 ? "OSW-NET-001" :
             status >= 500 ? "OSW-SYS-002" : status >= 400 ? "OSW-REQ-001" : "OSW-NET-002"));
 }
@@ -906,7 +923,7 @@ function identityProviderManager() { return {
     // separate roles registry or browser-side privilege source is introduced.
     mappingRoles: [], editorMappings: [], editorProvisioningGroups: [],
     storedMappings: [], storedProvisioningGroups: [],
-    editorLoading: false, editorError: '', editorGeneration: 0, editorRowSequence: 0,
+    editorLoading: false, editorError: '', providerSaveError: '', editorGeneration: 0, editorRowSequence: 0,
     groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
     sessionDurations: [
         {value:900,label:'15 minutes'}, {value:1800,label:'30 minutes'},
@@ -1044,7 +1061,7 @@ function identityProviderManager() { return {
         ++this.editorGeneration;
         this.editorMappings = []; this.editorProvisioningGroups = [];
         this.storedMappings = []; this.storedProvisioningGroups = [];
-        this.editorError = ''; this.editorLoading = false;
+        this.editorError = ''; this.providerSaveError = ''; this.editorLoading = false;
         this.groupSuggestions = []; this.suggestionsAvailable = false;
     },
     async openProviderEditor(provider, section) {
@@ -1246,6 +1263,7 @@ function identityProviderManager() { return {
     async saveProvider() {
         if (this.$nextTick) await this.$nextTick();
         if (this.saving || this.editorLoading || this.editorError) return;
+        this.providerSaveError = '';
         if (!this.form.id.trim() || !this.form.display_name.trim()) {
             notify('Provider ID and display name are required.', 'error'); return;
         }
@@ -1267,6 +1285,10 @@ function identityProviderManager() { return {
         try {
             const response = await fetch(url,{method:this.form.original_id?'PUT':'POST',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+            if (!response.ok && response.headers?.get?.('X-OSW-Error-Code') === 'OSW-IDP-013') {
+                this.providerSaveError = oswResponseError(response);
+                return;
+            }
             if (!response.ok) throw oswHttpError(response);
             // The new provider exists even if a subsequent group operation fails.
             this.form.original_id = this.form.id;
@@ -1307,6 +1329,7 @@ function identityProviderManager() { return {
         function signatureManager() {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
+                signatureSaveError: '',
                 signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
@@ -1524,6 +1547,7 @@ function identityProviderManager() { return {
                     } catch (error) { notify(oswCaughtError(error), 'error'); return false; }
                 },
                 newSignature() {
+                    this.signatureSaveError = '';
                     this.closeImageImportDialog();
                     this.form = { id: null, name: '', domain_ids: [], is_active: true, html_content: '' };
                     this.versions = [];
@@ -1536,6 +1560,7 @@ function identityProviderManager() { return {
                     this.$nextTick(() => initSignatureRichEditor(this));
                 },
                 async editSignature(signature) {
+                    this.signatureSaveError = '';
                     this.closeImageImportDialog();
                     this.form = { id: signature.id, name: signature.name,
                         domain_ids: Array.isArray(signature.domain_ids) ? signature.domain_ids.map(Number) : (signature.domain_id == null ? [] : [Number(signature.domain_id)]),
@@ -1600,6 +1625,7 @@ function identityProviderManager() { return {
                     await this.fetchAll();
                 },
                 async saveSignature() {
+                    this.signatureSaveError = '';
                     // An earlier editor instance must never overwrite a new form
                     // while the requested signature is still loading.
                     if (this.editorLoading) {
@@ -1616,6 +1642,7 @@ function identityProviderManager() { return {
                     const domainIds = [...new Set(this.form.domain_ids.map(Number))];
                     if (!this.form.id && !this.form.html_content.trim()) { notify('HTML template is required.', 'error'); return; }
                     let response;
+                    let metadataSaved = false;
                     if (!this.form.id) {
                         response = await fetch('/api/admin/signatures', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ name: this.form.name, domain_ids: domainIds,
@@ -1624,11 +1651,16 @@ function identityProviderManager() { return {
                         response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ name: this.form.name, domain_ids: domainIds, is_active: this.form.is_active }) });
                         if (response.ok && hasContentChanges && this.form.html_content.trim()) {
+                            metadataSaved = true;
                             response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id) + '/versions',
                                 { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: this.form.html_content }) });
                         }
                     }
-                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
+                    if (!response.ok) {
+                        this.signatureSaveError = (metadataSaved ? 'Signature settings were saved. The content was not saved. ' : '') +
+                            oswResponseError(response);
+                        return;
+                    }
                     notify('Signature saved.');
                     this.editing = false;
                     await this.fetchAll();

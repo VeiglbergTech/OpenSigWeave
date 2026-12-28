@@ -138,6 +138,7 @@ DOMAIN_ERRORS = {
     "OSW-SIG-018": ("Group membership not found", (404,)),
     "OSW-SIG-019": ("Group is referenced by a rule; update the rule first", (409,)),
     "OSW-SIG-020": ("Group is referenced by a schedule; update the schedule first", (409,)),
+    "OSW-SIG-021": ("A signature with this name already exists", (400, 422)),
     "OSW-RULE-001": ("Schedule start must include a timezone", (422,)),
     "OSW-RULE-002": ("Schedule end must include a timezone", (422,)),
     "OSW-RULE-003": ("Schedule end must be after start", (422,)),

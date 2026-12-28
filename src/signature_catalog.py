@@ -13,6 +13,10 @@ from models import (
 from signature_storage import SignatureFileStore, SignatureStorageError, StoredSignature
 
 
+class DuplicateSignatureNameError(ValueError):
+    """The requested name is already assigned to another signature."""
+
+
 class SignatureNotFoundError(LookupError):
     pass
 
@@ -80,7 +84,7 @@ def create_signature(
     _lock_catalog_name(session, name.strip())
     existing_names = session.execute(select(SignatureDB.name)).scalars().all()
     if any(existing.casefold() == name.strip().casefold() for existing in existing_names):
-        raise ValueError("A signature with this name already exists")
+        raise DuplicateSignatureNameError("A signature with this name already exists")
 
     signature_id = uuid.uuid4().hex
     signature = SignatureDB(
@@ -250,7 +254,7 @@ def update_signature(
         select(SignatureDB.name).where(SignatureDB.id != signature_id)
     ).scalars().all()
     if any(existing.casefold() == new_name.casefold() for existing in existing_names):
-        raise ValueError("A signature with this name already exists")
+        raise DuplicateSignatureNameError("A signature with this name already exists")
 
     renamed = old_name != new_name
     moved = False
