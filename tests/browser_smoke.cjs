@@ -2286,6 +2286,8 @@ async function main() {
       stored: localStorage.getItem("opensigweave.theme.v1")
     })), themeBeforeReset, "reset must preserve the selected theme and its storage");
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--osw-accent").trim()), "#ff7043");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--osw-action-accent").trim()), "#c25533",
+      "reset must restore the default button accent");
     assert.match(await page.locator('link[rel="icon"]').getAttribute("href"), /\/branding\/favicon\?v=/);
     await page.waitForFunction(() => {
       const logo = document.querySelector('nav img[data-osw-brand-logo]');
