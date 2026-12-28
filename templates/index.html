@@ -516,8 +516,9 @@
                             <p class="mt-2 text-xs text-gray-500">Paste or drop PNG, JPEG, WebP or GIF images (6 MiB by default; up to 12 MiB if enabled in Branding).</p>
                             <div x-data="htmlEditorToggle" class="mt-3">
                                 <button type="button" @click="showHtml = !showHtml" class="text-sm text-gray-400 hover:text-white">Advanced: Edit Raw HTML</button>
-                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
+                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
                             </div>
+                            <div x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-2 text-xs text-red-200" x-text="templateValidationError"></div>
                         </div>
                         </section>
                         </div>

@@ -66,6 +66,13 @@ class OswDiagnosticError extends Error {
 function oswHttpError(response, data = null, adapter = false) {
     return new OswDiagnosticError(oswResponseError(response, data, adapter));
 }
+async function oswTemplateErrorFromResponse(response) {
+    let data = null;
+    try { data = await response.clone().json(); } catch (_err) {}
+    const base = oswResponseError(response, data);
+    const detail = data?.validation?.message || (data?.error_code === "OSW-SIG-011" ? data?.detail : "");
+    return detail ? `${detail} (${base})` : base;
+}
 function oswCaughtError(error) {
     if (error instanceof OswDiagnosticError) return error.message;
     return oswFormatError(error?.name === "SyntaxError" ? "OSW-NET-002" : "OSW-UI-001");
@@ -558,7 +565,10 @@ const portalTabData = (() => {
                 uploadUrl: "/api/admin/signature-assets",
                 csrfToken: opensigweaveCsrfToken,
                 readOnly: manager.isViewingHistoricalVersion,
-                onChange: html => { manager.form.html_content = html; }
+                onChange: html => {
+                    manager.form.html_content = html;
+                    manager.scheduleTemplateValidation(html);
+                }
             });
             // The dialog may have been closed or replaced while assets loaded.
             if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
@@ -658,7 +668,7 @@ const portalTabData = (() => {
             if (res.ok) {
                 await reloadPersonalEffective();
                 notify("Signature saved.");
-            } else notify(oswResponseError(res), "error");
+            } else notify(await oswTemplateErrorFromResponse(res), "error");
         }
 
         // Shared import dialog for personal and administrator user overrides.
@@ -1330,7 +1340,7 @@ function identityProviderManager() { return {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
                 signatureSaveError: '',
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, editing: false,
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: '', templateValidationTimer: null, templateValidationToken: 0, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -1611,6 +1621,38 @@ function identityProviderManager() { return {
                     } else {
                         this.loadedEditorHtml = this.loadedVersionHtml;
                     }
+                    if (version.template_validation && version.template_validation.valid === false) {
+                        this.templateValidationError = version.template_validation.message || 'Invalid signature template.';
+                        notify(this.templateValidationError, 'error');
+                    } else {
+                        this.templateValidationError = '';
+                    }
+                },
+                scheduleTemplateValidation(html) {
+                    if (this.isViewingHistoricalVersion) return;
+                    if (this.templateValidationTimer) clearTimeout(this.templateValidationTimer);
+                    this.templateValidationTimer = setTimeout(() => {
+                        this.templateValidationTimer = null;
+                        this.validateTemplateNow(html);
+                    }, 350);
+                },
+                async validateTemplateNow(htmlOverride) {
+                    const editorHtml = typeof htmlOverride === 'string'
+                        ? htmlOverride
+                        : (signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content);
+                    const token = ++this.templateValidationToken;
+                    const response = await fetch('/api/signatures/validate', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ html_content: editorHtml || '' }),
+                    });
+                    if (token !== this.templateValidationToken || !this.editing) return false;
+                    if (response.ok) {
+                        this.templateValidationError = '';
+                        return true;
+                    }
+                    this.templateValidationError = await oswTemplateErrorFromResponse(response);
+                    return false;
                 },
                 async restoreSelectedVersion() {
                     if (!this.form.id || !this.selectedVersionId || !this.isViewingHistoricalVersion) return;
@@ -1619,7 +1661,7 @@ function identityProviderManager() { return {
                         + '/versions/' + encodeURIComponent(this.selectedVersionId) + '/restore',
                         { method: 'POST' }
                     );
-                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
+                    if (!response.ok) { notify(await oswTemplateErrorFromResponse(response), 'error'); return; }
                     notify('Selected version restored as a new current version.');
                     await this.loadVersions(this.form.id);
                     await this.fetchAll();
@@ -1642,25 +1684,36 @@ function identityProviderManager() { return {
                     const domainIds = [...new Set(this.form.domain_ids.map(Number))];
                     if (!this.form.id && !this.form.html_content.trim()) { notify('HTML template is required.', 'error'); return; }
                     let response;
-                    let metadataSaved = false;
                     if (!this.form.id) {
                         response = await fetch('/api/admin/signatures', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ name: this.form.name, domain_ids: domainIds,
                                 is_active: this.form.is_active, html_content: this.form.html_content }) });
                     } else {
-                        response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ name: this.form.name, domain_ids: domainIds, is_active: this.form.is_active }) });
-                        if (response.ok && hasContentChanges && this.form.html_content.trim()) {
-                            metadataSaved = true;
-                            response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id) + '/versions',
-                                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: this.form.html_content }) });
+                        const updatePayload = {
+                            name: this.form.name,
+                            domain_ids: domainIds,
+                            is_active: this.form.is_active,
+                        };
+                        if (hasContentChanges && this.form.html_content.trim()) {
+                            updatePayload.html_content = this.form.html_content;
                         }
+                        response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id), {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(updatePayload),
+                        });
                     }
                     if (!response.ok) {
-                        this.signatureSaveError = (metadataSaved ? 'Signature settings were saved. The content was not saved. ' : '') +
-                            oswResponseError(response);
+                        if (response.headers?.get?.('X-OSW-Error-Code') === 'OSW-SIG-021') {
+                            this.signatureSaveError = oswResponseError(response);
+                        } else {
+                            const message = await oswTemplateErrorFromResponse(response);
+                            if (response.status === 422) this.templateValidationError = message;
+                            notify(message, 'error');
+                        }
                         return;
                     }
+                    this.templateValidationError = '';
                     notify('Signature saved.');
                     this.editing = false;
                     await this.fetchAll();
@@ -2655,7 +2708,7 @@ function identityProviderManager() { return {
                     const finalHtml = document.getElementById('admin-raw-html-editor').value;
                     const res = await fetch('/api/admin/overrides', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ user_email: this.editingUserEmail, html_content: finalHtml, is_disabled: this.editingUserDisabled }) });
                     if(res.ok) { notify(`User override saved for ${this.editingUserEmail}`); document.getElementById('admin-raw-html-editor').dispatchEvent(new CustomEvent('osw-dialog-saved', { bubbles: true })); this.editingUserEmail = ''; this.fetchOverrides(); this.fetchUsers(); }
-                    else notify(oswResponseError(res), 'error');
+                    else notify(await oswTemplateErrorFromResponse(res), 'error');
                 }
             }
         }
