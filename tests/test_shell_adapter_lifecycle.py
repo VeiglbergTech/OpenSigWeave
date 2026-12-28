@@ -372,6 +372,17 @@ class ShellLifecycleTests(unittest.TestCase):
                                      "com.docker.compose.service": "rspamd-mailcow"}},
                "HostConfig": {"Privileged": False}, "Mounts": live_mounts}
 
+        def write_accepted_heartbeat():
+            state = self.life.state()
+            manifest, settings = self.life.load("active")
+            marker = {"schema": 1, "event": "heartbeat", "installation_id": state["installation_id"],
+                      "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
+                      "applied_config_revision": settings["config_revision"], "observed_at": int(time.time() * 1000)}
+            self.life.runtime_heartbeat.write_bytes(self.s.canonical(marker))
+            self.life.runtime_heartbeat.chmod(0o600)
+            os.chown(self.life.runtime_heartbeat, self.s.host_worker_uid(self.life.worker),
+                     self.s.host_worker_gid(self.life.worker))
+
         def compose_at(root, operation, *args):
             if args and args[0] == "config":
                 return self.s.canonical(effective)
@@ -381,6 +392,7 @@ class ShellLifecycleTests(unittest.TestCase):
                 return b"config ok\n"
             if args[-2:] == ("configdump", "-m"):
                 if runtime_state["qualified"]:
+                    write_accepted_heartbeat()
                     return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
                 return b"Modules enabled: other\nModules disabled (failed): opensigweave\n"
             return b""
@@ -431,6 +443,7 @@ class ShellLifecycleTests(unittest.TestCase):
                 self.assertEqual(calls[1][-2:], ("configdump", "-m"))
                 self.assertEqual(warning.getvalue(), "")
 
+        self.install()
         layout = self.life.override_layouts()[0]
         row = {"State": {"Running": True, "StartedAt": "2026-01-01T00:00:00Z"},
                "HostConfig": {"Privileged": False},
@@ -446,13 +459,16 @@ class ShellLifecycleTests(unittest.TestCase):
                 return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
             return b"config ok\n"
         def healthy_docker(command, **kwargs):
-            if command[3] == "inspect":
-                return subprocess.CompletedProcess(command, 0, self.s.canonical([row]), b"")
-            return subprocess.CompletedProcess(command, 0,
-                b"OpenSigWeave: managed controller heartbeat accepted\n", b"")
+            return subprocess.CompletedProcess(command, 0, self.s.canonical([row]), b"")
         for version in ("4.3.2-dev", "5.0.0"):
-            self.life.worker = {"rspamd_version": version}
+            self.life.worker = {**self.worker, "rspamd_version": version}
             self.life._warned_rspamd_version = False
+            manifest, settings = self.life.load("active")
+            marker = {"schema": 1, "event": "heartbeat", "installation_id": self.life.state()["installation_id"],
+                      "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
+                      "applied_config_revision": settings["config_revision"], "observed_at": int(time.time() * 1000)}
+            self.life.runtime_heartbeat.write_bytes(self.s.canonical(marker))
+            self.life.runtime_heartbeat.chmod(0o600)
             warning = io.StringIO()
             with patch.object(self.s, "compose_at", side_effect=healthy_live_compose), \
                  patch.object(self.s, "compose", side_effect=healthy), \
@@ -635,6 +651,68 @@ class ShellLifecycleTests(unittest.TestCase):
              self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
             self.s.main(str(self.root_script), ["verify"])
         self.assertEqual(placeholder.read_bytes(), b"modified legacy content")
+
+    def test_interrupted_heartbeat_failure_recovers_and_retries_update(self):
+        self.manifest = self.make_manifest("a" * 40)
+        self.install()
+        self.assets[self.s.FILES[1]] = b"previous managed generation fixture\n"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+
+        placeholder = self.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+        placeholder.parent.mkdir(parents=True, exist_ok=True)
+        placeholder.write_bytes(b"")
+        placeholder.chmod(0o644)
+        self.worker = {"worker_uid": os.getuid(), "worker_gid": os.getgid(),
+                       "rspamd_version": "4.3.2-dev"}
+        self.s.worker_identity.return_value = self.worker
+        self.life.worker = self.worker
+        self.assets = {logical: (ROOT / asset).read_bytes()
+                       for asset, logical in zip(self.s.ASSETS, self.s.FILES)}
+        self.manifest = self.make_manifest("c" * 40)
+        runtime = {"qualified": True}
+        compose_patch, inspect_patch = self._docker_mountpoint_patches(runtime_state=runtime)
+
+        def candidate_heartbeat_failure(active, *, require_controller_heartbeat=True):
+            self.assertTrue(active)
+            self.assertTrue(require_controller_heartbeat)
+            raise self.s.Refused(
+                "OSW-ADP-031 phase=activation reason=controller_heartbeat_unavailable "
+                "action=preserve_transaction_and_review_host_state"
+            )
+
+        rollback_failure = self.s.Refused(
+            "OSW-ADP-031 phase=rollback reason=rollback_failed "
+            "action=preserve_transaction_and_review_host_state"
+        )
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), \
+             patch.object(self.s.Lifecycle, "activate", side_effect=candidate_heartbeat_failure), \
+             patch.object(self.s.Lifecycle, "recover", side_effect=rollback_failure), \
+             compose_patch, inspect_patch, contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(self.s.Refused, "rollback_failed"):
+            self.s.main(str(self.root_script), ["update"])
+
+        self.assertTrue(self.life.journal.exists())
+        self.assertEqual(self.life.load("active")[0]["source_commit"], "c" * 40)
+
+        activation_calls = []
+        def recover_then_qualify(active, *, require_controller_heartbeat=True):
+            activation_calls.append((active, require_controller_heartbeat))
+
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), \
+             patch.object(self.s.Lifecycle, "activate", side_effect=recover_then_qualify), \
+             compose_patch, inspect_patch:
+            self.run_action("update")
+
+        self.assertEqual(activation_calls, [(True, False), (True, True)])
+        self.assertFalse(self.life.journal.exists())
+        self.assertEqual(self.life.load("active")[0]["source_commit"], "c" * 40)
+        self.assertEqual(self.life.load("rollback")[0]["source_commit"], "b" * 40)
+        self.assertEqual(self.life.state()["rspamd_version"], "4.3.2-dev")
+        self.assertEqual(self.life.files("active")[self.s.SCRIPT], SCRIPT.read_bytes())
+        self.assertEqual(placeholder.read_bytes(), b"")
 
     def test_genuine_legacy_artifact_reports_path_and_blocks_mixed_repair(self):
         self.install()
@@ -1106,7 +1184,7 @@ class ShellLifecycleTests(unittest.TestCase):
         original_stat = path.stat()
         journal_records = []
 
-        def fail_first_activation(_active):
+        def fail_first_activation(_active, **_kwargs):
             if not journal_records:
                 journal_records.append(json.loads(self.life.journal.read_bytes()))
                 raise self.s.Refused("synthetic activation failure")
@@ -1219,10 +1297,20 @@ class ShellLifecycleTests(unittest.TestCase):
                 self.real_config(self.life, True)
 
     def test_live_mount_check_does_not_trust_effective_config_alone(self):
+        self.install()
         volumes = self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
         row = {"State": {"Running": True, "StartedAt": "2026-01-01T00:00:00Z"}, "HostConfig": {"Privileged": False},
                "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
                "Mounts": [{"Type": "bind", "Source": v["source"], "Destination": v["target"], "RW": not v["read_only"]} for v in volumes]}
+        def accepted_heartbeat():
+            state = self.life.state()
+            manifest, settings = self.life.load("active")
+            marker = {"schema": 1, "event": "heartbeat", "installation_id": state["installation_id"],
+                      "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
+                      "applied_config_revision": settings["config_revision"], "observed_at": int(time.time() * 1000)}
+            self.life.runtime_heartbeat.write_bytes(self.s.canonical(marker))
+            self.life.runtime_heartbeat.chmod(0o600)
+        accepted_heartbeat()
         def healthy_compose(root, *args):
             if args[-2:] == ("configdump", "-m"):
                 return b"Modules enabled: opensigweave\nModules disabled (failed): \n"
@@ -1231,13 +1319,15 @@ class ShellLifecycleTests(unittest.TestCase):
             return b"a" * 64
 
         def healthy_docker(command, **kwargs):
-            if command[3] == "inspect":
-                return types.SimpleNamespace(stdout=self.s.canonical([row]), stderr=b"")
-            return types.SimpleNamespace(stdout=b"OpenSigWeave: managed controller heartbeat accepted\n", stderr=b"")
+            return types.SimpleNamespace(stdout=self.s.canonical([row]), stderr=b"")
 
         with patch.object(self.s, "compose", side_effect=healthy_compose), \
              patch.object(self.s.subprocess, "run", side_effect=healthy_docker):
             self.real_verify_live(self.life, "mailcow", True)
+            row["State"]["StartedAt"] = "2026-01-01T00:00:00"
+            with self.assertRaisesRegex(self.s.Refused, "startup timezone"):
+                self.real_verify_live(self.life, "mailcow", True)
+            row["State"]["StartedAt"] = "2026-01-01T00:00:00Z"
             row["Mounts"][0]["RW"] = True
             with self.assertRaisesRegex(self.s.Refused, "Active Rspamd adapter mount differs"):
                 self.real_verify_live(self.life, "mailcow", True)
@@ -1249,15 +1339,12 @@ class ShellLifecycleTests(unittest.TestCase):
             row["Mounts"] = [{"Type": "bind", "Source": volume["source"],
                               "Destination": volume["target"], "RW": not volume["read_only"]}
                              for volume in volumes]
-        def missing_heartbeat(command, **kwargs):
-            if command[3] == "inspect":
-                return types.SimpleNamespace(stdout=self.s.canonical([row]), stderr=b"")
-            return types.SimpleNamespace(stdout=b"", stderr=b"")
+        self.life.runtime_heartbeat.unlink()
         self.life.worker = {"rspamd_version": "4.3.2-dev"}
         self.life._warned_rspamd_version = False
         warning = io.StringIO()
         with patch.object(self.s, "compose", side_effect=healthy_compose), \
-             patch.object(self.s.subprocess, "run", side_effect=missing_heartbeat), \
+             patch.object(self.s.subprocess, "run", side_effect=healthy_docker), \
              patch.object(self.s.time, "monotonic", side_effect=[0, 16]), \
              contextlib.redirect_stderr(warning), \
              self.assertRaisesRegex(self.s.Refused, "controller runtime heartbeat"):
@@ -1293,6 +1380,7 @@ class ShellLifecycleTests(unittest.TestCase):
                     self.assertEqual(self.real_config(self.life, True), "mailcow")
 
     def test_live_container_verification_accepts_legacy_mounts_for_upgrade(self):
+        self.install()
         layout = self.life.override_layouts()[1]
         row = {"State": {"Running": True, "StartedAt": "2026-01-01T00:00:00Z"}, "HostConfig": {"Privileged": False},
                "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
@@ -1306,9 +1394,14 @@ class ShellLifecycleTests(unittest.TestCase):
             return b"a" * 64
 
         def healthy_docker(command, **kwargs):
-            if command[3] == "inspect":
-                return types.SimpleNamespace(stdout=self.s.canonical([row]), stderr=b"")
-            return types.SimpleNamespace(stdout=b"OpenSigWeave: managed controller heartbeat accepted\n", stderr=b"")
+            return types.SimpleNamespace(stdout=self.s.canonical([row]), stderr=b"")
+
+        manifest, settings = self.life.load("active")
+        marker = {"schema": 1, "event": "heartbeat", "installation_id": self.life.state()["installation_id"],
+                  "source_commit": manifest["source_commit"], "content_sha256": manifest["content_sha256"],
+                  "applied_config_revision": settings["config_revision"], "observed_at": int(time.time() * 1000)}
+        self.life.runtime_heartbeat.write_bytes(self.s.canonical(marker))
+        self.life.runtime_heartbeat.chmod(0o600)
 
         with patch.object(self.s, "compose", side_effect=healthy_compose), \
              patch.object(self.s.subprocess, "run", side_effect=healthy_docker):
