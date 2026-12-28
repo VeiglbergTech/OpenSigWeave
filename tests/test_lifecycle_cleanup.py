@@ -1,7 +1,8 @@
 """Regression gates for optional, targeted post-update image cleanup."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -93,11 +94,46 @@ class CleanupEligibilityTests(unittest.TestCase):
 
     def test_failed_cleanup_never_changes_completed_operation_result(self):
         old, current = records()
-        with patch.object(cleanup, "_safe_remove", side_effect=RuntimeError("secret details")):
+        output = StringIO()
+        with patch.object(cleanup, "_safe_remove", side_effect=RuntimeError("secret details")), redirect_stdout(output):
             self.assertEqual(cleanup.offer_cleanup(
                 old, current, metadata_path=Path("/unneeded"),
                 journal_path=Path("/unneeded"), explicit=True,
             ), "retained")
+        self.assertIn("OSW-CLN-004", output.getvalue())
+        self.assertNotIn("secret details", output.getvalue())
+
+    def test_scoped_cleanup_prompt_warns_before_default_no_confirmation(self):
+        old, current = records()
+        output = StringIO()
+
+        def decline(question):
+            self.assertIn("local quick-recovery option", output.getvalue())
+            self.assertIn("previous OpenSigWeave Beta application image", question)
+            self.assertTrue(question.strip().endswith("[y/N]"))
+            return ""
+
+        with patch.object(cleanup, "_safe_remove") as remove, redirect_stdout(output):
+            self.assertEqual(cleanup.offer_cleanup(
+                old, current, metadata_path=Path("/unneeded"), journal_path=Path("/unneeded"),
+                interactive=True, prompt=decline,
+            ), "retained")
+        remove.assert_not_called()
+
+    def test_bounded_cleanup_reasons_are_reported(self):
+        old, current = records()
+        for error, code in (
+            (cleanup.CleanupRefused("A stopped container still uses the image"), "OSW-CLN-002"),
+            (cleanup.ImageRemovalFailed("Docker rejected the non-forced removal"), "OSW-CLN-003"),
+        ):
+            with self.subTest(code=code):
+                output = StringIO()
+                with patch.object(cleanup, "_safe_remove", side_effect=error), redirect_stdout(output):
+                    self.assertEqual(cleanup.offer_cleanup(
+                        old, current, metadata_path=Path("/unneeded"), journal_path=Path("/unneeded"), explicit=True,
+                    ), "retained")
+                self.assertIn(code, output.getvalue())
+                self.assertIn(str(error), output.getvalue())
 
 
 class CleanupDockerSafetyTests(unittest.TestCase):

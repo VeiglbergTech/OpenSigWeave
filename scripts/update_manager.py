@@ -346,8 +346,8 @@ def create_backup() -> dict:
             result.get("reason", "Configured backup did not produce a verified archive"), 7
         )
     ok("Encrypted pre-update backup verified: "
-       f"rule={result['rule_name']} location={result['location_name']} "
-       f"archive={result['file_key']}")
+       f"rule={json.dumps(result['rule_name'])}, location={json.dumps(result['location_name'])}, "
+       f"archive={json.dumps(result['file_key'])}")
     return result
 
 
@@ -361,7 +361,7 @@ def select_backup_for_update(*, yes: bool, continue_without_backup: bool) -> dic
         if detected["status"] != "configured":
             raise DeploymentError(detected.get("reason", "Backup configuration is unusable"), 7)
         info("Pre-update backup selected: "
-             f"rule={detected['rule_name']} location={detected['location_name']}")
+             f"rule={json.dumps(detected['rule_name'])}, location={json.dumps(detected['location_name'])}")
         return create_backup()
     except DeploymentError as exc:
         warn(f"Pre-update backup failed: {exc}")
@@ -384,9 +384,9 @@ def select_backup_for_update(*, yes: bool, continue_without_backup: bool) -> dic
 
 def recovery_guidance(backup: dict) -> str:
     if backup.get("status") == "verified":
-        return ("Verified archive " + backup.get("file_key", "(unknown)") +
-                " at Backup Location " + backup.get("location_name", "(unknown)") +
-                "; follow the documented fresh-target restore procedure.")
+        return ("Follow the documented fresh-target restore procedure using archive "
+                f"{json.dumps(backup.get('file_key', '(unknown)'))} at Backup Location "
+                f"{json.dumps(backup.get('location_name', '(unknown)'))}.")
     return ("No verified recovery point exists. Do not automatically roll back code "
             "after a schema migration; investigate and recover manually.")
 
@@ -664,7 +664,10 @@ def apply_update(channel: str, remote: str, *, yes: bool,
         if channel == "main":
             info("Using pre-pulled, SHA-verified GHCR image (no build)")
         else:
-            info("Building unreleased development image")
+            if channel == "beta":
+                info(f"Building OpenSigWeave Beta {BETA_ENGINE_TAG} from verified commit {fetched}")
+            else:
+                info(f"Building the {channel} development image from commit {fetched}")
             os.environ["OSW_BUILD_REVISION"] = fetched
             os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG if channel == "beta" else ""
             try:
@@ -735,8 +738,12 @@ def apply_update(channel: str, remote: str, *, yes: bool,
                 + recovery_guidance(backup) + f" Reason: {exc}", 8
             ) from exc
         clear_update_journal()
-        ok(f"Update successful: channel={channel} commit={current_sha()}")
+        if os.environ.get("OSW_MANAGED_LIFECYCLE") != "1":
+            ok(f"Update successful: channel={channel} commit={current_sha()}")
         print(recovery_guidance(backup))
+        if any(path.startswith(("adapters/mailcow/", "rspamd/")) for path in critical):
+            info("Mailcow integration files changed. Open the Engine's mail adapter settings and review the "
+                 "installed adapter version. If an update is offered, run its verified command on the Mailcow host.")
 
 
 
