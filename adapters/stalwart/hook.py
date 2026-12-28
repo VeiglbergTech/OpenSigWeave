@@ -117,7 +117,7 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
     headers = message.get("headers")
     _validate_headers(headers)
 
-    # Remove OpenSigWeave control headers even when no signature is selected.
+    # Collect OpenSigWeave control headers for removal when rewriting the body.
     seen_control_headers: dict[str, int] = {}
     control_header_deletions: list[dict[str, Any]] = []
     for header in headers:
@@ -125,14 +125,14 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
                 and isinstance(header[0], str)
                 and header[0].casefold() in _CONTROL_HEADERS):
             normalized_name = header[0].casefold()
-            index = seen_control_headers.get(normalized_name, 0)
-            seen_control_headers[normalized_name] = index + 1
+            index = seen_control_headers.get(normalized_name, 0) + 1
+            seen_control_headers[normalized_name] = index
             control_header_deletions.append({
                 "type": "deleteHeader",
                 "name": header[0],
                 "index": index,
             })
-    # Stalwart applies header modifications sequentially. Delete duplicate
+    # Stalwart applies one-based header occurrences sequentially. Delete duplicate
     # occurrences from highest to lowest index so earlier deletions do not
     # shift the remaining target occurrences.
     control_header_deletions.sort(key=lambda item: (item["name"].casefold(), -item["index"]))
@@ -283,7 +283,7 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
             continue
         wire_name = wire_names[name]
         for _ in old_values:
-            modifications.append({"type": "deleteHeader", "name": wire_name, "index": 0})
+            modifications.append({"type": "deleteHeader", "name": wire_name, "index": 1})
         for value in new_values:
             modifications.append({"type": "addHeader", "name": wire_name, "value": value})
 

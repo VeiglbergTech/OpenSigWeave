@@ -23,7 +23,10 @@ def rewrite(headers, contents, signature):
         if kind == "deleteHeader":
             matching = [i for i, (name, _) in enumerate(effective)
                         if name.casefold() == change["name"].casefold()]
-            effective.pop(matching[change["index"]])
+            # Stalwart counts occurrences from one and treats zero as one.
+            occurrence = max(1, change["index"])
+            if occurrence <= len(matching):
+                effective.pop(matching[occurrence - 1])
         elif kind == "addHeader":
             effective.append([change["name"], " " + change["value"]])
         elif kind == "replaceContents":
