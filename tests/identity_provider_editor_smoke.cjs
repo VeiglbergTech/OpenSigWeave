@@ -35,6 +35,7 @@ const store = {
 };
 const calls = [];
 const notices = [];
+const copied = [];
 let failNextWrite = false;
 function response(body, status=200) { return {ok:status<400, status, json:async()=>clone(body)}; }
 async function fetch(url, opts={}) {
@@ -46,16 +47,21 @@ async function fetch(url, opts={}) {
         return response({duration_seconds:3600, offer_remember_me:true,
                          remember_duration_seconds:86400});
     if (path === '/api/admin/oidc-role-mappings/roles') return response(roles);
+    if (path === '/api/admin/oidc-redirect-default')
+        return response({redirect_uri_template:'https://sign.example/auth/{slug}'});
     if (path === '/api/admin/identity-providers' && method === 'GET') return response(store.providers);
     if (path.startsWith('/api/admin/identity-providers/') && method === 'PUT') {
         const id = decodeURIComponent(path.split('/').pop());
         const item = store.providers.find(item=>item.id===id);
         assert.ok(item);
-        Object.assign(item, JSON.parse(opts.body));
+        Object.assign(item, JSON.parse(opts.body), {id:item.id});
         return response(item);
     }
     if (path === '/api/admin/identity-providers' && method === 'POST') {
-        const item=JSON.parse(opts.body);store.providers.push(item);return response(item,201);
+        const item=JSON.parse(opts.body);item.slug=item.id;
+        // As the API does when the other purpose already owns this ID.
+        if (store.providers.some(other=>other.id===item.id)) item.id+='-0a1b2c';
+        store.providers.push(item);return response(item,201);
     }
     const endpoints = [
         ['/api/admin/oidc-role-mappings', store.maps, true],
@@ -91,6 +97,7 @@ async function fetch(url, opts={}) {
     throw new Error('Unexpected request: '+method+' '+url);
 }
 const context={
+    navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},
     fetch, notify:(message,type)=>notices.push({message,type}),
     portalTabData:{register:()=>{}},
     document:{querySelectorAll:()=>[]},
@@ -204,6 +211,44 @@ async function run() {
     assert.deepEqual(editor.editorMappings.map(item=>item.group_value),['Different'],
         'Switching providers must discard the previous unsaved draft');
     assert.equal(store.maps.first.some(item=>item.group_value==='IgnoredEdit'),false);
+
+    // Redirect URI: follow the slug, keep manual edits, copy, reset.
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    editor.newWebProvider(); await settle();
+    editor.form.id='dir'; await editor.providerSlugChanged();
+    assert.equal(editor.form.settings.OIDC_REDIRECT_URI,'https://sign.example/auth/dir');
+    editor.form.id='directory'; await editor.providerSlugChanged();
+    assert.equal(editor.form.settings.OIDC_REDIRECT_URI,'https://sign.example/auth/directory');
+    editor.form.settings.OIDC_REDIRECT_URI='https://proxy.example/auth/directory';
+    await editor.providerSlugChanged();
+    assert.equal(editor.form.settings.OIDC_REDIRECT_URI,'https://proxy.example/auth/directory',
+        'A manual redirect URI must never be overwritten');
+    await editor.copyRedirectUri();
+    assert.deepEqual(copied,['https://proxy.example/auth/directory']);
+    editor.resetRedirectUri();
+    assert.equal(editor.form.settings.OIDC_REDIRECT_URI,'https://sign.example/auth/directory');
+
+    // Slug "directory" already belongs to a provisioning provider. Group rows
+    // must be written for the new internal ID, never for the other provider.
+    const directoryMaps=clone(store.maps.directory);
+    editor.form.display_name='Directory login';
+    editor.addEditorMapping();
+    editor.editorMappings.at(-1).group_value='SharedSlug';
+    await editor.saveProvider();
+    assert.equal(editor.editing,false);
+    assert.deepEqual(store.maps.directory,directoryMaps);
+    assert.equal(store.maps['directory-0a1b2c'][0].group_value,'SharedSlug');
+    const shared=store.providers.at(-1);
+    await editor.openProviderEditor(shared,'web'); await settle();
+    assert.equal(editor.form.id,'directory','The editor shows the public slug');
+    assert.equal(editor.form.original_id,'directory-0a1b2c');
+    assert.equal(editor.editorMappings.length,1);
+
+    // Opening an existing provider never rewrites its stored redirect URI.
+    store.providers[1].settings.OIDC_REDIRECT_URI='https://old.example/auth/second';
+    await editor.openProviderEditor(store.providers[1],'web'); await settle();
+    assert.equal(editor.form.settings.OIDC_REDIRECT_URI,'https://old.example/auth/second');
+    assert.equal(editor.redirectDefault(),'https://sign.example/auth/second');
     console.log('Provider-local identity group editor: OK');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

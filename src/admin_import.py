@@ -218,6 +218,19 @@ def _domain_fallback_values(row: dict) -> dict[str, str]:
         raise AdminImportError("Domain fallback values are invalid") from exc
 
 
+def _provider_slugs(row: dict) -> dict[str, str | None]:
+    """Purpose-scoped slugs; archives without them use the model's defaults."""
+    if "web_slug" not in row and "provisioning_slug" not in row:
+        return {}
+    slugs = {key: row.get(key) for key in ("web_slug", "provisioning_slug")}
+    claimed = {value for value in slugs.values() if value is not None}
+    if len(claimed) != 1 or not all(
+        isinstance(value, str) and PROVIDER_ID_PATTERN.fullmatch(value) for value in claimed
+    ) or (row.get("provider_type") == "oidc" and slugs["web_slug"] is None):
+        raise AdminImportError("Identity provider slugs are invalid")
+    return slugs
+
+
 def _provider_signature(provider: IdentityProviderDB) -> tuple:
     return (provider.display_name, provider.provider_type, provider.is_enabled)
 
@@ -240,6 +253,7 @@ def inspect_admin_import(
     group_ids: set[str] = set()
 
     imported_providers = {}
+    imported_slugs: set[tuple[str, str]] = set()
     if "identity_providers" in components:
         for row in data["identity_providers"]:
             row = _object(row, "identity provider")
@@ -259,9 +273,20 @@ def inspect_admin_import(
                 provider_type,
                 _boolean(row.get("is_enabled"), "provider enabled state"),
             )
+            slugs = _provider_slugs(row)
+            planned = IdentityProviderDB(id=provider_id, provider_type=provider_type, **slugs)
             existing = db.get(IdentityProviderDB, provider_id)
+            for key in ("web_slug", "provisioning_slug"):
+                slug = getattr(planned, key)
+                if slug is None:
+                    continue
+                if (key, slug) in imported_slugs or (existing is None and db.query(
+                        IdentityProviderDB.id).filter(getattr(IdentityProviderDB, key) == slug).first()):
+                    conflicts.append(f"Identity provider slug is already in use for this purpose: {slug}")
+                imported_slugs.add((key, slug))
             if existing:
-                if _provider_signature(existing) != expected:
+                if (_provider_signature(existing) != expected
+                        or (slugs and existing.slug != planned.slug)):
                     conflicts.append(f"Identity provider id already exists with different metadata: {provider_id}")
                 else:
                     reusable["identity_providers"] += 1
@@ -675,6 +700,7 @@ def apply_admin_import(
                     db.add(IdentityProviderDB(
                         id=row["id"], display_name=row["display_name"],
                         provider_type=row["provider_type"], is_enabled=row["is_enabled"],
+                        **_provider_slugs(row),
                     ))
             db.flush()
 

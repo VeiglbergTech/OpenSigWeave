@@ -260,7 +260,7 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_managed_oidc_callback_rechecks_domain_assignment_and_email(self):
         domain = SimpleNamespace(authentication_provider_id="auth-main", is_active=True)
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = self.FakeDatabase(domain, provider)
         request = SimpleNamespace(session={
             "pending_managed_login": {"email": "alice@example.org", "provider_id": "auth-main"}
@@ -273,7 +273,8 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, {})), \
              patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
 
@@ -366,8 +367,8 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_login_page_lists_only_enabled_and_fully_configured_oidc_providers(self):
         providers = [
-            SimpleNamespace(id="auth-main", display_name="Authentik Main"),
-            SimpleNamespace(id="auth-incomplete", display_name="Incomplete Provider"),
+            SimpleNamespace(id="auth-main", web_slug="auth-main", display_name="Authentik Main"),
+            SimpleNamespace(id="auth-incomplete", web_slug="auth-incomplete", display_name="Incomplete Provider"),
         ]
         db = self.ProviderDatabase(providers, None)
         complete = {
@@ -405,7 +406,7 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
         oauth_client.register.assert_called_once()
 
     async def test_login_page_lists_generic_oidc_providers(self):
-        providers = [SimpleNamespace(id="oidc-main", display_name="Company OIDC")]
+        providers = [SimpleNamespace(id="oidc-main", web_slug="oidc-main", display_name="Company OIDC")]
         db = self.ProviderDatabase(providers, None)
         config = {
             "OIDC_DISCOVERY_URL": "https://idp.example.org/.well-known/openid-configuration",
@@ -418,24 +419,26 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, [{"id": "oidc-main", "display_name": "Company OIDC"}])
 
     async def test_generic_oidc_login_button_starts_provider_flow(self):
-        provider = SimpleNamespace(is_enabled=True, provider_type="oidc")
+        provider = SimpleNamespace(id="oidc-main", is_enabled=True, provider_type="oidc")
         db = self.ProviderDatabase([], provider)
         request = SimpleNamespace(session={})
         client = SimpleNamespace(authorize_redirect=AsyncMock(return_value=main.RedirectResponse("/oidc", status_code=302)))
         config = {"OIDC_REDIRECT_URI": "https://signatures.example.org/auth/oidc-main"}
-        with patch.object(main, "managed_oidc_client", return_value=(client, config)):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, config)):
             response = await main.managed_oidc_login("oidc-main", request, db)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(request.session["pending_managed_login"], {"provider_id": "oidc-main"})
         client.authorize_redirect.assert_awaited_once()
 
     async def test_oidc_button_starts_provider_flow_without_email_preselection(self):
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = self.ProviderDatabase([], provider)
         request = SimpleNamespace(session={})
         client = SimpleNamespace(authorize_redirect=AsyncMock(return_value=main.RedirectResponse("/auth", status_code=302)))
         config = {"OIDC_REDIRECT_URI": "https://signatures.example.org/auth/auth-main"}
-        with patch.object(main, "managed_oidc_client", return_value=(client, config)):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, config)):
             response = await main.managed_oidc_login("auth-main", request, db)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(request.session["pending_managed_login"], {"provider_id": "auth-main"})
@@ -443,7 +446,7 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oidc_button_callback_routes_by_verified_email_domain(self):
         domain = SimpleNamespace(authentication_provider_id="auth-main", is_active=True)
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = ManagedLoginRoutingTests.FakeDatabase(domain, provider)
         request = SimpleNamespace(session={
             "pending_managed_login": {"provider_id": "auth-main"}
@@ -456,7 +459,8 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, {})), \
              patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
         self.assertEqual(response.status_code, 303)

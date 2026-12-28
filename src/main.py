@@ -68,6 +68,7 @@ from core.operations_diagnostics import adapter_evidence, desired_policy_evidenc
 from core.monitor_scheduler import start as start_mail_adapter_monitor, stop as stop_mail_adapter_monitor, check_once as check_mail_adapter_now
 from core.group_selection_repository import get_group_preview_signature
 from core.slug import slugify
+from core import provider_slugs
 from core.engine_contract import (
     SignatureEngineError,
     SignatureEngineRequest,
@@ -1083,6 +1084,7 @@ def configured_login_providers(db) -> list[dict[str, str]]:
     query = db.query(IdentityProviderDB).filter(
         IdentityProviderDB.is_enabled.is_(True),
         IdentityProviderDB.provider_type.in_({"authentik", "oidc"}),
+        IdentityProviderDB.web_slug.is_not(None),
     )
     if not hasattr(query, "all"):
         return []
@@ -1092,7 +1094,7 @@ def configured_login_providers(db) -> list[dict[str, str]]:
             config = identity_provider_registry.get_config(provider.id)
             required = ("OIDC_DISCOVERY_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI")
             if all(config.get(key) for key in required):
-                providers.append({"id": provider.id, "display_name": provider.display_name})
+                providers.append({"id": provider.web_slug, "display_name": provider.display_name})
         except Exception as exc:
             logger.warning("OIDC login button skipped (%s)", type(exc).__name__)
     return providers
@@ -1399,9 +1401,11 @@ async def login(request: Request, db: Session = Depends(get_db)):
 async def managed_oidc_login(provider_id: str, request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse(url="/", status_code=303)
-    provider_meta = db.get(IdentityProviderDB, provider_id)
+    # The path carries the public web slug; everything below uses the internal ID.
+    provider_meta = provider_slugs.web_provider(db, provider_id)
     if provider_meta is None or not provider_meta.is_enabled or provider_meta.provider_type not in {"authentik", "oidc"}:
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
+    provider_id = provider_meta.id
     try:
         client, config = managed_oidc_client(provider_id)
         request.session["pending_managed_login"] = {"provider_id": provider_id}
@@ -1528,13 +1532,16 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
 
 async def managed_oidc_callback(provider_id: str, request: Request, db: Session = Depends(get_db)):
     try:
+        # The path carries the public web slug; everything below uses the internal ID.
+        provider_meta = provider_slugs.web_provider(db, provider_id)
+        if provider_meta is not None:
+            provider_id = provider_meta.id
         pending = request.session.get("pending_managed_login")
         if not isinstance(pending, dict) or pending.get("provider_id") != provider_id:
             raise ValueError("OIDC login state does not match the selected provider")
         expected_email = pending.get("email")
         if expected_email is not None and not isinstance(expected_email, str):
             raise ValueError("OIDC login state has an invalid email")
-        provider_meta = db.get(IdentityProviderDB, provider_id)
         if provider_meta is None or not provider_meta.is_enabled or provider_meta.provider_type not in {"authentik", "oidc"}:
             raise ValueError("OIDC provider is no longer enabled")
         client, _config = managed_oidc_client(provider_id)
@@ -1644,9 +1651,10 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
 async def oidc_backchannel_logout(provider_id: str, request: Request, db: Session = Depends(get_db)):
     """Unauthenticated transport; the signed logout token authenticates the IdP."""
     try:
-        provider = db.get(IdentityProviderDB, provider_id)
+        provider = provider_slugs.web_provider(db, provider_id)
         if provider is None or not provider.is_enabled or provider.provider_type not in {"oidc", "authentik"}:
             raise ValueError("Unknown logout provider")
+        provider_id = provider.id
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
             raise ValueError("Invalid logout content type")
         raw = bytearray()
@@ -2839,7 +2847,7 @@ def list_identity_providers(request: Request, db: Session = Depends(get_db)):
             "is_enabled": row.is_enabled, "settings": {}, "secret_configured": False,
         }
         policy = db.get(IdPBrowserSessionPolicyDB, row.id)
-        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk,
+        result.append({**safe, "slug": row.slug, "is_enabled": row.is_enabled, "configured": row.id in disk,
                        "browser_session_settings": {
                            "duration_seconds": policy.duration_seconds if policy else 3600,
                            "offer_remember_me": policy.offer_remember_me if policy else False,
@@ -2902,41 +2910,114 @@ def _revoke_provider_sessions(db: Session, provider_id: str):
         synchronize_session=False)
 
 
+def _default_oidc_redirect_uri(db: Session, slug: str) -> str:
+    """Callback URL from the saved public Engine URL and the actual route, or ""."""
+    row = db.get(SystemSetupDB, 1)
+    try:
+        engine_url = MailAdapterSystemSettings.validate_engine_url(row.engine_url or "") if row else ""
+    except ValueError:
+        engine_url = ""
+    origin = provider_slugs.public_origin(engine_url)
+    return origin + app.url_path_for("managed_oidc_callback", provider_id=slug) if origin else ""
+
+
+def _with_effective_redirect_uri(db: Session, provider_type: str, slug: str, settings: dict) -> dict:
+    """Store a concrete URI so authorization and token exchange always agree.
+
+    A later Engine URL change never silently alters a URI registered at the IdP.
+    """
+    if (provider_slugs.has_oidc_login(provider_type, settings)
+            and not str(settings.get("OIDC_REDIRECT_URI") or "").strip()):
+        default = _default_oidc_redirect_uri(db, slug)
+        if default:
+            return {**settings, "OIDC_REDIRECT_URI": default}
+    return settings
+
+
+def _identity_provider_conflict() -> HTTPException:
+    return HTTPException(status_code=409, detail="Identity provider already exists",
+                         headers=diagnostic_headers("OSW-IDP-013"))
+
+
+@app.get("/api/admin/oidc-redirect-default")
+def oidc_redirect_default(request: Request, db: Session = Depends(get_db)):
+    """Default callback URL with a literal ``{slug}`` placeholder, or ""."""
+    if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
+    return {"redirect_uri_template": _default_oidc_redirect_uri(db, "{slug}")}
+
+
 @app.post("/api/admin/identity-providers", status_code=201)
 def create_identity_provider(payload: IdentityProviderCreateRequest, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
-    if db.get(IdentityProviderDB, payload.id): raise HTTPException(status_code=409, detail="Identity provider already exists", headers=diagnostic_headers("OSW-IDP-013"))
-    try: item = identity_provider_registry.save(payload.id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
-    except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
+    slug = payload.id
+    try: identity_provider_registry.validate_slug(slug)
+    except ProviderConfigError as exc: raise HTTPException(status_code=422, detail=str(exc))
+    purposes = provider_slugs.purposes_for(payload.provider_type, payload.configuration_section, payload.settings)
     try:
-        # Persist the parent before inserting the policy's foreign-key row.
-        # Both rows are committed (or rolled back) in one transaction.
-        db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"],
-                                  provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
+        # Reserve the slug in SQL before touching .idp/: a concurrent duplicate
+        # must fail on the unique index without affecting the other provider.
+        for purpose in purposes:
+            provider_slugs.claim(db, identity_provider_registry, slug, purpose)
+        provider_id = provider_slugs.allocate_id(db, slug)
+        row = IdentityProviderDB(
+            id=provider_id, display_name=payload.display_name, provider_type=payload.provider_type,
+            is_enabled=payload.is_enabled,
+            web_slug=slug if provider_slugs.WEB in purposes else None,
+            provisioning_slug=slug if provider_slugs.PROVISIONING in purposes else None)
+        db.add(row)
         db.flush()
-        _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
+    except (provider_slugs.SlugConflict, IntegrityError) as exc:
+        db.rollback()
+        raise _identity_provider_conflict() from exc
+    try:
+        settings = _with_effective_redirect_uri(db, payload.provider_type, slug, payload.settings)
+        item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type,
+                                               settings, payload.is_enabled, route_slug=slug)
+    except (ProviderConfigError, ValueError, OSError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
+    try:
+        # The provider row and the policy's foreign-key row are committed (or
+        # rolled back) in one transaction.
+        row.display_name = item["display_name"]
+        _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
         db.commit()
     except Exception:
         db.rollback()
-        identity_provider_registry.delete(payload.id)
+        identity_provider_registry.delete(provider_id)
         raise
-    return item
+    return {**item, "slug": slug}
 
 
 @app.put("/api/admin/identity-providers/{provider_id}")
 def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRequest, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
     row = db.get(IdentityProviderDB, provider_id)
-    if row is None or payload.id != provider_id: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
+    if row is None or payload.id not in {row.id, row.slug}: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.", headers=diagnostic_headers("OSW-IDP-014"))
-    try: item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
-    except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
+    slug = row.slug
+    if row.web_slug is None and provider_slugs.has_oidc_login(row.provider_type, payload.settings):
+        # Adding OIDC login to a provisioning provider needs its callback route.
+        try:
+            provider_slugs.claim(db, identity_provider_registry, slug, provider_slugs.WEB)
+            row.web_slug = slug
+            db.flush()
+        except (provider_slugs.SlugConflict, IntegrityError) as exc:
+            db.rollback()
+            raise _identity_provider_conflict() from exc
+    try:
+        settings = _with_effective_redirect_uri(db, row.provider_type, slug, payload.settings)
+        item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type,
+                                               settings, payload.is_enabled, route_slug=slug)
+    except (ProviderConfigError, ValueError, OSError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
     if row.is_enabled and not item["is_enabled"]:
         _revoke_provider_sessions(db, provider_id)
     row.display_name, row.provider_type, row.is_enabled = item["display_name"], item["provider_type"], item["is_enabled"]
     _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
     db.commit()
-    return item
+    return {**item, "slug": slug}
 
 
 @app.post("/api/admin/identity-providers/{provider_id}/test")
