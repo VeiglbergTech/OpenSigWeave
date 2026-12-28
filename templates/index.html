@@ -212,7 +212,8 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <p id="provider-id-error-web" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
       <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
@@ -316,7 +317,8 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-provisioning' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <p id="provider-id-error-provisioning" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
       <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
@@ -481,6 +483,7 @@
                             <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">General Settings</h4>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <label class="text-sm text-gray-300">Name<input x-model="form.name" maxlength="255" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white"></label>
+                            <p x-show="signatureSaveError" x-text="signatureSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
                             <label class="flex items-center gap-3 cursor-pointer text-sm text-gray-300 md:col-span-2">
                                 <input type="checkbox" x-model="form.is_active" class="osw-switch" role="switch">
                                 Active signature
