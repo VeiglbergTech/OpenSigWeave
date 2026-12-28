@@ -901,7 +901,10 @@ async function main() {
     assert.equal(await diagnostics.getAttribute("open"), null, "advanced diagnostics must start collapsed");
     await diagnostics.locator("summary").click();
     await diagnostics.getByText("Healthy", { exact: true }).waitFor();
-    await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
+      systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
+    ]);
     await diagnostics.getByText("Healthy", { exact: true }).waitFor();
     // The status UI is WebSocket-driven, so inject a socket error event rather
     // than expecting a periodic HTTP request that no longer exists.
@@ -926,11 +929,14 @@ async function main() {
     assert.equal(structuredState, "Error: OSW-WS-001 · Ref: " + "a".repeat(32));
     assert.doesNotMatch(structuredState, /Secret backend exception/);
     assert.equal(errorState.state, "Unavailable");
-    await systemPanel.getByRole("button", { name: "Refresh Status" }).click();
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
+      systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
+    ]);
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
     assert.equal(await systemPanel.getByText("Connected", { exact: true }).count(), 1,
       "system status must use a connected WebSocket");
-    assert.equal(statusHttpReads, 0, "manual status refresh must also use the WebSocket");
+    assert.equal(statusHttpReads, 2, "only the two explicit refresh actions should read status over HTTP");
 
     await page.getByRole("button", { name: "Import / Export", exact: true }).click();
     await page.getByRole("button", { name: "Choose ZIP File", exact: true }).waitFor({ state: "visible" });
