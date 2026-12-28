@@ -13,6 +13,7 @@ import uuid
 import zipfile
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from admin_export import (
@@ -35,6 +36,7 @@ from models import (
     SignatureRuleConditionDB,
     SignatureVersionDB,
 )
+from core import provider_slugs
 from core.oidc_role_mapping import ASSIGNABLE_ROLES, valid_oidc_groups
 from signature_renderer import SignatureTemplateValidationError, validate_signature_template
 from signature_sanitizer import sanitize_signature_html
@@ -223,12 +225,23 @@ def _provider_slugs(row: dict) -> dict[str, str | None]:
     if "web_slug" not in row and "provisioning_slug" not in row:
         return {}
     slugs = {key: row.get(key) for key in ("web_slug", "provisioning_slug")}
-    claimed = {value for value in slugs.values() if value is not None}
-    if len(claimed) != 1 or not all(
+    claimed = [value for value in slugs.values() if value is not None]
+    if not claimed or not all(
         isinstance(value, str) and PROVIDER_ID_PATTERN.fullmatch(value) for value in claimed
-    ) or (row.get("provider_type") == "oidc" and slugs["web_slug"] is None):
+    ) or len(set(claimed)) != 1 or (row.get("provider_type") == "oidc" and slugs["web_slug"] is None):
         raise AdminImportError("Identity provider slugs are invalid")
     return slugs
+
+
+def _claim_purpose(db: Session, provider_id: str | None, purpose: str) -> None:
+    """Imported references never take a slug away from another provider."""
+    if not provider_id:
+        return
+    try:
+        provider_slugs.ensure(db, None, provider_id, purpose)
+    except (provider_slugs.SlugConflict, IntegrityError) as exc:
+        raise AdminImportError(
+            f"Identity provider slug is already in use for this purpose: {provider_id}") from exc
 
 
 def _provider_signature(provider: IdentityProviderDB) -> tuple:
@@ -707,6 +720,7 @@ def apply_admin_import(
         if "oidc_role_mappings" in components:
             for row in data["oidc_role_mappings"]:
                 if db.get(OIDCGroupRoleMappingDB, row["id"]) is None:
+                    _claim_purpose(db, row["provider_id"], provider_slugs.WEB)
                     db.add(OIDCGroupRoleMappingDB(
                         id=row["id"], provider_id=row["provider_id"],
                         group_value=row["group_value"], role=row["role"],
@@ -717,6 +731,7 @@ def apply_admin_import(
         if "idp_provisioning_groups" in components:
             for row in data["idp_provisioning_groups"]:
                 if db.get(IdPProvisioningGroupDB, row["id"]) is None:
+                    _claim_purpose(db, row["provider_id"], provider_slugs.PROVISIONING)
                     db.add(IdPProvisioningGroupDB(
                         id=row["id"], provider_id=row["provider_id"],
                         group_value=row["group_value"], is_enabled=row["is_enabled"],
@@ -730,6 +745,8 @@ def apply_admin_import(
                 if existing:
                     domain_map[source_id] = existing.id
                     continue
+                _claim_purpose(db, row["identity_provider_id"], provider_slugs.PROVISIONING)
+                _claim_purpose(db, row["authentication_provider_id"], provider_slugs.WEB)
                 template = row["template_html"]
                 domain = DomainDB(
                     domain_name=row["domain_name"].strip().casefold().rstrip("."),

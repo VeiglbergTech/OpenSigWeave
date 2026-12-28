@@ -2173,6 +2173,8 @@ def create_domain(domain: DomainCreate, request: Request, db: Session = Depends(
     for provider_id in (domain.identity_provider_id, domain.authentication_provider_id):
         if provider_id and db.get(IdentityProviderDB, provider_id) is None:
             raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
+    _claim_provider_purpose(db, domain.identity_provider_id, provider_slugs.PROVISIONING)
+    _claim_provider_purpose(db, domain.authentication_provider_id, provider_slugs.WEB)
     db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, signature_required=domain.signature_required, inline_image_mode=domain.inline_image_mode, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
     db.add(db_domain)
     db.commit()
@@ -2203,10 +2205,12 @@ def update_domain(domain_id: int, domain_update: DomainUpdate, request: Request,
     if "identity_provider_id" in domain_update.model_fields_set:
         if domain_update.identity_provider_id and db.get(IdentityProviderDB, domain_update.identity_provider_id) is None:
             raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
+        _claim_provider_purpose(db, domain_update.identity_provider_id, provider_slugs.PROVISIONING)
         db_domain.identity_provider_id = domain_update.identity_provider_id
     if "authentication_provider_id" in domain_update.model_fields_set:
         if domain_update.authentication_provider_id and db.get(IdentityProviderDB, domain_update.authentication_provider_id) is None:
             raise HTTPException(status_code=422, detail="Authentication provider not found", headers=diagnostic_headers("OSW-IDP-002"))
+        _claim_provider_purpose(db, domain_update.authentication_provider_id, provider_slugs.WEB)
         db_domain.authentication_provider_id = domain_update.authentication_provider_id
     db.commit()
     return {"status": "success"}
@@ -2229,6 +2233,7 @@ def assign_domain_identity_provider(domain_id: int, payload: dict, request: Requ
     provider_id = payload.get("identity_provider_id")
     if provider_id is not None and (not isinstance(provider_id, str) or db.get(IdentityProviderDB, provider_id) is None):
         raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
+    _claim_provider_purpose(db, provider_id, provider_slugs.PROVISIONING)
     domain.identity_provider_id = provider_id
     db.commit()
     return {"domain_id": domain_id, "identity_provider_id": provider_id}
@@ -2244,6 +2249,7 @@ def assign_domain_authentication_provider(domain_id: int, payload: dict, request
     provider_id = payload.get("authentication_provider_id")
     if provider_id is not None and (not isinstance(provider_id, str) or db.get(IdentityProviderDB, provider_id) is None):
         raise HTTPException(status_code=422, detail="Authentication provider not found", headers=diagnostic_headers("OSW-IDP-002"))
+    _claim_provider_purpose(db, provider_id, provider_slugs.WEB)
     domain.authentication_provider_id = provider_id
     db.commit()
     return {"domain_id": domain_id, "authentication_provider_id": provider_id}
@@ -2499,6 +2505,7 @@ def create_oidc_role_mapping(payload: OIDCGroupRoleMappingInput, request: Reques
                              db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
     _oidc_mapping_provider(db, payload.provider_id)
+    _claim_provider_purpose(db, payload.provider_id, provider_slugs.WEB)
     duplicate = db.query(OIDCGroupRoleMappingDB).filter_by(
         provider_id=payload.provider_id, group_value=payload.group_value,
         role=payload.role,
@@ -2526,6 +2533,7 @@ def update_oidc_role_mapping(mapping_id: str, payload: OIDCGroupRoleMappingInput
     if row is None:
         raise HTTPException(status_code=404, detail="OIDC mapping not found", headers=diagnostic_headers("OSW-IDP-008"))
     _oidc_mapping_provider(db, payload.provider_id)
+    _claim_provider_purpose(db, payload.provider_id, provider_slugs.WEB)
     duplicate = db.query(OIDCGroupRoleMappingDB).filter(
         OIDCGroupRoleMappingDB.provider_id == payload.provider_id,
         OIDCGroupRoleMappingDB.group_value == payload.group_value,
@@ -2593,6 +2601,7 @@ def create_idp_provisioning_group(payload: IdPProvisioningGroupInput, request: R
                                   db: Session = Depends(get_db)):
     require_capability(request, AccessCapability.PROVIDER_CONFIG)
     _oidc_mapping_provider(db, payload.provider_id)
+    _claim_provider_purpose(db, payload.provider_id, provider_slugs.PROVISIONING)
     existing = db.query(IdPProvisioningGroupDB).filter_by(
         provider_id=payload.provider_id, group_value=payload.group_value
     ).first()
@@ -2618,6 +2627,7 @@ def update_idp_provisioning_group(group_id: str, payload: IdPProvisioningGroupIn
     if row is None:
         raise HTTPException(status_code=404, detail="Provisioning group not found", headers=diagnostic_headers("OSW-IDP-012"))
     _oidc_mapping_provider(db, payload.provider_id)
+    _claim_provider_purpose(db, payload.provider_id, provider_slugs.PROVISIONING)
     existing = db.query(IdPProvisioningGroupDB).filter(
         IdPProvisioningGroupDB.provider_id == payload.provider_id,
         IdPProvisioningGroupDB.group_value == payload.group_value,
@@ -2939,6 +2949,43 @@ def _identity_provider_conflict() -> HTTPException:
                          headers=diagnostic_headers("OSW-IDP-013"))
 
 
+def _claim_provider_purpose(db: Session, provider_id: str | None, purpose: str) -> None:
+    """A provider must own its slug for every purpose it is used for."""
+    if not provider_id:
+        return
+    try:
+        provider_slugs.ensure(db, identity_provider_registry, provider_id, purpose)
+    except (provider_slugs.SlugConflict, IntegrityError) as exc:
+        db.rollback()
+        raise _identity_provider_conflict() from exc
+
+
+def _reserve_identity_provider(db: Session, payload, purposes: tuple[str, ...]) -> IdentityProviderDB:
+    """Reserve the slug in SQL before touching .idp/.
+
+    A concurrent duplicate fails on the unique index without affecting the other
+    provider. One retry separates it from a mere collision of internal IDs with a
+    provider that was created at the same time for the other purpose.
+    """
+    slug = payload.id
+    for attempt in range(2):
+        try:
+            for purpose in purposes:
+                provider_slugs.claim(db, identity_provider_registry, slug, purpose)
+            row = IdentityProviderDB(
+                id=provider_slugs.allocate_id(db, slug), display_name=payload.display_name,
+                provider_type=payload.provider_type, is_enabled=payload.is_enabled,
+                web_slug=slug if provider_slugs.WEB in purposes else None,
+                provisioning_slug=slug if provider_slugs.PROVISIONING in purposes else None)
+            db.add(row)
+            db.flush()
+            return row
+        except (provider_slugs.SlugConflict, IntegrityError) as exc:
+            db.rollback()
+            if attempt or isinstance(exc, provider_slugs.SlugConflict):
+                raise _identity_provider_conflict() from exc
+
+
 @app.get("/api/admin/oidc-redirect-default")
 def oidc_redirect_default(request: Request, db: Session = Depends(get_db)):
     """Default callback URL with a literal ``{slug}`` placeholder, or ""."""
@@ -2953,22 +3000,8 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
     try: identity_provider_registry.validate_slug(slug)
     except ProviderConfigError as exc: raise HTTPException(status_code=422, detail=str(exc))
     purposes = provider_slugs.purposes_for(payload.provider_type, payload.configuration_section, payload.settings)
-    try:
-        # Reserve the slug in SQL before touching .idp/: a concurrent duplicate
-        # must fail on the unique index without affecting the other provider.
-        for purpose in purposes:
-            provider_slugs.claim(db, identity_provider_registry, slug, purpose)
-        provider_id = provider_slugs.allocate_id(db, slug)
-        row = IdentityProviderDB(
-            id=provider_id, display_name=payload.display_name, provider_type=payload.provider_type,
-            is_enabled=payload.is_enabled,
-            web_slug=slug if provider_slugs.WEB in purposes else None,
-            provisioning_slug=slug if provider_slugs.PROVISIONING in purposes else None)
-        db.add(row)
-        db.flush()
-    except (provider_slugs.SlugConflict, IntegrityError) as exc:
-        db.rollback()
-        raise _identity_provider_conflict() from exc
+    row = _reserve_identity_provider(db, payload, purposes)
+    provider_id = row.id
     try:
         settings = _with_effective_redirect_uri(db, payload.provider_type, slug, payload.settings)
         item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type,
@@ -2983,8 +3016,12 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
         _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
         db.commit()
     except Exception:
-        db.rollback()
-        identity_provider_registry.delete(provider_id)
+        # Remove the files while the reservation still blocks another creator
+        # of the same slug; afterwards they could be that request's files.
+        try:
+            identity_provider_registry.delete(provider_id)
+        finally:
+            db.rollback()
         raise
     return {**item, "slug": slug}
 
@@ -2996,15 +3033,12 @@ def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRe
     if row is None or payload.id not in {row.id, row.slug}: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.", headers=diagnostic_headers("OSW-IDP-014"))
     slug = row.slug
-    if row.web_slug is None and provider_slugs.has_oidc_login(row.provider_type, payload.settings):
-        # Adding OIDC login to a provisioning provider needs its callback route.
-        try:
-            provider_slugs.claim(db, identity_provider_registry, slug, provider_slugs.WEB)
-            row.web_slug = slug
-            db.flush()
-        except (provider_slugs.SlugConflict, IntegrityError) as exc:
-            db.rollback()
-            raise _identity_provider_conflict() from exc
+    # Adding OIDC login needs the callback route; adding an API token makes the
+    # record a profile source. Both require the slug for that purpose.
+    if provider_slugs.has_oidc_login(row.provider_type, payload.settings):
+        _claim_provider_purpose(db, provider_id, provider_slugs.WEB)
+    if provider_slugs.has_provisioning_api(row.provider_type, payload.settings):
+        _claim_provider_purpose(db, provider_id, provider_slugs.PROVISIONING)
     try:
         settings = _with_effective_redirect_uri(db, row.provider_type, slug, payload.settings)
         item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type,

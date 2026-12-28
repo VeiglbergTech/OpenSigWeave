@@ -146,6 +146,102 @@ class PurposeScopedSlugTests(ProviderTestCase):
         self.assert_conflict(lambda: self.create("used"))
         self.assert_conflict(lambda: self.create("free", "ldap", "provisioning", LDAP))
 
+    def released_authentik(self):
+        """An OIDC-only Authentik whose unused provisioning claim went to an LDAP provider."""
+        settings = {**OIDC, "OIDC_REDIRECT_URI": "https://sign.example.org/auth/corp"}
+        self.registry.save("corp", "corp", "authentik", settings)
+        self.db.add(IdentityProviderDB(id="corp", display_name="corp",
+                                       provider_type="authentik", is_enabled=True))
+        self.db.commit()
+        directory = self.create("corp", "ldap", "provisioning", LDAP)["id"]
+        self.assertIsNone(self.db.get(IdentityProviderDB, "corp").provisioning_slug)
+        return settings, directory
+
+    def test_adding_an_api_token_requires_a_free_provisioning_slug(self):
+        settings, directory = self.released_authentik()
+        update = lambda: main.update_identity_provider(
+            "corp", self.payload("corp", "authentik", "provisioning", {**settings, **AUTHENTIK}),
+            self.admin, self.db)
+        self.assert_conflict(update)
+        self.assertFalse(self.registry.get_config("corp").get("AUTHENTIK_API_TOKEN"))
+        main.delete_identity_provider(directory, self.admin, self.db)
+        update()
+        self.assertEqual(self.db.get(IdentityProviderDB, "corp").provisioning_slug, "corp")
+        self.assertEqual(provider_slugs.purposes_for("authentik", "web", AUTHENTIK),
+                         ("web", "provisioning"))
+
+    def test_using_a_provider_for_another_purpose_requires_its_slug(self):
+        _, directory = self.released_authentik()
+        self.db.add(DomainDB(id=1, domain_name="example.org"))
+        self.db.commit()
+        group = main.IdPProvisioningGroupInput(provider_id="corp", group_value="Mail")
+        mapping = main.OIDCGroupRoleMappingInput(
+            provider_id=directory, group_value="Admins", role="administrator")
+        blocked = {
+            "profile": lambda: main.assign_domain_identity_provider(
+                1, {"identity_provider_id": "corp"}, self.admin, self.db),
+            "login": lambda: main.assign_domain_authentication_provider(
+                1, {"authentication_provider_id": directory}, self.admin, self.db),
+            "edit": lambda: main.update_domain(
+                1, main.DomainUpdate(is_active=True, allow_overrides=False, inject_on_replies=True,
+                                     trim_whitespace=True, strip_device_signatures=True,
+                                     identity_provider_id="corp"), self.admin, self.db),
+            "create": lambda: main.create_domain(
+                main.DomainCreate(domain_name="example.net", authentication_provider_id=directory),
+                self.admin, self.db),
+            "group": lambda: main.create_idp_provisioning_group(group, self.admin, self.db),
+            "mapping": lambda: main.create_oidc_role_mapping(mapping, self.admin, self.db),
+        }
+        for name, call in blocked.items():
+            with self.subTest(name=name):
+                self.assert_conflict(call)
+        self.assertIsNone(self.db.get(DomainDB, 1).identity_provider_id)
+        # The purposes both providers own stay assignable.
+        main.assign_domain_identity_provider(1, {"identity_provider_id": directory}, self.admin, self.db)
+        main.assign_domain_authentication_provider(
+            1, {"authentication_provider_id": "corp"}, self.admin, self.db)
+
+    def test_using_a_free_slug_for_another_purpose_claims_it(self):
+        self.create("dir", "ldap", "web", LDAP)
+        self.db.add(DomainDB(id=1, domain_name="example.org"))
+        self.db.commit()
+        main.assign_domain_identity_provider(1, {"identity_provider_id": "dir"}, self.admin, self.db)
+        self.assertEqual(self.db.get(IdentityProviderDB, "dir").provisioning_slug, "dir")
+        self.assert_conflict(lambda: self.create("dir", "authentik", "provisioning", AUTHENTIK))
+
+    def test_claim_check_ignores_a_stale_worker_cache(self):
+        self.registry.save("corp", "corp", "authentik", AUTHENTIK)
+        self.db.add(IdentityProviderDB(id="corp", display_name="corp",
+                                       provider_type="authentik", is_enabled=True))
+        self.db.commit()
+        self.registry.get_config("corp")
+        IdentityProviderRegistry(self.registry.root).save("corp", "corp", "authentik", {
+            **AUTHENTIK, **OIDC, "OIDC_REDIRECT_URI": "https://sign.example.org/auth/corp"})
+        self.assert_conflict(lambda: self.create("corp"))
+        self.assertEqual(provider_slugs.web_provider(self.db, "corp").id, "corp")
+
+    def test_failed_creation_removes_files_before_releasing_the_slug(self):
+        order = []
+        delete, rollback = self.registry.delete, self.db.rollback
+        with patch.object(main, "_write_provider_browser_policy",
+                          side_effect=HTTPException(status_code=422)), \
+             patch.object(self.registry, "delete",
+                          side_effect=lambda key: (order.append("delete"), delete(key))), \
+             patch.object(self.db, "rollback",
+                          side_effect=lambda: (order.append("rollback"), rollback())), \
+             self.assertRaises(HTTPException):
+            self.create("race")
+        self.assertEqual(order[:2], ["delete", "rollback"])
+        self.assertEqual(self.registry.list_configs(), [])
+
+    def test_concurrent_creation_for_the_other_purpose_is_retried(self):
+        self.create("corp")
+        allocate = provider_slugs.allocate_id
+        with patch.object(provider_slugs, "allocate_id", side_effect=["corp", allocate(self.db, "corp")]):
+            created = self.create("corp", "ldap", "provisioning", LDAP)
+        self.assertNotEqual(created["id"], "corp")
+        self.assertEqual(created["slug"], "corp")
+
     def test_older_api_clients_without_section_keep_shared_providers(self):
         self.create("shared", "ldap", None, LDAP)
         row = self.db.get(IdentityProviderDB, "shared")
@@ -289,12 +385,26 @@ class ImportedSlugTests(unittest.TestCase):
                     {"web_slug": "a", "provisioning_slug": "b"},
                     {"web_slug": "../x", "provisioning_slug": None},
                     {"web_slug": 7, "provisioning_slug": None},
+                    {"web_slug": [], "provisioning_slug": None},
                     {"web_slug": None, "provisioning_slug": "corp", "provider_type": "oidc"}):
             with self.subTest(row=row), self.assertRaises(admin_import.AdminImportError):
                 admin_import._provider_slugs(row)
 
 
 class SharedSlugTransferTests(ProviderTestCase):
+    def test_imported_references_never_take_a_slug_from_another_provider(self):
+        self.create("corp", "ldap", None, LDAP)
+        self.db.add(DomainDB(domain_name="example.org", authentication_provider_id="corp"))
+        self.db.commit()
+        store = SignatureFileStore(Path(self.tmp.name) / "signatures")
+        archive, _ = build_admin_export(self.db, store, ["domains"])
+        self.db.query(DomainDB).delete()
+        self.db.commit()
+        self.create("corp")  # Releases the unused web claim of the LDAP provider.
+        with self.assertRaisesRegex(admin_import.AdminImportError, "already in use for this purpose"):
+            admin_import.apply_admin_import(self.db, store, archive)
+        self.assertEqual(self.db.query(DomainDB).count(), 0)
+
     def test_export_and_import_preserve_shared_slugs_and_report_conflicts(self):
         self.create("corp", "authentik", "provisioning", AUTHENTIK)
         web_id = self.create("corp")["id"]

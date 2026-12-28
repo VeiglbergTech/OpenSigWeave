@@ -244,6 +244,20 @@ async function run() {
     assert.equal(editor.form.original_id,'directory-0a1b2c');
     assert.equal(editor.editorMappings.length,1);
 
+    // The cached template must not turn a provisioning provider into a login provider.
+    editor.newWebProvider(); await settle();
+    editor.newProvisioningProvider(); await settle();
+    editor.changeType({target:{value:'authentik'}});
+    editor.form.id='newak';editor.form.display_name='New Authentik';
+    await editor.providerSlugChanged();
+    await editor.saveProvider();
+    const provisioned=JSON.parse(calls.filter(call=>call.method==='POST' &&
+        call.path==='/api/admin/identity-providers').at(-1).body);
+    assert.equal(provisioned.id,'newak');
+    assert.equal(provisioned.configuration_section,'provisioning');
+    assert.equal(provisioned.settings.OIDC_REDIRECT_URI,'',
+        'Provisioning providers must not receive a hidden redirect URI');
+
     // Opening an existing provider never rewrites its stored redirect URI.
     store.providers[1].settings.OIDC_REDIRECT_URI='https://old.example/auth/second';
     await editor.openProviderEditor(store.providers[1],'web'); await settle();
