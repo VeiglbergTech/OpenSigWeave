@@ -302,5 +302,107 @@ class PlaceholderValidationImportTests(unittest.TestCase):
             self.assertEqual(list(Path(self.tmpdir.name).rglob("*.html")), [])
 
 
+class PlaceholderValidationFalsePositiveAndEngineTests(unittest.TestCase):
+    def test_css_literal_braces_jinja_filters_and_comments_have_no_false_positives(self):
+        template = (
+            "<style>body { color: #222; } @media screen{a{color:red}}</style>"
+            "{# internal template note #}"
+            '<p style="font-size: 12px;">Hello {{ first_name|default("Team")|upper }}!</p>'
+            "<p>Literal braces: { single } and closing }} and parens ))</p>"
+            '<p><a href="https://example.org/p?a=1&b=2">Portal</a></p>'
+            '<p><img src="cid:brand-logo@example.org" alt="Brand"></p>'
+            "{{ group:seasonal-footer }}"
+        )
+        validate_signature_template(template)
+        prepared, slots = prepare_group_placeholders(template)
+        self.assertEqual(slots, {"seasonal-footer": "group_slot_0"})
+        rendered = render_signature_template(
+            prepared, {"first_name": "alex", "group_slot_0": "Footer"}
+        )
+        self.assertIn("ALEX", rendered)
+        self.assertIn("cid:brand-logo@example.org", rendered)
+        self.assertIn("Footer", rendered)
+
+    def test_engine_still_fails_closed_on_existing_broken_template(self):
+        import asyncio
+        from core.engine_contract import normalize_engine_request
+        from core.engine_service import SignatureEngineError, SignatureEngineService
+        from models import SignatureRuleDB, SignatureRuleConditionDB
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SignatureFileStore(Path(tmpdir))
+            engine = create_engine("sqlite:///:memory:")
+            Base.metadata.create_all(engine)
+            Session = sessionmaker(bind=engine)
+            try:
+                with Session() as db:
+                    domain = DomainDB(domain_name="example.org", is_active=True)
+                    db.add(domain)
+                    db.flush()
+
+                    sig_id = uuid.uuid4().hex
+                    ver_uuid = uuid.uuid4()
+                    stored = store.write(ver_uuid, "BrokenRequired", "<p>{{ first_name ))</p>")
+                    db.add(
+                        SignatureDB(
+                            id=sig_id,
+                            name="BrokenRequired",
+                            domain_id=domain.id,
+                            scope="DOMAIN",
+                            is_active=True,
+                        )
+                    )
+                    db.add(
+                        SignatureVersionDB(
+                            id=ver_uuid.hex,
+                            signature_id=sig_id,
+                            version_number=1,
+                            relative_path=stored.relative_path,
+                            sha256=stored.sha256,
+                            size_bytes=stored.size_bytes,
+                        )
+                    )
+                    rule = SignatureRuleDB(
+                        id=uuid.uuid4().hex,
+                        name="Default",
+                        priority=1,
+                        action_mode="SIGNATURE",
+                        signature_id=sig_id,
+                        is_enabled=True,
+                    )
+                    db.add(rule)
+                    db.flush()
+                    db.add(
+                        SignatureRuleConditionDB(
+                            rule_id=rule.id,
+                            kind="domain_equals",
+                            key="",
+                            value="example.org",
+                        )
+                    )
+                    db.commit()
+
+                    from identity.attributes import IdentityAttributes
+
+                    async def _resolve_identity(_db, _req, _domain):
+                        return IdentityAttributes()
+
+                    service = SignatureEngineService(
+                        file_store=store, identity_resolver=_resolve_identity
+                    )
+                    with self.assertRaises(SignatureEngineError) as ctx:
+                        asyncio.run(
+                            service.resolve(
+                                db,
+                                normalize_engine_request("alice@example.org"),
+                                commit_selection=True,
+                                preview_only=False,
+                            )
+                        )
+                    self.assertEqual(ctx.exception.code, "INVALID_TEMPLATE")
+            finally:
+                engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

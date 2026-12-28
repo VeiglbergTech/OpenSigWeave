@@ -548,7 +548,10 @@ const portalTabData = (() => {
                 uploadUrl: "/api/admin/signature-assets",
                 csrfToken: opensigweaveCsrfToken,
                 readOnly: manager.isViewingHistoricalVersion,
-                onChange: html => { manager.form.html_content = html; }
+                onChange: html => {
+                    manager.form.html_content = html;
+                    manager.scheduleTemplateValidation(html);
+                }
             });
             // The dialog may have been closed or replaced while assets loaded.
             if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
@@ -1314,7 +1317,7 @@ function identityProviderManager() { return {
         function signatureManager() {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: '', editing: false,
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: '', templateValidationTimer: null, templateValidationToken: 0, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -1600,13 +1603,25 @@ function identityProviderManager() { return {
                         this.templateValidationError = '';
                     }
                 },
-                async validateTemplateNow() {
-                    const editorHtml = signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content;
+                scheduleTemplateValidation(html) {
+                    if (this.isViewingHistoricalVersion) return;
+                    if (this.templateValidationTimer) clearTimeout(this.templateValidationTimer);
+                    this.templateValidationTimer = setTimeout(() => {
+                        this.templateValidationTimer = null;
+                        this.validateTemplateNow(html);
+                    }, 350);
+                },
+                async validateTemplateNow(htmlOverride) {
+                    const editorHtml = typeof htmlOverride === 'string'
+                        ? htmlOverride
+                        : (signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content);
+                    const token = ++this.templateValidationToken;
                     const response = await fetch('/api/signatures/validate', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ html_content: editorHtml || '' }),
                     });
+                    if (token !== this.templateValidationToken || !this.editing) return false;
                     if (response.ok) {
                         this.templateValidationError = '';
                         return true;

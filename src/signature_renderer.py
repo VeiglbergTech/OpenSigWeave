@@ -154,8 +154,7 @@ def validate_signature_template(
 
 def render_signature_template(template_html: str, values: Mapping[str, Any]) -> str:
     """Render signature markup while escaping dynamic values and restricting Jinja access."""
-    if not isinstance(template_html, str):
-        raise TypeError("template_html must be a string")
+    validate_signature_template(template_html)
     return _environment.from_string(template_html).render(**dict(values))
 
 

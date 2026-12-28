@@ -4545,6 +4545,8 @@ def preview_catalog_signature(signature_id: str, request: Request, db: Session =
     }
     try:
         html = _render_catalog_preview(db, raw, domain.id if domain else None, values)
+    except SignatureTemplateValidationError:
+        raise
     except TemplateError:
         raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {"html": html, "signature_id": signature.id, "rotation_state_changed": False}
@@ -4591,6 +4593,8 @@ def preview_signature_group(
     }
     try:
         html = _render_catalog_preview(db, raw_html, domain_id, preview_values)
+    except SignatureTemplateValidationError:
+        raise
     except TemplateError:
         raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {
