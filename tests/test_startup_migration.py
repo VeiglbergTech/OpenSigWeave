@@ -35,7 +35,7 @@ class StartupMigrationGuardTests(unittest.TestCase):
     def migrate(self, version: str) -> None:
         env = {**os.environ, "DATABASE_URL": self.url}
         result = subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"),
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"),
              "upgrade", version],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
         )

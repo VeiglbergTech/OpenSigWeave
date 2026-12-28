@@ -7,13 +7,20 @@
 > are never silently migrated. See [native HTTPS](NATIVE_HTTPS.md) for all port,
 > trust, backup, rollback and migration requirements.\n\n# Installation, configuration and safe channel-bound updates
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 > Published alpha installations use a manually approved `main` version tag and pull a prebuilt GitHub Container Registry image. `dev`/`beta` remain source-testing channels; this does not certify production use.
 
 ### Release-2 native HTTPS / existing proxy modes
 
-A **fresh, interactive, isolated** Release-2 source installation can select `native` or run `./install.sh --native-https`. The installer checks read-only host listeners and Docker published TCP ports, proposes 80/8080… and 443/8443…, validates both chosen ports and requires explicit confirmation before creating the protected configuration. Inside the same non-root app container, HTTP redirect uses port 8085 and TLS uses 8443; certificate/key live in the new persistent `opensigweave-tls` volume. No extra container or host daemon is required.
+A **fresh, interactive, isolated** Release-2 source installation always selects **native HTTPS**; `./osw.sh install --beta` and the legacy `./install.sh` both require interactive port confirmation. The installer checks read-only host listeners and Docker published TCP ports, proposes 80/8080… and 443/8443…, validates both chosen ports and requires explicit confirmation before creating the protected configuration. Inside the same non-root app container, HTTP redirect uses port 8085 and TLS uses 8443; certificate/key live in the new persistent `opensigweave-tls` volume. No extra container or host daemon is required.
 
-For Caddy/Nginx and existing HTTP upstreams use `./install.sh --proxy-mode` on a **fresh** installation; existing `.env` installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
+The installer asks for **trusted proxy IPs/CIDRs** (blank for none) and stores the validated list in `TRUSTED_PROXY_CIDRS`. External proxies must connect using HTTPS. There is no fresh-install `--proxy-mode`; existing `.env` reverse-proxy installations are never automatically converted by running the installer. Preserve legacy `APP_PORT` and `APP_BIND_ADDRESS` until a separately reviewed migration. `docker compose config --quiet` is read-only. **Do not** manually populate new native variables from comments in `deploy/.env.example` on an existing live instance. Public alpha images do not contain this Release-2 feature. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md). HTTPS portal certificates are unrelated to future adapter mTLS identities. Self-signed trust and certificate renewal are explicit operator tasks.
 
 **Proposed app-container runtime change (Issue #79; not released):** A new OSW application image may use openSUSE Tumbleweed while the **Docker host remains Debian or Ubuntu**. Do not install `zypper` on hosts or convert Mailcow host scripts. Image updates must use the existing managed updater, preserve `.env` and named volumes, and pass an isolated old-image-to-new-image upgrade/recovery drill first. Until that acceptance is recorded, install/update commands here continue to refer to the current approved release. See [migration checklist](TUMBLEWEED_RUNTIME_MIGRATION.md).
 
@@ -155,7 +162,7 @@ key to a separate protected destination after your first backup:
 
 ```bash
 mkdir -m 700 -p /media/offline/opensigweave-recovery
-./export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
+./scripts/export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
 ```
 
 The target file must not exist. Keep the key on different storage, outside
@@ -167,6 +174,69 @@ recovery escrow. Existing explicit `BACKUP_AGE_RECIPIENT` with exactly one
 incomplete legacy configuration fails instead of generating a mismatched key.
 
 ## Updates — one terminal block
+
+### Verified updater bootstrap
+
+On a current `osw.sh` installation, the lifecycle command identifies the
+source channel and stages its updater toolchain before it evaluates deployment
+or migration gates; persisted deployment provenance is checked immediately
+after bootstrap. Beta source is taken from the exact
+approved `origin/beta` commit and each file is checked against its Git blob.
+Stable uses the latest published Stable bundle only after its GitHub asset
+digest and release revision have been verified. The updater, its lifecycle
+helpers and its direct dependencies are staged together under the private
+`.opensigweave/updater-toolchains/` directory. They run from that verified
+staging directory; the installed Git HEAD, Stable bundle manifest, Compose
+files, `.env`, credentials and persistent application data are left in place
+until the ordinary update transaction begins. The process-level deployment
+lock covers both bootstrap and the delegated updater. An environment marker
+prevents a bootstrap restart loop, and an interrupted or tampered stage blocks
+the operation rather than running partial code.
+
+An older Beta `osw.sh` cannot reach code that it does not contain. For that
+case, bootstrap once from the already approved Beta history. This does not
+switch branches or change Git HEAD. Run it from the installation directory;
+it refuses a dirty checkout, an unapproved origin or a Beta history that does
+not contain the installed commit. It stages the verified updater and continues
+directly into the requested update:
+
+```bash
+set -eu
+set -o pipefail
+cd /opt/OpenSigWeave
+origin=$(git remote get-url origin)
+case "$origin" in \
+  https://github.com/VeiglbergTech/OpenSigWeave.git|https://github.com/VeiglbergTech/OpenSigWeave|git@github.com:VeiglbergTech/OpenSigWeave.git|ssh://git@github.com/VeiglbergTech/OpenSigWeave.git) ;; \
+  *) echo "Unapproved Git origin" >&2; exit 1 ;; \
+esac
+test "$(git symbolic-ref --quiet --short HEAD)" = beta || { echo "Bootstrap requires the installed Beta branch" >&2; exit 1; }
+test -z "$(git status --porcelain --untracked-files=no)" || { echo "Tracked changes must be reviewed first" >&2; exit 1; }
+test "$(git rev-parse --is-shallow-repository)" != true || { echo "Shallow checkouts cannot prove release ancestry" >&2; exit 1; }
+git fetch --no-tags origin refs/heads/beta:refs/remotes/origin/beta
+target=$(git rev-parse refs/remotes/origin/beta)
+git merge-base --is-ancestor HEAD "$target" || { echo "Installed commit is not in approved Beta history" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git archive "$target" scripts | tar -x -C "$tmp"
+PYTHONPATH="$tmp${PYTHONPATH:+:$PYTHONPATH}" \
+  python3 "$tmp/scripts/updater_bootstrap.py" --root "$PWD" --channel beta \
+  --run-update update --beta
+```
+
+The bootstrap repeats the origin, ancestry, exact-commit and per-file checks
+under the installation lock before activating staged code. If ancestry cannot
+be proved, stop for review; do not switch branches or use a manual checkout to
+force the bootstrap. Older Stable bundles already use the published GitHub
+asset digest path in their existing `update.sh`; run that verified updater
+once to install the bundle's allowlisted updater files before deployment
+migrations:
+
+```bash
+./update.sh
+```
+
+From then on, use `./osw.sh update`. No Git branch bootstrap applies to
+Git-free Stable installations.
 
 **Stable/main release channel:**
 
@@ -314,7 +384,7 @@ configuration and manual database/file restore as described in
 ## Acceptance and limitations
 
 ```bash
-bash -n install.sh generate_config.sh update.sh export_backup_key.sh
+bash -n osw.sh generate_config.sh scripts/export_backup_key.sh
 python3 -m unittest discover -s tests -p test_deployment_manager.py -v
 python3 -m unittest discover -s tests -p test_backup_preupdate.py -v
 python3 -m unittest discover -s tests -p test_backup_engine.py -v

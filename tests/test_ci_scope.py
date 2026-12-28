@@ -8,7 +8,7 @@ from scripts.ci_scope import evaluate, main, required_for
 
 class ScopeTests(unittest.TestCase):
     def test_profile_selection_respects_only_relevant_unpromoted_changes(self):
-        self.assertTrue(required_for("postfix", ["adapters/postfix_milter.py"]))
+        self.assertTrue(required_for("postfix", ["adapters/postfix/milter.py"]))
         self.assertFalse(required_for("postfix", ["identity/registry.py"]))
         self.assertTrue(required_for("backend", ["identity/registry.py"]))
         self.assertTrue(required_for("backend", ["src/backup_engine.py"]))

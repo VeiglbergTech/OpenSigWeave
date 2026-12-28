@@ -4,6 +4,13 @@
 
 # OpenSigWeave – Open-Source Email Signature Manager
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](docs/UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 **Runtime migration (unreleased):** [Issue #79 migration status and evidence](docs/TUMBLEWEED_RUNTIME_MIGRATION.md). The development application-container image is being migrated from Debian to openSUSE Tumbleweed; **Debian and Ubuntu Docker hosts remain supported**. No released image, Alpine edition, production rollout or update is authorized by this draft migration. Published images retain their documented runtime until a verified release is approved.
 
 **Source layout:** Most internal Python helper modules now live under [`src/`](src/) while retaining their original import names. For local tests use `PYTHONPATH="$PWD:$PWD/src" python -m unittest discover -s tests -v`. The Docker image, GitHub Actions and root shell entrypoints set the corresponding paths automatically. See [source layout](docs/SOURCE_LAYOUT.md).
@@ -17,6 +24,36 @@
 Manage company-wide email signatures across multiple domains with a web-based signature editor, sender and domain rules, signature groups, rotation and scheduled campaigns. OpenSigWeave can resolve user information from **LDAP / Active Directory** and **Authentik / OIDC**, with configurable per-domain fallback attributes.
 
 The application runs with **Docker Compose**, **PostgreSQL** and **Python / FastAPI**. Its signature rendering engine is separated from mail-server adapters so support can be developed beyond Mailcow/Rspamd. OpenSigWeave is licensed under the [GNU GPL v3.0](LICENSE) and builds on the [original project by TylerHats](https://github.com/TylerHats/OpenSigWeave).
+
+
+## Architecture at a glance
+
+### Outbound mail
+
+```mermaid
+flowchart TD
+    C["Mail client or webmail"] -->|Authenticated SMTP submission| P["Mailcow · Postfix"]
+    P --> R["Rspamd adapter · signature insertion"]
+    R <-->|Render request / signature and CID assets| E["OpenSigWeave engine"]
+    R -->|Continue when policy allows| D["Mailcow · DKIM and delivery"]
+    D --> X["Recipient"]
+```
+
+### Administration and identity
+
+```mermaid
+flowchart TD
+    I["Authentik / OIDC or LDAP / Active Directory"]
+    A["Local emergency admin"]
+    I -->|Optional login| UI["OpenSigWeave web portal"]
+    A -->|Separate login| UI
+    I -->|Optional profile attributes| E["Signature engine"]
+    UI -->|Templates, domain rules, rotation| E
+```
+
+Mailcow handles the email itself; the engine returns signature data to the adapter rather than relaying the message. Rspamd applies the result to eligible outbound messages before DKIM signing. A temporary failure can stop delivery when signature enforcement requires it.
+
+Login and profile sources can be selected independently per domain, for example Authentik for sign-in and LDAP / Active Directory for signature attributes, with configured domain fallback values. LDAP live acceptance is still pending. The diagram describes the Mailcow integration design, not a production or client-compatibility certification. Other adapters are not shown; see [architecture and support boundaries](docs/ARCHITECTURE.md).
 
 > **Latest published release: [OpenSigWeave 2026.11-alpha](https://github.com/VeiglbergTech/OpenSigWeave/releases/tag/2026.11-alpha) (25 November 2026).** GitHub Actions successfully published the Docker image to GitHub Container Registry (GHCR) as `ghcr.io/veiglbergtech/opensigweave:2026.11-alpha` and the moving `:alpha` alias. This is an **early-access pre-release**, not a stable or production-certified version. Mailcow/SOGo, Authentik, rule selection, rotation, scheduling, CID images and selected failure/recovery cases have been tested in an isolated environment. LDAP, Outlook/Thunderbird and independent enforcement when both the Rspamd injector and its guard are missing still need testing. Read the [alpha release notes](docs/RELEASE_NOTES_v2026.11.md), [release acceptance checklist](docs/RELEASE_ACCEPTANCE_v2026.11.md) and [mail usage acceptance matrix](docs/MAIL_USAGE_ACCEPTANCE_MATRIX.md).
 
@@ -170,7 +207,7 @@ Update backups remain **optional**. If a configured backup fails, continuing req
 
 ## Documentation
 
-The in-repository documentation remains the current reference while the separate [OpenSigWeave documentation repository](https://github.com/VeiglbergTech/OpenSigWeave-Docs/tree/dev) is being prepared. The planned website, [docs.veiglbergtech.com](https://docs.veiglbergtech.com), is **not yet published**.
+The in-repository documentation remains the current reference while the separate [OpenSigWeave documentation repository](https://github.com/VeiglbergTech/OpenSigWeave-Docs/tree/dev) is being prepared. The planned website, [docs.example.com](https://docs.example.com), is **not yet published**.
 
 | Documentation | Description |
 | --- | --- |
@@ -180,6 +217,7 @@ The in-repository documentation remains the current reference while the separate
 | [Adapter architecture](docs/ADAPTERS.md) | Supported engine contract and adapter design |
 | [Backup and restore](docs/BACKUP_RESTORE_DESIGN.md) | Backup scope and recovery limits |
 | [Release and GHCR publishing](docs/RELEASE_PROCESS.md) | Alpha/beta/stable version tags, images and approval policy |
+| [Security-only release train](docs/SECURITY_RELEASE_TRAIN.md) | Stable CVE hotfixes (`YYYY.MM-secN`), dual-arch digest verification, rehearsal and rollback |
 
 ## Frequently asked questions about OpenSigWeave
 
@@ -213,7 +251,7 @@ The original project's **Rspamd signature injection engine** drew heavily on the
 
 ## Development, security and license
 
-The project uses exactly three Git branches: **`dev`** for development, **`beta`** for CI-verified code and **`main`** for explicitly approved releases. Release versions follow `YYYY.MM-alpha`, `YYYY.MM-alpha1`, `YYYY.MM-beta` and `YYYY.MM`. Moving GHCR image aliases are `alpha`, `beta` and `latest` (stable only). The image publishing CI never automatically approves `main`.
+The project uses three permanent Git branches: **`dev`** for development, **`beta`** for CI-verified code and **`main`** for explicitly approved releases (with short-lived `security/YYYY.MM-secN` security-patch PR branches cherry-picked cleanly from `dev` onto `main`). Release versions follow `YYYY.MM-alpha`, `YYYY.MM-alpha1`, `YYYY.MM-beta`, `YYYY.MM`, and security patches `YYYY.MM-sec1` / `YYYY.MM.1` (plus `-rehearsal1`). Moving GHCR image aliases are `alpha`, `beta`, `latest` (stable only), and `rehearsal`. The image publishing CI never automatically approves `main`.
 
 A separate, minimal main release installer format is under development. It
 removes the host Git requirement for **future releases with a verified release

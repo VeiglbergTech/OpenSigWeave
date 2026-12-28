@@ -4,7 +4,7 @@
 
 
 **Scope:** Prompt 04; read-only migration preflight and preservation verification.
-No production Mailcow / WAL-TEST-01 access, no schema rewrite, and no new
+No production Mailcow / OSW-TEST-01 access, no schema rewrite, and no new
 Alembic revision. This is not a two-host restore or a production upgrade.
 
 **Native HTTPS configuration transition:** `APP_WEB_MODE=native`, explicit HTTP/HTTPS ports and the separate persisted TLS volume are created only after a new interactive first-install selection. Existing deployments remain in proxy mode without a port/certificate rewrite. Database migrations must preserve credentials, source revision and already provisioned certificate state; a secure tested migration to native mode is a separate host acceptance task, not implicit in Alembic or `generate_config.sh --migrate`.
@@ -144,5 +144,5 @@ python -m unittest discover -s tests -p test_postgres_selection_concurrency.py -
 **Release acceptance remains blocked** until the full SHA-specific CI,
 realistic non-disposable app-upgrade dry run, complete assets/IDP/backups
 and signed Mailcow acceptance/restore tests are finished. This prompt does
-not authorize running tests on WAL-TEST-01, manipulating production keys or
+not authorize running tests on OSW-TEST-01, manipulating production keys or
 closing release-blocking issues.

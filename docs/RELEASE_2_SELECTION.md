@@ -2,7 +2,7 @@
 
 **Scope:** Framework-independent Engine and the native Mailcow Rspamd path.
 `dev` implementation, CI evidence is SHA-specific. This document does not
-certify real SMTP acceptance or authorize tests on WAL-TEST-01.
+certify real SMTP acceptance or authorize tests on OSW-TEST-01.
 
 ## Effective precedence
 

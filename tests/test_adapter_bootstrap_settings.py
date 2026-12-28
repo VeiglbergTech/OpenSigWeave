@@ -48,7 +48,7 @@ class BootstrapSettingsTests(unittest.TestCase):
             path = Path(name) / "legacy.db"
             env = dict(os.environ, DATABASE_URL="sqlite:///" + str(path))
             def alembic(*args):
-                return subprocess.run([sys.executable, "-m", "alembic", "-c", str(ROOT/"alembic.ini"), *args],
+                return subprocess.run([sys.executable, "-m", "alembic", "-c", str(ROOT/"deploy/alembic.ini"), *args],
                                       cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
             result = alembic("upgrade", "0026_additive_roles")
             self.assertEqual(result.returncode, 0, result.stderr)

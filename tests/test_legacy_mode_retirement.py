@@ -131,7 +131,7 @@ class LegacyModeRetirementTests(unittest.TestCase):
         runtime = "\n".join(
             (ROOT / path).read_text(encoding="utf-8")
             for path in (
-                "main.py",
+                "src/main.py",
                 "src/signature_catalog.py",
                 "core/engine_contract.py",
                 "core/engine_service.py",

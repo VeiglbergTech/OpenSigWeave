@@ -1,6 +1,6 @@
 -- Prompt 05: configurable input/output MIME resource limits.
 -- All 99-MiB payloads below are virtual Rspamd-style userdata.
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_logger"] = function()
   return {errx = function() end, infox = function() end, warnx = function() end}
 end
@@ -115,7 +115,7 @@ local function load(opts)
     max_message_size_mib = opts.input, max_output_size_mib = opts.output,
   }
   _G.adapter_callback = nil
-  dofile("rspamd/opensigweave.lua")
+  dofile("adapters/mailcow/rspamd/opensigweave.lua")
   return _G.adapter_callback
 end
 for _, entry in ipairs({

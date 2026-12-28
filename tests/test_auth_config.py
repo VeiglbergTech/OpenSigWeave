@@ -28,7 +28,7 @@ os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("correct hor
 
 import main
 from database import Base
-from models import IdentityCacheDB, IdentityProviderDB, OIDCGroupRoleMappingDB
+from models import IdentityCacheDB, IdentityProviderDB, OIDCGroupRoleMappingDB, IdPBrowserSessionPolicyDB
 
 
 class AuthenticationConfigurationTests(unittest.TestCase):
@@ -177,6 +177,9 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
             # provider. A fresh deployment has no browser-created admin.
             if model is main.LocalAdminDB:
                 return None
+            if model is IdPBrowserSessionPolicyDB:
+                return SimpleNamespace(duration_seconds=3600, offer_remember_me=False,
+                                       remember_duration_seconds=28800)
             return self.provider
 
     def _request(self, email, password=""):
@@ -481,6 +484,9 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
         self.db.add_all([provider, domain, OIDCGroupRoleMappingDB(
             id="a" * 32, provider_id="oidc-main", group_value="engineering",
             role="signature_user", is_enabled=True,
+        ), IdPBrowserSessionPolicyDB(
+            provider_id="oidc-main", duration_seconds=3600, offer_remember_me=False,
+            remember_duration_seconds=28800,
         )])
         self.db.commit()
 

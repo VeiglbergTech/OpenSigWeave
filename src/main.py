@@ -23,10 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 from typing import List, Optional, Literal
 
 from dotenv import load_dotenv
+from core.oidc_logout import correlation_hash, validate_logout_token, revoke_logout_event
+from core.pending_browser_auth import (
+    start_pending_authentication, consume_pending_authentication, safe_return_path,
+)
 from core.browser_session import (
     BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
-    read_browser_settings, finish_browser_login, browser_session_allowed,
-    browser_session_record_valid, revoke_browser_session,
+    read_browser_settings, read_provider_session_policy, session_policy_for_user,
+    finish_browser_login, browser_session_allowed,
+    browser_session_record_valid, revoke_browser_session, constrain_issued_sessions,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -50,12 +55,12 @@ from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
+from models import (IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, IdPBrowserSessionPolicyDB, BrowserSessionDB, PendingBrowserAuthenticationDB)
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
 from fastapi.exceptions import RequestValidationError
 from core import adapter_setup_errors as setup_errors
 from core.adapter_management import (HostSettings, CommandRequest, host_settings,
-                                     legacy_summary, command_options, install_command, local_command)
+                                     legacy_summary, command_options, command_blocker_code, install_command, local_command)
 from core.adapter_release_selection import engine_identity, resolve_release
 from core.adapter_runtime import RuntimeReport, desired_config, managed_adapter_settings, is_runtime_record, receive_runtime, summarize_runtime, unique_fields
 from core.adapter_status import AdapterStatusReport, receive as receive_adapter_status
@@ -608,7 +613,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Enforce a strict script policy on password and first-run setup pages.
         # The interactive CKEditor/Alpine portal stays report-only until its
         # dynamic styles and CSP-compatible controls are regression-tested.
-        if request.url.path in {"/login", "/setup"}:
+        if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; script-src 'self'; script-src-attr 'none'; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -643,7 +648,7 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
             if not expected or not supplied or not hmac.compare_digest(expected, supplied):
                 if request.url.path in setup_errors.PATHS:
                     return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
-                return JSONResponse({"detail": "CSRF validation failed"}, status_code=403)
+                return JSONResponse({"detail": "CSRF validation failed"}, status_code=403, headers=diagnostic_headers("OSW-AUTH-002"))
         return await call_next(request)
 
 
@@ -660,7 +665,10 @@ def _browser_policy_with_remember_setting(user: dict) -> tuple[bool, bool]:
     other ASGI requests from completing and returning their connections.
     """
     with SessionLocal() as db:
-        settings = read_browser_settings(db)
+        try:
+            settings = session_policy_for_user(db, user)
+        except ValueError:
+            return False, False  # Deleted/disabled IdP never inherits local policy.
         valid = (browser_session_allowed(user, settings)
                  and browser_session_record_valid(db, user))
         return valid, settings["offer_remember_me"]
@@ -687,11 +695,11 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
                     valid, offer_remember_me = await to_thread.run_sync(
                         _browser_policy_with_remember_setting, user
                     )
-                    if valid and not offer_remember_me:
-                        request.session.pop("remember_me", None)
+                    # Remember-me deactivation is enforced by the current
+                    # shorter policy, without changing any issued expiry.
                 except SQLAlchemyError as exc:
                     logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
-                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503, headers=diagnostic_headers("OSW-AUTH-004"))
             if not valid:
                 request.session.clear()
                 if request.url.path == "/login":
@@ -728,7 +736,7 @@ class ManagedSessionGuardMiddleware(BaseHTTPMiddleware):
                     current = await to_thread.run_sync(_managed_session_is_current, user)
                 except SQLAlchemyError as exc:
                     logger.error("Managed session validation unavailable (%s)", type(exc).__name__)
-                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503)
+                    return JSONResponse({"detail": "Session verification unavailable"}, status_code=503, headers=diagnostic_headers("OSW-AUTH-004"))
                 if not current:
                     request.session.clear()
                     return JSONResponse({"detail": "Authentication required"}, status_code=401)
@@ -821,6 +829,9 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BackupSnapshotGateMiddleware)
 # Direct Uvicorn delivery also supports gzip; proxies must preserve Vary.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+# Outermost API error references preserve the existing response contracts.
+from core.error_registry import ApiErrorReferenceMiddleware, diagnostic_headers, ENGINE_CODES, new_reference
+app.add_middleware(ApiErrorReferenceMiddleware)
 
 templates = Jinja2Templates(directory="templates")
 templates.env.globals["static_version"] = static_asset_revision
@@ -854,7 +865,7 @@ def signature_asset(asset_name: str):
     try:
         path = signature_file_store.image_path(asset_name)
     except SignatureStorageError:
-        raise HTTPException(status_code=404, detail="Signature image not found")
+        raise HTTPException(status_code=404, detail="Signature image not found", headers=diagnostic_headers("OSW-SIG-001"))
     return FileResponse(
         path,
         media_type=signature_file_store.image_media_type(asset_name),
@@ -894,7 +905,7 @@ def _bundled_branding_response(*, favicon: bool = False, request: Request | None
     """Serve only bundled files; conditional requests avoid repeated transfers."""
     path = BUILTIN_FAVICON_PATH if favicon and BUILTIN_FAVICON_PATH.is_file() else BUILTIN_LOGO_PATH
     if not path.is_file():
-        raise HTTPException(status_code=404, detail="Bundled branding image is not configured")
+        raise HTTPException(status_code=404, detail="Bundled branding image is not configured", headers=diagnostic_headers("OSW-BRD-001"))
     media_type = {
         ".svg": "image/svg+xml",
         ".png": "image/png",
@@ -953,10 +964,10 @@ def session_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Authentication required")
     email = user.get("email")
     if not isinstance(email, str) or len(email) > 254 or email.count("@") != 1 or any(ch.isspace() for ch in email):
-        raise HTTPException(status_code=401, detail="A valid account email is required")
+        raise HTTPException(status_code=401, detail="A valid account email is required", headers=diagnostic_headers("OSW-AUTH-005"))
     local, domain = email.rsplit("@", 1)
     if not local or not domain or "." not in domain:
-        raise HTTPException(status_code=401, detail="A valid account email is required")
+        raise HTTPException(status_code=401, detail="A valid account email is required", headers=diagnostic_headers("OSW-AUTH-005"))
     return user
 
 
@@ -986,7 +997,8 @@ def required_admin_capability(path: str, method: str = "GET") -> AccessCapabilit
     if path.startswith(("/api/admin/exports", "/api/admin/imports")):
         return AccessCapability.IMPORT_EXPORT
     if path.startswith(("/api/admin/identity-providers", "/api/admin/oidc-",
-                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-")):
+                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-",
+                        "/api/admin/local-browser-session-settings")):
         return AccessCapability.PROVIDER_CONFIG
     # User-directory enumeration, identity settings, mail adapters, branding,
     # domains and unknown admin endpoints stay exclusive to full admins.
@@ -1010,7 +1022,7 @@ def require_capability(request: Request, capability: AccessCapability) -> None:
 def require_signature_user(request: Request) -> dict:
     user = session_user(request)
     if not has_permission(roles_from_session(user), AccessCapability.PERSONAL_READ):
-        raise HTTPException(status_code=403, detail="Personal signature access required")
+        raise HTTPException(status_code=403, detail="Personal signature access required", headers=diagnostic_headers("OSW-AUTH-006"))
     return user
 
 
@@ -1018,7 +1030,7 @@ def require_portal_user(request: Request) -> dict:
     user = session_user(request)
     roles = roles_from_session(user)
     if not roles:
-        raise HTTPException(status_code=403, detail="Portal role required")
+        raise HTTPException(status_code=403, detail="Portal role required", headers=diagnostic_headers("OSW-AUTH-007"))
     return user
 
 
@@ -1034,7 +1046,7 @@ def normalize_domain(value: str) -> str:
         or not all(ch.isalnum() or ch == "-" for ch in label)
         for label in normalized.split(".")
     ):
-        raise HTTPException(status_code=422, detail="Invalid domain name")
+        raise HTTPException(status_code=422, detail="Invalid domain name", headers=diagnostic_headers("OSW-DOM-001"))
     return normalized
 
 # --- Web UI Routes ---
@@ -1074,7 +1086,6 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "csrf_token": csrf_token,
         "error": error,
         "oidc_providers": configured_login_providers(db),
-        "offer_remember_me": read_browser_settings(db)["offer_remember_me"],
         **brand,
     }, status_code=status_code)
 
@@ -1164,7 +1175,7 @@ def _require_secure_browser_setup(request: Request) -> None:
     # Uvicorn only accepts forwarded protocol headers from explicitly trusted
     # proxy IPs (see Dockerfile / TRUSTED_PROXY_CIDRS).
     if request.url.scheme != "https":
-        raise HTTPException(status_code=403, detail="Browser administrator setup requires HTTPS")
+        raise HTTPException(status_code=403, detail="Browser administrator setup requires HTTPS", headers=diagnostic_headers("OSW-BST-007"))
 
 
 @app.get("/setup")
@@ -1178,7 +1189,7 @@ def browser_admin_setup(request: Request, db: Session = Depends(get_db)):
 @app.post("/setup")
 async def submit_browser_admin_setup(request: Request, db: Session = Depends(get_db)):
     if not _web_admin_setup_pending(db):
-        raise HTTPException(status_code=404, detail="Setup unavailable")
+        raise HTTPException(status_code=404, detail="Setup unavailable", headers=diagnostic_headers("OSW-BST-008"))
     _require_secure_browser_setup(request)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         raise HTTPException(status_code=415, detail="Setup form must be URL encoded")
@@ -1215,7 +1226,7 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
     except IntegrityError:
         db.rollback()
         # Concurrent first-run submission must never replace a created admin.
-        raise HTTPException(status_code=409, detail="Setup already completed") from None
+        raise HTTPException(status_code=409, detail="Setup already completed", headers=diagnostic_headers("OSW-BST-009")) from None
     request.session.clear()
     request.session["user"] = {
         "sub": f"local-admin:{email}", "email": email,
@@ -1223,15 +1234,131 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
         "groups": ["signature-admins", "signature-users"],
         "attributes": {}, "auth_source": "local",
     }
-    finish_browser_login(request.session, read_browser_settings(db), db=db)
+    return _finish_authenticated_signin(request, db, redirect_path="/admin/system")
+
+
+def _finish_authenticated_signin(request: Request, db: Session, *, redirect_path: str = "/"):
+    """All sign-in methods finalize through one server-verified policy."""
+    identity = request.session.get("user")
+    if not isinstance(identity, dict) or not session_is_active(identity):
+        raise ValueError("No verified browser login")
+    settings = session_policy_for_user(db, identity)
+    redirect_path = safe_return_path(redirect_path)
+    if settings["offer_remember_me"]:
+        start_pending_authentication(request.session, db, identity, session_secret,
+                                     redirect_path=redirect_path)
+        return RedirectResponse("/login/stay-signed-in", status_code=303)
+    request.session.clear()
+    request.session["user"] = identity
+    finish_browser_login(request.session, settings, db=db)
     request.session["csrf_token"] = secrets.token_urlsafe(32)
-    return RedirectResponse(url="/admin/system", status_code=303)
+    return RedirectResponse(redirect_path, status_code=303)
+
+
+@app.get("/login/stay-signed-in")
+async def stay_signed_in_page(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    ticket = request.session.get("pending_browser_auth")
+    csrf = request.session.get("pending_browser_csrf")
+    if not isinstance(ticket, str) or not isinstance(csrf, str):
+        return RedirectResponse("/login", status_code=303)
+    try:
+        from models import PendingBrowserAuthenticationDB
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None or row.expires_at <= int(datetime.now(timezone.utc).timestamp()):
+            raise ValueError("Pending authentication expired")
+        settings = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if not settings["offer_remember_me"]:
+            # Changed while the user was answering: require a fresh login rather
+            # than silently granting a new, unrequested session duration.
+            raise ValueError("The session policy has changed")
+    except (ValueError, UnicodeError):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+    def duration_label(seconds):
+        if seconds >= 86400:
+            days = seconds // 86400
+            return f"{days} day" + ("s" if days != 1 else "")
+        if seconds >= 3600:
+            hours = seconds // 3600
+            return f"{hours} hour" + ("s" if hours != 1 else "")
+        minutes = seconds // 60
+        return f"{minutes} minute" + ("s" if minutes != 1 else "")
+    return templates.TemplateResponse(request, "stay_signed_in.html", {
+        "request": request, "csrf_token": csrf,
+        "standard_duration": duration_label(settings["duration_seconds"]),
+        "remember_duration": duration_label(settings["remember_duration_seconds"]),
+        **branding_context(db),
+    }, headers={"Cache-Control": "no-store, private"})
+
+
+@app.post("/login/stay-signed-in")
+async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(status_code=415, detail="Invalid confirmation form")
+    raw = await request.body()
+    if len(raw) > 2048:
+        raise HTTPException(status_code=413, detail="Confirmation form too large")
+    try:
+        parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=4)
+        if any(len(v) != 1 for v in parsed.values()):
+            raise ValueError("Repeated confirmation field")
+        csrf = parsed.get("csrf_token", [""])[0]
+        selection = parsed.get("selection", [""])[0]
+        # Verify the pending browser binding and CSRF before granting access.
+        ticket = request.session.get("pending_browser_auth")
+        from models import PendingBrowserAuthenticationDB
+        if not isinstance(ticket, str):
+            raise ValueError("No pending authentication")
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None:
+            raise ValueError("Pending authentication not found")
+        policy = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if selection == "remember" and not policy["offer_remember_me"]:
+            raise ValueError("Extended session is no longer available")
+        identity, redirect_path, remember = consume_pending_authentication(
+            request.session, db, session_secret, csrf, selection, commit=False)
+        if identity.get("auth_source") in {"ldap", "oidc"}:
+            if not managed_login_still_authorized(db, identity):
+                raise ValueError("Identity provider authorization changed")
+        # Re-read in case the policy changed during the pending request.
+        policy = session_policy_for_user(db, identity)
+        if remember and not policy["offer_remember_me"]:
+            raise ValueError("Extended session disabled")
+        request.session["user"] = identity
+        finish_browser_login(request.session, policy, db=db, remember=remember)
+        request.session["csrf_token"] = secrets.token_urlsafe(32)
+        return RedirectResponse(redirect_path, status_code=303)
+    except (ValueError, UnicodeError, KeyError, TypeError):
+        db.rollback()
+        # A failed confirmation requires a fresh login, even if the issuance
+        # transaction rolled back after successfully consuming the ticket.
+        if isinstance(locals().get("ticket"), str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            from models import PendingBrowserAuthenticationDB
+            db.query(PendingBrowserAuthenticationDB).filter(
+                PendingBrowserAuthenticationDB.token_hash == hashlib.sha256(ticket.encode("ascii")).hexdigest()
+            ).delete(synchronize_session=False)
+            db.commit()
+        request.session.clear()
+        reference = new_reference()
+        logger.warning("Pending authentication rejected: code=OSW-AUTH-003 reference=%s", reference)
+        return RedirectResponse("/login?error=authentication_failed", status_code=303,
+                                headers={**diagnostic_headers("OSW-AUTH-003"),
+                                         "X-OSW-Correlation-ID": reference,
+                                         "Cache-Control": "no-store, private"})
 
 
 @app.get("/login")
 async def login(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse(url="/", status_code=303)
+    if request.session.get("pending_browser_auth"):
+        return RedirectResponse(url="/login/stay-signed-in", status_code=303)
     if _web_admin_setup_pending(db):
         return RedirectResponse("/setup", status_code=303)
     return login_page(
@@ -1250,12 +1377,7 @@ async def managed_oidc_login(provider_id: str, request: Request, db: Session = D
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
     try:
         client, config = managed_oidc_client(provider_id)
-        settings = read_browser_settings(db)
-        remember = (settings["offer_remember_me"]
-                    and getattr(request, "query_params", {}).get("remember_me") == "1")
         request.session["pending_managed_login"] = {"provider_id": provider_id}
-        if remember:
-            request.session["pending_managed_login"]["remember_me"] = True
         return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
     except Exception as exc:
         logger.warning("Managed OIDC sign-in could not start (%s)", type(exc).__name__)
@@ -1272,8 +1394,6 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     except (UnicodeDecodeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid login form")
     form = {key: values[0] for key, values in form_data.items() if values}
-    session_settings = read_browser_settings(db)
-    remember_requested = bool(session_settings["offer_remember_me"] and form.get("remember_me") == "on")
     expected_csrf = request.session.pop("login_csrf", None)
     supplied_csrf = form.get("csrf_token", "")
     if (
@@ -1309,9 +1429,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
-        finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
-        return RedirectResponse(url="/", status_code=303)
+        return _finish_authenticated_signin(request, db)
 
     email_domain = submitted_email.rsplit("@", 1)[1]
     domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email_domain).first()
@@ -1361,16 +1479,13 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "auth_provider_id": provider_id,
                 "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
-            finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-            request.session["csrf_token"] = secrets.token_urlsafe(32)
-            return RedirectResponse(url="/", status_code=303)
+            return _finish_authenticated_signin(request, db)
         if provider_meta.provider_type in {"authentik", "oidc"}:
             try:
                 client, config = managed_oidc_client(provider_id)
                 request.session["pending_managed_login"] = {
                     "email": submitted_email,
                     "provider_id": provider_id,
-                    **({"remember_me": True} if remember_requested else {}),
                 }
                 return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
             except Exception as exc:
@@ -1484,14 +1599,10 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
+            "oidc_subject_hash": correlation_hash(user["sub"]),
+            "oidc_sid_hash": correlation_hash(user["sid"]) if user.get("sid") else None,
             "issued_at": issued_at,
-            "auth_expires_at": expires_at,
         }
-        finish_browser_login(
-            request.session, read_browser_settings(db), db=db,
-            remember=pending.get("remember_me") is True,
-        )
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
     except Exception as exc:
         logger.warning(
             "Managed OIDC callback rejected for provider %s (reason=%s, type=%s)",
@@ -1499,7 +1610,37 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         )
         request.session.clear()
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
-    return RedirectResponse(url="/", status_code=303)
+    return _finish_authenticated_signin(request, db)
+
+
+@app.post("/auth/{provider_id}/backchannel-logout")
+async def oidc_backchannel_logout(provider_id: str, request: Request, db: Session = Depends(get_db)):
+    """Unauthenticated transport; the signed logout token authenticates the IdP."""
+    try:
+        provider = db.get(IdentityProviderDB, provider_id)
+        if provider is None or not provider.is_enabled or provider.provider_type not in {"oidc", "authentik"}:
+            raise ValueError("Unknown logout provider")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise ValueError("Invalid logout content type")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 20000:
+                raise ValueError("Logout request too large")
+        form = parse_qs(raw.decode("utf-8"), strict_parsing=True, max_num_fields=1)
+        if set(form) != {"logout_token"} or len(form["logout_token"]) != 1:
+            raise ValueError("Invalid logout form")
+        client, config = managed_oidc_client(provider_id)
+        metadata = await client.load_server_metadata()
+        jwks = await client.fetch_jwk_set()
+        event = validate_logout_token(form["logout_token"][0], metadata, jwks, config["OIDC_CLIENT_ID"])
+        revoke_logout_event(db, provider_id, event)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("OIDC logout rejected (%s)", type(exc).__name__)
+        return JSONResponse({"error": "invalid_request"}, status_code=400,
+                            headers={**diagnostic_headers("OSW-REQ-001"), "Cache-Control": "no-store"})
+    return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 
 app.add_api_route("/auth/{provider_id}", managed_oidc_callback, methods=["GET"], name="managed_oidc_callback")
@@ -1517,7 +1658,7 @@ async def logout(request: Request):
         except SQLAlchemyError as exc:
             logger.error("Browser session revocation failed (%s)", type(exc).__name__)
             request.session.clear()
-            return JSONResponse({"detail": "Server could not revoke the browser session"}, status_code=503)
+            return JSONResponse({"detail": "Server could not revoke the browser session"}, status_code=503, headers=diagnostic_headers("OSW-DB-003"))
     request.session.clear()
 
     if auth_source == "oidc" and provider_id:
@@ -1625,14 +1766,14 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
         return RedirectResponse(url=target, status_code=303)
     if path == "/user":
         if not is_user:
-            raise HTTPException(status_code=403, detail="Personal signature access required")
+            raise HTTPException(status_code=403, detail="Personal signature access required", headers=diagnostic_headers("OSW-AUTH-006"))
         if request.query_params.get("view") == "admin" and is_admin:
             legacy_section = canonical_admin_section(request.query_params.get("section"))
             target = legacy_section if legacy_section in allowed_sections else allowed_sections[0]
             return RedirectResponse(url="/admin/" + target, status_code=303)
     else:
         if not is_admin:
-            raise HTTPException(status_code=403, detail="Administrative capability required")
+            raise HTTPException(status_code=403, detail="Administrative capability required", headers=diagnostic_headers("OSW-AUTH-008"))
         if section is None and path == "/admin" and "system" not in allowed_sections:
             return RedirectResponse(url="/admin/" + allowed_sections[0], status_code=303)
         if section is not None:
@@ -1640,14 +1781,14 @@ async def _render_portal_page(request: Request, db: Session, section: str | None
             if canonical is None:
                 raise HTTPException(status_code=404, detail="Unknown administrator section")
             if canonical not in allowed_sections:
-                raise HTTPException(status_code=403, detail="Section access denied")
+                raise HTTPException(status_code=403, detail="Section access denied", headers=diagnostic_headers("OSW-AUTH-009"))
             if canonical != section:
                 return RedirectResponse(url="/admin/" + canonical, status_code=303)
         if request.query_params.get("section"):
             canonical = canonical_admin_section(request.query_params.get("section"))
             if canonical:
                 if canonical not in allowed_sections:
-                    raise HTTPException(status_code=403, detail="Section access denied")
+                    raise HTTPException(status_code=403, detail="Section access denied", headers=diagnostic_headers("OSW-AUTH-009"))
                 return RedirectResponse(url="/admin/" + canonical, status_code=303)
 
     brand = branding_context(db)
@@ -1749,30 +1890,138 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         for item in domains
     ]
 
+def _authorize_adapter_request(
+    db: Session,
+    x_engine_key: Optional[str],
+    *,
+    required_scope: str,
+    adapter_id: Optional[str] = None,
+):
+    """Authenticate an adapter via per-adapter credential (preferred) or legacy ENGINE_API_KEY."""
+    from core.adapter_registration import verify_adapter_credential
+    cred = verify_adapter_credential(
+        db,
+        x_engine_key,
+        required_scope=required_scope,
+        adapter_id=adapter_id,
+    )
+    if cred is not None:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+        return "adapter", cred
+    if ENGINE_API_KEY and hmac.compare_digest(
+        (x_engine_key or "").encode("utf-8"),
+        ENGINE_API_KEY.encode("utf-8"),
+    ):
+        return "legacy", None
+    return None, None
+
+
+class AdapterRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(min_length=32, max_length=256)
+    target_root: Optional[str] = Field(default=None, max_length=512)
+    adapter_type: str = Field(default="mailcow_rspamd", max_length=32)
+
+
+@app.post("/api/v1/adapter/register")
+def register_adapter(
+    payload: AdapterRegisterRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Atomically redeem a short-lived single-use registration token for dedicated adapter credentials."""
+    from core.adapter_registration import RegistrationError, redeem_registration_token
+    response.headers["Cache-Control"] = "no-store, private"
+    try:
+        cred, raw_secret = redeem_registration_token(
+            db,
+            payload.token,
+            target_root=payload.target_root,
+            adapter_type=payload.adapter_type,
+        )
+        db.commit()
+    except RegistrationError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.message,
+            headers=diagnostic_headers(exc.code),
+        ) from None
+    return {
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+        "adapter_credential": raw_secret,
+        "adapter_type": cred.adapter_type,
+        "target_root": cred.target_root,
+    }
+
+
+@app.post("/api/v1/adapter/revoke")
+def self_revoke_adapter(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Allow an adapter to revoke only its own dedicated credential during uninstall --all."""
+    from core.adapter_registration import self_revoke_adapter_credential
+    response.headers["Cache-Control"] = "no-store, private"
+    cred = self_revoke_adapter_credential(db, x_engine_key)
+    if cred is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or already revoked adapter credential",
+            headers=diagnostic_headers("OSW-ADP-027"),
+        )
+    db.commit()
+    return {
+        "revoked": True,
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+    }
+
+
 @app.get("/api/v1/engine/compatibility")
-def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_compatibility(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Minimal authenticated release facts for adapter compatibility checks."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:compatibility", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
+        raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     tag, revision, _ = engine_identity()
     if not tag:
-        raise HTTPException(status_code=503, detail="Verified release identity unavailable")
+        raise HTTPException(status_code=503, detail="Verified release identity unavailable", headers=diagnostic_headers("OSW-ADP-008"))
     response.headers["Cache-Control"] = "no-store, private"
     return {"schema_version": 1, "engine_version": tag, "source_commit": revision,
             "engine_api": "v1", "policy_write": "v2"}
 
 
 @app.get("/api/v1/engine/adapter-manifest")
-def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_manifest(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Authenticated source inventory; staged, not an installation authorization."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:manifest", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
+        raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.adapter_build_manifest import load_build_manifest
     try:
         manifest = load_build_manifest()
     except (OSError, ValueError):
-        raise HTTPException(status_code=503, detail="Adapter source inventory unavailable") from None
+        raise HTTPException(status_code=503, detail="Adapter source inventory unavailable", headers=diagnostic_headers("OSW-ADP-009")) from None
     response.headers["Cache-Control"] = "no-store, private"
     return manifest
 
@@ -1788,27 +2037,40 @@ def _desired_mailcow_config(row):
 
 
 @app.get("/api/v1/engine/adapter-config")
-def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Header(None),
-                          db: Session = Depends(get_db)):
+def engine_adapter_config(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Read desired configuration only; never return the shared API key."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:config", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
+        raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     try:
         config = _desired_mailcow_config(db.get(SystemSetupDB, 1))
     except (ValueError, TypeError, AttributeError):
-        raise HTTPException(status_code=409, detail="Mailcow configuration incomplete or invalid") from None
+        raise HTTPException(status_code=409, detail="Mailcow configuration incomplete or invalid", headers=diagnostic_headers("OSW-ADP-010")) from None
     response.headers["Cache-Control"] = "no-store, private"
     return config
 
 
 @app.post("/api/v1/engine/adapter-status")
-async def report_adapter_status(request: Request, response: Response,
-                                x_engine_key: Optional[str] = Header(None),
-                                db: Session = Depends(get_db)):
+async def report_adapter_status(
+    request: Request,
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Bounded self-report only; never execute host actions or grant mailflow proof."""
-    if not ENGINE_API_KEY or not hmac.compare_digest((x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    auth_kind, cred = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:status", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
+        raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     # Authenticate before parsing and never echo invalid report values.
     try:
         raw = await request.body()
@@ -1819,13 +2081,15 @@ async def report_adapter_status(request: Request, response: Response,
             raise ValueError("invalid report")
         report = (RuntimeReport if value.get("schema_version") == 2 else AdapterStatusReport).model_validate(value)
     except (ValueError, TypeError, UnicodeError, RecursionError):
-        raise HTTPException(status_code=422, detail="Invalid adapter status report") from None
+        raise HTTPException(status_code=422, detail="Invalid adapter status report", headers=diagnostic_headers("OSW-ADP-011")) from None
     def persist():
         row = db.query(SystemSetupDB).filter(SystemSetupDB.id == 1).with_for_update().one_or_none()
         if row is None or row.mail_server != "mailcow_rspamd":
-            raise HTTPException(status_code=409, detail="Mailcow adapter not configured")
+            raise HTTPException(status_code=409, detail="Mailcow adapter not configured", headers=diagnostic_headers("OSW-ADP-012"))
         try:
             settings = host_settings(row.adapter_bootstrap)
+            if cred is not None and cred.target_root != settings.root:
+                raise ValueError("Adapter credential target root mismatch")
             now = datetime.now(timezone.utc).timestamp()
             if isinstance(report, RuntimeReport):
                 record, status = receive_runtime(row.adapter_status_report, report,
@@ -1836,7 +2100,7 @@ async def report_adapter_status(request: Request, response: Response,
                 record, status = receive_adapter_status(row.adapter_status_report, report,
                                                          expected_root=settings.root, now=int(now))
         except (ValueError, TypeError, KeyError, AttributeError):
-            raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock") from None
+            raise HTTPException(status_code=409, detail="Adapter report rejected; review configuration and host clock", headers=diagnostic_headers("OSW-ADP-013")) from None
         row.adapter_status_report = record
         db.commit()
         return status
@@ -1851,12 +2115,15 @@ def download_domain_failure_policy(
     request: Request,
     response: Response,
     x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
     db: Session = Depends(get_db),
 ):
     """Authenticated, no-store snapshot for mailserver-local fail-open exemptions."""
-    authorized_adapter = bool(ENGINE_API_KEY) and hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY)
-    if not authorized_adapter and not is_admin_user(request):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:policy", adapter_id=x_adapter_id
+    )
+    if not auth_kind and not is_admin_user(request):
+        raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.domain_failure_policy import build_snapshot
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -1870,7 +2137,7 @@ def create_domain(domain: DomainCreate, request: Request, db: Session = Depends(
     normalized_domain = normalize_domain(domain.domain_name)
     for provider_id in (domain.identity_provider_id, domain.authentication_provider_id):
         if provider_id and db.get(IdentityProviderDB, provider_id) is None:
-            raise HTTPException(status_code=422, detail="Identity provider not found")
+            raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     db_domain = DomainDB(domain_name=normalized_domain, is_active=domain.is_active, signature_required=domain.signature_required, inline_image_mode=domain.inline_image_mode, identity_provider_id=domain.identity_provider_id, authentication_provider_id=domain.authentication_provider_id, fallback_values=domain.fallback_values or {})
     db.add(db_domain)
     db.commit()
@@ -1900,11 +2167,11 @@ def update_domain(domain_id: int, domain_update: DomainUpdate, request: Request,
         db_domain.template_html = sanitize_signature_html(domain_update.template_html)
     if "identity_provider_id" in domain_update.model_fields_set:
         if domain_update.identity_provider_id and db.get(IdentityProviderDB, domain_update.identity_provider_id) is None:
-            raise HTTPException(status_code=422, detail="Identity provider not found")
+            raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
         db_domain.identity_provider_id = domain_update.identity_provider_id
     if "authentication_provider_id" in domain_update.model_fields_set:
         if domain_update.authentication_provider_id and db.get(IdentityProviderDB, domain_update.authentication_provider_id) is None:
-            raise HTTPException(status_code=422, detail="Authentication provider not found")
+            raise HTTPException(status_code=422, detail="Authentication provider not found", headers=diagnostic_headers("OSW-IDP-002"))
         db_domain.authentication_provider_id = domain_update.authentication_provider_id
     db.commit()
     return {"status": "success"}
@@ -1923,10 +2190,10 @@ def delete_domain(domain_id: int, request: Request, db: Session = Depends(get_db
 def assign_domain_identity_provider(domain_id: int, payload: dict, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
     domain = db.get(DomainDB, domain_id)
-    if domain is None: raise HTTPException(status_code=404, detail="Domain not found")
+    if domain is None: raise HTTPException(status_code=404, detail="Domain not found", headers=diagnostic_headers("OSW-DOM-002"))
     provider_id = payload.get("identity_provider_id")
     if provider_id is not None and (not isinstance(provider_id, str) or db.get(IdentityProviderDB, provider_id) is None):
-        raise HTTPException(status_code=422, detail="Identity provider not found")
+        raise HTTPException(status_code=422, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     domain.identity_provider_id = provider_id
     db.commit()
     return {"domain_id": domain_id, "identity_provider_id": provider_id}
@@ -1938,10 +2205,10 @@ def assign_domain_authentication_provider(domain_id: int, payload: dict, request
         raise HTTPException(status_code=403, detail="Admins only")
     domain = db.get(DomainDB, domain_id)
     if domain is None:
-        raise HTTPException(status_code=404, detail="Domain not found")
+        raise HTTPException(status_code=404, detail="Domain not found", headers=diagnostic_headers("OSW-DOM-002"))
     provider_id = payload.get("authentication_provider_id")
     if provider_id is not None and (not isinstance(provider_id, str) or db.get(IdentityProviderDB, provider_id) is None):
-        raise HTTPException(status_code=422, detail="Authentication provider not found")
+        raise HTTPException(status_code=422, detail="Authentication provider not found", headers=diagnostic_headers("OSW-IDP-002"))
     domain.authentication_provider_id = provider_id
     db.commit()
     return {"domain_id": domain_id, "authentication_provider_id": provider_id}
@@ -2036,10 +2303,10 @@ def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depen
     domain_part = email.rsplit("@", 1)[-1]
     domain_obj = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_part).first()
     if not domain_obj or not domain_obj.is_active or not domain_obj.allow_overrides:
-        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain")
+        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain", headers=diagnostic_headers("OSW-SIG-002"))
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     if override and override.is_disabled:
-        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator")
+        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator", headers=diagnostic_headers("OSW-SIG-003"))
     safe_html = sanitize_signature_html(req.html_content)
     if override:
         override.html_content_source = req.html_content
@@ -2056,10 +2323,10 @@ def delete_my_signature(request: Request, db: Session = Depends(get_db)):
     domain_part = email.rsplit("@", 1)[-1]
     domain_obj = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_part).first()
     if not domain_obj or not domain_obj.is_active or not domain_obj.allow_overrides:
-        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain")
+        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain", headers=diagnostic_headers("OSW-SIG-002"))
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     if override and override.is_disabled:
-        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator")
+        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator", headers=diagnostic_headers("OSW-SIG-003"))
     if override:
         db.delete(override)
         db.commit()
@@ -2091,7 +2358,7 @@ def _oidc_mapping_admin(request: Request) -> None:
 def _oidc_mapping_provider(db: Session, provider_id: str) -> None:
     provider = db.get(IdentityProviderDB, provider_id)
     if provider is None or provider.provider_type not in {"authentik", "oidc", "ldap"}:
-        raise HTTPException(status_code=422, detail="An existing identity provider is required")
+        raise HTTPException(status_code=422, detail="An existing identity provider is required", headers=diagnostic_headers("OSW-IDP-003"))
 
 
 def _oidc_mapping_record(row: OIDCGroupRoleMappingDB) -> dict:
@@ -2103,27 +2370,41 @@ class BrowserSessionSettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
     offer_remember_me: bool
+    # Optional only for existing two-field API clients. New Web Interface
+    # forms always submit the third duration explicitly.
+    remember_duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000] | None = None
+
+    @model_validator(mode="after")
+    def check_remember_duration(self):
+        if (self.offer_remember_me and self.remember_duration_seconds is not None
+                and self.remember_duration_seconds <= self.duration_seconds):
+            raise ValueError("Remember me duration must exceed the standard session duration")
+        return self
 
 
-@app.get("/api/admin/browser-session-settings")
+def _compatible_remember_duration(standard: int, extended: int | None,
+                                  previous: int | None) -> int:
+    if extended is not None:
+        return extended
+    if previous in SESSION_DURATIONS and previous > standard:
+        return previous
+    return next((v for v in SESSION_DURATIONS if v > standard), standard)
+
+
+@app.get("/api/admin/local-browser-session-settings")
+@app.get("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def get_browser_session_settings(request: Request, db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
     return read_browser_settings(db)
 
 
-@app.put("/api/admin/browser-session-settings")
+@app.put("/api/admin/local-browser-session-settings")
+@app.put("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
                                  db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
-    row = db.get(BrowserSessionSettingsDB, 1)
-    if row is None:
-        row = BrowserSessionSettingsDB(id=1)
-        db.add(row)
-    row.duration_seconds = payload.duration_seconds
-    row.offer_remember_me = payload.offer_remember_me
-    db.commit()
-    return read_browser_settings(db)
-
+    # Retain the legacy route and RBAC/CSRF checks, but accept no writes.
+    raise HTTPException(status_code=403, detail="Local administrator session policy is fixed")
 
 @app.get("/api/admin/oidc-group-suggestions")
 async def oidc_group_suggestions(request: Request, provider_id: str,
@@ -2146,7 +2427,7 @@ async def oidc_group_suggestions(request: Request, provider_id: str,
         return {"available": True, "groups": groups, "truncated": truncated}
     except (ProviderConfigError, IdentityProviderUnavailable, ValueError, TypeError) as exc:
         logger.warning("OIDC group picker unavailable (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="Authentik group suggestions are unavailable; enter the exact OIDC group claim manually") from None
+        raise HTTPException(status_code=502, detail="Authentik group suggestions are unavailable; enter the exact OIDC group claim manually", headers=diagnostic_headers("OSW-IDP-004")) from None
 
 
 @app.get("/api/admin/oidc-role-mappings/roles")
@@ -2180,17 +2461,17 @@ def create_oidc_role_mapping(payload: OIDCGroupRoleMappingInput, request: Reques
         role=payload.role,
     ).first()
     if duplicate is not None:
-        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists", headers=diagnostic_headers("OSW-IDP-005"))
     # At most 128 distinct groups with five assignable roles each.
     if db.query(OIDCGroupRoleMappingDB).filter_by(provider_id=payload.provider_id).count() >= 640:
-        raise HTTPException(status_code=422, detail="Provider group mapping limit reached (640)")
+        raise HTTPException(status_code=422, detail="Provider group mapping limit reached (640)", headers=diagnostic_headers("OSW-IDP-006"))
     row = OIDCGroupRoleMappingDB(id=uuid.uuid4().hex, **payload.model_dump())
     db.add(row)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict") from None
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict", headers=diagnostic_headers("OSW-IDP-007")) from None
     return _oidc_mapping_record(row)
 
 
@@ -2200,7 +2481,7 @@ def update_oidc_role_mapping(mapping_id: str, payload: OIDCGroupRoleMappingInput
     _oidc_mapping_admin(request)
     row = db.get(OIDCGroupRoleMappingDB, mapping_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="OIDC mapping not found")
+        raise HTTPException(status_code=404, detail="OIDC mapping not found", headers=diagnostic_headers("OSW-IDP-008"))
     _oidc_mapping_provider(db, payload.provider_id)
     duplicate = db.query(OIDCGroupRoleMappingDB).filter(
         OIDCGroupRoleMappingDB.provider_id == payload.provider_id,
@@ -2209,14 +2490,14 @@ def update_oidc_role_mapping(mapping_id: str, payload: OIDCGroupRoleMappingInput
         OIDCGroupRoleMappingDB.id != mapping_id,
     ).first()
     if duplicate is not None:
-        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists")
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping already exists", headers=diagnostic_headers("OSW-IDP-005"))
     for field, value in payload.model_dump().items():
         setattr(row, field, value)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict") from None
+        raise HTTPException(status_code=409, detail="OIDC provider/group mapping conflict", headers=diagnostic_headers("OSW-IDP-007")) from None
     return _oidc_mapping_record(row)
 
 
@@ -2226,7 +2507,7 @@ def delete_oidc_role_mapping(mapping_id: str, request: Request,
     _oidc_mapping_admin(request)
     row = db.get(OIDCGroupRoleMappingDB, mapping_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="OIDC mapping not found")
+        raise HTTPException(status_code=404, detail="OIDC mapping not found", headers=diagnostic_headers("OSW-IDP-008"))
     db.delete(row)
     db.commit()
     return Response(status_code=204)
@@ -2273,16 +2554,16 @@ def create_idp_provisioning_group(payload: IdPProvisioningGroupInput, request: R
         provider_id=payload.provider_id, group_value=payload.group_value
     ).first()
     if existing is not None:
-        raise HTTPException(status_code=409, detail="Provisioning group already exists")
+        raise HTTPException(status_code=409, detail="Provisioning group already exists", headers=diagnostic_headers("OSW-IDP-009"))
     if db.query(IdPProvisioningGroupDB).filter_by(provider_id=payload.provider_id).count() >= 128:
-        raise HTTPException(status_code=422, detail="Provider provisioning group limit reached (128)")
+        raise HTTPException(status_code=422, detail="Provider provisioning group limit reached (128)", headers=diagnostic_headers("OSW-IDP-010"))
     row = IdPProvisioningGroupDB(id=uuid.uuid4().hex, **payload.model_dump())
     db.add(row)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Provisioning group conflict") from None
+        raise HTTPException(status_code=409, detail="Provisioning group conflict", headers=diagnostic_headers("OSW-IDP-011")) from None
     return _provisioning_group_record(row)
 
 
@@ -2292,7 +2573,7 @@ def update_idp_provisioning_group(group_id: str, payload: IdPProvisioningGroupIn
     require_capability(request, AccessCapability.PROVIDER_CONFIG)
     row = db.get(IdPProvisioningGroupDB, group_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="Provisioning group not found")
+        raise HTTPException(status_code=404, detail="Provisioning group not found", headers=diagnostic_headers("OSW-IDP-012"))
     _oidc_mapping_provider(db, payload.provider_id)
     existing = db.query(IdPProvisioningGroupDB).filter(
         IdPProvisioningGroupDB.provider_id == payload.provider_id,
@@ -2300,14 +2581,14 @@ def update_idp_provisioning_group(group_id: str, payload: IdPProvisioningGroupIn
         IdPProvisioningGroupDB.id != group_id,
     ).first()
     if existing is not None:
-        raise HTTPException(status_code=409, detail="Provisioning group conflict")
+        raise HTTPException(status_code=409, detail="Provisioning group conflict", headers=diagnostic_headers("OSW-IDP-011"))
     for field, value in payload.model_dump().items():
         setattr(row, field, value)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Provisioning group conflict") from None
+        raise HTTPException(status_code=409, detail="Provisioning group conflict", headers=diagnostic_headers("OSW-IDP-011")) from None
     return _provisioning_group_record(row)
 
 
@@ -2317,7 +2598,7 @@ def delete_idp_provisioning_group(group_id: str, request: Request,
     require_capability(request, AccessCapability.PROVIDER_CONFIG)
     row = db.get(IdPProvisioningGroupDB, group_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="Provisioning group not found")
+        raise HTTPException(status_code=404, detail="Provisioning group not found", headers=diagnostic_headers("OSW-IDP-012"))
     db.delete(row)
     db.commit()
     return Response(status_code=204)
@@ -2333,11 +2614,11 @@ async def list_domain_users(
         raise HTTPException(status_code=403, detail="Admins only")
     domain = db.get(DomainDB, domain_id)
     if domain is None:
-        raise HTTPException(status_code=404, detail="Domain not found")
+        raise HTTPException(status_code=404, detail="Domain not found", headers=diagnostic_headers("OSW-DOM-002"))
     if page < 1 or page_size < 1 or page_size > 100 or len(q) > 200:
-        raise HTTPException(status_code=422, detail="Invalid search or pagination")
+        raise HTTPException(status_code=422, detail="Invalid search or pagination", headers=diagnostic_headers("OSW-USR-001"))
     if source not in {"all", "ldap", "authentik", "local", "override"}:
-        raise HTTPException(status_code=422, detail="Invalid source filter")
+        raise HTTPException(status_code=422, detail="Invalid source filter", headers=diagnostic_headers("OSW-USR-002"))
     suffix = "@" + domain.domain_name.strip().casefold()
     users: dict[str, dict] = {}
 
@@ -2432,7 +2713,7 @@ def save_admin_override(req: AdminOverrideSave, request: Request, db: Session = 
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
     normalized_email = req.user_email.strip().casefold()
     if normalized_email.count("@") != 1 or any(ch.isspace() for ch in normalized_email):
-        raise HTTPException(status_code=422, detail="Invalid email address")
+        raise HTTPException(status_code=422, detail="Invalid email address", headers=diagnostic_headers("OSW-USR-003"))
     safe_html = sanitize_signature_html(req.html_content)
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == normalized_email).first()
     if override:
@@ -2483,7 +2764,7 @@ def bulk_delete_admin_overrides(
         raise HTTPException(status_code=403, detail="Admins only")
     domain_name = normalize_domain(payload.domain_name)
     if db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_name).first() is None:
-        raise HTTPException(status_code=404, detail="Managed domain not found")
+        raise HTTPException(status_code=404, detail="Managed domain not found", headers=diagnostic_headers("OSW-DOM-003"))
     found = {row.id: row for row in db.query(UserOverrideDB).filter(
         UserOverrideDB.id.in_(payload.ids)
     ).all()}
@@ -2502,7 +2783,7 @@ def bulk_delete_admin_overrides(
     except SQLAlchemyError as exc:
         db.rollback()
         logger.error("Override bulk removal transaction failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="No overrides removed; database transaction failed.") from exc
+        raise HTTPException(status_code=500, detail="No overrides removed; database transaction failed.", headers=diagnostic_headers("OSW-DB-002")) from exc
     # Effective signature resolution queries overrides from the database for
     # every request, so the next lookup immediately uses normal domain/rules.
     return {"deleted_ids": deleted, "not_found_ids": not_found,
@@ -2520,7 +2801,13 @@ def list_identity_providers(request: Request, db: Session = Depends(get_db)):
             "id": row.id, "display_name": row.display_name, "provider_type": row.provider_type,
             "is_enabled": row.is_enabled, "settings": {}, "secret_configured": False,
         }
-        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk})
+        policy = db.get(IdPBrowserSessionPolicyDB, row.id)
+        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk,
+                       "browser_session_settings": {
+                           "duration_seconds": policy.duration_seconds if policy else 3600,
+                           "offer_remember_me": policy.offer_remember_me if policy else False,
+                           "remember_duration_seconds": policy.remember_duration_seconds if policy else 28800,
+                       }})
     return result
 
 
@@ -2530,18 +2817,72 @@ class IdentityProviderCreateRequest(BaseModel):
     provider_type: Literal["authentik", "oidc", "ldap"]
     settings: dict = Field(default_factory=dict)
     is_enabled: bool = True
+    configuration_section: Literal["web", "provisioning"] | None = None
+    browser_session_settings: BrowserSessionSettingsInput | None = None
+
+    @model_validator(mode="after")
+    def enforce_editor_boundary(self):
+        if self.browser_session_settings is not None and self.configuration_section != "web":
+            raise ValueError("Browser session settings belong exclusively to Web Interface")
+        return self
+
+
+def _write_provider_browser_policy(db: Session, provider_id: str,
+                                   policy: BrowserSessionSettingsInput | None):
+    row = db.query(IdPBrowserSessionPolicyDB).filter(
+        IdPBrowserSessionPolicyDB.provider_id == provider_id).with_for_update().one_or_none()
+    if row is None:
+        row = IdPBrowserSessionPolicyDB(provider_id=provider_id, duration_seconds=3600,
+                                         offer_remember_me=False, remember_duration_seconds=28800)
+        db.add(row)
+    if policy is not None:
+        row.duration_seconds = policy.duration_seconds
+        row.offer_remember_me = policy.offer_remember_me
+        if not policy.offer_remember_me:
+            # Disabled means the dormant value cannot be written. The UI omits
+            # it entirely; legacy clients may echo the unchanged stored value.
+            if (policy.remember_duration_seconds is not None
+                    and policy.remember_duration_seconds != row.remember_duration_seconds):
+                raise HTTPException(status_code=422, detail="Remember me duration is read-only when disabled")
+            extended = row.remember_duration_seconds
+        else:
+            extended = _compatible_remember_duration(
+                policy.duration_seconds, policy.remember_duration_seconds,
+                row.remember_duration_seconds)
+        if policy.offer_remember_me and extended <= policy.duration_seconds:
+            raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
+        row.remember_duration_seconds = extended
+        for source in ("ldap", "oidc"):
+            constrain_issued_sessions(db, source, provider_id, policy.duration_seconds,
+                                      policy.offer_remember_me, extended)
+
+
+def _revoke_provider_sessions(db: Session, provider_id: str):
+    db.query(BrowserSessionDB).filter(BrowserSessionDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
+    db.query(PendingBrowserAuthenticationDB).filter(
+        PendingBrowserAuthenticationDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
 
 
 @app.post("/api/admin/identity-providers", status_code=201)
 def create_identity_provider(payload: IdentityProviderCreateRequest, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
-    if db.get(IdentityProviderDB, payload.id): raise HTTPException(status_code=409, detail="Identity provider already exists")
+    if db.get(IdentityProviderDB, payload.id): raise HTTPException(status_code=409, detail="Identity provider already exists", headers=diagnostic_headers("OSW-IDP-013"))
     try: item = identity_provider_registry.save(payload.id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
-    db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"], provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
-    try: db.commit()
+    try:
+        # Persist the parent before inserting the policy's foreign-key row.
+        # Both rows are committed (or rolled back) in one transaction.
+        db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"],
+                                  provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
+        db.flush()
+        _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
+        db.commit()
     except Exception:
-        db.rollback(); identity_provider_registry.delete(payload.id); raise
+        db.rollback()
+        identity_provider_registry.delete(payload.id)
+        raise
     return item
 
 
@@ -2549,11 +2890,14 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
 def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRequest, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
     row = db.get(IdentityProviderDB, provider_id)
-    if row is None or payload.id != provider_id: raise HTTPException(status_code=404, detail="Identity provider not found")
-    if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.")
+    if row is None or payload.id != provider_id: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
+    if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.", headers=diagnostic_headers("OSW-IDP-014"))
     try: item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
+    if row.is_enabled and not item["is_enabled"]:
+        _revoke_provider_sessions(db, provider_id)
     row.display_name, row.provider_type, row.is_enabled = item["display_name"], item["provider_type"], item["is_enabled"]
+    _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
     db.commit()
     return item
 
@@ -2561,11 +2905,11 @@ def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRe
 @app.post("/api/admin/identity-providers/{provider_id}/test")
 async def test_identity_provider(provider_id: str, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
-    if db.get(IdentityProviderDB, provider_id) is None: raise HTTPException(status_code=404, detail="Identity provider not found")
+    if db.get(IdentityProviderDB, provider_id) is None: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     try: await identity_provider_registry.test(provider_id)
     except Exception as exc:
         logger.warning("Identity provider test failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=422, detail="Connection test failed. Check settings and application logs.")
+        raise HTTPException(status_code=422, detail="Connection test failed. Check settings and application logs.", headers=diagnostic_headers("OSW-IDP-015"))
     return {"status": "connected"}
 
 
@@ -2573,10 +2917,11 @@ async def test_identity_provider(provider_id: str, request: Request, db: Session
 def delete_identity_provider(provider_id: str, request: Request, db: Session = Depends(get_db)):
     if not is_admin_user(request): raise HTTPException(status_code=403, detail="Admins only")
     row = db.get(IdentityProviderDB, provider_id)
-    if row is None: raise HTTPException(status_code=404, detail="Identity provider not found")
+    if row is None: raise HTTPException(status_code=404, detail="Identity provider not found", headers=diagnostic_headers("OSW-IDP-001"))
     if db.query(DomainDB).filter((DomainDB.identity_provider_id == provider_id) | (DomainDB.authentication_provider_id == provider_id)).first():
-        raise HTTPException(status_code=409, detail="Unassign this provider from all domains before deleting it.")
+        raise HTTPException(status_code=409, detail="Unassign this provider from all domains before deleting it.", headers=diagnostic_headers("OSW-IDP-016"))
     identity_provider_registry.delete(provider_id)
+    _revoke_provider_sessions(db, provider_id)
     db.delete(row); db.commit()
     return {"status": "deleted"}
 
@@ -2815,26 +3160,181 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
             for field in _public_system_settings(row).get("review_fields", [])):
         return setup_errors.error("configuration_changed", "Reload and review the saved configuration before copying.", 409)
     target = selection.public() if selection else None
-    options, reason = command_options(desired, target, report,
-                                      key_available=bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or "")))
+    key_available = bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or ""))
+    options, reason = command_options(desired, target, report, key_available=key_available)
     if not options[payload.action]:
-        return setup_errors.error("command_unavailable", reason or "The requested command is unavailable.", 409)
+        blocker = command_blocker_code(desired, target, report, key_available=key_available)
+        return setup_errors.error(blocker, reason or "The requested command is unavailable.", 409)
     if payload.action in ("install", "update", "repair") and (
             payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
         return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
     try:
-        if payload.action in ("install", "repair"):
+        if payload.action == "update":
             from core.adapter_build_manifest import load_build_manifest
             manifest = load_build_manifest()
             if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
                 raise ValueError("Engine target changed")
-            command = install_command(desired, manifest, ENGINE_API_KEY, action=payload.action)
+            command = install_command(desired, manifest, action="update")
+        elif payload.action in ("install", "repair"):
+            from core.adapter_build_manifest import load_build_manifest
+            from core.adapter_registration import derive_adapter_id, issue_registration_token
+            manifest = load_build_manifest()
+            if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+                raise ValueError("Engine target changed")
+            command = install_command(desired, manifest, action=payload.action)
+            adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+            actor = (request.session.get("user") or {}).get("email") or "admin"
+            replaces_id = None
+            if payload.action in ("install", "repair"):
+                from models import AdapterCredentialDB
+                existing_cred = (
+                    db.query(AdapterCredentialDB)
+                    .filter(
+                        AdapterCredentialDB.adapter_id == adapter_id,
+                        AdapterCredentialDB.status == "active",
+                    )
+                    .order_by(AdapterCredentialDB.created_at.desc())
+                    .first()
+                )
+                if existing_cred is not None:
+                    replaces_id = existing_cred.id
+            token_row, raw_token = issue_registration_token(
+                db,
+                adapter_id=adapter_id,
+                adapter_type="mailcow_rspamd",
+                action=payload.action,
+                target_root=settings.root,
+                config_revision=payload.config_revision,
+                created_by=actor,
+                replaces_credential_id=replaces_id,
+            )
+            db.commit()
+            response.headers["Cache-Control"] = "no-store, private"
+            return {
+                "command": command,
+                "registration_token": raw_token,
+                "adapter_id": adapter_id,
+                "token_expires_at": token_row.expires_at.isoformat(),
+            }
         else:
             command = local_command(settings.root, payload.action)
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
-        return setup_errors.error("command_unavailable", "Could not verify the current command. Review the Engine target.", 409)
+        db.rollback()
+        return setup_errors.error("command_integrity", "Could not verify the current command. Review the Engine target.", 409)
     response.headers["Cache-Control"] = "no-store, private"
     return {"command": command}
+
+
+@app.get("/api/admin/mail-adapter-credentials")
+def list_mail_adapter_credentials(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """View adapter identity and credential status; never return secret values."""
+    if not is_admin_user(request):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    from core.adapter_registration import list_adapter_credentials
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"credentials": list_adapter_credentials(db)}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/revoke")
+def revoke_mail_adapter_credential(
+    credential_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Administratively revoke a specific adapter credential."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    from core.adapter_registration import revoke_adapter_credential
+    revoked_count = revoke_adapter_credential(db, credential_id=credential_id, reason="admin_revoked")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"revoked": revoked_count > 0, "credential_id": credential_id}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/replace")
+def replace_mail_adapter_credential(
+    credential_id: str,
+    payload: CommandRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Issue a one-time replacement registration token; invalidates previous credential upon activation."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    row = db.get(SystemSetupDB, 1)
+    settings, selection, report, desired, valid = _adapter_state(row)
+    if not valid or not desired or payload.config_revision != desired["config_revision"] or any(
+            field != "controller_url" or row.monitoring_enabled
+            for field in _public_system_settings(row).get("review_fields", [])):
+        return setup_errors.error("configuration_changed", "Reload and review the saved configuration before replacing credentials.", 409)
+    if payload.action != "repair":
+        return setup_errors.error("command_unavailable", "Use the repair action to replace an adapter credential.", 409)
+    target = selection.public() if selection else None
+    key_available = bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or ""))
+    options, reason = command_options(desired, target, report, key_available=key_available)
+    if not options["repair"]:
+        return setup_errors.error("command_unavailable", reason or "Credential replacement is unavailable.", 409)
+    if (payload.source_commit != target["source_commit"] or
+            payload.content_sha256 != target["content_sha256"]):
+        return setup_errors.error("target_changed", "Review the current Engine target before replacing credentials.", 409)
+    from models import AdapterCredentialDB
+    existing = db.get(AdapterCredentialDB, credential_id)
+    if existing is None or existing.status != "active":
+        return setup_errors.error("credential_unavailable", "Active adapter credential not found.", 404)
+    try:
+        from core.adapter_build_manifest import load_build_manifest
+        from core.adapter_registration import derive_adapter_id, issue_registration_token
+        manifest = load_build_manifest()
+        if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+            raise ValueError("Engine target changed")
+        expected_adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+        if (existing.adapter_type != "mailcow_rspamd" or existing.target_root != settings.root
+                or existing.adapter_id != expected_adapter_id):
+            return setup_errors.error("credential_unavailable", "Credential is not bound to the current Mailcow target.", 409)
+        command = install_command(desired, manifest, action="repair", replace_credential=True)
+        actor = (request.session.get("user") or {}).get("email") or "admin"
+        token_row, raw_token = issue_registration_token(
+            db,
+            adapter_id=existing.adapter_id,
+            adapter_type=existing.adapter_type,
+            action="replace",
+            target_root=existing.target_root,
+            config_revision=payload.config_revision,
+            created_by=actor,
+            replaces_credential_id=existing.id,
+        )
+        db.commit()
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        db.rollback()
+        return setup_errors.error("command_integrity", "Could not generate credential replacement command.", 409)
+    response.headers["Cache-Control"] = "no-store, private"
+    return {
+        "command": command,
+        "registration_token": raw_token,
+        "adapter_id": existing.adapter_id,
+        "replaces_credential_id": existing.id,
+        "token_expires_at": token_row.expires_at.isoformat(),
+    }
 
 
 @app.post("/api/admin/mail-adapter-check")
@@ -2844,12 +3344,12 @@ async def check_mail_adapter_manual(request: Request, db: Session = Depends(get_
         raise HTTPException(status_code=403, detail="Admins only")
     settings = db.get(SystemSetupDB, 1)
     if settings is None or settings.mail_server == "unconfigured":
-        raise HTTPException(status_code=409, detail="Configure a mail adapter before checking it")
+        raise HTTPException(status_code=409, detail="Configure a mail adapter before checking it", headers=diagnostic_headers("OSW-ADP-014"))
     try:
         probe_result = await asyncio.to_thread(check_mail_adapter_now, SessionLocal, force=True)
     except (SQLAlchemyError, OSError):
         logger.warning("Manual mail adapter probe could not persist its result")
-        raise HTTPException(status_code=503, detail="Could not complete the adapter check")
+        raise HTTPException(status_code=503, detail="Could not complete the adapter check", headers=diagnostic_headers("OSW-ADP-015"))
     db.expire_all()
     result = _public_system_settings(db.get(SystemSetupDB, 1))
     # Only this authenticated, manual probe has a transient probe correlation
@@ -3014,6 +3514,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                     event = await asyncio.wait_for(queue.get(), timeout=20)
                 except asyncio.TimeoutError:
                     event = None
+                if not session_identity_is_active(user):
+                    await websocket.close(code=1008)
+                    return
                 if "session_expires_at" in user:
                     try:
                         if not await to_thread.run_sync(_browser_policy_is_current, user):
@@ -3060,9 +3563,11 @@ async def portal_realtime_socket(websocket: WebSocket):
                             await websocket.send_json({"type": "system-status", "data": status})
                             last_status = fingerprint
                     except Exception as exc:
-                        logger.warning("Realtime system status snapshot failed (%s)", type(exc).__name__)
                         if last_status != "error":
-                            await websocket.send_json({"type": "system-status-error", "message": "System status unavailable"})
+                            reference = new_reference()
+                            logger.warning("Realtime status failed: code=OSW-WS-001 reference=%s", reference)
+                            await websocket.send_json({"type": "system-status-error", "message": "System status unavailable",
+                                                       "error_code": "OSW-WS-001", "correlation_id": reference})
                         last_status = "error"
         except asyncio.CancelledError:
             raise
@@ -3073,6 +3578,16 @@ async def portal_realtime_socket(websocket: WebSocket):
             message = await websocket.receive_json()
             if not isinstance(message, dict):
                 continue
+            # Recheck inbound operations as well as periodic outbound events.
+            try:
+                if (not session_identity_is_active(user) or
+                        ("session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user)) or
+                        (user.get("auth_source") in {"ldap", "oidc"} and not await to_thread.run_sync(_managed_session_is_current, user))):
+                    await websocket.close(code=1008)
+                    return
+            except SQLAlchemyError:
+                await websocket.close(code=1011)
+                return
             action = message.get("type")
             if action == "subscribe-status" and can_system:
                 subscribed = True
@@ -3102,6 +3617,7 @@ def _retired_backup_api(request: Request):
     raise HTTPException(
         status_code=410,
         detail="Host-operated backup API retired. Use Backup Locations, Rules and History.",
+        headers=diagnostic_headers("OSW-REQ-009"),
     )
 
 
@@ -3112,17 +3628,17 @@ def _require_backup_location_admin(request: Request) -> None:
 
 def _backup_location_or_404(db: Session, location_id: str) -> BackupLocationDB:
     if not re.fullmatch(r"[a-f0-9]{32}", location_id):
-        raise HTTPException(status_code=404, detail="Backup location not found")
+        raise HTTPException(status_code=404, detail="Backup location not found", headers=diagnostic_headers("OSW-BKP-001"))
     row = db.get(BackupLocationDB, location_id)
     if row is None:
-        raise HTTPException(status_code=404, detail="Backup location not found")
+        raise HTTPException(status_code=404, detail="Backup location not found", headers=diagnostic_headers("OSW-BKP-001"))
     return row
 
 
 def _unique_backup_location_name(db: Session, name: str, current_id: str = "") -> None:
     row = db.query(BackupLocationDB).filter(func.lower(BackupLocationDB.name) == name.strip().lower()).first()
     if row is not None and row.id != current_id:
-        raise HTTPException(status_code=409, detail="A backup location with this name already exists")
+        raise HTTPException(status_code=409, detail="A backup location with this name already exists", headers=diagnostic_headers("OSW-BKP-002"))
 
 
 @app.get("/api/admin/backups/locations")
@@ -3147,7 +3663,7 @@ def create_backup_location(payload: BackupLocationInput, request: Request, db: S
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Backup location already exists") from None
+        raise HTTPException(status_code=409, detail="Backup location already exists", headers=diagnostic_headers("OSW-BKP-003")) from None
     return public_location(row)
 
 
@@ -3161,7 +3677,7 @@ def update_backup_location(location_id: str, payload: BackupLocationInput, reque
         BackupRunDB.location_id == location_id,
         BackupRunDB.status.in_(["pending", "running", "transferring"])
     ).first():
-        raise HTTPException(status_code=409, detail="Location cannot change during a backup")
+        raise HTTPException(status_code=409, detail="Location cannot change during a backup", headers=diagnostic_headers("OSW-BKP-004"))
     # Once an archive exists, changing destination details could cause retention
     # to delete an unrelated remote file. Name/enabled changes remain possible.
     archived = db.query(BackupRunDB).filter(
@@ -3176,7 +3692,7 @@ def update_backup_location(location_id: str, payload: BackupLocationInput, reque
             ("server", "share", "directory", "username", "domain")
         )) or (row.type == "smb" and incoming.get("password"))
     ):
-        raise HTTPException(status_code=409, detail="Destination cannot change while retained archives exist")
+        raise HTTPException(status_code=409, detail="Destination cannot change while retained archives exist", headers=diagnostic_headers("OSW-BKP-005"))
     try:
         apply_location(row, payload.model_dump())
         if row.type == "local":
@@ -3187,7 +3703,7 @@ def update_backup_location(location_id: str, payload: BackupLocationInput, reque
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Backup location already exists") from None
+        raise HTTPException(status_code=409, detail="Backup location already exists", headers=diagnostic_headers("OSW-BKP-003")) from None
     return public_location(row)
 
 
@@ -3196,17 +3712,17 @@ def delete_backup_location(location_id: str, request: Request, db: Session = Dep
     _require_backup_location_admin(request)
     row = _backup_location_or_404(db, location_id)
     if db.query(BackupRuleDB).filter(BackupRuleDB.location_id == location_id).first():
-        raise HTTPException(status_code=409, detail="Location is referenced by backup rules")
+        raise HTTPException(status_code=409, detail="Location is referenced by backup rules", headers=diagnostic_headers("OSW-BKP-006"))
     if db.query(BackupRunDB).filter(
         BackupRunDB.location_id == location_id,
         BackupRunDB.status.in_(["pending", "running", "transferring"])
     ).first():
-        raise HTTPException(status_code=409, detail="Location has an active backup")
+        raise HTTPException(status_code=409, detail="Location has an active backup", headers=diagnostic_headers("OSW-BKP-007"))
     if db.query(BackupRunDB).filter(
         BackupRunDB.location_id == location_id, BackupRunDB.is_retained.is_(True),
         BackupRunDB.status == "success"
     ).first():
-        raise HTTPException(status_code=409, detail="Location contains retained backup archives")
+        raise HTTPException(status_code=409, detail="Location contains retained backup archives", headers=diagnostic_headers("OSW-BKP-008"))
     # Never erase archives or directories through registry deletion.
     db.delete(row)
     db.commit()
@@ -3226,10 +3742,10 @@ def test_backup_location_connection(location_id: str, request: Request, db: Sess
 
 def _backup_rule_or_404(db: Session, rule_id: str) -> BackupRuleDB:
     if not re.fullmatch(r"[a-f0-9]{32}", rule_id):
-        raise HTTPException(status_code=404, detail="Backup rule not found")
+        raise HTTPException(status_code=404, detail="Backup rule not found", headers=diagnostic_headers("OSW-BKP-009"))
     rule = db.get(BackupRuleDB, rule_id)
     if rule is None:
-        raise HTTPException(status_code=404, detail="Backup rule not found")
+        raise HTTPException(status_code=404, detail="Backup rule not found", headers=diagnostic_headers("OSW-BKP-009"))
     return rule
 
 
@@ -3237,13 +3753,13 @@ def _check_rule_edit(db: Session, rule_id: str = "") -> None:
     lease = db.get(BackupRuntimeDB, 1)
     active = db.get(BackupRunDB, lease.active_run_id) if lease and lease.active_run_id else None
     if active and active.rule_id == rule_id:
-        raise HTTPException(status_code=409, detail="Cannot change a backup rule during its execution")
+        raise HTTPException(status_code=409, detail="Cannot change a backup rule during its execution", headers=diagnostic_headers("OSW-BKP-010"))
 
 
 def _check_rule_name(db: Session, name: str, current: str = "") -> None:
     found = db.query(BackupRuleDB).filter(func.lower(BackupRuleDB.name) == name.strip().lower()).first()
     if found and found.id != current:
-        raise HTTPException(status_code=409, detail="A backup rule with this name already exists")
+        raise HTTPException(status_code=409, detail="A backup rule with this name already exists", headers=diagnostic_headers("OSW-BKP-011"))
 
 
 @app.get("/api/admin/backups/rules")
@@ -3268,7 +3784,7 @@ def create_backup_rule(payload: BackupRuleInput, request: Request, db: Session =
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Backup rule already exists") from None
+        raise HTTPException(status_code=409, detail="Backup rule already exists", headers=diagnostic_headers("OSW-BKP-012")) from None
     return public_rule(rule, location)
 
 
@@ -3288,7 +3804,7 @@ def update_backup_rule(rule_id: str, payload: BackupRuleInput, request: Request,
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Backup rule already exists") from None
+        raise HTTPException(status_code=409, detail="Backup rule already exists", headers=diagnostic_headers("OSW-BKP-012")) from None
     return public_rule(rule, location)
 
 
@@ -3324,19 +3840,19 @@ def list_backup_history(request: Request, rule_id: Optional[str] = None,
     """Paged history for the UI; retain the legacy list response for API clients."""
     _require_backup_location_admin(request)
     if limit < 1 or limit > 500:
-        raise HTTPException(status_code=422, detail="History limit must be between 1 and 500")
+        raise HTTPException(status_code=422, detail="History limit must be between 1 and 500", headers=diagnostic_headers("OSW-BKP-013"))
     if page is not None and (page < 1 or page > 10000000):
-        raise HTTPException(status_code=422, detail="History page must be positive")
+        raise HTTPException(status_code=422, detail="History page must be positive", headers=diagnostic_headers("OSW-BKP-014"))
     if page_size < 1 or page_size > 100:
-        raise HTTPException(status_code=422, detail="History page size must be between 1 and 100")
+        raise HTTPException(status_code=422, detail="History page size must be between 1 and 100", headers=diagnostic_headers("OSW-BKP-015"))
     if order not in {"newest", "oldest"}:
-        raise HTTPException(status_code=422, detail="Invalid history ordering")
+        raise HTTPException(status_code=422, detail="Invalid history ordering", headers=diagnostic_headers("OSW-BKP-016"))
     if status is not None and status not in {"pending", "running", "success", "failed"}:
-        raise HTTPException(status_code=422, detail="Invalid history status")
+        raise HTTPException(status_code=422, detail="Invalid history status", headers=diagnostic_headers("OSW-BKP-017"))
     query = db.query(BackupRunDB)
     if rule_id is not None:
         if not re.fullmatch(r"[a-f0-9]{32}", rule_id):
-            raise HTTPException(status_code=422, detail="Invalid backup rule ID")
+            raise HTTPException(status_code=422, detail="Invalid backup rule ID", headers=diagnostic_headers("OSW-BKP-018"))
         query = query.filter(BackupRunDB.rule_id == rule_id)
     if status:
         query = query.filter(BackupRunDB.status.in_(["running", "transferring"] if status == "running" else [status]))
@@ -3356,10 +3872,10 @@ def list_backup_history(request: Request, rule_id: Optional[str] = None,
 def backup_history_details(run_id: str, request: Request, db: Session = Depends(get_db)):
     _require_backup_location_admin(request)
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
-        raise HTTPException(status_code=404, detail="Backup run not found")
+        raise HTTPException(status_code=404, detail="Backup run not found", headers=diagnostic_headers("OSW-BKP-019"))
     run = db.get(BackupRunDB, run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail="Backup run not found")
+        raise HTTPException(status_code=404, detail="Backup run not found", headers=diagnostic_headers("OSW-BKP-019"))
     return public_run(run)
 
 
@@ -3367,19 +3883,19 @@ def backup_history_details(run_id: str, request: Request, db: Session = Depends(
 def download_managed_backup(run_id: str, request: Request, db: Session = Depends(get_db)):
     _require_backup_location_admin(request)
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
-        raise HTTPException(status_code=404, detail="Backup run not found")
+        raise HTTPException(status_code=404, detail="Backup run not found", headers=diagnostic_headers("OSW-BKP-019"))
     run = db.get(BackupRunDB, run_id)
     if run is None or run.status != "success":
-        raise HTTPException(status_code=404, detail="Backup archive not found")
+        raise HTTPException(status_code=404, detail="Backup archive not found", headers=diagnostic_headers("OSW-BKP-020"))
     location = db.get(BackupLocationDB, run.location_id)
     if location is None:
-        raise HTTPException(status_code=404, detail="Backup location not found")
+        raise HTTPException(status_code=404, detail="Backup location not found", headers=diagnostic_headers("OSW-BKP-001"))
     try:
         size, stream = open_managed_archive(run, location)
     except (BackupRuleError, BackupLocationError) as exc:
         raise HTTPException(status_code=getattr(exc, "status", 503), detail=str(exc)) from None
     except OSError:
-        raise HTTPException(status_code=503, detail="Encrypted archive is unavailable") from None
+        raise HTTPException(status_code=503, detail="Encrypted archive is unavailable", headers=diagnostic_headers("OSW-BKP-021")) from None
     return StreamingResponse(stream, media_type="application/octet-stream", headers={
         "Content-Length": str(size),
         "Content-Disposition": f'attachment; filename="{run.file_key}"',
@@ -3439,15 +3955,15 @@ def update_admin_branding(
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     if not payload.app_name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in payload.app_name):
-        raise HTTPException(status_code=422, detail="Application name must contain printable characters")
+        raise HTTPException(status_code=422, detail="Application name must contain printable characters", headers=diagnostic_headers("OSW-BRD-002"))
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", payload.app_color):
-        raise HTTPException(status_code=422, detail="Brand color must be a six-digit hex color")
+        raise HTTPException(status_code=422, detail="Brand color must be a six-digit hex color", headers=diagnostic_headers("OSW-BRD-003"))
     if payload.reset_logo and payload.logo_data_url:
-        raise HTTPException(status_code=422, detail="Choose either a logo upload or reset")
+        raise HTTPException(status_code=422, detail="Choose either a logo upload or reset", headers=diagnostic_headers("OSW-BRD-004"))
     if payload.reset_dark_logo and payload.dark_logo_data_url:
-        raise HTTPException(status_code=422, detail="Choose either a dark-mode logo upload or reset")
+        raise HTTPException(status_code=422, detail="Choose either a dark-mode logo upload or reset", headers=diagnostic_headers("OSW-BRD-005"))
     if payload.reset_favicon and payload.favicon_data_url:
-        raise HTTPException(status_code=422, detail="Choose either a favicon upload or reset")
+        raise HTTPException(status_code=422, detail="Choose either a favicon upload or reset", headers=diagnostic_headers("OSW-BRD-006"))
 
     settings = db.get(BrandingSettingsDB, 1)
     if settings is None:
@@ -3549,7 +4065,7 @@ def _verify_import_scope(request: Request, payload: bytes) -> None:
     manifest, _ = read_admin_import(payload)
     components = manifest["components"]
     if not set(components).issubset(SAFE_BACKUP_ADMIN_COMPONENTS):
-        raise HTTPException(status_code=403, detail="Import contains administrator-only components")
+        raise HTTPException(status_code=403, detail="Import contains administrator-only components", headers=diagnostic_headers("OSW-IMP-001"))
 
 
 @app.get("/api/admin/exports")
@@ -3563,7 +4079,7 @@ def export_admin_components(
         raise HTTPException(status_code=403, detail="Admins only")
     selected = [item.strip() for item in components.split(",") if item.strip()]
     if not _is_full_administrator(request) and not set(selected).issubset(SAFE_BACKUP_ADMIN_COMPONENTS):
-        raise HTTPException(status_code=403, detail="Export contains administrator-only components")
+        raise HTTPException(status_code=403, detail="Export contains administrator-only components", headers=diagnostic_headers("OSW-EXP-001"))
     try:
         archive, filename = build_admin_export(db, signature_file_store, selected)
     except AdminExportError as exc:
@@ -3585,7 +4101,7 @@ async def preview_admin_import(request: Request, db: Session = Depends(get_db)):
     """Validate an administrator ZIP and return an additive-import preview."""
     require_capability(request, AccessCapability.IMPORT_EXPORT)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":
-        raise HTTPException(status_code=415, detail="Import archive must use application/zip")
+        raise HTTPException(status_code=415, detail="Import archive must use application/zip", headers=diagnostic_headers("OSW-IMP-002"))
     try:
         payload = await request.body()
         _verify_import_scope(request, payload)
@@ -3599,7 +4115,7 @@ async def apply_admin_import_endpoint(request: Request, db: Session = Depends(ge
     """Apply a previously reviewed archive after validating it again."""
     require_capability(request, AccessCapability.IMPORT_EXPORT)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/zip":
-        raise HTTPException(status_code=415, detail="Import archive must use application/zip")
+        raise HTTPException(status_code=415, detail="Import archive must use application/zip", headers=diagnostic_headers("OSW-IMP-002"))
     try:
         payload = await request.body()
         _verify_import_scope(request, payload)
@@ -3621,10 +4137,10 @@ def require_personal_signature_asset_editor(request: Request, db: Session) -> st
     domain_name = email.rsplit("@", 1)[-1]
     domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == domain_name).first()
     if not domain or not domain.is_active or not domain.allow_overrides:
-        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain")
+        raise HTTPException(status_code=403, detail="Personal signature overrides are disabled for this domain", headers=diagnostic_headers("OSW-SIG-002"))
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     if override and override.is_disabled:
-        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator")
+        raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator", headers=diagnostic_headers("OSW-SIG-003"))
     return email
 
 
@@ -3764,7 +4280,7 @@ def update_signature_endpoint(
             domain_id=payload.domain_id, domain_ids=payload.domain_ids, is_active=payload.is_active,
         )
     except SignatureNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     domain_ids = [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == signature.id).order_by(SignatureDomainDB.domain_id).all()]
@@ -3782,7 +4298,7 @@ def get_signature_deletion_impact(
     try:
         return inspect_signature_deletion(db, signature_id)
     except SignatureNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
 
 
 @app.delete("/api/admin/signatures/{signature_id}")
@@ -3794,7 +4310,7 @@ def delete_signature_endpoint(
     try:
         return delete_signature_with_cleanup(db, signature_file_store, signature_id)
     except SignatureNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     except SignatureStorageError as exc:
         # Never leak absolute storage paths or filesystem details.
         logger.error("Could not safely delete signature: %s", type(exc).__name__)
@@ -3807,7 +4323,7 @@ def list_signature_versions(signature_id: str, request: Request, db: Session = D
         raise HTTPException(status_code=403, detail="Admins only")
     signature = db.get(SignatureDB, signature_id)
     if signature is None:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     versions = (
         db.query(SignatureVersionDB)
         .filter(SignatureVersionDB.signature_id == signature_id)
@@ -3841,13 +4357,13 @@ def get_signature_version(
     signature = db.get(SignatureDB, signature_id)
     version = db.get(SignatureVersionDB, version_id)
     if signature is None or version is None or version.signature_id != signature_id:
-        raise HTTPException(status_code=404, detail="Signature version not found")
+        raise HTTPException(status_code=404, detail="Signature version not found", headers=diagnostic_headers("OSW-SIG-005"))
     try:
         html_content = signature_file_store.read(
             signature.name, uuid.UUID(hex=version.id), version.sha256
         )
     except (SignatureStorageError, ValueError, TypeError):
-        raise HTTPException(status_code=503, detail="Signature version asset unavailable")
+        raise HTTPException(status_code=503, detail="Signature version asset unavailable", headers=diagnostic_headers("OSW-SIG-006"))
     latest_version_id = db.query(SignatureVersionDB.id).filter(
         SignatureVersionDB.signature_id == signature_id
     ).order_by(SignatureVersionDB.version_number.desc()).limit(1).scalar()
@@ -3882,7 +4398,7 @@ def create_signature_version_endpoint(
             created_by=user.get("email"),
         )
     except SignatureNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     return {"id": version.id, "version_number": version.version_number, "sha256": version.sha256}
 
 
@@ -3906,11 +4422,11 @@ def restore_signature_version_endpoint(
             created_by=user.get("email"),
         )
     except SignatureNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     except SignatureVersionNotFoundError:
-        raise HTTPException(status_code=404, detail="Signature version not found")
+        raise HTTPException(status_code=404, detail="Signature version not found", headers=diagnostic_headers("OSW-SIG-005"))
     except SignatureStorageError:
-        raise HTTPException(status_code=503, detail="Signature version asset unavailable")
+        raise HTTPException(status_code=503, detail="Signature version asset unavailable", headers=diagnostic_headers("OSW-SIG-006"))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return {
@@ -3942,13 +4458,13 @@ def _render_catalog_preview(db: Session, raw_html: str, domain_id: int | None, v
             SignatureVersionDB.signature_id == selected.id
         ).order_by(SignatureVersionDB.version_number.desc()).first()
         if version is None:
-            raise HTTPException(status_code=503, detail="Group signature version is unavailable")
+            raise HTTPException(status_code=503, detail="Group signature version is unavailable", headers=diagnostic_headers("OSW-SIG-007"))
         try:
             nested = signature_file_store.read(
                 selected.name, uuid.UUID(hex=version.id), version.sha256
             )
         except (SignatureStorageError, ValueError, TypeError):
-            raise HTTPException(status_code=503, detail="Group signature asset unavailable")
+            raise HTTPException(status_code=503, detail="Group signature asset unavailable", headers=diagnostic_headers("OSW-SIG-008"))
         nested = strip_group_placeholders(sanitize_signature_html(nested))
         # Nested HTML is allowlist-sanitized; profile values stay Jinja-autoescaped.
         group_values[token] = Markup(render_signature_template(nested, values))  # nosec B704
@@ -3961,18 +4477,18 @@ def preview_catalog_signature(signature_id: str, request: Request, db: Session =
         raise HTTPException(status_code=403, detail="Admins only")
     signature = db.get(SignatureDB, signature_id)
     if signature is None:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     version = db.query(SignatureVersionDB).filter(
         SignatureVersionDB.signature_id == signature.id
     ).order_by(SignatureVersionDB.version_number.desc()).first()
     if version is None:
-        raise HTTPException(status_code=503, detail="Signature version metadata is missing")
+        raise HTTPException(status_code=503, detail="Signature version metadata is missing", headers=diagnostic_headers("OSW-SIG-009"))
     try:
         raw = signature_file_store.read(
             signature.name, uuid.UUID(hex=version.id), version.sha256
         )
     except (SignatureStorageError, ValueError, TypeError):
-        raise HTTPException(status_code=503, detail="Signature asset unavailable")
+        raise HTTPException(status_code=503, detail="Signature asset unavailable", headers=diagnostic_headers("OSW-SIG-010"))
     assigned = db.query(SignatureDomainDB).filter(
         SignatureDomainDB.signature_id == signature.id
     ).order_by(SignatureDomainDB.domain_id).first()
@@ -3988,7 +4504,7 @@ def preview_catalog_signature(signature_id: str, request: Request, db: Session =
     try:
         html = _render_catalog_preview(db, raw, domain.id if domain else None, values)
     except TemplateError:
-        raise HTTPException(status_code=422, detail="Invalid signature template")
+        raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {"html": html, "signature_id": signature.id, "rotation_state_changed": False}
 
 
@@ -4004,10 +4520,10 @@ def preview_signature_group(
         raise HTTPException(status_code=403, detail="Admins only")
     group = db.get(SignatureGroupDB, group_id)
     if group is None:
-        raise HTTPException(status_code=404, detail="Group not found")
+        raise HTTPException(status_code=404, detail="Group not found", headers=diagnostic_headers("OSW-SIG-012"))
     selected = get_group_preview_signature(db, group_id, domain_id)
     if selected is None:
-        raise HTTPException(status_code=404, detail="No eligible signature for this group and domain")
+        raise HTTPException(status_code=404, detail="No eligible signature for this group and domain", headers=diagnostic_headers("OSW-SIG-013"))
     latest_version = (
         db.query(SignatureVersionDB)
         .filter(SignatureVersionDB.signature_id == selected.id)
@@ -4015,13 +4531,13 @@ def preview_signature_group(
         .first()
     )
     if latest_version is None:
-        raise HTTPException(status_code=503, detail="Signature version metadata is missing")
+        raise HTTPException(status_code=503, detail="Signature version metadata is missing", headers=diagnostic_headers("OSW-SIG-009"))
     try:
         raw_html = signature_file_store.read(
             selected.name, uuid.UUID(hex=latest_version.id), latest_version.sha256
         )
     except (SignatureStorageError, ValueError, TypeError):
-        raise HTTPException(status_code=503, detail="Signature asset unavailable")
+        raise HTTPException(status_code=503, detail="Signature asset unavailable", headers=diagnostic_headers("OSW-SIG-010"))
     domain = db.get(DomainDB, domain_id)
     preview_values = {
         "first_name": "Alex",
@@ -4034,7 +4550,7 @@ def preview_signature_group(
     try:
         html = _render_catalog_preview(db, raw_html, domain_id, preview_values)
     except TemplateError:
-        raise HTTPException(status_code=422, detail="Invalid signature template")
+        raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {
         "group_id": group.id,
         "group_slug": group.slug,
@@ -4092,12 +4608,12 @@ def create_signature_group(payload: SignatureGroupCreateRequest, request: Reques
         raise HTTPException(status_code=403, detail="Admins only")
     slug = (payload.slug or slugify(payload.name))[:64]
     if not slug or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
-        raise HTTPException(status_code=422, detail="Invalid group slug")
+        raise HTTPException(status_code=422, detail="Invalid group slug", headers=diagnostic_headers("OSW-SIG-014"))
     if db.query(SignatureGroupDB).filter(SignatureGroupDB.slug == slug).first():
-        raise HTTPException(status_code=409, detail="Group slug already exists")
+        raise HTTPException(status_code=409, detail="Group slug already exists", headers=diagnostic_headers("OSW-SIG-015"))
     domains = db.query(DomainDB).filter(DomainDB.id.in_(payload.domain_ids)).all() if payload.domain_ids else []
     if len(domains) != len(set(payload.domain_ids)):
-        raise HTTPException(status_code=422, detail="One or more domains do not exist")
+        raise HTTPException(status_code=422, detail="One or more domains do not exist", headers=diagnostic_headers("OSW-DOM-004"))
     group = SignatureGroupDB(id=uuid.uuid4().hex, name=payload.name.strip(), slug=slug, is_active=payload.is_active)
     try:
         db.add(group)
@@ -4116,15 +4632,15 @@ def update_signature_group(group_id: str, payload: SignatureGroupCreateRequest, 
         raise HTTPException(status_code=403, detail="Admins only")
     group = db.get(SignatureGroupDB, group_id)
     if group is None:
-        raise HTTPException(status_code=404, detail="Group not found")
+        raise HTTPException(status_code=404, detail="Group not found", headers=diagnostic_headers("OSW-SIG-012"))
     slug = (payload.slug or slugify(payload.name))[:64]
     if not slug or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
-        raise HTTPException(status_code=422, detail="Invalid group slug")
+        raise HTTPException(status_code=422, detail="Invalid group slug", headers=diagnostic_headers("OSW-SIG-014"))
     if db.query(SignatureGroupDB).filter(SignatureGroupDB.slug == slug, SignatureGroupDB.id != group_id).first():
-        raise HTTPException(status_code=409, detail="Group slug already exists")
+        raise HTTPException(status_code=409, detail="Group slug already exists", headers=diagnostic_headers("OSW-SIG-015"))
     domains = db.query(DomainDB).filter(DomainDB.id.in_(payload.domain_ids)).all() if payload.domain_ids else []
     if len(domains) != len(set(payload.domain_ids)):
-        raise HTTPException(status_code=422, detail="One or more domains do not exist")
+        raise HTTPException(status_code=422, detail="One or more domains do not exist", headers=diagnostic_headers("OSW-DOM-004"))
     group.name, group.slug, group.is_active = payload.name.strip(), slug, payload.is_active
     db.query(SignatureGroupDomainDB).filter(SignatureGroupDomainDB.group_id == group_id).delete(synchronize_session=False)
     db.add_all([SignatureGroupDomainDB(group_id=group_id, domain_id=item.id) for item in domains])
@@ -4137,11 +4653,11 @@ def add_signature_group_member(group_id: str, payload: SignatureGroupMemberReque
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     if db.get(SignatureGroupDB, group_id) is None:
-        raise HTTPException(status_code=404, detail="Group not found")
+        raise HTTPException(status_code=404, detail="Group not found", headers=diagnostic_headers("OSW-SIG-012"))
     if db.get(SignatureDB, payload.signature_id) is None:
-        raise HTTPException(status_code=404, detail="Signature not found")
+        raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
     if db.get(SignatureGroupMemberDB, (group_id, payload.signature_id)):
-        raise HTTPException(status_code=409, detail="Signature is already a member")
+        raise HTTPException(status_code=409, detail="Signature is already a member", headers=diagnostic_headers("OSW-SIG-016"))
     db.add(SignatureGroupMemberDB(group_id=group_id, signature_id=payload.signature_id, weight=payload.weight, is_enabled=payload.is_enabled))
     db.commit()
     return {"status": "created"}
@@ -4152,10 +4668,10 @@ def update_signature_group_member(group_id: str, signature_id: str, payload: Sig
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
     if payload.signature_id != signature_id:
-        raise HTTPException(status_code=422, detail="Path and payload signature IDs must match")
+        raise HTTPException(status_code=422, detail="Path and payload signature IDs must match", headers=diagnostic_headers("OSW-SIG-017"))
     member = db.get(SignatureGroupMemberDB, (group_id, signature_id))
     if member is None:
-        raise HTTPException(status_code=404, detail="Group membership not found")
+        raise HTTPException(status_code=404, detail="Group membership not found", headers=diagnostic_headers("OSW-SIG-018"))
     member.weight, member.is_enabled = payload.weight, payload.is_enabled
     db.commit()
     return {"status": "updated"}
@@ -4167,7 +4683,7 @@ def remove_signature_group_member(group_id: str, signature_id: str, request: Req
         raise HTTPException(status_code=403, detail="Admins only")
     member = db.get(SignatureGroupMemberDB, (group_id, signature_id))
     if member is None:
-        raise HTTPException(status_code=404, detail="Group membership not found")
+        raise HTTPException(status_code=404, detail="Group membership not found", headers=diagnostic_headers("OSW-SIG-018"))
     db.delete(member)
     db.commit()
     return {"status": "deleted"}
@@ -4179,11 +4695,11 @@ def delete_signature_group(group_id: str, request: Request, db: Session = Depend
         raise HTTPException(status_code=403, detail="Admins only")
     group = db.get(SignatureGroupDB, group_id)
     if group is None:
-        raise HTTPException(status_code=404, detail="Group not found")
+        raise HTTPException(status_code=404, detail="Group not found", headers=diagnostic_headers("OSW-SIG-012"))
     if db.query(SignatureRuleDB).filter(SignatureRuleDB.group_id == group_id).first():
-        raise HTTPException(status_code=409, detail="Group is referenced by a rule; update the rule first")
+        raise HTTPException(status_code=409, detail="Group is referenced by a rule; update the rule first", headers=diagnostic_headers("OSW-SIG-019"))
     if db.query(SignatureScheduleDB).filter(SignatureScheduleDB.group_id == group_id).first():
-        raise HTTPException(status_code=409, detail="Group is referenced by a schedule; update the schedule first")
+        raise HTTPException(status_code=409, detail="Group is referenced by a schedule; update the schedule first", headers=diagnostic_headers("OSW-SIG-020"))
     db.delete(group)
     db.commit()
     return {"status": "deleted"}
@@ -4191,45 +4707,45 @@ def delete_signature_group(group_id: str, request: Request, db: Session = Depend
 
 def _normalized_schedule_window(payload: SignatureScheduleRequest):
     if payload.starts_at.tzinfo is None or payload.starts_at.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="Schedule start must include a timezone")
+        raise HTTPException(status_code=422, detail="Schedule start must include a timezone", headers=diagnostic_headers("OSW-RULE-001"))
     if payload.ends_at.tzinfo is None or payload.ends_at.utcoffset() is None:
-        raise HTTPException(status_code=422, detail="Schedule end must include a timezone")
+        raise HTTPException(status_code=422, detail="Schedule end must include a timezone", headers=diagnostic_headers("OSW-RULE-002"))
     starts_at = payload.starts_at.astimezone(timezone.utc)
     ends_at = payload.ends_at.astimezone(timezone.utc)
     if starts_at >= ends_at:
-        raise HTTPException(status_code=422, detail="Schedule end must be after start")
+        raise HTTPException(status_code=422, detail="Schedule end must be after start", headers=diagnostic_headers("OSW-RULE-003"))
     return starts_at, ends_at
 
 
 def _schedule_target_scope(db: Session, payload: SignatureScheduleRequest):
     if payload.domain_id is not None and db.get(DomainDB, payload.domain_id) is None:
-        raise HTTPException(status_code=404, detail="Schedule domain not found")
+        raise HTTPException(status_code=404, detail="Schedule domain not found", headers=diagnostic_headers("OSW-RULE-004"))
 
     if payload.target_type == "SIGNATURE":
         if not payload.signature_id or payload.group_id:
-            raise HTTPException(status_code=422, detail="SIGNATURE schedules require signature_id only")
+            raise HTTPException(status_code=422, detail="SIGNATURE schedules require signature_id only", headers=diagnostic_headers("OSW-RULE-005"))
         target = db.get(SignatureDB, payload.signature_id)
         if target is None or not target.is_active:
-            raise HTTPException(status_code=422, detail="Active target signature not found")
+            raise HTTPException(status_code=422, detail="Active target signature not found", headers=diagnostic_headers("OSW-RULE-006"))
         assigned = {
             row.domain_id for row in db.query(SignatureDomainDB)
             .filter(SignatureDomainDB.signature_id == target.id).all()
         }
     else:
         if not payload.group_id or payload.signature_id:
-            raise HTTPException(status_code=422, detail="GROUP schedules require group_id only")
+            raise HTTPException(status_code=422, detail="GROUP schedules require group_id only", headers=diagnostic_headers("OSW-RULE-007"))
         target = db.get(SignatureGroupDB, payload.group_id)
         if target is None or not target.is_active:
-            raise HTTPException(status_code=422, detail="Active target group not found")
+            raise HTTPException(status_code=422, detail="Active target group not found", headers=diagnostic_headers("OSW-RULE-008"))
         assigned = {
             row.domain_id for row in db.query(SignatureGroupDomainDB)
             .filter(SignatureGroupDomainDB.group_id == target.id).all()
         }
 
     if payload.domain_id is None and assigned:
-        raise HTTPException(status_code=422, detail="All-domain schedules require a globally scoped target")
+        raise HTTPException(status_code=422, detail="All-domain schedules require a globally scoped target", headers=diagnostic_headers("OSW-RULE-009"))
     if payload.domain_id is not None and assigned and payload.domain_id not in assigned:
-        raise HTTPException(status_code=422, detail="Scheduled target is not assigned to the selected domain")
+        raise HTTPException(status_code=422, detail="Scheduled target is not assigned to the selected domain", headers=diagnostic_headers("OSW-RULE-010"))
 
 
 def _serialize_schedule(item: SignatureScheduleDB):
@@ -4273,7 +4789,7 @@ def create_signature_schedule(
         raise HTTPException(status_code=403, detail="Admins only")
     starts_at, ends_at = _normalized_schedule_window(payload)
     if not payload.name.strip():
-        raise HTTPException(status_code=422, detail="Schedule name must not be blank")
+        raise HTTPException(status_code=422, detail="Schedule name must not be blank", headers=diagnostic_headers("OSW-RULE-011"))
     _schedule_target_scope(db, payload)
     item = SignatureScheduleDB(
         id=uuid.uuid4().hex,
@@ -4303,10 +4819,10 @@ def update_signature_schedule(
         raise HTTPException(status_code=403, detail="Admins only")
     item = db.get(SignatureScheduleDB, schedule_id)
     if item is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
+        raise HTTPException(status_code=404, detail="Schedule not found", headers=diagnostic_headers("OSW-RULE-012"))
     starts_at, ends_at = _normalized_schedule_window(payload)
     if not payload.name.strip():
-        raise HTTPException(status_code=422, detail="Schedule name must not be blank")
+        raise HTTPException(status_code=422, detail="Schedule name must not be blank", headers=diagnostic_headers("OSW-RULE-011"))
     _schedule_target_scope(db, payload)
     item.name = payload.name.strip()
     item.target_type = payload.target_type
@@ -4327,7 +4843,7 @@ def delete_signature_schedule(schedule_id: str, request: Request, db: Session = 
         raise HTTPException(status_code=403, detail="Admins only")
     item = db.get(SignatureScheduleDB, schedule_id)
     if item is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
+        raise HTTPException(status_code=404, detail="Schedule not found", headers=diagnostic_headers("OSW-RULE-012"))
     db.delete(item)
     db.commit()
     return {"status": "deleted"}
@@ -4343,20 +4859,20 @@ def convert_legacy_schedule_to_rule(
         raise HTTPException(status_code=403, detail="Admins only")
     old = db.get(SignatureScheduleDB, schedule_id)
     if old is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
+        raise HTTPException(status_code=404, detail="Schedule not found", headers=diagnostic_headers("OSW-RULE-012"))
     _validate_rule_time_windows(payload.conditions)
     if not any(item.kind == "time_window" for item in payload.conditions):
-        raise HTTPException(status_code=422, detail="A time window is required")
+        raise HTTPException(status_code=422, detail="A time window is required", headers=diagnostic_headers("OSW-RULE-013"))
     if payload.action_mode == "GROUP":
         target = db.get(SignatureGroupDB, payload.group_id) if payload.group_id and not payload.signature_id else None
         if target is None or not target.is_active:
-            raise HTTPException(status_code=422, detail="Active target group not found")
+            raise HTTPException(status_code=422, detail="Active target group not found", headers=diagnostic_headers("OSW-RULE-008"))
     elif payload.action_mode == "SIGNATURE":
         target = db.get(SignatureDB, payload.signature_id) if payload.signature_id and not payload.group_id else None
         if target is None or not target.is_active:
-            raise HTTPException(status_code=422, detail="Active target signature not found")
+            raise HTTPException(status_code=422, detail="Active target signature not found", headers=diagnostic_headers("OSW-RULE-006"))
     elif payload.signature_id or payload.group_id:
-        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group")
+        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group", headers=diagnostic_headers("OSW-RULE-014"))
     rule = SignatureRuleDB(
         id=uuid.uuid4().hex, name=payload.name.strip(),
         priority=payload.priority, action_mode=payload.action_mode,
@@ -4417,16 +4933,16 @@ def list_signature_rules(request: Request, db: Session = Depends(get_db)):
 def _validate_rule_time_windows(conditions: List[SignatureRuleConditionRequest]) -> None:
     windows = [condition for condition in conditions if condition.kind == "time_window"]
     if len(windows) > 1:
-        raise HTTPException(status_code=422, detail="Only one time window is allowed")
+        raise HTTPException(status_code=422, detail="Only one time window is allowed", headers=diagnostic_headers("OSW-RULE-015"))
     for condition in windows:
         try:
             start = datetime.fromisoformat(condition.key.replace("Z", "+00:00"))
             end = datetime.fromisoformat(condition.value.replace("Z", "+00:00"))
         except (ValueError, TypeError):
-            raise HTTPException(status_code=422, detail="Invalid time window")
+            raise HTTPException(status_code=422, detail="Invalid time window", headers=diagnostic_headers("OSW-RULE-016"))
         if (start.tzinfo is None or start.utcoffset() is None or
                 end.tzinfo is None or end.utcoffset() is None or start >= end):
-            raise HTTPException(status_code=422, detail="Time window must use ordered timezone-aware dates")
+            raise HTTPException(status_code=422, detail="Time window must use ordered timezone-aware dates", headers=diagnostic_headers("OSW-RULE-017"))
 
 
 @app.post("/api/admin/rules", status_code=201)
@@ -4440,20 +4956,20 @@ def create_signature_rule(
     _validate_rule_time_windows(payload.conditions)
     if payload.action_mode == "GROUP":
         if not payload.group_id or payload.signature_id:
-            raise HTTPException(status_code=422, detail="GROUP rules require group_id only")
+            raise HTTPException(status_code=422, detail="GROUP rules require group_id only", headers=diagnostic_headers("OSW-RULE-018"))
         target_group = db.get(SignatureGroupDB, payload.group_id)
         if target_group is None or not target_group.is_active:
-            raise HTTPException(status_code=422, detail="Active target group not found")
+            raise HTTPException(status_code=422, detail="Active target group not found", headers=diagnostic_headers("OSW-RULE-008"))
     elif payload.action_mode == "SIGNATURE":
         if not payload.signature_id or payload.group_id:
-            raise HTTPException(status_code=422, detail="SIGNATURE rules require signature_id only")
+            raise HTTPException(status_code=422, detail="SIGNATURE rules require signature_id only", headers=diagnostic_headers("OSW-RULE-019"))
         target_signature = db.get(SignatureDB, payload.signature_id)
         if target_signature is None:
-            raise HTTPException(status_code=404, detail="Signature not found")
+            raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
         if not target_signature.is_active:
-            raise HTTPException(status_code=422, detail="Inactive signatures cannot be rule targets")
+            raise HTTPException(status_code=422, detail="Inactive signatures cannot be rule targets", headers=diagnostic_headers("OSW-RULE-020"))
     elif payload.signature_id or payload.group_id:
-        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group")
+        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group", headers=diagnostic_headers("OSW-RULE-014"))
     rule = SignatureRuleDB(
         id=uuid.uuid4().hex,
         name=payload.name.strip(),
@@ -4493,24 +5009,24 @@ def update_signature_rule(
         raise HTTPException(status_code=403, detail="Admins only")
     rule = db.get(SignatureRuleDB, rule_id)
     if rule is None:
-        raise HTTPException(status_code=404, detail="Rule not found")
+        raise HTTPException(status_code=404, detail="Rule not found", headers=diagnostic_headers("OSW-RULE-021"))
     _validate_rule_time_windows(payload.conditions)
     if payload.action_mode == "GROUP":
         if not payload.group_id or payload.signature_id:
-            raise HTTPException(status_code=422, detail="GROUP rules require group_id only")
+            raise HTTPException(status_code=422, detail="GROUP rules require group_id only", headers=diagnostic_headers("OSW-RULE-018"))
         target_group = db.get(SignatureGroupDB, payload.group_id)
         if target_group is None or not target_group.is_active:
-            raise HTTPException(status_code=422, detail="Active target group not found")
+            raise HTTPException(status_code=422, detail="Active target group not found", headers=diagnostic_headers("OSW-RULE-008"))
     elif payload.action_mode == "SIGNATURE":
         if not payload.signature_id or payload.group_id:
-            raise HTTPException(status_code=422, detail="SIGNATURE rules require signature_id only")
+            raise HTTPException(status_code=422, detail="SIGNATURE rules require signature_id only", headers=diagnostic_headers("OSW-RULE-019"))
         target_signature = db.get(SignatureDB, payload.signature_id)
         if target_signature is None:
-            raise HTTPException(status_code=404, detail="Signature not found")
+            raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
         if not target_signature.is_active:
-            raise HTTPException(status_code=422, detail="Inactive signatures cannot be rule targets")
+            raise HTTPException(status_code=422, detail="Inactive signatures cannot be rule targets", headers=diagnostic_headers("OSW-RULE-020"))
     elif payload.signature_id or payload.group_id:
-        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group")
+        raise HTTPException(status_code=422, detail="NONE rules cannot target a signature or group", headers=diagnostic_headers("OSW-RULE-014"))
     try:
         rule.name = payload.name.strip()
         rule.priority = payload.priority
@@ -4547,7 +5063,7 @@ def delete_signature_rule(
         raise HTTPException(status_code=403, detail="Admins only")
     rule = db.get(SignatureRuleDB, rule_id)
     if rule is None:
-        raise HTTPException(status_code=404, detail="Rule not found")
+        raise HTTPException(status_code=404, detail="Rule not found", headers=diagnostic_headers("OSW-RULE-021"))
     db.delete(rule)
     db.commit()
     return {"status": "deleted"}
@@ -4641,6 +5157,7 @@ def _engine_http_exception(error: SignatureEngineError) -> HTTPException:
     return HTTPException(
         status_code=_ENGINE_ERROR_HTTP_STATUS.get(error.code, 500),
         detail=error.safe_message,
+        headers=diagnostic_headers(ENGINE_CODES.get(error.code, "OSW-SYS-002")),
     )
 
 
@@ -4658,8 +5175,11 @@ async def get_engine_signature(
 ):
     """HTTP transport wrapper; all selection and rendering lives in the service."""
     response.headers["Cache-Control"] = "no-store, private"
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
-        raise HTTPException(status_code=401, detail="Unauthorized Engine Request")
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:signatures"
+    )
+    if not auth_kind:
+        raise HTTPException(status_code=401, detail="Unauthorized Engine Request", headers=diagnostic_headers("OSW-ENG-001"))
 
     try:
         # FastAPI resolves Header defaults to str/None in HTTP requests. Direct
@@ -4680,13 +5200,13 @@ async def get_engine_signature(
         inline_mode = x_inline_images if isinstance(x_inline_images, str) else None
         want_cid = inline_mode == "cid"
         if inline_mode is not None and not want_cid:
-            raise HTTPException(status_code=400, detail="Unsupported inline image mode")
+            raise HTTPException(status_code=400, detail="Unsupported inline image mode", headers=diagnostic_headers("OSW-ENG-002"))
         # New managed Rspamd declares domain-mode capability alongside CID.
         # Older engines ignore that extra header and safely retain CID behavior;
         # old/manual adapters keep their explicit transport-level behavior.
         if isinstance(x_domain_images, str):
             if x_domain_images != "1" or not want_cid:
-                raise HTTPException(status_code=400, detail="Unsupported domain image capability")
+                raise HTTPException(status_code=400, detail="Unsupported domain image capability", headers=diagnostic_headers("OSW-ENG-003"))
             sender_domain = engine_request.sender_email.rsplit("@", 1)[1]
             domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == sender_domain).first()
             if domain is not None:
@@ -4723,32 +5243,32 @@ async def stalwart_mta_hook(
     scheme, separator, credentials = authorization.partition(" ") if isinstance(authorization, str) else ("", "", "")
     supplied_token = credentials.strip() if separator and scheme.casefold() == "bearer" else ""
     if not hook_token or not hmac.compare_digest(supplied_token, hook_token):
-        raise HTTPException(status_code=401, detail="Unauthorized Stalwart hook request")
+        raise HTTPException(status_code=401, detail="Unauthorized Stalwart hook request", headers=diagnostic_headers("OSW-AUTH-010"))
 
     try:
         payload = await request.json()
     except Exception:
-        raise HTTPException(status_code=400, detail="Invalid Stalwart hook JSON")
+        raise HTTPException(status_code=400, detail="Invalid Stalwart hook JSON", headers=diagnostic_headers("OSW-MIME-001"))
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="Invalid Stalwart hook payload")
+        raise HTTPException(status_code=400, detail="Invalid Stalwart hook payload", headers=diagnostic_headers("OSW-MIME-002"))
 
     context = payload.get("context")
     envelope = payload.get("envelope")
     message = payload.get("message")
     if not isinstance(context, dict) or context.get("stage") != "data":
-        raise HTTPException(status_code=400, detail="Only Stalwart DATA-stage requests are supported")
+        raise HTTPException(status_code=400, detail="Only Stalwart DATA-stage requests are supported", headers=diagnostic_headers("OSW-MIME-003"))
     sasl = context.get("sasl")
     if not isinstance(sasl, dict) or not isinstance(sasl.get("login"), str) or not sasl["login"].strip():
         # Do not inject into unauthenticated inbound mail. Stalwart must also
         # enforce authenticated sender/alias authorization in its SMTP policy.
         return {"action": "accept"}
     if not isinstance(envelope, dict) or not isinstance(envelope.get("from"), dict):
-        raise HTTPException(status_code=400, detail="Missing Stalwart envelope sender")
+        raise HTTPException(status_code=400, detail="Missing Stalwart envelope sender", headers=diagnostic_headers("OSW-MIME-004"))
     sender = envelope["from"].get("address")
     if not isinstance(sender, str) or not sender.strip():
-        raise HTTPException(status_code=400, detail="Missing Stalwart envelope sender address")
+        raise HTTPException(status_code=400, detail="Missing Stalwart envelope sender address", headers=diagnostic_headers("OSW-MIME-005"))
     if not isinstance(message, dict) or not isinstance(message.get("headers"), list):
-        raise HTTPException(status_code=400, detail="Missing Stalwart message")
+        raise HTTPException(status_code=400, detail="Missing Stalwart message", headers=diagnostic_headers("OSW-MIME-006"))
 
     def header_values(name: str) -> list[str]:
         values = []
@@ -4795,7 +5315,7 @@ async def stalwart_mta_hook(
         # in a potentially dirty state. This also covers malformed From input
         # rejected earlier than the MIME rewriter after the new preflight.
         db.rollback()
-        raise HTTPException(status_code=400, detail="Invalid authenticated adapter context") from exc
+        raise HTTPException(status_code=400, detail="Invalid authenticated adapter context", headers=diagnostic_headers("OSW-ADP-016")) from exc
     try:
         # The adapter may still decline to modify this MIME message (for example,
         # signed mail or a reply excluded by policy). Keep rotation updates pending
@@ -4823,7 +5343,7 @@ async def stalwart_mta_hook(
     except (TypeError, ValueError):
         db.rollback()
         logger.warning("Rejected malformed Stalwart MTA hook message")
-        raise HTTPException(status_code=400, detail="Invalid Stalwart message structure")
+        raise HTTPException(status_code=400, detail="Invalid Stalwart message structure", headers=diagnostic_headers("OSW-MIME-007"))
 
     # Only the adapter's actual body replacement may advance rotation. An
     # Engine-selected template alone cannot be reported as successfully applied.

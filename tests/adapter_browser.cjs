@@ -15,10 +15,30 @@ async function test() {
     await page.route("**/vendor/alpine/**", route => route.fulfill({
       path:require.resolve("@alpinejs/csp/dist/cdn.min.js"), contentType:"application/javascript"}));
     await page.goto(base+"/login");
+    assert.equal(await page.locator("#remember-me").count(),0);
+    assert.equal(await page.locator('[name="remember_me"]').count(),0);
     await page.fill("#email","newadmin@example.org");
     await page.fill("#password","another correct horse battery");
     await page.click("button[type=submit]");
     await page.waitForURL("**/admin/system");
+    assert.equal(await page.getByRole("heading",{name:"Stay signed in?"}).count(),0);
+    const cookies = await page.context().cookies();
+    const nowSeconds = Date.now()/1000;
+    assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > nowSeconds + 3500 &&
+        cookie.expires <= nowSeconds + 3601),"Local administrator cookie must be persistent for one hour only");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
+      {detail:{msg:"Hover regression error",type:"error"}})));
+    const toast = page.getByText("Hover regression error",{exact:true});
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("notify",
+      {detail:{msg:"Independent notification",type:"success"}})));
+    const independentToast = page.getByText("Independent notification",{exact:true});
+    await toast.waitFor({state:"visible"});
+    await independentToast.waitFor({state:"visible"});
+    await toast.hover();
+    await independentToast.waitFor({state:"detached"});
+    assert.equal(await toast.isVisible(),true);
+    await page.mouse.move(0,0);
+    await toast.waitFor({state:"detached"});
     const box = page.locator('[aria-labelledby="mail-adapter-config-title"]');
     assert.equal(await box.locator('nav[aria-label="Mailserver sections"] button').count(),2);
     await box.getByRole("button",{name:"Configuration",exact:true}).click();
@@ -65,21 +85,24 @@ async function test() {
     const response = await commandResponse;
     assert.equal(response.status(),200,"install command endpoint must succeed");
     assert.ok((await response.allHeaders())["cache-control"].includes("no-store"));
-    const expectedCommand = (await response.json()).command;
-    assert.ok(typeof expectedCommand === "string" && expectedCommand.includes(key),
-      "install API must return the complete fixture key");
-    assert.ok(expectedCommand.includes("--key-stdin"));
+    const commandBody = await response.json();
+    const expectedCommand = commandBody.command;
+    assert.ok(typeof expectedCommand === "string" && !expectedCommand.includes(key),
+      "install API must never distribute the global ENGINE_API_KEY");
+    assert.ok(expectedCommand.includes("--registration-token-prompt") && expectedCommand.split("\n").length === 3 &&
+      !expectedCommand.includes("oswreg_") && commandBody.registration_token.startsWith("oswreg_"),
+      "install block must be three lines; the one-time token is returned separately and prompted for");
     // Wait for this exact response, not an arbitrary previous clipboard value.
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, expectedCommand);
     const command = await page.evaluate(() => navigator.clipboard.readText());
-    assert.ok(command === expectedCommand && command.includes(key), "clipboard must contain the complete returned command");
+    assert.ok(command === expectedCommand && !command.includes("oswreg_"), "clipboard must contain the complete returned command without a token");
     // Parse the actual bootstrap URL, not a substring that also matches a
     // hostile origin. The test target is an exact immutable source commit.
-    const urlMatch = command.match(/opener\.open\(['"](https:[^'"\r\n]+)['"], timeout=30\)/);
+    const urlMatch = command.match(/-o "\$d\/osw-adapter\.sh" ['"]?(https:[^'"\s\r\n]+)['"]?/);
     assert.ok(urlMatch, "verified bootstrap download URL missing");
     const download = new URL(urlMatch[1]);
     assert.equal(download.origin, "https://raw.githubusercontent.com");
-    assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/scripts/osw-adapter.sh");
+    assert.equal(download.pathname, "/VeiglbergTech/OpenSigWeave/" + "a".repeat(40) + "/adapters/mailcow/osw-adapter.sh");
     assert.equal(download.username + download.password + download.search + download.hash, "");
     assert.ok(!(await box.textContent()).includes(key), "secret must not be rendered");
     assert.equal(await box.locator("[data-action]").count(),9);
@@ -89,8 +112,9 @@ async function test() {
     await repair.click();
     const repaired = await repairResponse;
     assert.equal(repaired.status(),200);
-    const repairCommand = (await repaired.json()).command;
-    assert.ok(repairCommand.includes(key) && repairCommand.includes("--key-stdin"));
+    const repairBody = await repaired.json();
+    const repairCommand = repairBody.command;
+    assert.ok(!repairCommand.includes(key) && repairCommand.includes("--registration-token-prompt") && !repairCommand.includes("oswreg_") && repairBody.registration_token.startsWith("oswreg_"));
     assert.equal(repaired.request().postDataJSON().action,"repair");
     await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, repairCommand);
     await root.fill("/opt/unsaved");

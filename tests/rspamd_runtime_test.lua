@@ -1,5 +1,5 @@
 -- Real callback logic, simulated Rspamd worker/HTTP/filesystem interfaces.
-local source = arg[1] or "rspamd/opensigweave_runtime.lua"
+local source = arg[1] or "adapters/mailcow/rspamd/opensigweave_runtime.lua"
 local requests, on_load, periodic, writes, status_body = {}, nil, nil, {}, nil
 local warnings = 0
 local now = 1800000000

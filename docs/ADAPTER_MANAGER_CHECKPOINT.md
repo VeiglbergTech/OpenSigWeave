@@ -1,7 +1,7 @@
 # Universal adapter manager — phase 03 implementation checkpoint
 
 The generic CLI is implemented in scripts/osw_adapter.py and delegates to
-the explicit MailcowLifecycle implementation in scripts/mailcow_lifecycle.py.
+the explicit MailcowLifecycle implementation in adapters/mailcow/mailcow_lifecycle.py.
 The flat scripts layout is intentional for the existing Git-free distribution:
 the installed files can later be siblings in a protected runtime directory.
 The public mail data-plane adapters remain separate.

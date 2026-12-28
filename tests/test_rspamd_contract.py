@@ -9,7 +9,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+SOURCE = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
 
 
 class RspamdAdapterContractTests(unittest.TestCase):
@@ -75,12 +75,12 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertIn('if module_options.domain_policy_file ~= nil then', SOURCE)
         self.assertIn('pcall(require, "opensigweave_domain_policy")', SOURCE)
         self.assertIn('domain_policy_unavailable', SOURCE)
-        guard = (ROOT / "rspamd" / "opensigweave_guard.lua").read_text(encoding="utf-8")
+        guard = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave_guard.lua").read_text(encoding="utf-8")
         self.assertIn('if adapter_options.domain_policy_file ~= nil then', guard)
         self.assertIn('domain_policy_unavailable', guard)
 
     def test_mime_errors_have_bounded_stable_diagnostics(self):
-        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(
+        mime = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave_mime.lua").read_text(
             encoding="utf-8"
         )
         returned = set(re.findall(r'return nil, "([^"]+)"', mime))
@@ -130,7 +130,7 @@ class RspamdAdapterContractTests(unittest.TestCase):
         self.assertIn('skipping raw marker cleanup for multipart MIME', SOURCE)
 
     def test_mime_serializer_is_bounded_and_parser_based(self):
-        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
+        mime = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
         self.assertIn('task:get_parts()', mime)
         self.assertIn('part:get_boundary()', mime)
         self.assertIn('part:is_attachment()', mime)

@@ -320,24 +320,69 @@ class IdentityProviderDB(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 class BrowserSessionDB(Base):
-    """Server-side revocable record; only a hash of the random cookie session ID."""
+    """Server-side revocable session; never store the raw browser token."""
     __tablename__ = "browser_sessions"
     session_hash = Column(String(64), primary_key=True)
     expires_at = Column(Integer, nullable=False, index=True)
+    issued_at = Column(Integer, nullable=True)  # NULL for pre-migration sessions
+    auth_source = Column(String(16), nullable=True)
+    auth_provider_id = Column(String(64), nullable=True)
+    session_type = Column(String(16), nullable=True)
+    effective_expires_at = Column(Integer, nullable=True)
+    oidc_subject_hash = Column(String(64), nullable=True)
+    oidc_sid_hash = Column(String(64), nullable=True)
 
 
 class BrowserSessionSettingsDB(Base):
-    """Single-row, administrator-configurable absolute browser-session policy."""
+    """Local sign-in and emergency administrator session policy; id=1."""
     __tablename__ = "browser_session_settings"
     id = Column(Integer, primary_key=True)
     duration_seconds = Column(Integer, nullable=False, default=3600)
     offer_remember_me = Column(Boolean, nullable=False, default=False)
+    remember_duration_seconds = Column(Integer, nullable=False, default=28800)
     __table_args__ = (
         CheckConstraint(
             "duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
             name="ck_browser_session_duration",
         ),
+        CheckConstraint("remember_duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_local_remember_duration"),
     )
+
+
+class IdPBrowserSessionPolicyDB(Base):
+    """Browser-only policy; never shared with an identity provisioning source."""
+    __tablename__ = "idp_browser_session_policies"
+    provider_id = Column(String(64), ForeignKey("identity_providers.id", ondelete="CASCADE"), primary_key=True)
+    duration_seconds = Column(Integer, nullable=False, default=3600)
+    offer_remember_me = Column(Boolean, nullable=False, default=False)
+    remember_duration_seconds = Column(Integer, nullable=False, default=28800)
+    __table_args__ = (
+        CheckConstraint("duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_idp_session_duration"),
+        CheckConstraint("remember_duration_seconds IN (900,1800,3600,28800,86400,604800,2592000)",
+                        name="ck_idp_remember_duration"),
+        CheckConstraint("(NOT offer_remember_me) OR (remember_duration_seconds > duration_seconds)",
+                        name="ck_idp_remember_longer"),
+    )
+
+
+class PendingBrowserAuthenticationDB(Base):
+    """Short-lived encrypted, single-use verified login until duration selection."""
+    __tablename__ = "pending_browser_authentications"
+    token_hash = Column(String(64), primary_key=True)
+    sealed_identity = Column(String, nullable=False)
+    oidc_subject_hash = Column(String(64), nullable=True)
+    oidc_sid_hash = Column(String(64), nullable=True)
+    expires_at = Column(Integer, nullable=False, index=True)
+    auth_source = Column(String(16), nullable=False)
+    auth_provider_id = Column(String(64), nullable=True)
+
+
+class OIDCLogoutReplayDB(Base):
+    __tablename__ = "oidc_logout_replays"
+    token_hash = Column(String(64), primary_key=True)
+    expires_at = Column(Integer, nullable=False, index=True)
 
 
 class OIDCGroupRoleMappingDB(Base):
@@ -370,3 +415,45 @@ class IdPProvisioningGroupDB(Base):
     __table_args__ = (
         UniqueConstraint("provider_id", "group_value", name="uq_idp_provisioning_provider_group"),
     )
+
+
+class AdapterRegistrationTokenDB(Base):
+    """Short-lived, single-use registration token for adapter enrollment."""
+    __tablename__ = "adapter_registration_tokens"
+    id = Column(String(32), primary_key=True)
+    token_prefix = Column(String(16), nullable=False, index=True)
+    token_salt = Column(String(32), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    adapter_id = Column(String(64), nullable=False, index=True)
+    adapter_type = Column(String(32), nullable=False, default="mailcow_rspamd")
+    action = Column(String(16), nullable=False, default="install")
+    target_root = Column(String(512), nullable=False)
+    config_revision = Column(String(64), nullable=False)
+    replaces_credential_id = Column(String(32), nullable=True)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AdapterCredentialDB(Base):
+    """Dedicated, narrowly scoped credential bound to a single adapter identity."""
+    __tablename__ = "adapter_credentials"
+    id = Column(String(32), primary_key=True)
+    adapter_id = Column(String(64), nullable=False, index=True)
+    adapter_type = Column(String(32), nullable=False, default="mailcow_rspamd")
+    target_root = Column(String(512), nullable=False)
+    secret_prefix = Column(String(16), nullable=False, index=True)
+    secret_salt = Column(String(32), nullable=False)
+    secret_hash = Column(String(64), nullable=False)
+    status = Column(String(24), nullable=False, default="active")
+    scopes = Column(String(255), nullable=False,
+                    default="adapter:status,adapter:policy,adapter:signatures,adapter:config,adapter:manifest,adapter:compatibility,adapter:self_revoke")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_reason = Column(String(120), nullable=True)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'revoked')", name="ck_adapter_credential_status"),
+    )
+

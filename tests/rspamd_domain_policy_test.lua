@@ -1,5 +1,5 @@
 -- Offline policy decisions with a controlled parser, I/O and clock.
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 local fixture
 local file_available = true
 local saved_open, saved_time = io.open, os.time

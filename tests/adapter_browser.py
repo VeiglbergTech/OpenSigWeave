@@ -31,7 +31,7 @@ def run():
     case = ConcurrentBrowser()
     try:
         case.setUp()
-        case._login_and_configure_for_activity()
+        csrf, _ = case._login_and_configure_for_activity()
         with patch.dict("os.environ", {"OSW_RELEASE_TAG": "2026.12-beta", "OSW_RELEASE_SHA": "a"*40}):
             manifest = build_manifest()
         assert manifest["installable"] is True  # Regular beta identity; not production approval.

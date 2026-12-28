@@ -56,7 +56,9 @@ jobs:
         with:
           python-version: "3.15"
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
+      - name: Enforce tracked root file limit
+        run: python -m scripts.check_root_layout --max-files 12
       - name: Validate GitHub workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Compile Python sources
@@ -83,11 +85,11 @@ jobs:
           node tests/adapter_setup_ui_smoke.cjs
       - name: Check installer/updater shell entrypoints
         run: |
-          bash -n install.sh generate_config.sh update.sh
+          bash -n osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh
           python3 -m py_compile scripts/deploy_common.py scripts/config_manager.py scripts/install_manager.py scripts/update_manager.py
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck install.sh generate_config.sh update.sh scripts/osw-adapter.sh
+          shellcheck osw.sh generate_config.sh deploy/legacy/install.sh deploy/legacy/update.sh scripts/export_backup_key.sh scripts/osw-adapter.sh adapters/mailcow/osw-adapter.sh
       - name: Verify retired host backup stack is absent
         run: python3 -m unittest tests.test_source_layout -v
       - name: Validate Rspamd Lua 5.1 and MIME regression fixtures
@@ -113,13 +115,16 @@ jobs:
               raise SystemExit("No Ubuntu Components entries found")
           path.write_text("".join(lines), encoding="utf-8")
           PY
-          sudo apt-get update
+          # Restrict Lua package refresh to the official signed Ubuntu repository.
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=-
           sudo apt-get install -y lua5.1
-          luac5.1 -p rspamd/opensigweave.lua rspamd/opensigweave_mime.lua rspamd/opensigweave_cid.lua rspamd/opensigweave_domain_policy.lua rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_mime_text_views_test.lua tests/rspamd_limits_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
+          luac5.1 -p adapters/mailcow/rspamd/opensigweave.lua adapters/mailcow/rspamd/opensigweave_mime.lua adapters/mailcow/rspamd/opensigweave_cid.lua adapters/mailcow/rspamd/opensigweave_domain_policy.lua adapters/mailcow/rspamd/opensigweave_guard.lua tests/rspamd_guard_test.lua tests/rspamd_cid_test.lua tests/rspamd_multipart_test.lua tests/rspamd_mime_matrix_test.lua tests/rspamd_mime_text_views_test.lua tests/rspamd_limits_test.lua tests/rspamd_injection_test.lua tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_guard_test.lua
           lua5.1 tests/rspamd_limits_test.lua
           lua5.1 tests/rspamd_domain_policy_test.lua
-          luac5.1 -p rspamd/opensigweave_runtime.lua tests/rspamd_runtime_test.lua
+          luac5.1 -p adapters/mailcow/rspamd/opensigweave_runtime.lua tests/rspamd_runtime_test.lua
           lua5.1 tests/rspamd_runtime_test.lua
           lua5.1 tests/rspamd_marker_selector_test.lua
           lua5.1 tests/rspamd_mime_text_views_test.lua
@@ -139,11 +144,11 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
           POSTGRES_PASSWORD: ci-password
-        run: alembic upgrade head
+        run: alembic -c deploy/alembic.ini upgrade head
       - name: Test SQLite schema migrations
         env:
           DATABASE_URL: sqlite:///./ci_test.db
-        run: alembic upgrade head
+        run: alembic -c deploy/alembic.ini upgrade head
       - name: Early auth, session and migration regression guard
         env:
           DATABASE_URL: postgresql+psycopg://opensigweave:ci-password@127.0.0.1:5432/opensigweave
@@ -190,10 +195,37 @@ jobs:
           SESSION_COOKIE_NAME: __Host-opensigweave-session
           SESSION_COOKIE_SECURE: "true"
         run: python -m unittest discover -s tests -v
-      - name: Verify disposable Compose external policy bind lifecycle
+      - name: Install verified Docker Compose 5.8.1 for Mailcow image regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64)
+              asset=docker-compose-linux-x86_64
+              digest=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+              ;;
+            aarch64)
+              asset=docker-compose-linux-aarch64
+              digest=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
+              ;;
+            *)
+              echo "Unsupported architecture for the pinned Compose regression" >&2
+              exit 1
+              ;;
+          esac
+          binary="$RUNNER_TEMP/$asset"
+          curl --retry 4 --retry-delay 5 --connect-timeout 15 --max-time 180 -fsSLo "$binary" \
+            "https://github.com/docker/compose/releases/download/v5.8.1/$asset"
+          echo "$digest  $binary" | sha256sum --check -
+          sudo install -D -m 0755 "$binary" /usr/local/lib/docker/cli-plugins/docker-compose
+          version="$(docker compose version --short)"
+          [[ "$version" == "5.8.1" || "$version" == "v5.8.1" ]]
+      - name: Verify disposable Compose and Rspamd 4.2.3 adapter lifecycles
         run: |
           sudo env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PATH_SEPARATOR -u COMPOSE_PROFILES \
             PYTHONPATH="$PWD:$PWD/src" python3 tests/mailcow_policy_mount_docker_smoke.py
+          sudo env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u COMPOSE_PATH_SEPARATOR -u COMPOSE_PROFILES \
+            PYTHONPATH="$PWD:$PWD/src" python3 tests/rspamd_temporary_configtest_smoke.py
 
   browser_e2e:
     name: Browser and container integration (${{ matrix.arch }})
@@ -218,7 +250,7 @@ jobs:
           python-version: "3.15"
       - name: Install application and Playwright test dependencies
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install -r deploy/requirements.txt
           npm install --no-save --package-lock=false playwright@1.65.2 @alpinejs/csp@3.17.5
       - name: Install only Chromium headless shell on the runner
         run: npx playwright install --with-deps --only-shell chromium
@@ -265,12 +297,13 @@ jobs:
           docker compose exec -T opensigweave alembic current
           # Retired host programs must not be shipped in the Engine image.
           # Explicitly inject them only into the isolated historical regression.
-          legacy_files=(scripts/adapter_bootstrap.py scripts/adapter_distribution.py scripts/adapter_lock.py scripts/adapter_publisher.py scripts/adapter_trust.py scripts/mailcow_lifecycle.py scripts/mailcow_policy_mount.py scripts/mailcow_setup.py scripts/osw_adapter.py scripts/sync_domain_policy.py core/adapter_bootstrap_settings.py scripts/adapter_bootstrap_command.py scripts/adapter_package.py)
+          legacy_files=(scripts/adapter_bootstrap.py scripts/adapter_distribution.py scripts/adapter_lock.py scripts/adapter_publisher.py scripts/adapter_trust.py scripts/mailcow_acl_trust.py scripts/mailcow_compose_snapshot.py scripts/mailcow_lifecycle.py scripts/mailcow_policy_mount.py scripts/mailcow_rspamd_runtime.py scripts/mailcow_setup.py scripts/osw_adapter.py scripts/sync_domain_policy.py scripts/phase07_mailcow_preflight.py scripts/check_mailcow_modules.py adapters/mailcow/mailcow_acl_trust.py adapters/mailcow/mailcow_compose_snapshot.py adapters/mailcow/mailcow_lifecycle.py adapters/mailcow/mailcow_policy_mount.py adapters/mailcow/mailcow_rspamd_runtime.py adapters/mailcow/mailcow_setup.py adapters/mailcow/phase07_mailcow_preflight.py adapters/mailcow/check_mailcow_modules.py adapters/mailcow/sync_domain_policy.py core/adapter_bootstrap_settings.py scripts/adapter_bootstrap_command.py scripts/adapter_package.py)
           docker compose exec -T opensigweave sh -ec '
             for path do test ! -e "$path"; done
             test ! -e scripts/adapter_publisher.json
             test -f scripts/osw-adapter.sh
-            test -f rspamd/opensigweave_runtime.lua
+            test -f adapters/mailcow/osw-adapter.sh
+            test -f adapters/mailcow/rspamd/opensigweave_runtime.lua
           ' sh "${legacy_files[@]}"
           # Test in a separate disposable filesystem, no host mounts, network or Docker socket.
           tar cf - "${legacy_files[@]}" tests/adapter_distribution_smoke.py tests/adapter_probe_fixture.py tests/test_first_run_setup.py tests/legacy_adapter_release_selection.py tests/legacy_adapter_management.py tests/legacy_adapter_status.py |
@@ -474,18 +507,22 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    timeout-minutes: 14
+    timeout-minutes: 55
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # The Docker lifecycle test builds the real pre-bootstrap Beta commit.
           persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
       - name: Install application dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
+      - name: Exercise real legacy Beta update, rollback and recovery in Docker
+        timeout-minutes: 35
+        run: python3 tests/legacy_beta_update_docker_integration.py
       - name: Build source image and start disposable database
         run: |
           set -Eeuo pipefail
@@ -504,9 +541,15 @@ jobs:
           SESSION_COOKIE_NAME=opensigweave-session
           SESSION_COOKIE_SECURE=false
           EOF
+          OSW_BUILD_TAG=2026.12-beta
+          OSW_BUILD_REVISION="$(git rev-parse --verify HEAD)"
+          export OSW_BUILD_TAG OSW_BUILD_REVISION
           docker compose config --quiet
           docker compose up -d --build --wait --wait-timeout 180
           docker image inspect opensigweave-source-test:local --format '{{.Id}}'
+      - name: Build and verify exact-commit minimal Beta source archive
+        timeout-minutes: 12
+        run: python3 tests/beta_context_docker_smoke.py
       - name: Smoke-test minimal Git-free release package against disposable Docker
         timeout-minutes: 12
         run: python3 tests/release_package_docker_smoke.py
@@ -646,4 +689,33 @@ jobs:
           name: release2-quality-${{ github.sha }}
           path: ${{ runner.temp }}/release2-quality-evidence.json
           if-no-files-found: error
+      - name: Package verified minimal Beta source candidate
+        if: success()
+        run: |
+          set -Eeuo pipefail
+          revision="$(git rev-parse --verify HEAD)"
+          test "$revision" = "$GITHUB_SHA"
+          archive="$RUNNER_TEMP/opensigweave-beta-source-$revision.tar.gz"
+          sha_file="$RUNNER_TEMP/opensigweave-beta-source-$revision.sha256"
+          python3 -m scripts.beta_build_bundle build --revision "$revision" --output "$archive"
+          (cd "$RUNNER_TEMP" && sha256sum "$(basename "$archive")" > "$(basename "$sha_file")")
+          (cd "$RUNNER_TEMP" && sha256sum --check "$(basename "$sha_file")")
+          verification_dir="$RUNNER_TEMP/osw-beta-source-verify"
+          mkdir -m 700 "$verification_dir"
+          python3 -m scripts.beta_build_bundle stage --archive "$archive" \
+            --sha256 "$(cut -d ' ' -f1 "$sha_file")" --revision "$revision" \
+            --destination "$verification_dir/source"
+          test -s "$verification_dir/source/Dockerfile"
+          test ! -e "$verification_dir/source/.git"
+          test ! -e "$verification_dir/source/.env"
+      - name: Upload verified Beta source candidate
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beta-source-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/opensigweave-beta-source-${{ github.sha }}.tar.gz
+            ${{ runner.temp }}/opensigweave-beta-source-${{ github.sha }}.sha256
+          if-no-files-found: error
+          retention-days: 14
 

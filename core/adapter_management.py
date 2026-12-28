@@ -14,7 +14,7 @@ from core.adapter_manifest import REPOSITORY, COMMIT, VERSION, MAX_FILE
 
 ACTIONS = ("install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair")
 Action = Literal["install", "update", "sync", "status", "verify", "rollback", "uninstall", "uninstall-all", "repair"]
-SCRIPT = "scripts/osw-adapter.sh"
+SCRIPT = "adapters/mailcow/osw-adapter.sh"
 DEFAULT_MAILCOW_ROOT = "/opt/mailcow"
 
 
@@ -106,6 +106,26 @@ def command_options(desired, target, report, *, key_available: bool):
     return options, "Beta testing enabled — not approved for production."
 
 
+def command_blocker_code(desired, target, report, *, key_available):
+    """Classify a rejected command without weakening command_options gates."""
+    if not desired:
+        return "missing_configuration"
+    if report.get("status") in ("host_conflict", "invalid_evidence"):
+        return "host_binding"
+    if report.get("update_status") == "channel_mismatch" or (
+            target and report.get("channel") and report["channel"] != target.get("channel")):
+        return "channel_mismatch"
+    if not target or not target.get("manifest_verified"):
+        return "manifest_unavailable"
+    if not target.get("installable"):
+        return "channel_unavailable"
+    if not key_available:
+        return "credential_unavailable"
+    if report.get("update_status") == "local_review_required":
+        return "integrity_review"
+    return "command_unavailable"
+
+
 def local_command(root, action):
     if action not in ACTIONS[1:] or HostSettings(root=root).root != root or not root:
         raise ValueError("Invalid local command")
@@ -113,10 +133,12 @@ def local_command(root, action):
     return command + (" uninstall --all" if action == "uninstall-all" else " " + action)
 
 
-def install_command(desired, manifest, key, *, action="install"):
-    """Render a root-only, exact-source install or repair bootstrap."""
-    if action not in ("install", "repair"):
+def install_command(desired, manifest, *, action="install", replace_credential=False):
+    """Render the exact-source, three-line install/repair/update block. It never contains a token."""
+    if action not in ("install", "repair", "update"):
         raise ValueError("Invalid bootstrap action")
+    if type(replace_credential) is not bool or (replace_credential and action != "repair"):
+        raise ValueError("Credential replacement is available only for repair")
     settings = desired["settings"]
     root = HostSettings(root=settings["mailcow_root"]).root
     endpoint = settings["engine_url"]
@@ -129,50 +151,29 @@ def install_command(desired, manifest, key, *, action="install"):
     revision, version, channel = (manifest[k] for k in ("source_commit", "engine_version", "channel"))
     if (manifest.get("installable") is not True or manifest.get("repository") != REPOSITORY
             or not COMMIT.fullmatch(revision) or not VERSION.fullmatch(version)
-            or channel != ("beta" if "-beta" in version else "stable")
-            or not re.fullmatch(r"[!-~]{32,4096}", key)):
-        raise ValueError("Unapproved installation target or unavailable key")
+            or channel != ("beta" if "-beta" in version else "stable")):
+        raise ValueError("Unapproved installation target")
     row = next(item for item in manifest["files"] if item["path"] == SCRIPT)
     url = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{SCRIPT}"
     size, sha = row["size"], row["sha256"]
     if (row["url"] != url or type(size) is not int or not 0 < size <= MAX_FILE
             or not re.fullmatch(r"[a-f0-9]{64}", sha)):
         raise ValueError("Invalid bootstrap integrity metadata")
-    # repr of validated scalar values is data, never caller-provided Python code.
-    # The key exists only in stdin and private process memory, not argv or env.
-    return "sudo -- /usr/bin/python3 -I - <<'OSW_INSTALL'\n" + f"""import hashlib, hmac, os, ssl, stat, subprocess, tempfile
-from pathlib import Path
-from urllib.request import build_opener, ProxyHandler, HTTPSHandler, HTTPRedirectHandler
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-try:
-    os.umask(0o077)
-    root = Path({root!r})
-    if os.geteuid() != 0:
-        raise ValueError()
-    for directory in (root, *root.parents):
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise ValueError()
-    opener = build_opener(ProxyHandler({{}}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")))
-    with opener.open({url!r}, timeout=30) as response:
-        if response.status != 200:
-            raise ValueError()
-        raw = response.read({size + 1})
-    if len(raw) != {size} or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), {sha!r}):
-        raise ValueError()
-    with tempfile.TemporaryDirectory(prefix=".osw-bootstrap-", dir=root) as directory:
-        script = Path(directory) / "osw-adapter.sh"
-        with script.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o700)
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        subprocess.run([str(script), {action!r}, "--root", str(root), "--engine-url", {endpoint!r},
-                        "--key-stdin", "--commit", {revision!r}, "--channel", {channel!r},
-                        "--engine-version", {version!r}, "--script-sha256", {sha!r}],
-                       input={key!r}.encode("ascii") + b"\\n", check=True)
-except (OSError, ValueError, subprocess.SubprocessError):
-    raise SystemExit("OpenSigWeave bootstrap refused or failed; no success claimed.") from None
-""" + "OSW_INSTALL"
+    # Exactly three shell lines, chained so nothing runs after a failed step.
+    # Root owns the temporary directory (the adapter requires a root-owned
+    # bootstrap script). The registration token is prompted for by the script
+    # on the terminal; it is never part of this text, argv, env or logs.
+    q = shlex.quote
+    if action == "update":
+        options = f"update --root {q(root)}"
+    else:
+        replacement = " --replace-credential" if replace_credential else ""
+        options = (f"{action} --root {q(root)} --engine-url {q(endpoint)} --registration-token-prompt{replacement} "
+                   f"--commit {q(revision)} --channel {q(channel)} --engine-version {q(version)} --script-sha256 {q(sha)}")
+    return "\n".join((
+        'd=$(sudo mktemp -d /tmp/.osw-adapter.XXXXXX) && { sudo curl --proto =https --tlsv1.2 --fail --silent --show-error '
+        f'--max-redirs 0 --noproxy \'*\' --max-filesize {size} -o "$d/osw-adapter.sh" {q(url)} && \\',
+        f'printf \'%s  %s\\n\' {q(sha)} "$d/osw-adapter.sh" | sudo sha256sum -c - >/dev/null && sudo chmod 700 "$d/osw-adapter.sh" && \\',
+        f'sudo "$d/osw-adapter.sh" {options}; }}; rc=$?; [ -z "$d" ] || sudo rm -rf "$d"; (exit $rc)',
+    ))
+

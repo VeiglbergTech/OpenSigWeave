@@ -434,12 +434,18 @@ def update_status(package: pkg.VerifiedPackage, ctx, state) -> dict:
 
 def _check_staged(root: Path, expected: dict[str, bytes]) -> None:
     manager._secure_dir(root)
+    expected_directories = set()
+    for name in expected:
+        parent = Path(name).parent
+        while parent != Path("."):
+            expected_directories.add(parent.as_posix())
+            parent = parent.parent
     seen = set()
     for path in root.rglob("*"):
         rel = path.relative_to(root).as_posix()
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
-            if rel not in {"scripts", "rspamd"}:
+            if rel not in expected_directories:
                 raise pkg.PackageError("UNEXPECTED_STAGED_DIRECTORY")
             manager._secure_dir(path)
         else:
@@ -472,13 +478,19 @@ def stage(package: pkg.VerifiedPackage) -> Path:
         try:
             for name, data in expected.items():
                 dest = temp / name
-                dest.parent.mkdir(mode=0o755, exist_ok=True)
+                dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
                 with dest.open("xb") as stream:
                     os.fchmod(stream.fileno(), 0o644)
                     stream.write(data)
                     stream.flush()
                     os.fsync(stream.fileno())
-            for directory in (temp / "scripts", temp / "rspamd", temp):
+            directories = {temp}
+            for name in expected:
+                parent = (temp / name).parent
+                while parent != temp:
+                    directories.add(parent)
+                    parent = parent.parent
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
                 manager._fsync_dir(directory)
             # Same protected filesystem; serialized publishers. Never
             # replace an already existing release directory.

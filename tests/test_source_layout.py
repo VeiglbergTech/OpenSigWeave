@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = (
+    "main", "database", "models", "auth_config",
     "admin_export", "admin_import",
     "backup_archive", "backup_cli",
     "backup_encryption", "backup_engine",
@@ -16,6 +17,11 @@ MODULES = (
     "signature_catalog", "signature_deletion", "signature_image_import",
     "signature_renderer", "signature_sanitizer", "signature_storage",
     "rate_limiter", "request_body_limit",
+)
+MAILCOW_COMPAT_IMPORTS = (
+    "check_mailcow_modules", "mailcow_acl_trust", "mailcow_compose_snapshot",
+    "mailcow_lifecycle", "mailcow_policy_mount", "mailcow_rspamd_runtime",
+    "mailcow_setup", "phase07_mailcow_preflight", "sync_domain_policy",
 )
 
 
@@ -50,10 +56,18 @@ class SourceLayoutTests(unittest.TestCase):
                     Path(spec.origin).resolve(), (ROOT / "src" / f"{module}.py").resolve()
                 )
 
+    def test_mailcow_module_imports_keep_legacy_aliases(self):
+        import importlib
+        for module in MAILCOW_COMPAT_IMPORTS:
+            with self.subTest(module=module):
+                canonical = importlib.import_module(f"adapters.mailcow.{module}")
+                legacy = importlib.import_module(f"scripts.{module}")
+                self.assertIs(legacy, canonical)
+
     def test_docker_shell_and_workflow_import_paths(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("PYTHONPATH=/app:/app/src", dockerfile)
-        for file in ("install.sh", "update.sh", "generate_config.sh", "export_backup_key.sh"):
+        for file in ("osw.sh", "deploy/legacy/install.sh", "deploy/legacy/update.sh", "generate_config.sh", "scripts/export_backup_key.sh"):
             with self.subTest(shell=file):
                 text = (ROOT / file).read_text(encoding="utf-8")
                 self.assertIn('export PYTHONPATH="$ROOT:$ROOT/src', text)

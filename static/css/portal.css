@@ -1,10 +1,11 @@
-        @keyframes slideUpFade {
-            0% { transform: translateY(100%); opacity: 0; }
-            10% { transform: translateY(0); opacity: 1; }
-            90% { transform: translateY(0); opacity: 1; }
-            100% { transform: translateY(-20%); opacity: 0; }
-        }
-        .animate-toast { animation: slideUpFade 3s forwards ease-in-out; }
+@keyframes oswToastEnter {
+    from { transform: translateY(.5rem); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+}
+.animate-toast { animation: oswToastEnter .15s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+    .animate-toast { animation: none; }
+}
 
 [x-cloak] { display: none !important; }
 
@@ -991,7 +992,8 @@ input[type="checkbox"].osw-checkbox:disabled {
     color: var(--osw-heading);
 }
 .osw-auth-card label { display: block; font-size: .875rem; font-weight: 500; }
-.osw-auth-card input:not([type="hidden"]) {
+.osw-auth-card label.osw-login-remember { display: flex; align-items: center; gap: .75rem; }
+.osw-auth-card input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
     width: 100%; min-width: 0; min-height: 2.75rem;
     color: var(--osw-text) !important; background: var(--osw-input-bg) !important;
     border: 1px solid var(--osw-border) !important; border-radius: .375rem;

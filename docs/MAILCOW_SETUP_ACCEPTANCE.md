@@ -1,7 +1,7 @@
-# PR #57 — WAL-TEST-01 Mailcow acceptance runbook
+# PR #57 — OSW-TEST-01 Mailcow acceptance runbook
 
 **NO-GO for production. No live result recorded.** This runbook is for the
-maintainer of the isolated WAL-TEST-01 lab, with an independently restorable
+maintainer of the isolated OSW-TEST-01 lab, with an independently restorable
 Mailcow/Engine snapshot, disposable accounts/domains and controlled recipients.
 The earlier signed-package procedure is [archived](https://github.com/VeiglbergTech/OpenSigWeave/blob/d3815496b4c669097fbf81bb1d25930d5c769bd3/docs/MAILCOW_SETUP_ACCEPTANCE.md).
 No merge, beta promotion, tag, independent release, publisher key or new
@@ -10,7 +10,7 @@ destructive tests against live production mail.
 
 ## A. Test the reviewed beta source before beta → main
 
-Live acceptance is mandatory before beta → main, not before merging into dev or promoting verified dev to beta. Prefer the normal verified beta installation/update workflow. Record and verify the exact deployed beta SHA, image identity, manifest and CI evidence. Alternatively, build the exact reviewed PR source using the following optional isolated procedure; do not substitute a moving ref for the reviewed SHA.
+Live Mailcow acceptance is required before Stable promotion (beta → main) and before closing Issue #66. It is not required before merging into `dev` or normal exact-CI-gated promotion from `dev` to `beta`. Prefer the normal verified beta installation/update workflow. Record and verify the exact deployed beta SHA, image identity, manifest and CI evidence. Alternatively, build the exact reviewed PR source using the following optional isolated procedure; do not substitute a moving ref for the reviewed SHA.
 
 ```bash
 set -euo pipefail
@@ -69,7 +69,7 @@ setup token. Record SHA, image ID, manifest content digest, CI run IDs, UTC
 clock and test project. The immutable image binds source bytes and revision;
 do not change source or mount replacement manifest files. To verify the Stable gate, build a separate local image with the same SHA and a stable tag (for example 2026.12), and verify its manifest has installable=false.
 
-## B. Baseline and install on WAL-TEST-01
+## B. Baseline and install on OSW-TEST-01
 
 Use a disposable actual Mailcow host or isolated VM snapshot; the shell
 requires root-owned canonical Docker Compose paths and Rspamd 4.2.3
@@ -99,7 +99,7 @@ save the canonical root and exact trusted Engine HTTPS endpoint, select the
 test failure policy and default 30-second sync interval. Save a valid config
 before copying **Install**, even if the host has not reported. The command
 must contain the exact SHA and script hash and only the clipboard receives
-the full API key. Run it in a protected interactive shell on WAL-TEST-01:
+the full API key. Run it in a protected interactive shell on OSW-TEST-01:
 disable shell history for the session, protect the clipboard and any sudo I/O
 recording; never post the command, key or raw logs to GitHub. Do not manually
 rewrite the command or use a mutable GitHub URL. Clear the clipboard afterward.

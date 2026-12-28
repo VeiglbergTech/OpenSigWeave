@@ -2,7 +2,7 @@
 # Uses a distinct local image name so source builds cannot shadow GHCR alpha.
 services:
   opensigweave:
-    image: opensigweave-source-test:local
+    image: ${OSW_LOCAL_IMAGE:-opensigweave-source-test:local}
     build:
       context: .
       dockerfile: Dockerfile

@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backup_recovery import RecoveryKeyError, automatic_identity, recipient_for_backup
+from backup_recovery import (
+    RecoveryKeyError,
+    automatic_identity,
+    detect_identity_format,
+    inspect_age_archive_stanzas,
+    recipient_for_backup,
+    verify_rollback_age_compatibility,
+)
 
 
 class RecoveryFormatTests(unittest.TestCase):
@@ -49,3 +56,46 @@ class RecoveryFormatTests(unittest.TestCase):
         with patch.dict(os.environ, {"BACKUP_AGE_RECIPIENT": recipient}):
             with self.assertRaises(RecoveryKeyError):
                 recipient_for_backup(self.root)
+
+    def test_archive_stanza_inspection_and_rollback_compatibility(self):
+        classic_archive = self.root / "classic.age"
+        classic_archive.write_bytes(
+            b"age-encryption.org/v1\n-> X25519 abcdef\nbody\n--- mac\npayload"
+        )
+        pq_archive = self.root / "hybrid.age"
+        pq_archive.write_bytes(
+            b"age-encryption.org/v1\n-> mlkem768x25519 pqenc\nbody\n--- mac\npayload"
+        )
+        classic_key = self.root / "classic.key"
+        classic_key.write_text("AGE-SECRET-KEY-1TESTKEYDATA\n", encoding="ascii")
+        classic_key.chmod(0o600)
+        pq_key = self.root / "pq.key"
+        pq_key.write_text("AGE-SECRET-KEY-PQ-1TESTKEYDATA\n", encoding="ascii")
+        pq_key.chmod(0o600)
+
+        self.assertEqual(inspect_age_archive_stanzas(classic_archive), ("X25519",))
+        self.assertEqual(inspect_age_archive_stanzas(pq_archive), ("mlkem768x25519",))
+        self.assertEqual(detect_identity_format(classic_key), "classic")
+        self.assertEqual(detect_identity_format(pq_key), "hybrid-pq")
+
+        ok_classic = verify_rollback_age_compatibility(
+            archive_path=classic_archive, identity_path=classic_key, target_supports_pq=False
+        )
+        self.assertTrue(ok_classic["compatible"])
+        ok_pq = verify_rollback_age_compatibility(
+            archive_path=pq_archive, identity_path=pq_key, target_supports_pq=True
+        )
+        self.assertTrue(ok_pq["compatible"])
+
+        with self.assertRaisesRegex(RecoveryKeyError, "post-quantum"):
+            verify_rollback_age_compatibility(archive_path=pq_archive, target_supports_pq=False)
+        with self.assertRaisesRegex(RecoveryKeyError, "hybrid-pq"):
+            verify_rollback_age_compatibility(identity_path=pq_key, target_supports_pq=False)
+
+        pq_key.chmod(0o644)
+        with self.assertRaises(RecoveryKeyError):
+            detect_identity_format(pq_key)
+        link = self.root / "link.age"
+        link.symlink_to(classic_archive)
+        with self.assertRaises(RecoveryKeyError):
+            inspect_age_archive_stanzas(link)

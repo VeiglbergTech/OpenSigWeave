@@ -95,7 +95,7 @@ class PortalSessionTests(unittest.TestCase):
             with self.subTest(origin=origin):
                 self.assertFalse(main._portal_websocket_same_origin(fake(origin)))
 
-        source = (ROOT / "main.py").read_text(encoding="utf-8")
+        source = (ROOT / "src/main.py").read_text(encoding="utf-8")
         self.assertIn('@app.websocket("/ws/portal")', source)
         self.assertIn("require_portal_user(websocket)", source)
         self.assertIn('if not _portal_websocket_same_origin(websocket)', source)

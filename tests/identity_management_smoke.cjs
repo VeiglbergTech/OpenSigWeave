@@ -8,7 +8,7 @@ function getFactory(start, end, factory, context = {}) {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from);
     assert.ok(from !== -1 && to > from, 'Expected controller boundary');
-    return vm.runInNewContext(source.slice(from, to) + '\n' + factory + ';', context);
+    return vm.runInNewContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS"), source.indexOf("// END SHARED ERROR DIAGNOSTICS")) + "\n" + source.slice(from, to) + '\n' + factory + ';', context);
 }
 
 async function main() {

@@ -32,6 +32,7 @@ BACKEND_DIR_PREFIXES = ("identity/", "core/", "src/")
 POSTFIX_PATHS = frozenset(
     {
         "docs/POSTFIX_MILTER_DESIGN.md",
+        "adapters/postfix/milter.py",
         "adapters/postfix_milter.py",
         "tests/test_postfix_milter_adapter.py",
         "tests/postfix_milter_e2e_server.py",

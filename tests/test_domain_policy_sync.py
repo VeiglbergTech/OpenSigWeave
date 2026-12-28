@@ -1,5 +1,4 @@
 """Deterministic policy synchronization tests without external network access."""
-import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -11,10 +10,7 @@ from unittest.mock import patch
 from core.domain_failure_policy import build_snapshot
 from types import SimpleNamespace
 
-SOURCE = Path(__file__).resolve().parents[1] / "scripts" / "sync_domain_policy.py"
-spec = importlib.util.spec_from_file_location("sync_domain_policy", SOURCE)
-sync = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sync)
+from adapters.mailcow import sync_domain_policy as sync
 
 
 class FakeResponse:

@@ -9,7 +9,7 @@ import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MAIN = ROOT / "main.py"
+MAIN = ROOT / "src/main.py"
 
 
 class SecurityRegressionTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("?search={email}", provider_source)
 
     def test_database_configuration_is_separate_and_url_driven(self):
-        database_source = (ROOT / "database.py").read_text(encoding="utf-8")
+        database_source = (ROOT / "src/database.py").read_text(encoding="utf-8")
         self.assertIn('os.environ.get("DATABASE_URL"', database_source)
         self.assertIn("pool_pre_ping=True", database_source)
         self.assertIn('DATABASE_URL.startswith("sqlite")', database_source)
@@ -86,8 +86,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn('@app.get("/logout")', self.source)
         self.assertIn('fetch("/logout"', (ROOT / "static" / "js" / "logout.js").read_text(encoding="utf-8"))
 
-    def test_login_and_first_run_setup_enforce_script_csp(self):
-        self.assertIn('if request.url.path in {"/login", "/setup"}:', self.source)
+    def test_login_setup_and_pending_authentication_enforce_script_csp(self):
+        self.assertIn('if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:', self.source)
         self.assertIn('response.headers["Content-Security-Policy"]', self.source)
         self.assertIn('"default-src \'none\'; script-src \'self\'; script-src-attr \'none\'; "', self.source)
         self.assertIn('"form-action \'self\'; base-uri \'none\'; "', self.source)
@@ -116,7 +116,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("clipboard.dangerouslyPasteHTML", portal_js)
 
     def test_rspamd_credentials_are_external_and_http_is_bounded(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn('get_all_opt("opensigweave")', lua)
         self.assertNotIn('local ENGINE_API_KEY = "', lua)
         self.assertIn('ENGINE_API_KEY:match("^[Rr][Ee][Pp][Ll][Aa][Cc][Ee]_")', lua)
@@ -124,7 +124,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("max_size = MAX_RESPONSE_SIZE", lua)
         self.assertIn("no_ssl_verify = false", lua)
         self.assertIn("url_encode(sender_email)", lua)
-        self.assertTrue((ROOT / "rspamd" / "opensigweave.conf.example").exists())
+        self.assertTrue((ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.conf.example").exists())
 
     def test_identity_attribute_lookup_is_behind_provider_interface(self):
         self.assertIn("AuthentikAttributeProvider", self.source)
@@ -156,8 +156,8 @@ class SecurityRegressionTests(unittest.TestCase):
             '@app.delete("/api/admin/schedules/{schedule_id}")',
         ):
             self.assertIn(route, self.source)
-        self.assertIn("class BrandingSettingsDB", (ROOT / "models.py").read_text(encoding="utf-8"))
-        self.assertIn("class SignatureScheduleDB", (ROOT / "models.py").read_text(encoding="utf-8"))
+        self.assertIn("class BrandingSettingsDB", (ROOT / "src/models.py").read_text(encoding="utf-8"))
+        self.assertIn("class SignatureScheduleDB", (ROOT / "src/models.py").read_text(encoding="utf-8"))
 
     def test_release_branding_asset_is_packaged_and_upload_budget_is_bounded(self):
         # Three optional 12 MiB images require a larger but bounded base64 request.
@@ -195,7 +195,7 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_hybrid_storage_uses_immutable_files_and_metadata(self):
         storage = (ROOT / "src" / "signature_storage.py").read_text(encoding="utf-8")
-        models = (ROOT / "models.py").read_text(encoding="utf-8")
+        models = (ROOT / "src/models.py").read_text(encoding="utf-8")
         self.assertIn("os.link(temp_path", storage)
         self.assertIn("hmac.compare_digest", storage)
         self.assertIn("hashlib.sha256", storage)
@@ -205,8 +205,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertTrue((ROOT / "migrations" / "versions" / "0002_signature_assets.py").exists())
 
     def test_postgresql_is_recommended_and_placeholder_password_is_rejected(self):
-        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        database_source = (ROOT / "database.py").read_text(encoding="utf-8")
+        env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
+        database_source = (ROOT / "src/database.py").read_text(encoding="utf-8")
         self.assertIn('DATABASE_URL="postgresql+psycopg://', env_example)
         self.assertIn('postgres_password.lower().startswith(("replace_", "changeme"))', database_source)
         self.assertIn("make_url(DATABASE_URL).password != postgres_password", database_source)
@@ -226,7 +226,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("SignatureMode", service_source)
 
     def test_rspamd_only_strips_deprecated_mode_selector(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn("task:get_header_count('X-OpenSigWeave-Mode')", lua)
         self.assertIn("task:modify_header('X-OpenSigWeave-Mode', { remove = { 0 } })", lua)
         self.assertNotIn("request_headers['X-OpenSigWeave-Mode']", lua)
@@ -235,7 +235,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("remove_text_marker_from_message()", lua)
 
     def test_rspamd_deprecated_html_markers_are_cleanup_only(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn("OpenSigWeave:MODE=", lua)
         self.assertIn("data%-opensigweave%-mode", lua)
         self.assertIn("remove_deprecated_selector_markers(decoded)", lua)
@@ -253,7 +253,7 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertIn("request", args, name)
 
     def test_rspamd_marker_removal_preserves_the_marked_html_element(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         start = lua.index("local function remove_deprecated_selector_markers")
         end = lua.index("\nend", start)
         remover = lua[start:end]
@@ -273,14 +273,14 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("store.rename_signature(new_name, old_name)", catalog)
 
     def test_rspamd_removes_incomplete_html_escaped_and_quoted_printable_markers(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
         self.assertIn('&[lL][tT];%-%-%-%[', lua)
         self.assertIn('=3[Cc]%-%-%-%[', lua)
         self.assertIn('local quoted_printable = signature_marker.raw:gsub("<", "=3C")', lua)
 
     def test_rspamd_multipart_parser_rewrites_only_safe_text_parts(self):
-        lua = (ROOT / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
-        mime = (ROOT / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
+        lua = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave.lua").read_text(encoding="utf-8")
+        mime = (ROOT / "adapters" / "mailcow" / "rspamd" / "opensigweave_mime.lua").read_text(encoding="utf-8")
         self.assertIn('pcall(mime_rewriter.rewrite, task, function(decoded, is_html)', lua)
         self.assertIn('task:get_parts()', mime)
         self.assertIn('part:is_attachment()', mime)
@@ -331,16 +331,16 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('Alpine.data("previewModal", previewModal)', portal_js)
         self.assertIn('Alpine.data("domainSettingsModal", domainSettingsModal)', portal_js)
 
-    def test_login_setup_enforce_csp_while_interactive_portal_stays_report_only(self):
-        # Authentication and setup now use enforced CSP. The CKEditor/Alpine
+    def test_authentication_pages_enforce_csp_while_portal_stays_report_only(self):
+        # Login, post-authentication duration choice and setup use enforced CSP. The CKEditor/Alpine
         # portal still reports violations until its migration is complete.
         # Regression guards must not accidentally demand removal of the
-        # stronger headers on credential-handling pages.
+        # stronger headers on authentication and credential-handling pages.
         middleware = self.source.split(
             "class SecurityHeadersMiddleware(BaseHTTPMiddleware):", 1
         )[1].split("class CSRFProtectionMiddleware(BaseHTTPMiddleware):", 1)[0]
         portal_policy, protected_policy = middleware.split(
-            'if request.url.path in {"/login", "/setup"}:', 1
+            'if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:', 1
         )
         self.assertIn('"Content-Security-Policy-Report-Only"', portal_policy)
         self.assertNotIn('response.headers["Content-Security-Policy"]', portal_policy)
@@ -354,7 +354,7 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertNotIn("'unsafe-inline'", portal_policy)
         self.assertNotIn("'unsafe-eval'", middleware)
         self.assertNotIn("script-src 'self' 'unsafe-inline'", middleware)
-        # Style exception is scoped to the enforced login/setup pages; no
+        # Style exception is scoped to all three enforced authentication pages; no
         # inline script exception is permitted for either policy.
         self.assertIn("style-src 'self' 'unsafe-inline'", protected_policy)
 
@@ -376,7 +376,7 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_loopback_bind_default_documents_explicit_firewall_boundary(self):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        env_example = (ROOT / "deploy/.env.example").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
         config = (ROOT / "scripts" / "config_manager.py").read_text(encoding="utf-8")
@@ -421,11 +421,11 @@ class SecurityRegressionTests(unittest.TestCase):
         portal_css = (ROOT / "static" / "css" / "portal.css").read_text(encoding="utf-8")
         editor_adapter = (ROOT / "static" / "js" / "rich-editor.js").read_text(encoding="utf-8")
         asset_loader = (ROOT / "static" / "js" / "editor-assets.js").read_text(encoding="utf-8")
-        self.assertIn("/static/vendor/ckeditor5/49.2.1/ckeditor5.js", asset_loader)
-        self.assertIn("/static/vendor/ckeditor5/49.2.1/ckeditor5.css", asset_loader)
+        self.assertIn("/static/vendor/ckeditor5/49.3.2/ckeditor5.js", asset_loader)
+        self.assertIn("/static/vendor/ckeditor5/49.3.2/ckeditor5.css", asset_loader)
         self.assertIn("/static/js/editor-assets.js", template)
-        self.assertNotIn("/static/vendor/ckeditor5/49.2.1/ckeditor5.js", template)
-        self.assertNotIn("/static/vendor/ckeditor5/49.2.1/ckeditor5.css", template)
+        self.assertNotIn("/static/vendor/ckeditor5/49.3.2/ckeditor5.js", template)
+        self.assertNotIn("/static/vendor/ckeditor5/49.3.2/ckeditor5.css", template)
         self.assertIn("ClassicEditor.create", editor_adapter)
         self.assertNotIn("quill", template.lower())
         self.assertNotIn(".ql-", portal_css)

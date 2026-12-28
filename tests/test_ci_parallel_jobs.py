@@ -31,7 +31,7 @@ class ParallelCIContractTests(unittest.TestCase):
         self.assertIn("sudo apt-get install -y age", unit)
         self.assertIn("LOCAL_ADMIN_PASSWORD_HASH=", unit)
         self.assertIn("Test SQLite schema migrations", unit)
-        self.assertIn("luac5.1 -p rspamd/opensigweave.lua", unit)
+        self.assertIn("luac5.1 -p adapters/mailcow/rspamd/opensigweave.lua", unit)
         self.assertIn("node tests/browser_smoke.cjs", browser)
         self.assertIn("docker compose up -d --build --wait", browser)
         self.assertIn("tests/release_package_docker_smoke.py", backup)

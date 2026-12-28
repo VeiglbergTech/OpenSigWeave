@@ -9,6 +9,12 @@ the live source and GitHub rulesets; documentation may describe historical relea
 
 - `dev` is the only integration target for development changes. Use a short-lived
   task branch and a pull request to `dev` when appropriate.
+- Merge all feature, bugfix and refactoring pull requests targeting `dev`
+  using GitHub **Rebase and merge** (`merge_method: rebase`). Preserve the
+  individual, meaningful commits in linear history; do not squash or create
+  a merge commit for these pull requests. If rebase is blocked, resolve the
+  conflict and revalidate the updated head; do not switch merge methods without
+  explicit maintainer approval. This rule does not change release promotion.
 - NEVER push directly to `beta` or `main`. Verified `dev` -> `beta` promotion
   is performed solely by the existing GitHub App workflow, as a non-forced
   fast-forward after exact-SHA checks. `main` requires a separate manually

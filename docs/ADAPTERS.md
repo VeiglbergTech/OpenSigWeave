@@ -16,6 +16,29 @@ OpenSigWeave core owns signature catalog, identity resolution, policy/rules, gro
 
 No adapter may duplicate signature-selection or template-rendering logic. No adapter may bypass sender authorization performed by the mail platform.
 
+## Repository layout
+
+Integration-specific code and assets live in `adapters/<integration>/`. The
+Mailcow/Rspamd Lua modules and lifecycle implementation are under
+`adapters/mailcow/`, the Postfix Milter is under `adapters/postfix/`, and
+Stalwart MIME-hook logic is under `adapters/stalwart/`. Shared adapter
+contracts and engine services remain under `core/`; the FastAPI route remains
+in `src/main.py` and calls the Stalwart helper through its package API.
+
+The supported Mailcow host command is still `osw-adapter.sh`. Its canonical
+repository implementation is `adapters/mailcow/osw-adapter.sh`; the existing
+`scripts/osw-adapter.sh` entry point remains a wrapper. Source manifests and
+signed release inventories name the canonical adapter paths, while installed
+Rspamd paths, host runtime filenames, and lifecycle state identifiers stay
+compatible with existing installations.
+
+For a new integration, add its implementation under `adapters/<integration>/`,
+wire it to the shared contract or service, and add any HTTP route in the
+central application router. Update signed inventories, integrity checks,
+container and release packaging, path-filtered CI, tests, and operator docs in
+the same refactor. Keep shared contracts, services, and route handling in
+their existing central modules.
+
 ## Engine service extraction
 
 The framework-independent service is implemented and documented in [ENGINE_SERVICE.md](ENGINE_SERVICE.md). HTTP/Rspamd and in-process adapters share the same typed request/result contract and selection/rendering implementation. External adapters use the versioned HTTP endpoint; in-process adapters call the shared service directly. Direct service, route and adapter regression tests are part of the CI verification.
@@ -112,7 +135,7 @@ A product is not considered supported merely because it can make HTTP requests. 
 
 ## Credential evolution
 
-The current private Mailcow/Rspamd integration uses the protected `ENGINE_API_KEY` over verified HTTPS. Do not put adapter secrets into source code or tracked Lua/config examples. Independently revocable scoped adapter credentials (adapter ID, secret hash, scopes, last-used time and revocation) are a **future contract/security design consideration**, not an already implemented or silently mandatory public API in Release 2. Any additional adapter or multi-tenant use requires a separate threat model and acceptance.
+The Mailcow/Rspamd integration registers a dedicated credential for each adapter through a short-lived, single-use token. The Engine stores a salted credential hash, scopes requests to that adapter identity and target root, and supports status, replacement and revocation without returning secret values. The host stores the credential atomically in root-only protected storage; install and ordinary repair reuse a saved credential, while explicit replacement redeems a new token and revokes the old credential when activation succeeds. The legacy `ENGINE_API_KEY` path remains only for existing installations during migration. Do not put adapter secrets into source code or tracked Lua/config examples. Any additional adapter or multi-tenant use requires its own threat model and acceptance.
 
 ## Built-in authenticated connection status
 
@@ -133,15 +156,14 @@ remains unknown, not a negative inference about SMTP.
 
 A successful engine lookup does **not** prove MIME rewriting, SMTP acceptance,
 final DKIM verification or current Rspamd health. A configured mail adapter
-that sends no mail may appear Unverified. This mechanism uses the existing
-shared adapter credential; deployments needing cryptographically distinct
-mailserver identities should migrate to per-adapter revocable tokens when that
-feature becomes available.
+that sends no mail may appear Unverified. Mailcow uses a dedicated,
+revocable per-adapter credential obtained through the one-time registration
+flow; the global Engine API key stays on the Engine.
 
 The same setup works when OpenSigWeave and a mailserver share a host, use
 different Docker networks, or run on separate hosts: configure a reachable
-HTTPS engine URL and trusted TLS certificate and the matching existing API
-key. No additional Compose service, published Rspamd controller port, Docker
+HTTPS Engine URL and trusted TLS certificate, then complete the one-time
+adapter registration from the authenticated administrator portal. No additional Compose service, published Rspamd controller port, Docker
 socket or monitoring plugin is required. OpenSigWeave's Admin → System screen
 offers copyable commands from the immutable Engine manifest; the shell verifies
 individual files and pins them to the exact tested source. The controller
@@ -155,36 +177,34 @@ An adapter is releasable only after unit/contract tests, static analysis, suppor
 
 ## Postfix Milter adapter (experimental)
 
-`adapters/postfix_milter.py` implements the SMTP Milter sidecar using PyMilter 1.0.6. It obtains the envelope sender from the Postfix transaction, requires a non-empty SASL identity, passes the optional mode/signature selectors to the versioned engine endpoint over HTTPS, and leaves sender/alias authorization to Postfix (`smtpd_sender_login_maps` plus `reject_authenticated_sender_login_mismatch`). It performs bounded MIME rewriting, preserves binary attachment payloads in tests, skips signed/encrypted messages, honors reply placement, removes client-supplied OpenSigWeave control headers and adds a processing marker after successful injection. Neither the processing header nor an HTML body comment is trusted as an idempotency signal on input, because either can be forged by the SMTP sender. The isolated CI integration starts the real adapter callback class in PyMilter, connects a disposable Postfix SMTP server, and verifies final delivered MIME for authenticated and unauthenticated messages. The engine is stubbed in that test: real API credentials/TLS trust, DKIM ordering and a production Postfix deployment are not yet certified. See [POSTFIX_MILTER_DESIGN.md](POSTFIX_MILTER_DESIGN.md).
+`adapters/postfix/milter.py` implements the SMTP Milter sidecar using PyMilter 1.0.6. It obtains the envelope sender from the Postfix transaction, requires a non-empty SASL identity, passes the optional mode/signature selectors to the versioned engine endpoint over HTTPS, and leaves sender/alias authorization to Postfix (`smtpd_sender_login_maps` plus `reject_authenticated_sender_login_mismatch`). It performs bounded MIME rewriting, preserves binary attachment payloads in tests, skips signed/encrypted messages, honors reply placement, removes client-supplied OpenSigWeave control headers and adds a processing marker after successful injection. Neither the processing header nor an HTML body comment is trusted as an idempotency signal on input, because either can be forged by the SMTP sender. The isolated CI integration starts the real adapter callback class in PyMilter, connects a disposable Postfix SMTP server, and verifies final delivered MIME for authenticated and unauthenticated messages. The engine is stubbed in that test: real API credentials/TLS trust, DKIM ordering and a production Postfix deployment are not yet certified. See [POSTFIX_MILTER_DESIGN.md](POSTFIX_MILTER_DESIGN.md).
 
 ## Stalwart MTA-hook adapter (experimental)
 
-For an isolated evaluation, send Stalwart's SMTP DATA hook to `POST /api/v1/adapters/stalwart/mta-hook` over HTTPS. The request uses Bearer authentication with OpenSigWeave's `STALWART_HOOK_TOKEN`. The route accepts unauthenticated SMTP mail unchanged and uses the SASL login and envelope sender for authenticated mail. Stalwart remains responsible for authorizing the envelope sender, including aliases and delegated send-as.
+OpenSigWeave exposes `POST /api/v1/adapters/stalwart/mta-hook`. Configure the Stalwart hook for the `data` stage only and use Bearer authentication with the `STALWART_HOOK_TOKEN` secret. The endpoint requires an authenticated SASL session; unauthenticated inbound mail is accepted unchanged. Stalwart must independently enforce envelope-sender authorization, including aliases and delegated send-as permissions.
 
-The hook calls the shared signature engine in-process and updates rotation state when its response contains a body replacement. The 20 MiB request limit applies to the JSON hook payload. The adapter receives and returns the MIME body as a string, so tests using JSON fixtures can establish decoded attachment fidelity for those fixtures. The SMTP-to-hook round trip for raw 8-bit and binary content still needs verification on Stalwart itself. [MTA hook protocol](https://stalw.art/docs/mta/filter/mtahooks/)
+The adapter obtains the sender from the SMTP envelope, invokes the shared framework-independent engine service in-process (rather than making a loopback HTTP request or calling the FastAPI handler), and translates the rendered signature into Stalwart `replaceContents` / header modifications. It defers rotation commits until the final MIME rewrite is accepted; if the message is signed, malformed or otherwise unchanged, pending rotation state is rolled back. It does not use the HTTP engine credential; its Bearer token authenticates the hook request. This is an implementation optimization, not a separate engine contract; the handler and the external versioned HTTP endpoint share the same implementation. It supports text/plain, text/html and multipart MIME trees using Python's email parser. Attachment and inline-image parts are not modified and are preserved when the message is serialized; signed or encrypted structures and malformed outer MIME trees are left unchanged. The hook request body is limited to 20 MiB. It defers removal of OpenSigWeave control headers (including the processing marker) until a body rewrite is actually emitted, and adds a processing header after successful insertion. Client-supplied processing headers and HTML body comments are never trusted to suppress signature injection. Messages with no selected signature or any other no-op condition return an empty accept response rather than header-only modifications; this avoids superseding body changes made by an earlier Stalwart Milter.
 
-When a rewrite succeeds, the hook returns `replaceContents` and any required header changes, including cleanup of OpenSigWeave control headers. Client-supplied processing markers cannot suppress signature insertion. Messages skipped because of protected MIME, unsupported encoding or signature selection return an empty accept response.
+**Important limitations:** this is an experimental first implementation, not yet a production-certified mail adapter. It does not yet implement the Rspamd adapter's body-marker selection, device-signature cleanup or whitespace trimming. It has no live Stalwart SMTP/DKIM end-to-end test yet. Configure Stalwart's `tempFailOnError` deliberately and keep its HTTP timeout bounded. Stalwart executes MTA hooks after milters. Its hook contract states that a non-empty list of modifications returned by a hook replaces body changes requested by milters. Consequently, an OpenSigWeave response containing only header deletions (for example, control-header cleanup when no signature is selected) can still supersede a body rewrite performed by an earlier Milter such as Rspamd. This is not limited to a later body-mutating hook. Each hook is evaluated against the original message state, so hook ordering must not be treated as a way to compose independent body edits. For production deployments, make OpenSigWeave the only body-mutating stage in the Stalwart filter chain, or validate the exact Stalwart version and complete Milter/hook combination with end-to-end SMTP tests. The current adapter has no live test proving safe composition with prior Milter body mutations.
 
 ### Stalwart Community Edition compatibility
 
-OpenSigWeave has yet to validate a Stalwart server version end to end. The first proposed acceptance target is v1.3.0 in an isolated Docker environment. Native Linux deployment requires a separate lifecycle check. [Stalwart v1.3.0 release](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.0)
+The Stalwart hook has not been validated against a live server. The first proposed acceptance target is v1.3.0 in an isolated Docker environment. Native Linux deployment needs a separate lifecycle check. The documented `MtaHook` configuration is managed through JMAP. [Stalwart v1.3.0](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.0) · [Management interface](https://stalw.art/docs/management/)
 
 | Stalwart version | OpenSigWeave status |
 | --- | --- |
-| v1.3.0 | Candidate for version-pinned acceptance. The documented `MtaHook` configuration is managed through JMAP. [Stalwart management interface](https://stalw.art/docs/management/) |
-| Other 1.x versions | Compatibility pending. Record the exact build and repeat the hook and delivery checks for versions included in the support matrix. |
+| v1.3.0 | Candidate for version-pinned acceptance; not yet certified. |
+| Other 1.x versions | Compatibility pending. Record the exact build and repeat hook and delivery checks for versions included in the support matrix. |
 | 0.16 and earlier | Outside the initial validation scope. The 0.16 to 1.0 transition has its own upstream migration procedure. [Stalwart upgrade paths](https://stalw.art/docs/install/upgrade/) |
 
-### Current coverage and acceptance gaps
+### Coverage and acceptance gaps
 
-| Area | Evidence on `dev` | Remaining acceptance work |
+| Area | Existing evidence | Remaining acceptance work |
 | --- | --- | --- |
-| MIME and signatures | The Python fixtures cover plain text, HTML, multipart alternatives, decoded attachment bytes, existing inline images, reply placement and preservation of protected MIME. The route supports managed CID assets via `STALWART_INLINE_IMAGES=cid`. [Adapter tests](../tests/test_stalwart_adapter.py) · [MIME safety tests](../tests/test_stalwart_mime_safety.py) | Compare delivered attachment bytes, CID relationships and protected messages across the real JSON hook round trip. Verify final-recipient DKIM. |
-| Message paths | The route accepts SMTP DATA requests and skips sessions without a SASL login. | Test SMTP submission, aliases, delegated send-as, inbound mail and the JMAP and Sieve paths in [#58](https://github.com/VeiglbergTech/OpenSigWeave/issues/58). Record which paths reach the hook and which require separate enforcement. |
-| Filter ordering | A no-op response contains no modifications. A rewrite can supersede an earlier Milter's body changes because Stalwart applies hooks after Milters. [MTA hook modifications](https://stalw.art/docs/mta/filter/mtahooks/#modifications) | Verify coexistence with each supported filter chain on the pinned version, including delivery with both an earlier Milter and the hook. |
-| Outages and lifecycle | The endpoint uses a configured hook secret and the existing connection activity status. Stalwart's `tempFailOnError` controls failures at hook level. [MTA hook failure behavior](https://stalw.art/docs/mta/filter/mtahooks/#configuration) | Verify install, update and removal on the supported deployment layouts. Demonstrate that required domains receive a retryable failure and optional domains can proceed during a complete hook outage. Per-domain outage handling remains a release blocker. |
-
-Body-marker selection, device-signature cleanup and whitespace trimming are also pending for Stalwart. The [full integration issue](https://github.com/VeiglbergTech/OpenSigWeave/issues/58) tracks feature parity and release acceptance.
+| MIME and signatures | Python fixtures cover plain text, HTML, multipart alternatives, attachments, inline images, transfer encodings, reply placement and protected MIME. | Verify raw 8-bit and binary fidelity across a real Stalwart hook round trip, CID relationships and final-recipient DKIM. |
+| Message paths | The route handles SMTP DATA requests and leaves unauthenticated mail unchanged. | Test SMTP submission, aliases, delegated send-as, inbound mail, JMAP and Sieve paths. Document any path that does not reach the hook. |
+| Filter ordering | Stalwart runs MTA hooks after Milters; a non-empty hook modification can supersede earlier Milter body changes. | Verify the pinned server version and complete supported filter chain with delivered-message tests. |
+| Outages and lifecycle | The endpoint uses a hook secret; Stalwart exposes `tempFailOnError` for hook failures. | Verify install, update and removal on supported layouts, plus mandatory and optional outage behavior. Per-domain outage handling remains a release blocker. |
 
 ## Release-2 capabilities and certification status
 

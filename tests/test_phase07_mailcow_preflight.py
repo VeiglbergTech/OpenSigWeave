@@ -176,7 +176,7 @@ class CapacityPreflightTests(unittest.TestCase):
 
     def test_no_live_actions_in_code(self):
         source = (Path(__file__).parents[1] /
-                  "scripts/phase07_mailcow_preflight.py").read_text()
+                  "adapters/mailcow/phase07_mailcow_preflight.py").read_text()
         self.assertNotIn("docker compose restart", source)
         self.assertNotIn("smtplib.SMTP", source)
         self.assertNotIn("docker compose up", source)

@@ -61,7 +61,7 @@ application-profile backup payload or printed to the console.
 
 ```bash
 mkdir -m 700 -p /media/offline/opensigweave-recovery
-./export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
+./scripts/export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
 ```
 
 This securely copies the file without displaying the private key, refuses

@@ -69,6 +69,19 @@ class AdapterBuildManifestTests(unittest.TestCase):
             build.write_build_manifest(self.record, self.root)
             self.assertTrue(self.load()["installable"])
 
+    def test_security_patch_tags_build_non_installable_stable_manifest(self):
+        for tag in ("2026.12-sec1", "2026.12.1"):
+            with self.subTest(tag=tag), patch.dict(os.environ, {"OSW_RELEASE_TAG": tag}):
+                self.record.unlink(missing_ok=True)
+                self.assertTrue(build.write_build_manifest(self.record, self.root))
+                loaded = self.load()
+                self.assertEqual(loaded["channel"], "stable")
+                self.assertEqual(loaded["engine_version"], tag)
+                self.assertFalse(loaded["installable"])
+                self.record.unlink()
+                with self.assertRaises(ValueError):
+                    build.write_build_manifest(self.record, self.root, acceptance=True)
+
     def test_source_change_rejected(self):
         build.write_build_manifest(self.record, self.root)
         (self.root / source.FILES[0]).write_bytes(b"modified")
