@@ -7,6 +7,8 @@ This page describes the theme unification on the `dev` branch (2026-11-23).
 - `static/css/portal.css` retains the existing dark theme as the default. Its single `:root[data-theme="light"]` overlay replaces **surface and foreground tokens**, rather than inverting the dark palette.
 - The structure remains: `--osw-black` (application canvas), `--osw-charcoal` (table and dialog headers), `--osw-panel` (cards, navigation, dialogs), `--osw-panel-raised` (secondary controls), `--osw-input` (form inputs), `--osw-border`, `--osw-text` and `--osw-muted`.
 - `static/js/theme.js` continues to own selection, persistence, mode-aware logo switching, and the `dark` class. `static/js/branding.js` continues to compute readable branding accents for the selected theme; no parallel color system is introduced.
+- Buttons take their fill from `--osw-action-accent` and `--osw-action-hover`, and their focus outline and accent-colored icons from `--osw-button-accent`. `branding.js` derives all three from the configured branding color for the selected theme; without one, the default accent `#ff7043` applies. Destructive, warning and success colors, links and switches do not follow branding.
+- The theme toggle shows a sun in Dark Mode and a moon in Light Mode. Its accessible label and tooltip name the theme it switches to.
 - Portal layout, native form controls, status and warning panels, action buttons, tab and table states, dialogs and CKEditor chrome follow those tokens. **CKEditor email content remains white** in both themes, because emails need a stable preview.
 - Locked-editor scrims are light in Light Mode; the actual backdrop behind modal dialogs stays dark to keep dialogs distinguishable.
 

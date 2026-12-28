@@ -398,6 +398,42 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.match(template, /src="\/static\/js\/theme.js\?v=[^"]+"/, "Theme must initialize before first paint");
   assert.match(themeScript, /opensigweave\.theme\.v1/, "Browser should retain the selected theme");
   assert.match(themeScript, /aria-pressed/, "Toggle must advertise its active state");
+  // Branding drives button colors in both themes; invalid or missing values
+  // fall back to the default accent and every shade stays readable.
+  {
+    const listeners = {}, applied = {}, body = { dataset: {} }, theme = { theme: "dark" };
+    const surfaces = { dark: "#29292f", light: "#e9eef5" };
+    const contrast = (a, b) => {
+      const [x, y] = [a, b].map(hex => [1, 3, 5].reduce((sum, at, index) => {
+        const value = parseInt(hex.slice(at, at + 2), 16) / 255;
+        return sum + [.2126, .7152, .0722][index]
+          * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+      }, 0));
+      return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+    };
+    const on = (name, handler) => { listeners[name] = handler; };
+    vm.runInNewContext(fs.readFileSync("static/js/branding.js", "utf8"), {
+      document: { addEventListener: on, body,
+        documentElement: { dataset: theme, style: { setProperty: (key, value) => { applied[key] = value; } } } },
+      window: { addEventListener: on },
+      getComputedStyle: () => ({ getPropertyValue: key =>
+        ({ "--osw-accent": " #ff7043", "--osw-surface-raised": surfaces[theme.theme] })[key] || "" }),
+    });
+    listeners.DOMContentLoaded();
+    assert.equal(applied["--osw-action-accent"], "#c25533", "Unbranded buttons keep the default accent");
+    for (const color of ["#0057b8", "#ffff00", "#000000", "#ffffff"]) for (const mode of ["dark", "light"]) {
+      theme.theme = mode;
+      listeners["opensigweave-branding-change"]({ detail: { app_color: color } });
+      assert.equal(applied["--osw-brand-chosen"], color);
+      assert.ok(contrast(applied["--osw-action-accent"], "#ffffff") >= 4.5, color + " button fill in " + mode);
+      assert.ok(contrast(applied["--osw-action-hover"], "#ffffff") >= 4.5, color + " hover fill in " + mode);
+      assert.ok(contrast(applied["--osw-button-accent"], surfaces[mode]) >= 4.5, color + " icon and focus in " + mode);
+    }
+    for (const invalid of ["", "red", "#12"]) {
+      listeners["opensigweave-branding-change"]({ detail: { app_color: invalid } });
+      assert.equal(applied["--osw-action-accent"], "#c25533", "Invalid branding must restore the default accent");
+    }
+  }
   assert.match(portalCss, /\.ck\.ck-dropdown__panel/, "CKEditor menus need themed surfaces");
   assert.match(portalCss, /--osw-text/, "Theme foreground colors must be defined");
   assert.match(portalCss, /ck-editor__editable[\s\S]*?background: #fff !important/, "Email canvas must be white");

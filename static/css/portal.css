@@ -49,6 +49,7 @@ main, section { min-width: 0; }
     --osw-border: #3b3b43;
     --osw-muted: #a1a1aa;
     --osw-red: #e04436;
+    --osw-orange: #f07832;
     --osw-accent: #ff7043;
     --osw-text: #f4f4f5;
     --osw-heading: #fff;
@@ -116,6 +117,9 @@ body.osw-application-page, body.osw-auth-page {
 .text-gray-500 { color: #92929c !important; }
 .text-gray-400 { color: #b0b0b8 !important; }
 .text-gray-300 { color: #d4d4d8 !important; }
+/* The compiled utilities do not contain this shade; without it, destructive
+   buttons and error notifications have no fill in the dark theme. */
+.bg-red-700 { background-color: var(--color-red-700) !important; }
 .ck.ck-toolbar :is(.ck-button, .ck-dropdown__button):focus {
     border-color: var(--osw-button-accent) !important;
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--osw-button-accent) 25%, transparent) !important;
@@ -557,7 +561,7 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
     display: none;
 }
 #signature-template-editor .osw-editor-import-url-button:focus-visible {
-    outline: 2px solid var(--osw-ui-accent);
+    outline: 2px solid var(--osw-focus);
     outline-offset: 1px;
 }
 #signature-template-editor .osw-editor-import-url-button:disabled {
@@ -853,7 +857,7 @@ label:has(> input.osw-switch:disabled) { cursor: not-allowed; }
 .osw-font-option.osw-font-option-active,
 .osw-font-option:focus-visible {
     background: var(--osw-panel-raised);
-    outline: 1px solid var(--osw-ui-accent);
+    outline: 1px solid var(--osw-focus);
     outline-offset: -1px;
 }
 .osw-font-empty {
