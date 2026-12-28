@@ -404,5 +404,83 @@ class PlaceholderValidationFalsePositiveAndEngineTests(unittest.TestCase):
                 engine.dispose()
 
 
+class PlaceholderValidationAuthTests(unittest.TestCase):
+    def _fake_request(self, user):
+        class _Req:
+            def __init__(self, session):
+                self.session = session
+
+        return _Req({"user": user} if user is not None else {})
+
+    def test_validate_endpoint_allows_signature_editors_including_local_admin(self):
+        import time
+        from unittest import mock
+        import secrets
+        from auth_config import hash_local_admin_password
+        os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(32))
+        os.environ.setdefault("ENGINE_API_KEY", secrets.token_urlsafe(32))
+        os.environ.setdefault("LOCAL_ADMIN_EMAIL", "admin@example.org")
+        os.environ.setdefault("LOCAL_ADMIN_PASSWORD_HASH", hash_local_admin_password("test-admin-password"))
+        import main
+        from fastapi import HTTPException
+        from core.access_control import Role
+
+        # Real local emergency admin session (has ADMINISTRATOR, not PERSONAL_READ).
+        local_admin_req = self._fake_request(
+            {
+                "email": "admin@example.org",
+                "auth_source": "local",
+                "groups": ["signature-admins"],
+                "session_id": "test-local-admin-session",
+                "expires_at": int(time.time()) + 3600,
+            }
+        )
+        self.assertEqual(
+            main.validate_signature_endpoint(
+                main.SignatureValidateRequest(html_content="<p>{{ first_name }}</p>"),
+                local_admin_req,
+            ),
+            {"valid": True},
+        )
+        with self.assertRaises(SignatureTemplateValidationError):
+            main.validate_signature_endpoint(
+                main.SignatureValidateRequest(html_content="<p>{{ first_name ))</p>"),
+                local_admin_req,
+            )
+
+        base_req = self._fake_request({"email": "user@example.org"})
+        for role in (Role.ADMINISTRATOR, Role.SIGNATURE_ADMINISTRATOR, Role.SIGNATURE_USER):
+            with self.subTest(allowed_role=role):
+                with mock.patch.object(main, "roles_from_session", return_value=frozenset({role})):
+                    self.assertEqual(
+                        main.validate_signature_endpoint(
+                            main.SignatureValidateRequest(html_content="<p>{{ first_name }}</p>"),
+                            base_req,
+                        ),
+                        {"valid": True},
+                    )
+
+        for roles in (
+            frozenset({Role.AUDITOR}),
+            frozenset({Role.BACKUP_ADMINISTRATOR}),
+            frozenset(),
+        ):
+            with self.subTest(denied_roles=roles):
+                with mock.patch.object(main, "roles_from_session", return_value=roles):
+                    with self.assertRaises(HTTPException) as ctx:
+                        main.validate_signature_endpoint(
+                            main.SignatureValidateRequest(html_content="<p>{{ first_name }}</p>"),
+                            base_req,
+                        )
+                    self.assertEqual(ctx.exception.status_code, 403)
+
+        with self.assertRaises(HTTPException) as ctx:
+            main.validate_signature_endpoint(
+                main.SignatureValidateRequest(html_content="<p>{{ first_name }}</p>"),
+                self._fake_request(None),
+            )
+        self.assertEqual(ctx.exception.status_code, 401)
+
+
 if __name__ == "__main__":
     unittest.main()

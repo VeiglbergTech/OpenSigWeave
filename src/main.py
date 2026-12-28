@@ -2323,9 +2323,25 @@ async def preview_admin_user_signature(req: AdminOverrideSave, request: Request,
     return {"html": result.html, "rotation_state_changed": False}
 
 
+def require_signature_editor(request: Request) -> dict:
+    user = session_user(request)
+    roles = roles_from_session(user)
+    if not (
+        has_permission(roles, AccessCapability.PERSONAL_WRITE)
+        or has_permission(roles, AccessCapability.SIGNATURE_WRITE)
+        or has_permission(roles, AccessCapability.ADMIN_WRITE)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Signature editing access required",
+            headers=diagnostic_headers("OSW-AUTH-006"),
+        )
+    return user
+
+
 @app.post("/api/signatures/validate")
 def validate_signature_endpoint(req: SignatureValidateRequest, request: Request):
-    require_signature_user(request)
+    require_signature_editor(request)
     validate_signature_template(req.html_content)
     return {"valid": True}
 
