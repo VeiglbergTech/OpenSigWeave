@@ -7,7 +7,7 @@
 
 The **Identity Providers** page separates **Web Interface** authentication from
 **User Provisioning** directory/profile lookups. Both tables operate on the
-existing provider records and filesystem-backed `.idp/<slug>/.env` storage;
+existing provider records and filesystem-backed `.idp/<id>/.env` storage;
 there is **no new provider type**. A separate additive Alembic migration now stores per-provider Web Interface browser-session policies; provisioning remains unchanged.
 
 | Existing provider type | Web Interface | User Provisioning |
@@ -19,9 +19,49 @@ there is **no new provider type**. A separate additive Alembic migration now sto
 LDAP and Authentik can appear in **both** tables because they support both
 capabilities. This does **not** create a second provider. Edit/Delete operate on
 the same existing identifier; deleting a provider removes it from both tables
-and remains blocked while any domain references it. The provider slug is
-retained for storage, domain assignments and callback URL paths but is no
-longer printed under its display name.
+and remains blocked while any domain references it. The provider ID is not
+printed under its display name.
+
+### Provider IDs are unique per purpose
+
+The **Provider ID** entered in the editor is a public slug. It must be unique
+within **Web Interface** and within **User Provisioning**, but a login provider
+and a provisioning provider may use the same one, for example `company` for
+both. A duplicate within one purpose is rejected with `OSW-IDP-013` (HTTP 409)
+and by a unique database index.
+
+Separately, every record has an immutable internal ID. It names the private
+`.idp/<id>/` directory and is stored in domain assignments, group mappings,
+sessions and caches. It equals the slug unless another provider already uses
+that ID, in which case the server appends a random suffix. The admin API returns
+both as `id` and `slug`; use `id` in API paths and references. Login and callback
+URLs (`/login/oidc/<slug>`, `/auth/<slug>`) use the web slug only.
+
+Migration `0035_provider_purpose_slugs` is additive. Existing IDs, credentials,
+assignments and callback URLs do not change. Existing LDAP and Authentik records
+claim their ID for both purposes, because SQL does not record how they are used.
+When a new provider needs such an ID, the server releases the claim only if that
+purpose is unused: no domain assignment or group entry, and for Authentik no
+OIDC settings (web) or API token (provisioning). Otherwise the request is
+rejected. A downgrade is refused while two providers share a slug, because older
+releases cannot route it.
+
+### OIDC redirect URI
+
+For a new OIDC provider the editor fills in the redirect URI from the public
+Engine URL (**Admin → System**), the callback route and the Provider ID. It
+follows the Provider ID until it is edited. **Copy redirect URI** copies the
+value for registration at the identity provider; **Reset to default** restores
+the generated one. Without a saved HTTPS Engine URL no default is offered and
+the URI must be entered manually. API clients may omit `OIDC_REDIRECT_URI` to
+store the default.
+
+The host may be changed, for example for a separate reverse-proxy name, but the
+URI must remain HTTPS without credentials, query or fragment and end in
+`/auth/<slug>`. The saved value is used for both authorization and token
+exchange. A later change of the Engine URL does **not** alter saved URIs, since
+they must match the registration at the identity provider; use **Reset to
+default** and update that registration deliberately.
 
 The two editors expose only settings needed for the selected capability.
 For an Authentik provider, the provisioning editor contains Authentik API
@@ -81,7 +121,7 @@ Older `LDAP_CA_CERT_FILE` values remain in private provider configuration
 and are honored if verification is enabled, but are omitted from API responses
 and the UI. The UI neither uploads nor replaces custom CA files. Existing
 passwords, OIDC client secrets and Authentik API tokens remain private and
-are retained on blank form submissions. No database migration is needed.
+are retained on blank form submissions. This hardening needs no database migration.
 
 ## Managing user overrides
 
@@ -120,8 +160,9 @@ clients.
 Run the following locally or through the **Tests** GitHub Actions workflow:
 
 ```bash
-python -m unittest tests.test_identity_management -v
+python -m unittest tests.test_identity_management tests.test_provider_purpose_slugs -v
 node tests/identity_management_smoke.cjs
+node tests/identity_provider_editor_smoke.cjs
 ```
 
 The Python tests cover real SQLite transactions, authorization, a mixed

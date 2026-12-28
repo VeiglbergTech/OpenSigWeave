@@ -212,7 +212,7 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSlugChanged()" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
     <p id="provider-id-error-web" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
@@ -246,7 +246,13 @@
     <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
     <label class="osw-idp-field">Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example.org/.well-known/openid-configuration" class="osw-idp-input"></label>
     <label class="osw-idp-field">Scope<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="osw-idp-input"></label>
-    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label></div>
+    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label>
+      <div class="osw-idp-actions mt-2">
+        <button type="button" @click="copyRedirectUri()" :disabled="!form.settings.OIDC_REDIRECT_URI" class="text-blue-400 text-sm disabled:opacity-40">Copy redirect URI</button>
+        <button type="button" @click="resetRedirectUri()" :disabled="!redirectDefault()" class="text-blue-400 text-sm disabled:opacity-40">Reset to default</button>
+      </div>
+      <p x-show="!redirectTemplate" class="osw-idp-help">Set the public Engine URL under Admin → System to generate the default URI.</p>
+    </div>
     <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Post-logout Redirect URI (optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="osw-idp-input"></label></div>
   </div>
   <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">

@@ -1,5 +1,5 @@
 """SQLAlchemy persistence models for OpenSigWeave."""
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, func, JSON
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, func, JSON
 
 from database import Base
 
@@ -318,6 +318,26 @@ class IdentityProviderDB(Base):
     provider_type = Column(String(32), nullable=False)
     is_enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # Public slug per purpose; NULL means it is not claimed for that purpose.
+    web_slug = Column(String(64), nullable=True)
+    provisioning_slug = Column(String(64), nullable=True)
+    __table_args__ = (
+        Index("uq_identity_providers_web_slug", "web_slug", unique=True),
+        Index("uq_identity_providers_provisioning_slug", "provisioning_slug", unique=True),
+    )
+
+    def __init__(self, **values):
+        # Records created without explicit claims follow migration 0035.
+        if "web_slug" not in values and "provisioning_slug" not in values:
+            values["web_slug"] = values.get("id")
+            if values.get("provider_type") != "oidc":
+                values["provisioning_slug"] = values.get("id")
+        super().__init__(**values)
+
+    @property
+    def slug(self) -> str:
+        return self.web_slug or self.provisioning_slug or self.id
+
 
 class BrowserSessionDB(Base):
     """Server-side revocable session; never store the raw browser token."""

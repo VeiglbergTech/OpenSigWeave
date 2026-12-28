@@ -215,6 +215,8 @@ def build_admin_export(
                 "display_name": item.display_name,
                 "provider_type": item.provider_type,
                 "is_enabled": item.is_enabled,
+                "web_slug": item.web_slug,
+                "provisioning_slug": item.provisioning_slug,
                 "created_at": _timestamp(item.created_at),
                 "credentials_included": False,
             } for item in providers]
