@@ -1,6 +1,6 @@
 """Filesystem-backed, reloadable identity-provider configuration registry.
 
-Each provider owns one private .idp/<slug>/.env file. Secrets never enter
+Each provider owns one private .idp/<id>/.env file. Secrets never enter
 PostgreSQL or API responses. OIDC authentication remains separate.
 """
 from __future__ import annotations
@@ -226,8 +226,11 @@ class IdentityProviderRegistry:
             verify_certificate=verify_certificate == "true",
         )
 
-    def save(self, slug: str, display_name: str, kind: str, settings: dict[str, Any], enabled: bool = True):
+    def save(self, slug: str, display_name: str, kind: str, settings: dict[str, Any], enabled: bool = True,
+             *, route_slug: str | None = None):
         slug = self.validate_slug(slug)
+        # The callback route uses the public slug, which may differ from the key.
+        route_slug = self.validate_slug(route_slug or slug)
         kind = str(kind).casefold()
         if kind not in _FIELDS:
             raise ProviderConfigError("Provider type must be authentik, oidc or ldap.")
@@ -283,9 +286,9 @@ class IdentityProviderRegistry:
                     redirect.scheme != "https" or not redirect.hostname
                     or redirect.username is not None or redirect.password is not None
                     or redirect.query or redirect.fragment
-                    or redirect.path.rstrip("/") != f"/auth/{slug}"
+                    or redirect.path.rstrip("/") != f"/auth/{route_slug}"
                 ):
-                    raise ProviderConfigError(f"OIDC redirect URI must be HTTPS and end exactly in /auth/{slug}.")
+                    raise ProviderConfigError(f"OIDC redirect URI must be HTTPS and end exactly in /auth/{route_slug}.")
                 post_logout = values.get("OIDC_POST_LOGOUT_REDIRECT_URI", "")
                 if post_logout:
                     post_logout_parts = urlsplit(post_logout)

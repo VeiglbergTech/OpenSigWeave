@@ -78,7 +78,8 @@ script is located beneath `data/conf/osw-adapter/`:
 - `active/`: exact source manifest, desired/applied settings, the verified
   Lua sources, script bytes for integrity checks, and root-only UCL
 - `policy/policy.json`: root-owned administrative policy snapshot
-- `policy/runtime/`: dedicated Rspamd worker-owned runtime cache
+- `policy/runtime/`: dedicated Rspamd worker-owned policy cache and
+  generation-bound heartbeat receipt
 - `rollback/`: at most one previous software generation, no credential file
 - `transaction.json`: temporary, root-only bounded recovery journal
 
@@ -182,13 +183,26 @@ not failed. The managed Lua modules check the controller, HTTP, utility and UCL
 APIs they use. Qualification creates a synthetic Rspamd task and invokes the
 native authentication lookup and SMTP soft-reject API, then confirms that the
 task records the expected reject action. The managed controller must load,
-register its periodic callback and deliver an accepted startup heartbeat before
-active verification succeeds. Authenticated signature processing separately
-checks the required task methods before making changes. An unreviewed version
+register its periodic callback and receive an accepted startup heartbeat before
+active verification succeeds. The controller writes a small generation-bound
+receipt into the existing worker-owned runtime cache after Engine acceptance;
+this is the qualification signal because Mailcow configures Rspamd logging at
+`silent`, so a successful `infox` log line is not available in `docker logs`.
+The host verifies receipt ownership, mode, generation identity and timestamp
+against the current container start. Authenticated signature processing
+separately checks the required task methods before making changes. An unreviewed version
 is reported as a warning only after these checks pass. Malformed version
 output, failed config tests, unavailable modules, missing or throwing runtime
 APIs, rejected registration or a missing controller heartbeat block the
 operation.
+
+If candidate activation fails, transaction recovery restores the prior
+verified generation and reruns configtest, module-load, container-identity,
+mount and worker-access checks. Recovery does not require the prior
+controller's Engine heartbeat: that network acknowledgement is required to
+commit the candidate, but it cannot prevent restoring a known generation or
+clearing the interrupted journal. A later update still has to pass full
+candidate qualification before it can commit.
 
 Capability checks are preflight evidence only. They do not prove compatibility
 with the actual Mailcow image, Milter behavior or delivered mail. Run the live
@@ -220,11 +234,11 @@ have been validated before beta → main. OSW-TEST-01 live acceptance is also re
 are excluded from the Engine image. Legacy report parsing is retained only
 for migration; it never certifies the current lifecycle. Main and Stable require separate live acceptance.
 
-Local evidence for the migration and runtime change: 27 targeted Python
-tests passed using real filesystem transactions and simulated Engine,
-Docker and systemd interactions; Bash syntax validation passed. The previous
-runtime commit passed full repository CI, including the Lua controller fixture.
-The combined API integration and migration changes require fresh CI.
+The exact Mailcow image regression pins `ghcr.io/mailcow/rspamd:4.3.2-1`
+and checks its reported `4.3.2-dev` version, effective silent logging
+configuration, managed module registration, configtest and controller receipt
+logic. Transaction tests cover failed candidate activation, verified rollback,
+and recovery of a retained `transaction.json` before retrying the update.
 
 CI baseline `2931c9a4009f6e54b28872bf91ae879cc1b8b618`: both PR workflows passed, 1,320 Python tests,
 the Lua controller fixture and all six legacy migration tests. The image

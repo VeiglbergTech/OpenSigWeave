@@ -55,11 +55,11 @@ The current notification bus is in-process; with `UVICORN_WORKERS=1` (the defaul
 
 - `GET /login`: renders the local administrator form, LDAP email/password login and buttons for configured managed OIDC providers.
 - `POST /login`: authenticates the local administrator or the LDAP provider assigned to the submitted email domain; for a managed OIDC domain it starts that provider's Authorization Code flow. Requires the one-time login CSRF token.
-- `GET /login/oidc/{provider_id}`: starts managed OIDC login for the selected provider.
-- `GET /auth/{provider_id}`: managed OIDC callback. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
+- `GET /login/oidc/{slug}`: starts managed OIDC login for the provider with this web slug.
+- `GET /auth/{slug}`: managed OIDC callback, resolved by web slug only. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
 - `POST /logout`: clears the session; managed OIDC sessions use the provider's HTTPS end-session endpoint when available, otherwise the user returns to `/login`.
 
-Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{provider_id}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
+Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{slug}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
 
 For Authentik, the default `profile` scope mapping provides group membership. The custom `opensigweave` scope mapping must provide `email_verified` as a JSON boolean and an `attributes` object. Authentik 2025.10 and newer no longer assert email verification by default; see the README for the required mapping and user attribute configuration.
 
@@ -72,6 +72,8 @@ These are **internal portal group labels** (and the existing LDAP-role conventio
 
 All of these endpoints require an authenticated administrator with a current server-validated session, or the separately configured management-machine credential where that API authentication is supported. Browser writes require `X-CSRF-Token`.
 
+- `GET|POST /api/admin/identity-providers` and `PUT|DELETE /api/admin/identity-providers/{id}` manage providers. On creation `id` is the requested slug; `configuration_section` (`web` or `provisioning`) selects the purpose in which it must be unique (otherwise HTTP 409, `OSW-IDP-013`). Responses contain the internal `id`, used in paths and references, and the public `slug`. See [Identity management](IDENTITY_MANAGEMENT.md#provider-ids-are-unique-per-purpose).
+- `GET /api/admin/oidc-redirect-default` returns `redirect_uri_template` with a `{slug}` placeholder, or an empty string without a valid public Engine URL. Requires provider-configuration permission.
 - `GET /api/admin/oidc-role-mappings?provider_id=<id>` lists provider-scoped mappings; the provider filter is optional.
 - `GET /api/admin/oidc-role-mappings/roles` lists assignable internal roles.
 - `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.

@@ -28,7 +28,7 @@ const OSW_ACTIONABLE_ERRORS = {
     "OSW-REQ-007": "Review the form for missing or invalid values, then try again.",
     "OSW-IDP-005": "This group mapping already exists for the provider. Edit the existing mapping or choose another group.",
     "OSW-IDP-009": "This provisioning group already exists for the provider. Edit the existing group or choose another group.",
-    "OSW-IDP-013": "This provider ID is already in use. Choose a different ID or edit the existing provider.",
+    "OSW-IDP-013": "This provider ID is already in use for this purpose. Choose a different ID or edit the existing provider.",
     "OSW-IDP-014": "Create a provider of the desired type. An existing provider's type cannot be changed.",
     "OSW-IDP-016": "Unassign this provider from all domains before deleting it.",
     "OSW-BKP-002": "A backup location already uses this name. Choose a different name.",
@@ -66,12 +66,40 @@ class OswDiagnosticError extends Error {
 function oswHttpError(response, data = null, adapter = false) {
     return new OswDiagnosticError(oswResponseError(response, data, adapter));
 }
-async function oswTemplateErrorFromResponse(response) {
+function oswTemplateNotice(validation, reference = "") {
+    // Use fixed, safe copy rather than displaying parser messages or raw HTML.
+    const copy = {
+        placeholder: ["Invalid placeholder syntax", "Check your placeholders and correct the syntax.", "{{ first_name }}"],
+        block: ["Invalid template block", "Check that template blocks are correctly opened and closed.", "{% if first_name %}{{ first_name }}{% endif %}"],
+        comment: ["Invalid template comment", "Close the comment using the correct syntax.", "{# comment #}"],
+        expression: ["Unsupported template expression", "Remove unsupported filters or expressions.", "{{ first_name }}"],
+        template: ["Invalid signature template", "Check the syntax of your placeholders and template blocks.", "{{ first_name }} · {% if first_name %}…{% endif %}"],
+    };
+    const kind = Object.hasOwn(copy, validation?.kind) ? validation.kind : "template";
+    const [title, guidance, example] = copy[kind];
+    const line = validation?.line;
+    const column = validation?.column;
+    const location = Number.isSafeInteger(line) && line > 0
+        ? "Line " + line + (Number.isSafeInteger(column) && column > 0 ? ", column " + column : "")
+        : "";
+    return { title, guidance, example, location, code: "OSW-SIG-011", reference: oswReference(reference) };
+}
+async function oswReadTemplateError(response) {
     let data = null;
     try { data = await response.clone().json(); } catch (_err) {}
-    const base = oswResponseError(response, data);
-    const detail = data?.validation?.message || (data?.error_code === "OSW-SIG-011" ? data?.detail : "");
-    return detail ? `${detail} (${base})` : base;
+    const diagnostic = oswResponseError(response, data);
+    const headerCode = response?.headers?.get?.("X-OSW-Error-Code");
+    const code = OSW_KNOWN_CODES.has(headerCode) ? headerCode : data?.error_code;
+    if (code !== "OSW-SIG-011") return { notice: null, message: diagnostic };
+    const reference = oswReference(response?.headers?.get?.("X-OSW-Correlation-ID"))
+        || (data?.error_code === "OSW-SIG-011" ? oswReference(data.correlation_id) : "");
+    const notice = oswTemplateNotice(data?.validation, reference);
+    const location = notice.location ? " (" + notice.location + ")" : "";
+    return { notice, message: notice.title + location + ". " + notice.guidance
+        + " Example: " + notice.example + " (" + diagnostic + ")" };
+}
+async function oswTemplateErrorFromResponse(response) {
+    return (await oswReadTemplateError(response)).message;
 }
 function oswCaughtError(error) {
     if (error instanceof OswDiagnosticError) return error.message;
@@ -942,7 +970,9 @@ function identityProviderManager() { return {
         {value:2592000,label:'30 days'}
     ],
     init() { portalTabData.register("identity-providers", this, "fetchAll"); },
+    redirectTemplate: '', redirectApplied: '',
     // Ensure every x-model has initialized data before Alpine mounts the hidden editor.
+    // form.id is the public slug; form.original_id is the immutable internal ID.
     form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true,
            settings:{}, browser_session_settings:{
                duration_seconds:3600, offer_remember_me:false, remember_duration_seconds:28800
@@ -1076,6 +1106,7 @@ function identityProviderManager() { return {
     },
     async openProviderEditor(provider, section) {
         this.editProvider(provider, section);
+        void this.loadRedirectTemplate();
         await this.loadEditorGroups();
     },
     async loadEditorGroups() {
@@ -1232,8 +1263,52 @@ function identityProviderManager() { return {
         this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,
             settings:this.defaultsForType(type),
             browser_session_settings:{duration_seconds:3600,offer_remember_me:false,remember_duration_seconds:28800}};
+        this.redirectApplied='';
+        void this.loadRedirectTemplate();
         this.resetEditorGroups();
         this.editing=true;
+    },
+    redirectDefault() {
+        const slug = (this.form.id || '').trim();
+        return this.redirectTemplate && slug ? this.redirectTemplate.replace('{slug}', slug) : '';
+    },
+    followRedirectDefault() {
+        // New providers follow the slug until an administrator edits the URI.
+        // A saved URI changes only through manual input or an explicit reset.
+        // The template stays cached, so provisioning providers are excluded here.
+        if (this.editorSection !== 'web' || this.form.original_id || !['oidc','authentik'].includes(this.form.provider_type)) return;
+        const current = this.form.settings.OIDC_REDIRECT_URI || '';
+        if (current && current !== this.redirectApplied) return;
+        this.form.settings.OIDC_REDIRECT_URI = this.redirectApplied = this.redirectDefault();
+    },
+    async loadRedirectTemplate() {
+        // Built by the Engine from its public URL and actual callback route.
+        if (this.editorSection !== 'web') return;
+        try {
+            const response = await fetch('/api/admin/oidc-redirect-default');
+            if (response.ok) this.redirectTemplate = (await response.json()).redirect_uri_template || '';
+        } catch (_error) { /* Manual entry remains available. */ }
+        this.followRedirectDefault();
+    },
+    async providerSlugChanged() {
+        this.providerSaveError = '';
+        if (this.$nextTick) await this.$nextTick();
+        this.followRedirectDefault();
+    },
+    resetRedirectUri() {
+        const value = this.redirectDefault();
+        if (!value) return;
+        this.form.settings.OIDC_REDIRECT_URI = this.redirectApplied = value;
+        this.markEditorDirty();
+    },
+    async copyRedirectUri() {
+        try {
+            if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard unavailable');
+            await navigator.clipboard.writeText(this.form.settings.OIDC_REDIRECT_URI);
+            notify('Redirect URI copied.');
+        } catch (_error) {
+            notify('Could not copy redirect URI: ' + oswFormatError('OSW-UI-002'), 'error');
+        }
     },
     changeType(event) {
         const providerType = event && event.target && event.target.value ? event.target.value : this.form.provider_type;
@@ -1242,6 +1317,7 @@ function identityProviderManager() { return {
         this.form.provider_type=providerType;
         this.form.settings=this.defaultsForType(providerType);
         this.resetEditorGroups();
+        this.followRedirectDefault();
     },
     editProvider(provider, section) {
         if (!provider || !['web','provisioning'].includes(section)) return;
@@ -1261,7 +1337,7 @@ function identityProviderManager() { return {
             settings.LDAP_VERIFY_CERTIFICATE = true;
             delete settings.LDAP_CA_CERT_FILE;
         }
-        this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,
+        this.form={id:provider.slug || provider.id,original_id:provider.id,display_name:provider.display_name,
             provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings,
             browser_session_settings:{duration_seconds:3600,offer_remember_me:false,remember_duration_seconds:28800,
                 ...(provider.browser_session_settings || {})}};
@@ -1274,6 +1350,7 @@ function identityProviderManager() { return {
         if (this.$nextTick) await this.$nextTick();
         if (this.saving || this.editorLoading || this.editorError) return;
         this.providerSaveError = '';
+        this.followRedirectDefault();
         if (!this.form.id.trim() || !this.form.display_name.trim()) {
             notify('Provider ID and display name are required.', 'error'); return;
         }
@@ -1301,13 +1378,14 @@ function identityProviderManager() { return {
             }
             if (!response.ok) throw oswHttpError(response);
             // The new provider exists even if a subsequent group operation fails.
-            this.form.original_id = this.form.id;
+            // Its internal ID differs from the slug if both purposes share one.
+            this.form.original_id = (await response.json()).id;
             if (this.editorCanMap()) await this.syncEditorGroups(
                 '/api/admin/oidc-role-mappings',this.editorMappings,
-                this.storedMappings,this.form.id,true);
+                this.storedMappings,this.form.original_id,true);
             if (this.editorCanProvision()) await this.syncEditorGroups(
                 '/api/admin/idp-provisioning-groups',this.editorProvisioningGroups,
-                this.storedProvisioningGroups,this.form.id,false);
+                this.storedProvisioningGroups,this.form.original_id,false);
             notify('Identity provider and group settings saved.');
             this.editing = false;
             await this.fetchAll();
@@ -1340,7 +1418,7 @@ function identityProviderManager() { return {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
                 signatureSaveError: '',
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: '', templateValidationTimer: null, templateValidationToken: 0, editing: false,
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: null, templateValidationTimer: null, templateValidationToken: 0, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -1558,6 +1636,7 @@ function identityProviderManager() { return {
                 },
                 newSignature() {
                     this.signatureSaveError = '';
+                    this.resetTemplateValidation();
                     this.closeImageImportDialog();
                     this.form = { id: null, name: '', domain_ids: [], is_active: true, html_content: '' };
                     this.versions = [];
@@ -1571,6 +1650,7 @@ function identityProviderManager() { return {
                 },
                 async editSignature(signature) {
                     this.signatureSaveError = '';
+                    this.resetTemplateValidation();
                     this.closeImageImportDialog();
                     this.form = { id: signature.id, name: signature.name,
                         domain_ids: Array.isArray(signature.domain_ids) ? signature.domain_ids.map(Number) : (signature.domain_id == null ? [] : [Number(signature.domain_id)]),
@@ -1603,6 +1683,7 @@ function identityProviderManager() { return {
                 async loadVersion(versionId) {
                     if (!this.form.id || !versionId) return;
                     const signatureId = this.form.id;
+                    this.resetTemplateValidation();
                     const requestToken = ++this.versionRequestToken;
                     const response = await fetch('/api/admin/signatures/' + encodeURIComponent(signatureId) + '/versions/' + encodeURIComponent(versionId));
                     if (this.form.id !== signatureId || requestToken !== this.versionRequestToken || !this.editing) return;
@@ -1621,15 +1702,22 @@ function identityProviderManager() { return {
                     } else {
                         this.loadedEditorHtml = this.loadedVersionHtml;
                     }
+                    this.resetTemplateValidation();
                     if (version.template_validation && version.template_validation.valid === false) {
-                        this.templateValidationError = version.template_validation.message || 'Invalid signature template.';
-                        notify(this.templateValidationError, 'error');
-                    } else {
-                        this.templateValidationError = '';
+                        this.templateValidationError = oswTemplateNotice(
+                            version.template_validation,
+                            response.headers?.get?.("X-OSW-Correlation-ID") || version.template_validation.correlation_id);
                     }
                 },
+                resetTemplateValidation() {
+                    ++this.templateValidationToken;
+                    if (this.templateValidationTimer) clearTimeout(this.templateValidationTimer);
+                    this.templateValidationTimer = null;
+                    this.templateValidationError = null;
+                },
                 scheduleTemplateValidation(html) {
-                    if (this.isViewingHistoricalVersion) return;
+                    if (!this.editing || this.isViewingHistoricalVersion) return;
+                    ++this.templateValidationToken;
                     if (this.templateValidationTimer) clearTimeout(this.templateValidationTimer);
                     this.templateValidationTimer = setTimeout(() => {
                         this.templateValidationTimer = null;
@@ -1648,10 +1736,13 @@ function identityProviderManager() { return {
                     });
                     if (token !== this.templateValidationToken || !this.editing) return false;
                     if (response.ok) {
-                        this.templateValidationError = '';
+                        this.templateValidationError = null;
                         return true;
                     }
-                    this.templateValidationError = await oswTemplateErrorFromResponse(response);
+                    const result = await oswReadTemplateError(response);
+                    if (token !== this.templateValidationToken || !this.editing) return false;
+                    this.templateValidationError = result.notice;
+                    if (!result.notice) notify(result.message, 'error');
                     return false;
                 },
                 async restoreSelectedVersion() {
@@ -1707,13 +1798,17 @@ function identityProviderManager() { return {
                         if (response.headers?.get?.('X-OSW-Error-Code') === 'OSW-SIG-021') {
                             this.signatureSaveError = oswResponseError(response);
                         } else {
-                            const message = await oswTemplateErrorFromResponse(response);
-                            if (response.status === 422) this.templateValidationError = message;
-                            notify(message, 'error');
+                            const result = await oswReadTemplateError(response);
+                            if (result.notice) {
+                                this.resetTemplateValidation();
+                                this.templateValidationError = result.notice;
+                            }
+                            notify(result.notice ? result.notice.title + " (" + result.notice.code + ")" : result.message, 'error');
                         }
                         return;
                     }
-                    this.templateValidationError = '';
+                    this.signatureSaveError = '';
+                    this.resetTemplateValidation();
                     notify('Signature saved.');
                     this.editing = false;
                     await this.fetchAll();

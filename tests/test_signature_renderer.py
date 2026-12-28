@@ -2,10 +2,33 @@ import unittest
 
 from jinja2 import TemplateError
 
-from signature_renderer import render_signature_template
+from signature_renderer import (
+    SignatureTemplateValidationError,
+    render_signature_template,
+    validate_signature_template,
+)
 
 
 class SignatureRendererTests(unittest.TestCase):
+    def test_safe_diagnostic_kind_for_editor_feedback(self):
+        cases = [
+            ("<p>{{ private_attribute )) }}</p>", "placeholder"),
+            ("<p>{{ private_attribute ))</p>", "placeholder"),
+            ("{% if %}Example{% endif %}", "block"),
+            ("{% if first_name %}{{ first_name }}", "block"),
+            ("{# private_attribute", "comment"),
+            ("{{ private_attribute|safe }}", "expression"),
+            ("{% if title %}{{ private_attribute )) }}{% endif %}", "template"),
+        ]
+        for source, kind in cases:
+            with self.subTest(kind=kind, source=source):
+                with self.assertRaises(SignatureTemplateValidationError) as caught:
+                    validate_signature_template(source)
+                details = caught.exception.to_dict()
+                self.assertEqual(details["kind"], kind)
+                self.assertNotIn("private_attribute", str(details))
+                self.assertEqual(details["line"], 1)
+
     def test_dynamic_html_is_escaped(self):
         rendered = render_signature_template(
             "<p>{{ title }}</p>",
