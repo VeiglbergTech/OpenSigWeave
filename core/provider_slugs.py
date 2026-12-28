@@ -32,12 +32,18 @@ def has_oidc_login(provider_type: str, settings: dict) -> bool:
         provider_type == "authentik" and any(settings.get(key) for key in _OIDC_FIELDS))
 
 
+def has_provisioning_api(provider_type: str, settings: dict) -> bool:
+    """Whether these settings (newly) make an Authentik record a profile source."""
+    return provider_type == "authentik" and bool(
+        str(settings.get("AUTHENTIK_API_TOKEN") or "").strip())
+
+
 def purposes_for(provider_type: str, section: str | None, settings: dict) -> tuple[str, ...]:
     """Purposes claimed by a new provider; no section means an older API client."""
     if provider_type == "oidc":
         return (WEB,)
     if section == WEB:
-        return (WEB,)
+        return (WEB, PROVISIONING) if has_provisioning_api(provider_type, settings) else (WEB,)
     if has_oidc_login(provider_type, settings) or (section is None and provider_type == "ldap"):
         return (WEB, PROVISIONING)
     return (PROVISIONING,)
@@ -63,11 +69,13 @@ def _in_use(db, registry, provider: IdentityProviderDB, purpose: str) -> bool:
     if provider.provider_type != "authentik":
         return False
     try:
+        # Another worker may have saved this provider: never trust the cache here.
+        registry.load(provider.id)
         config = registry.get_config(provider.id)
     except (ValueError, OSError):
         return True  # Unreadable configuration is never proof of an unused purpose.
     return (has_oidc_login("authentik", config) if purpose == WEB
-            else bool(config.get("AUTHENTIK_API_TOKEN")))
+            else has_provisioning_api("authentik", config))
 
 
 def claim(db, registry, slug: str, purpose: str) -> None:
@@ -75,17 +83,35 @@ def claim(db, registry, slug: str, purpose: str) -> None:
 
     Migrated LDAP/Authentik records claim both purposes because their actual use
     is not recorded in SQL. Release such a claim only when that purpose is
-    demonstrably unused and the provider keeps its other claim.
+    demonstrably unused and the provider keeps its other claim. The owner is
+    locked so that it cannot start using the purpose while it is released.
+    Without a registry nothing can be proven unused, so nothing is released.
     """
     column = _COLUMN[purpose]
     owner = db.query(IdentityProviderDB).filter(
-        getattr(IdentityProviderDB, column) == slug).one_or_none()
+        getattr(IdentityProviderDB, column) == slug
+    ).populate_existing().with_for_update().one_or_none()
     if owner is None:
         return
-    if (owner.web_slug is None or owner.provisioning_slug is None
+    if (registry is None or owner.web_slug is None or owner.provisioning_slug is None
             or _in_use(db, registry, owner, purpose)):
         raise SlugConflict(slug)
     setattr(owner, column, None)
+    db.flush()
+
+
+def ensure(db, registry, provider_id: str, purpose: str) -> None:
+    """Claim the provider's own slug before it starts serving another purpose.
+
+    Raises SlugConflict (or IntegrityError for a concurrent claim) if a different
+    provider already uses the slug for that purpose.
+    """
+    provider = db.get(IdentityProviderDB, provider_id, populate_existing=True, with_for_update=True)
+    if provider is None or getattr(provider, _COLUMN[purpose]) is not None:
+        return
+    slug = provider.slug
+    claim(db, registry, slug, purpose)
+    setattr(provider, _COLUMN[purpose], slug)
     db.flush()
 
 

@@ -1275,7 +1275,8 @@ function identityProviderManager() { return {
     followRedirectDefault() {
         // New providers follow the slug until an administrator edits the URI.
         // A saved URI changes only through manual input or an explicit reset.
-        if (this.form.original_id || !['oidc','authentik'].includes(this.form.provider_type)) return;
+        // The template stays cached, so provisioning providers are excluded here.
+        if (this.editorSection !== 'web' || this.form.original_id || !['oidc','authentik'].includes(this.form.provider_type)) return;
         const current = this.form.settings.OIDC_REDIRECT_URI || '';
         if (current && current !== this.redirectApplied) return;
         this.form.settings.OIDC_REDIRECT_URI = this.redirectApplied = this.redirectDefault();

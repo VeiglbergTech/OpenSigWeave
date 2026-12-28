@@ -43,7 +43,12 @@ claim their ID for both purposes, because SQL does not record how they are used.
 When a new provider needs such an ID, the server releases the claim only if that
 purpose is unused: no domain assignment or group entry, and for Authentik no
 OIDC settings (web) or API token (provisioning). Otherwise the request is
-rejected. A downgrade is refused while two providers share a slug, because older
+rejected. A provider claims its ID for the other purpose as soon as it is used
+for it: by a domain assignment or group entry, or for Authentik by adding OIDC
+settings or an API token. This is rejected with the same error while another
+provider holds the ID for that purpose. Administrative imports follow the same
+rule but never release an existing claim, so an import can report a conflict
+where creating the provider in the editor succeeds. A downgrade is refused while two providers share a slug, because older
 releases cannot route it.
 
 ### OIDC redirect URI
