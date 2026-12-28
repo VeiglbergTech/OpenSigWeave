@@ -72,9 +72,14 @@ do not change source or mount replacement manifest files. To verify the Stable g
 ## B. Baseline and install on OSW-TEST-01
 
 Use a disposable actual Mailcow host or isolated VM snapshot; the shell
-requires root-owned canonical Docker Compose paths and Rspamd 4.2.3
-(including package suffixes). Verify running image digest, time
-synchronization, trusted CA and HTTPS reachability. Export privately a
+requires root-owned canonical Docker Compose paths and a Rspamd runtime that
+passes the adapter's capability checks. Version strings are parsed but are not
+an allowlist: 4.2.3 is the source-reviewed baseline, while 4.3.2-dev and future
+versions may proceed only after effective `rspamadm configtest`, successful
+OpenSigWeave module loading, and the managed controller/task API checks. Any
+unknown version must be included in this live acceptance before release; a
+preflight warning is not release approval. Verify the exact running image
+digest, time synchronization, trusted CA and HTTPS reachability. Export privately a
 restorable snapshot of the Engine and the full Mailcow configuration/data.
 Do not start a second production mail route or change inbound port 25.
 

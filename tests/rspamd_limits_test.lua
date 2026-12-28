@@ -1,5 +1,8 @@
 -- Prompt 05: configurable input/output MIME resource limits.
 -- All 99-MiB payloads below are virtual Rspamd-style userdata.
+for _, name in ipairs({'rspamd_logger','rspamd_http','ucl','rspamd_util'}) do
+  package.loaded[name] = nil
+end
 package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_logger"] = function()
   return {errx = function() end, infox = function() end, warnx = function() end}
@@ -27,6 +30,10 @@ local task = {
   get_raw_headers = function() return "From: sender@example.invalid\r\n" end,
   get_text_parts = function() return {} end,
   get_subject = function() return "Test" end,
+  get_rawbody = function() return "" end,
+  get_newlines_type = function() return "crlf" end,
+  set_message = function() return true end,
+  set_milter_reply = function() return true end,
   set_pre_result = function(self, action) self.result = action end,
 }
 assert(mime.preflight(task) == false, "legacy 50 MiB default must reject 100 MiB")

@@ -24,6 +24,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, HTTPSHandler, Request
 
@@ -42,10 +43,106 @@ MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024
 OWNER = 0
 MAILCOW_ROOT = None
+COMPOSE_OPERATION = "preflight"
+COMPOSE_STAGE = "compose_command"
+COMPOSE_DEBUG = False
+COMPOSE_DEBUG_REVISION = "unverified"
+COMPOSE_DEBUG_MOUNTS = []
+COMPOSE_DEBUG_FAILURES = []
+COMPOSE_DEBUG_MAX_FAILURES = 4
+COMPOSE_DEBUG_MAX_STDERR = 4096
 
 
 class Refused(Exception):
     pass
+
+
+def _compose_debug_redact(value):
+    """Bound and redact a local-only Compose/Rspamd diagnostic string."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    elif not isinstance(value, str):
+        value = ""
+    value = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", value)
+    value = re.sub(r"(?is)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+                   "<private-key-redacted>", value)
+    value = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1<redacted>@", value)
+    value = re.sub(
+        r"(?i)([\"']?[A-Za-z0-9_.-]*(?:api[_-]?key|engine[_-]?key|access[_-]?key|client[_-]?secret|"
+        r"private[_-]?key|authorization|password|passwd|pass|pwd|credential|token|secret|sasl|auth|key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)"
+        r"(\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)",
+        r"\1<redacted>", value)
+    value = re.sub(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/-]+=*", "<authorization-redacted>", value)
+    value = re.sub(r"(?i)\b(?:oswadp|oswreg)_[A-Za-z0-9_-]{12,}\b", "<credential-redacted>", value)
+    value = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+                   "<jwt-redacted>", value)
+    value = re.sub(r"(?<![A-Za-z0-9/+=._-])[A-Za-z0-9_+/-]{40,}={0,2}(?![A-Za-z0-9/+=._-])",
+                   "<long-token-redacted>", value)
+    value = "".join(character for character in value if character in "\r\n\t" or ord(character) >= 0x20 and ord(character) != 0x7f)
+    if len(value) > COMPOSE_DEBUG_MAX_STDERR:
+        value = value[:COMPOSE_DEBUG_MAX_STDERR] + "\n<stderr truncated>"
+    return value.rstrip()
+
+
+def _compose_debug_argv(command):
+    summary = []
+    for argument in command[:32]:
+        if argument == TEMP_RSPAMD_CONFIGTEST_SCRIPT:
+            data = argument.encode("utf-8")
+            summary.append(f"<inline-script bytes={len(data)} sha256={sha(data)}>")
+        else:
+            summary.append(_compose_debug_redact(str(argument))[:256])
+    rendered = json.dumps(summary, ensure_ascii=True)
+    return rendered if len(rendered) <= 2048 else rendered[:2048] + "<truncated>"
+
+
+def _compose_debug_mount_snapshot():
+    if not isinstance(COMPOSE_DEBUG_MOUNTS, list):
+        return "[]"
+    rows = []
+    for mount in COMPOSE_DEBUG_MOUNTS[:64]:
+        if not isinstance(mount, dict):
+            continue
+        row = {}
+        for key in ("type", "source", "target"):
+            value = mount.get(key)
+            if isinstance(value, str):
+                row[key] = _compose_debug_redact(value)[:512]
+        if type(mount.get("read_only")) is bool:
+            row["read_only"] = mount["read_only"]
+        rows.append(row)
+    rendered = json.dumps(rows, ensure_ascii=True, separators=(",", ":"))
+    return rendered if len(rendered) <= 2048 else rendered[:2048] + "<truncated>"
+
+
+def _record_compose_debug_failure(command, root, status, stderr):
+    if not COMPOSE_DEBUG:
+        return
+    operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
+    stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
+    revision = COMPOSE_DEBUG_REVISION if isinstance(COMPOSE_DEBUG_REVISION, str) and COMMIT.fullmatch(COMPOSE_DEBUG_REVISION) else "unverified"
+    report = {"operation": operation, "stage": stage, "revision": revision,
+              "status": str(status)[:32], "cwd": _compose_debug_redact(str(root))[:512],
+              "argv": _compose_debug_argv(command), "mounts": _compose_debug_mount_snapshot(),
+              "stderr": _compose_debug_redact(stderr) or "<no stderr captured>"}
+    if len(COMPOSE_DEBUG_FAILURES) < COMPOSE_DEBUG_MAX_FAILURES:
+        COMPOSE_DEBUG_FAILURES.append(report)
+
+
+def _compose_debug_output():
+    if not COMPOSE_DEBUG or not COMPOSE_DEBUG_FAILURES:
+        return ""
+    sections = ["OpenSigWeave local Compose debug (credentials redacted; stderr capped per command):"]
+    for report in COMPOSE_DEBUG_FAILURES:
+        sections.extend((f"adapter_revision={report['revision']} operation={report['operation']} "
+                         f"stage={report['stage']} exit_status={report['status']}",
+                         f"cwd={json.dumps(report['cwd'], ensure_ascii=True)}",
+                         "process_environment_keys=[HOME,LANG,PATH] stdin=DEVNULL capture_output=true timeout_seconds=45",
+                         f"argv={report['argv']}", f"rspamd_mounts={report['mounts']}",
+                         "compose_and_attached_rspamd_stderr:", report["stderr"]))
+    if len(COMPOSE_DEBUG_FAILURES) == COMPOSE_DEBUG_MAX_FAILURES:
+        sections.append("Compose failure capture reached the local four-command limit.")
+    return "\n".join(sections) + "\n"
 
 
 def require(condition, message):
@@ -192,6 +289,10 @@ def _is_mailcow_host_file(path):
     ) or _is_mailcow_rspamd_dir(path.parent)
 
 
+def _is_mailcow_override(path):
+    return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "docker-compose.override.yml"
+
+
 def _is_rspamd_local_conf(path):
     return MAILCOW_ROOT is not None and path == MAILCOW_ROOT / "data/conf/rspamd/rspamd.conf.local"
 
@@ -314,11 +415,13 @@ def validate_manifest(value, *, allow_legacy_paths=False):
 
 
 def retrieve_manifest(base, key):
+    global COMPOSE_DEBUG_REVISION
     manifest = validate_manifest(strict_json(fetch(base + "/api/v1/engine/adapter-manifest", MAX_JSON, key)))
     facts = strict_json(fetch(base + "/api/v1/engine/compatibility", MAX_JSON, key))
     require(isinstance(facts, dict) and all(facts.get(k) == manifest[k] for k in
             ("schema_version", "engine_version", "source_commit", "engine_api", "policy_write")),
             "Engine identity or compatibility changed during request")
+    COMPOSE_DEBUG_REVISION = manifest["source_commit"]
     return manifest
 
 
@@ -380,13 +483,146 @@ def legacy_present(root, store, managed=False):
     return bool(legacy_artifacts(root, store, managed=managed))
 
 
+def _legacy_artifact_failure(paths, *, phase, reason, action):
+    # The candidate set is fixed by legacy_artifacts(); report only JSON-quoted
+    # paths, never file contents, credentials, or configuration values.
+    detail = json.dumps(sorted(set(paths)), ensure_ascii=True, separators=(",", ":"))
+    return Refused(
+        f"OSW-ADP-033 phase={phase} reason={reason} paths={detail} action={action}"
+    )
+
+
+def _verified_docker_rspamd_plugin_mountpoint(life, path):
+    """Prove the one empty Mailcow source file is hidden by the managed bind."""
+    expected_path = life.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+    if path != expected_path or os.path.lexists(life.journal):
+        return False
+    try:
+        # Docker may create this host-side placeholder while preparing the
+        # nested file bind. Its exact metadata and provenance are part of the
+        # exception; a name match alone never grants an exemption.
+        trusted_directory(path.parent)
+        entry = path.lstat()
+        require(stat.S_ISREG(entry.st_mode) and entry.st_uid == OWNER
+                and stat.S_IMODE(entry.st_mode) == 0o644
+                and entry.st_nlink == 1 and entry.st_size == 0,
+                "Untrusted Docker-created Rspamd plugin mountpoint")
+        require(regular(path, limit=0, allow_empty=True) == b"",
+                "Docker-created Rspamd plugin mountpoint is not empty")
+        checked = path.lstat()
+        require((checked.st_dev, checked.st_ino, checked.st_mode, checked.st_uid, checked.st_gid,
+                 checked.st_nlink, checked.st_size, checked.st_mtime_ns, checked.st_ctime_ns) ==
+                (entry.st_dev, entry.st_ino, entry.st_mode, entry.st_uid, entry.st_gid,
+                 entry.st_nlink, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns),
+                "Docker-created Rspamd plugin mountpoint changed during inspection")
+
+        state = life.state()
+        require(state is not None and state["active"],
+                "Docker-created Rspamd plugin mountpoint lacks active managed state")
+        credentials = life.credentials()
+        life.verify(state, credentials)
+        effective = life._last_effective_compose
+        require(isinstance(effective, dict) and isinstance(effective.get("name"), str),
+                "Effective Compose state was not verified")
+        service = effective.get("services", {}).get("rspamd-mailcow")
+        require(isinstance(service, dict) and isinstance(service.get("volumes"), list),
+                "Effective Rspamd Compose mounts were not verified")
+        target = "/etc/rspamd/plugins.d"
+        compose_mounts = [mount for mount in service["volumes"]
+                          if isinstance(mount, dict) and mount.get("target") == target]
+        require(len(compose_mounts) == 1, "Expected exactly one Rspamd plugin parent Compose bind")
+        compose_mount = compose_mounts[0]
+        require(compose_mount.get("type") == "bind"
+                and Path(compose_mount.get("source", "")).resolve() == path.parent.resolve()
+                and type(compose_mount.get("read_only", False)) is bool,
+                "Unexpected Rspamd plugin parent Compose bind")
+
+        # This is a provenance check for Docker's empty bind placeholder. The
+        # candidate's controller APIs are checked during activation/update;
+        # requiring the old generation's heartbeat here would block bootstrap.
+        live = life.verify_live(effective["name"], True, require_active_runtime=False)
+        live_mounts = [mount for mount in live.get("Mounts", [])
+                       if isinstance(mount, dict) and mount.get("Destination") == target]
+        require(len(live_mounts) == 1, "Expected exactly one live Rspamd plugin parent bind")
+        live_mount = live_mounts[0]
+        require(live_mount.get("Type") == "bind"
+                and Path(live_mount.get("Source", "")).resolve() == path.parent.resolve()
+                and type(live_mount.get("RW")) is bool
+                and live_mount["RW"] == (not compose_mount.get("read_only", False)),
+                "Unexpected live Rspamd plugin parent bind")
+        return True
+    except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def lifecycle_legacy_artifacts(life, managed=False):
+    found = legacy_artifacts(life.root, life.store, managed=managed)
+    placeholder = life.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+    if found == [str(placeholder)] and _verified_docker_rspamd_plugin_mountpoint(life, placeholder):
+        return []
+    return found
+
+
+def _temporary_rspamd_failure_diagnostic(result):
+    """Reduce temporary Rspamd output to a fixed, secret-safe diagnostic token."""
+    output = b"\n".join(value if isinstance(value, bytes) else
+                       value.encode("utf-8", "ignore") if isinstance(value, str) else b""
+                       for value in (getattr(result, "stdout", None), getattr(result, "stderr", None)))
+    init = re.search(rb"OSW_RSPAMD_INIT_FAILURE reason=([a-z0-9_]{1,48})(?:\r?\n|$)", output)
+    if init:
+        allowed = {"architecture_unavailable", "cjson_library_missing", "mountinfo_unavailable",
+                   "mount_overlap", "cjson_link_read_failed", "cjson_link_target_mismatch",
+                   "cjson_link_target_missing", "cjson_path_occupied", "cjson_link_create_failed"}
+        reason = init.group(1).decode("ascii")
+        return "rspamd_init_" + (reason if reason in allowed else "guard_failed")
+    if b"OSW_RSPAMD_CONFIGTEST_STARTED" in output:
+        return "rspamd_configtest_failed"
+    return "temporary_container_initialization_failed"
+
+
 def compose(root, *args):
     # No inherited COMPOSE_FILE/DOCKER_HOST may select a different deployment.
     env = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"}
-    result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "compose", *args], cwd=root, env=env,
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
-    require(result.returncode == 0, "Mailcow Docker Compose preflight failed; inspect locally")
+    operation = COMPOSE_OPERATION if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", COMPOSE_OPERATION) else "adapter"
+    stage = COMPOSE_STAGE if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", COMPOSE_STAGE) else "compose_command"
+    command = ["docker", "--host", "unix:///var/run/docker.sock", "compose", *args]
+
+    def failed(reason, status, diagnostic=None, stderr=b""):
+        _record_compose_debug_failure(command, root, status, stderr)
+        diagnostic_field = f" diagnostic={diagnostic}" if diagnostic is not None else ""
+        raise Refused(
+            "OSW-ADP-032 "
+            f"operation={operation} stage={stage} reason={reason} exit_status={status}{diagnostic_field} "
+            "action=inspect_compose_and_rspamd_state_read_only"
+        ) from None
+
+    try:
+        result = subprocess.run(command, cwd=root, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=False)
+    except FileNotFoundError:
+        failed("docker_cli_unavailable", "unavailable")
+    except PermissionError:
+        failed("docker_execution_denied", "unavailable")
+    except subprocess.TimeoutExpired as error:
+        failed("compose_timeout", "timeout", stderr=error.stderr or b"")
+    except OSError:
+        failed("compose_execution_error", "unavailable")
+    if result.returncode != 0:
+        diagnostic = (_temporary_rspamd_failure_diagnostic(result)
+                      if stage == "temporary_rspamd_configtest" else None)
+        failed("compose_exit_status", result.returncode, diagnostic=diagnostic, stderr=result.stderr)
     return result.stdout
+
+
+def compose_at(root, stage, *args):
+    """Run Compose with a fixed, safe operation stage for failure reporting."""
+    global COMPOSE_STAGE
+    previous = COMPOSE_STAGE
+    COMPOSE_STAGE = stage
+    try:
+        return compose(root, *args)
+    finally:
+        COMPOSE_STAGE = previous
 
 
 def _migration_reason_token(message):
@@ -440,6 +676,10 @@ def _migration_failure_record(error, fallback_phase="migration"):
     code = re.search(r"\b(OSW-[A-Z]+-[0-9]{3})\b", message)
     phase = re.search(r"\bphase=([a-z0-9_]+)\b", message)
     reason = re.search(r"\breason=([a-z0-9_]+)\b", message)
+    operation = _structured_failure_field(message, "operation")
+    stage = _structured_failure_field(message, "stage")
+    exit_status = _structured_failure_field(message, "exit_status")
+    diagnostic = _structured_failure_field(message, "diagnostic")
     path = None
     path_match = re.search(r'\bpath=("(?:\\.|[^"\\])*")', message)
     if path_match:
@@ -451,11 +691,16 @@ def _migration_failure_record(error, fallback_phase="migration"):
                 and len(candidate) <= 4096):
             path = re.sub(r"oswadp_[0-9a-f_]+", "<redacted>", candidate, flags=re.IGNORECASE)
     detail = _migration_safe_detail(message)
-    return {"code": code.group(1) if code else "OSW-ADP-031",
-            "phase": phase.group(1) if phase else fallback_phase,
-            "reason": reason.group(1) if reason else _migration_exception_reason(error),
-            "detail": detail or "migration failed; inspect local state",
-            **({"path": path} if path is not None else {})}
+    record = {"code": code.group(1) if code else "OSW-ADP-031",
+              "phase": phase.group(1) if phase else fallback_phase,
+              "reason": reason.group(1) if reason else _migration_exception_reason(error),
+              "detail": detail or "migration failed; inspect local state",
+              **({"path": path} if path is not None else {})}
+    if operation and stage and exit_status:
+        record.update(operation=operation, stage=stage, exit_status=exit_status)
+    if diagnostic and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", diagnostic):
+        record["diagnostic"] = diagnostic
+    return record
 
 
 def _acl_fingerprint(value):
@@ -487,7 +732,7 @@ def _structured_failure_field(message, name):
     return match.group(1) if match else None
 
 
-def _combine_migration_failures(original, rollback):
+def _combine_migration_failures(original, rollback, *, action="preserve_quarantine_and_review_host_state"):
     original = original if isinstance(original, dict) else _migration_failure_record(original)
     rollback_message = str(rollback)
     code = _structured_failure_field(rollback_message, "code") or "OSW-ADP-031"
@@ -513,9 +758,16 @@ def _combine_migration_failures(original, rollback):
     fields.extend((f"original_code={original['code']}", f"original_phase={original['phase']}",
                    f"original_reason={original['reason']}",
                    "original_detail=" + json.dumps(original["detail"], ensure_ascii=True)))
+    diagnostic = original.get("diagnostic")
+    if isinstance(diagnostic, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", diagnostic):
+        fields.append(f"original_diagnostic={diagnostic}")
+    for name in ("operation", "stage", "exit_status"):
+        value = original.get(name)
+        if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,47}|-?[0-9]{1,3}|timeout|unavailable", value):
+            fields.append(f"original_{name}={value}")
     if original.get("path") is not None:
         fields.append("original_path=" + json.dumps(original["path"], ensure_ascii=True))
-    fields.append("action=preserve_quarantine_and_review_host_state")
+    fields.append("action=" + action)
     return " ".join(fields)
 
 
@@ -642,6 +894,25 @@ def bind_rspamd_identity(identity):
             "Rspamd worker maps to protected root ownership; no changes made")
 
 
+def rspamd_version_from_output(output):
+    match = re.search(
+        r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.-]*)?)\s*$",
+        output,
+    )
+    return match.group(1) if match else None
+
+
+def rspamd_modules_from_output(output):
+    enabled = re.search(r"(?mi)^\s*Modules enabled:\s*([^\r\n]*)", output)
+    failed = re.search(r"(?mi)^\s*Modules disabled \(failed\):\s*([^\r\n]*)", output)
+    if enabled is None or failed is None:
+        return None
+    return (
+        {name.strip().lower() for name in enabled.group(1).split(",") if name.strip()},
+        {name.strip().lower() for name in failed.group(1).split(",") if name.strip()},
+    )
+
+
 def host_worker_uid(identity):
     return identity.get("host_worker_uid", identity["worker_uid"])
 
@@ -652,18 +923,16 @@ def host_worker_gid(identity):
 
 @migration_diagnostics("worker_identity", "OSW-ADP-030", "inspect_live_rspamd_identity_and_namespace_maps")
 def worker_identity(root):
-    version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
-    match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
-    require(match is not None, "Unable to determine installed Rspamd version")
-    require(re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", match.group(1)),
-            "Rspamd version has not been qualified for the controller runtime; no changes made")
-    uid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
-    gid = compose(root, "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
+    version = compose_at(root, "rspamd_version_query", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
+    rspamd_version = rspamd_version_from_output(version)
+    require(rspamd_version is not None, "Unable to determine a valid installed Rspamd version")
+    uid = compose_at(root, "worker_uid_query", "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
+    gid = compose_at(root, "worker_gid_query", "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
     require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
             "Cannot determine non-root Rspamd worker identity")
-    project = strict_json(compose(root, "config", "--format", "json"))
+    project = strict_json(compose_at(root, "worker_compose_project_query", "config", "--format", "json"))
     project_name = project.get("name")
-    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode("ascii").split()
+    ids = compose_at(root, "worker_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode("ascii").split()
     require(isinstance(project_name, str) and len(ids) == 1
             and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]),
             "Cannot identify the running Mailcow Rspamd container")
@@ -696,7 +965,7 @@ def worker_identity(root):
             "Rspamd worker maps to a protected host identity; no changes made")
     return {"worker_uid": worker_uid, "worker_gid": worker_gid,
             "host_worker_uid": host_uid, "host_worker_gid": host_gid,
-            "rspamd_version": match.group(1)}
+            "rspamd_version": rspamd_version}
 
 
 def preflight(root):
@@ -709,14 +978,14 @@ def preflight(root):
         require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
     if os.path.lexists(root / "docker-compose.override.yml"):
         regular(root / "docker-compose.override.yml", allow_empty=True)
-    config = strict_json(compose(root, "config", "--format", "json"))
+    config = strict_json(compose_at(root, "preflight_compose_config", "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd Compose service")
-    compose(root, "version", "--short")
-    version = compose(root, "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
-    require(re.search(r"(?m)^Rspamd daemon version [0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\s*$", version),
-            "Unable to determine installed Rspamd version")
-    compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+    compose_at(root, "preflight_compose_version", "version", "--short")
+    version = compose_at(root, "preflight_rspamd_version", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
+    require(rspamd_version_from_output(version) is not None,
+            "Unable to determine a valid installed Rspamd version")
+    compose_at(root, "preflight_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
 
 
 @migration_diagnostics("legacy_service_preflight", "OSW-ADP-030", "inspect_mailcow_service_and_mount_state_read_only")
@@ -726,8 +995,8 @@ def legacy_service_preflight(root):
     for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
                  "compose.override.yaml", "docker-compose.override.yaml"):
         require(not os.path.lexists(root / name), "Alternate Compose file requires explicit migration review; untouched")
-    compose(root, "version", "--short")
-    compose(root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+    compose_at(root, "legacy_compose_version", "version", "--short")
+    compose_at(root, "legacy_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
 
 
 @migration_diagnostics("empty_quarantine_validation", "OSW-ADP-031", "preserve_quarantine_and_review_host_state")
@@ -749,26 +1018,87 @@ def clear_empty_migration_quarantine(migration):
 REF = b'\n# BEGIN OpenSigWeave shell adapter\n.include(try=false) "/etc/osw-adapter/opensigweave.conf"\n# END OpenSigWeave shell adapter\n'
 MODULE_TARGETS = {
     FILES[0]: "/etc/rspamd/plugins.d/opensigweave.lua",
+}
+LEGACY_MODULE_TARGETS = {
+    FILES[0]: "/etc/rspamd/plugins.d/opensigweave.lua",
     FILES[1]: "/etc/rspamd/lua/opensigweave_cid.lua",
     FILES[2]: "/etc/rspamd/lua/opensigweave_domain_policy.lua",
     FILES[3]: "/etc/rspamd/lua/opensigweave_mime.lua",
     FILES[4]: "/etc/rspamd/lua/opensigweave_runtime.lua",
 }
+# Mailcow 4.2.3's entrypoint creates cjson.so in the image's writable layer.
+# A Compose run container gets a fresh layer, so recreate only this link before
+# configtest; never rerun Mailcow initialization against host bind mounts.
+TEMP_RSPAMD_CONFIGTEST_SCRIPT = r'''set -eu
+init_failure() {
+    printf 'OSW_RSPAMD_INIT_FAILURE reason=%s\n' "$1" >&2
+    exit 78
+}
+arch=$(uname -m) || init_failure architecture_unavailable
+target="/usr/lib/$arch-linux-gnu/liblua5.1-cjson.so.0.0.0"
+link="/usr/lib/rspamd/cjson.so"
+test -f "$target" || init_failure cjson_library_missing
+[ -r /proc/self/mountinfo ] || init_failure mountinfo_unavailable
+while read -r mount_id parent_id device root mount_point rest; do
+    case "$mount_point" in
+        /usr|/usr/lib|/usr/lib/rspamd|/usr/lib/rspamd/cjson.so|/usr/lib/rspamd/cjson.so/*) init_failure mount_overlap ;;
+    esac
+done < /proc/self/mountinfo
+if [ -L "$link" ]; then
+    link_target=$(readlink "$link") || init_failure cjson_link_read_failed
+    [ "$link_target" = "$target" ] || init_failure cjson_link_target_mismatch
+    test -f "$link" || init_failure cjson_link_target_missing
+elif [ -e "$link" ]; then
+    init_failure cjson_path_occupied
+else
+    ln -s "$target" "$link" || init_failure cjson_link_create_failed
+fi
+printf 'OSW_RSPAMD_CONFIGTEST_STARTED\n' >&2
+exec rspamadm configtest
+'''
 LIMIT_JOURNAL = 32 * 1024 * 1024
 IGNORE = b"# OpenSigWeave shell adapter private data\n*\n"
 OVERRIDE_BEGIN = "# BEGIN OpenSigWeave shell compose mounts"
 OVERRIDE_END = "# END OpenSigWeave shell compose mounts"
 
 
-def atomic(path, data, mode=0o600):
+def _override_metadata(path):
+    info = path.lstat()
+    require(_is_mailcow_override(path) and stat.S_ISREG(info.st_mode)
+            and info.st_uid == OWNER and info.st_nlink == 1 and not info.st_mode & 0o002,
+            f"OSW-BST-002 path={path}: Unsafe Mailcow Compose override metadata")
+    acl = _legacy_acl_metadata(path, "file")["access_acl"]
+    return {"uid": info.st_uid, "gid": info.st_gid, "access_acl": acl}
+
+
+def _valid_override_metadata(metadata):
+    return (isinstance(metadata, dict) and set(metadata) == {"uid", "gid", "access_acl"}
+            and type(metadata["uid"]) is int and metadata["uid"] == OWNER
+            and type(metadata["gid"]) is int and 0 <= metadata["gid"] < 2**32
+            and (metadata["access_acl"] is None
+                 or (isinstance(metadata["access_acl"], str) and len(metadata["access_acl"]) <= 131072
+                     and len(metadata["access_acl"]) % 2 == 0
+                     and re.fullmatch(r"[0-9a-f]*", metadata["access_acl"]))))
+
+
+def atomic(path, data, mode=0o600, *, file_metadata=None):
     trusted_directory(path.parent)
     orig_stat = None
     original_acl = None
+    preserve_host_metadata = _is_rspamd_local_conf(path) or _is_mailcow_override(path)
+    if file_metadata is not None:
+        require(_is_mailcow_override(path) and _valid_override_metadata(file_metadata),
+                f"OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission path={json.dumps(str(path), ensure_ascii=True)} "
+                "detail=invalid_override_metadata action=preserve_quarantine_and_review_host_state")
     if os.path.lexists(path):
         regular(path, LIMIT_JOURNAL, allow_empty=True)
-        if _is_rspamd_local_conf(path):
+        if preserve_host_metadata:
             orig_stat = path.lstat()
             original_acl = _legacy_acl_metadata(path, "file")["access_acl"]
+        if file_metadata is not None:
+            require(_override_metadata(path) == file_metadata,
+                    f"OSW-ADP-031 phase=rollback reason=unsafe_recovery_permission path={json.dumps(str(path), ensure_ascii=True)} "
+                    "detail=override_metadata_changed action=preserve_quarantine_and_review_host_state")
     if data is None:
         path.unlink(missing_ok=True)
     else:
@@ -782,16 +1112,22 @@ def atomic(path, data, mode=0o600):
                         pass
                 target_mode = stat.S_IMODE(orig_stat.st_mode) if orig_stat is not None else mode
                 os.fchmod(stream.fileno(), target_mode)
-                if orig_stat is not None:
+                if file_metadata is not None:
+                    target_uid, target_gid = file_metadata["uid"], file_metadata["gid"]
+                    temporary_stat = os.fstat(stream.fileno())
+                    if (temporary_stat.st_uid, temporary_stat.st_gid) != (target_uid, target_gid):
+                        os.fchown(stream.fileno(), target_uid, target_gid)
+                elif orig_stat is not None:
                     temporary_stat = os.fstat(stream.fileno())
                     if (temporary_stat.st_uid, temporary_stat.st_gid) != (orig_stat.st_uid, orig_stat.st_gid):
                         os.fchown(stream.fileno(), orig_stat.st_uid, orig_stat.st_gid)
-                if orig_stat is not None:
+                if file_metadata is not None or orig_stat is not None:
                     try:
-                        if original_acl is None:
+                        acl_hex = file_metadata["access_acl"] if file_metadata is not None else original_acl
+                        if acl_hex is None:
                             os.removexattr(temporary, "system.posix_acl_access", follow_symlinks=False)
                         else:
-                            os.setxattr(temporary, "system.posix_acl_access", bytes.fromhex(original_acl),
+                            os.setxattr(temporary, "system.posix_acl_access", bytes.fromhex(acl_hex),
                                         follow_symlinks=False)
                     except OSError as error:
                         if original_acl is None and error.errno in (errno.ENODATA, errno.ENOTSUP,
@@ -952,6 +1288,8 @@ class Lifecycle:
         self.store = root / "data/conf/osw-adapter"
         self.journal = self.store / "transaction.json"
         self.worker = None
+        self._last_effective_compose = None
+        self._warned_rspamd_version = False
         self.runtime_cache = self.store / "policy/runtime"
         self.paths = {"script": root / "osw-adapter.sh", "reference": root / "data/conf/rspamd/rspamd.conf.local",
                       "override": root / "docker-compose.override.yml", "ignore": self.store / ".gitignore",
@@ -971,18 +1309,28 @@ class Lifecycle:
     def read(self, name):
         return read_optional(self.paths[name])
 
-    def put(self, name, data, mode=None):
+    def put(self, name, data, mode=None, override_metadata=None):
         path = self.paths[name]
         if data is not None:
             ensure_directory(path.parent)
         if path.parent.exists():
-            atomic(path, data, self.mode(name) if mode is None else mode)
+            atomic(path, data, self.mode(name) if mode is None else mode,
+                   file_metadata=override_metadata)
 
-    def override(self):
+    def _override_volumes(self, *, legacy=False):
+        targets = LEGACY_MODULE_TARGETS if legacy else MODULE_TARGETS
         volumes = []
-        for name, target in MODULE_TARGETS.items():
+        for name, target in targets.items():
             volumes.append({"type": "bind", "source": str(self.paths["active/" + name]), "target": target,
                             "read_only": True, "bind": {"create_host_path": False}})
+        if not legacy:
+            # One directory bind avoids creating nested targets under Mailcow's
+            # read-only /etc/rspamd/lua mount. Keep the prior runtime path as a
+            # read-only alias so the previous signed generation can roll back.
+            source = str(self.store / "active/rspamd")
+            for target in ("/etc/osw-adapter/lua", "/etc/opensigweave-runtime"):
+                volumes.append({"type": "bind", "source": source, "target": target,
+                                "read_only": True, "bind": {"create_host_path": False}})
         volumes.append({"type": "bind", "source": str(self.paths["ucl"]), "target": "/etc/osw-adapter/opensigweave.conf",
                         "read_only": True, "bind": {"create_host_path": False}})
         # Independent writer paths: admin snapshot read-only; only the
@@ -991,9 +1339,19 @@ class Lifecycle:
                         "read_only": True, "bind": {"create_host_path": False}})
         volumes.append({"type": "bind", "source": str(self.runtime_cache), "target": "/etc/opensigweave-policy/runtime",
                         "read_only": False, "bind": {"create_host_path": False}})
-        return canonical({"services": {"rspamd-mailcow": {"volumes": volumes}}}) + b"\n"
+        return volumes
 
-    def override_block(self, indent, kind):
+    def override(self):
+        return canonical({"services": {"rspamd-mailcow": {"volumes": self._override_volumes()}}}) + b"\n"
+
+    def legacy_override(self):
+        return canonical({"services": {"rspamd-mailcow": {"volumes": self._override_volumes(legacy=True)}}}) + b"\n"
+
+    def override_layouts(self):
+        return tuple({volume["target"]: volume for volume in strict_json(value)["services"]["rspamd-mailcow"]["volumes"]}
+                     for value in (self.override(), self.legacy_override()))
+
+    def override_block(self, indent, kind, value=None):
         # Insert a strictly bounded YAML block into an existing block-style
         # override. Existing bytes are neither parsed and reserialized nor
         # removed. Compose itself validates the resulting semantic delta.
@@ -1008,7 +1366,8 @@ class Lifecycle:
         if kind in ("services", "service", "volumes"):
             lines.append(prefix + "volumes:")
             prefix += "  "
-        for volume in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]:
+        raw = self.override() if value is None else value
+        for volume in strict_json(raw)["services"]["rspamd-mailcow"]["volumes"]:
             lines.append(prefix + "- " + canonical(volume).decode("ascii"))
         lines.append(" " * indent + OVERRIDE_END)
         return ("\n".join(lines) + "\n").encode("utf-8")
@@ -1068,39 +1427,52 @@ class Lifecycle:
         return ("".join(lines[:where]).encode("utf-8") + self.override_block(indent, kind)
                 + "".join(lines[where:]).encode("utf-8"))
 
-    def base_override(self, active):
-        raw = self.read("override")
+    def base_override_data(self, raw, active):
         if not active:
             require(raw is None or (OVERRIDE_BEGIN.encode() not in raw and OVERRIDE_END.encode() not in raw),
                     "Untracked managed Compose markers")
             return raw
-        if raw == self.override():
+        if raw in (self.override(), self.legacy_override()):
             return None
         require(raw is not None, "Changed Compose override")
-        # Strip only an exact generated block, preserving edits elsewhere.
+        # Strip only an exact current or legacy generated block, preserving edits elsewhere.
         require(raw.count(OVERRIDE_BEGIN.encode()) == raw.count(OVERRIDE_END.encode()) == 1,
                 "Changed Compose override")
-        for indent, kind in ((0,"services"),(2,"service"),(4,"volumes"),(6,"items")):
-            block = self.override_block(indent, kind)
-            if raw.count(block) == 1:
-                return raw.replace(block, b"", 1)
+        for value in (self.override(), self.legacy_override()):
+            for indent, kind in ((0,"services"),(2,"service"),(4,"volumes"),(6,"items")):
+                block = self.override_block(indent, kind, value)
+                if raw.count(block) == 1:
+                    return raw.replace(block, b"", 1)
         raise Refused("Changed Compose override; managed block no longer matches")
+
+    def base_override(self, active):
+        return self.base_override_data(self.read("override"), active)
+
+    def normalize_active_override(self):
+        raw = self.read("override")
+        normalized = self.combined_override(self.base_override_data(raw, True))
+        if normalized != raw:
+            path = self.paths["override"]
+            metadata = _override_metadata(path)
+            mode = stat.S_IMODE(path.lstat().st_mode)
+            self.put("override", normalized, mode, override_metadata=metadata)
 
     def validate_override_delta(self, previous, proposed, old_active, new_active):
         # Ask Compose to resolve the actual candidate in a temporary file
         # before mutating the existing override. Compare every non-OSW field.
         if previous is None and not old_active:
             return
-        baseline = strict_json(compose(self.root, "config", "--format", "json"))
+        baseline = strict_json(compose_at(self.root, "candidate_baseline_config", "config", "--format", "json"))
         with tempfile.NamedTemporaryFile(dir=self.root, prefix=".osw-compose-", suffix=".yml") as candidate:
             args = ["-f", "docker-compose.yml"]
             if proposed is not None:
                 candidate.write(proposed)
                 candidate.flush()
                 args += ["-f", candidate.name]
-            result = strict_json(compose(self.root, *args, "config", "--format", "json"))
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
-        def remove_managed(value, active):
+            result = strict_json(compose_at(self.root, "generated_override_candidate_config", *args, "config", "--format", "json"))
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
+        def remove_managed(value, active, allowed_layouts):
             service = value.get("services", {}).get("rspamd-mailcow")
             require(isinstance(service, dict), "Missing Rspamd service in override preflight")
             rows = service.get("volumes", [])
@@ -1108,22 +1480,41 @@ class Lifecycle:
             kept = []
             for row in rows:
                 target = row.get("target")
-                if target not in expected:
+                if target not in known_targets:
                     kept.append(row)
                     continue
-                wanted = expected[target]
-                require(active and target not in found and row.get("type") == "bind"
-                        and row.get("source") == wanted["source"] and row.get("read_only", False) == wanted["read_only"],
+                valid = any(target in expected and row.get("type") == "bind"
+                            and row.get("source") == expected[target]["source"]
+                            and row.get("read_only", False) == expected[target]["read_only"]
+                            for expected in allowed_layouts)
+                require(active and target not in found and valid,
                         "Foreign Compose override conflicts with adapter mounts")
                 found.add(target)
-            require(found == (set(expected) if active else set()), "Candidate override mount mismatch")
+            expected_sets = [set(layout) for layout in allowed_layouts]
+            require((active and found in expected_sets) or (not active and not found),
+                    "Candidate override mount mismatch")
             if kept:
                 service["volumes"] = kept
             else:
                 service.pop("volumes", None)
             return value
-        require(remove_managed(baseline, old_active) == remove_managed(result, new_active),
-                "Compose override would change unrelated configuration; untouched")
+        baseline = remove_managed(baseline, old_active, layouts if old_active else ())
+        result = remove_managed(result, new_active, (layouts[0],) if new_active else ())
+        require(baseline == result, "Compose override would change unrelated configuration; untouched")
+
+    def prepare_module_directory(self):
+        path = self.store / "active/rspamd"
+        ensure_directory(path)
+        info = path.lstat()
+        expected = {self.paths["active/" + name] for name in FILES[:5]}
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022
+                and set(path.iterdir()) == expected, "OSW-BST-002: Unsafe verified Lua module directory")
+        # Verify the full signed generation before exposing its Lua directory.
+        self.load("active")
+        # These verified Lua sources contain no credentials. Rspamd's mapped
+        # worker must be able to traverse the read-only directory bind.
+        harden_osw_directory(path, 0o755)
+        trusted_directory(path)
 
     def prepare_runtime(self):
         require(self.worker is not None, "Rspamd worker identity unavailable")
@@ -1180,14 +1571,17 @@ class Lifecycle:
         return rest
 
     def config(self, active):
+        global COMPOSE_DEBUG_MOUNTS
+        COMPOSE_DEBUG_MOUNTS = []
         for name in ("compose.yml", "compose.yaml", "docker-compose.yaml", "compose.override.yml",
                      "compose.override.yaml", "docker-compose.override.yaml"):
             require(not os.path.lexists(self.root / name), "Unexpected alternate Compose file; untouched")
-        value = strict_json(compose(self.root, "config", "--format", "json"))
+        value = strict_json(compose_at(self.root, "effective_adapter_compose_config", "config", "--format", "json"))
         services = value.get("services", {})
         service = services.get("rspamd-mailcow")
         require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd service")
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
         for volume in value.get("volumes", {}).values():
             device = (volume.get("driver_opts") or {}).get("device", "")
             if isinstance(device, str) and device.startswith("/"):
@@ -1199,15 +1593,23 @@ class Lifecycle:
             for mount in spec.get("volumes", []):
                 require(isinstance(mount, dict), "Unresolved Compose mount")
                 source, target = mount.get("source", ""), mount.get("target", "")
-                if service_name == "rspamd-mailcow" and target in expected:
-                    wanted = expected[target]
-                    require(active and target not in found and mount.get("type") == "bind" and source == wanted["source"]
-                            and mount.get("read_only", False) == wanted["read_only"], "Conflicting Rspamd adapter mount")
+                if service_name == "rspamd-mailcow" and target in known_targets:
+                    valid = any(target in expected and mount.get("type") == "bind"
+                                and source == expected[target]["source"]
+                                and mount.get("read_only", False) == expected[target]["read_only"]
+                                for expected in layouts)
+                    require(active and target not in found and valid, "Conflicting Rspamd adapter mount")
                     found.add(target)
                 else:
                     require(isinstance(target, str) and target.startswith("/") and ".." not in Path(target).parts, "Invalid mount target")
+                    if service_name == "rspamd-mailcow":
+                        target_path = Path(target)
+                        init_link = Path("/usr/lib/rspamd/cjson.so")
+                        require(not (target_path == init_link or target_path in init_link.parents
+                                     or init_link in target_path.parents),
+                                "Foreign mount overlaps temporary Rspamd initialization path")
                     if service_name == "rspamd-mailcow" and mount.get("type") != "bind":
-                        require(not any(Path(target) in Path(item).parents or Path(item) in Path(target).parents for item in expected),
+                        require(not any(Path(target) in Path(item).parents or Path(item) in Path(target).parents for item in known_targets),
                                 "Foreign non-bind mount overlaps adapter target")
                     if mount.get("type") != "bind":
                         continue
@@ -1218,7 +1620,7 @@ class Lifecycle:
                             "Foreign bind exposes adapter storage")
                     if service_name == "rspamd-mailcow":
                         target_path = Path(target)
-                        for item in expected:
+                        for item in known_targets:
                             item_path = Path(item)
                             if item_path in target_path.parents:
                                 raise Refused("Foreign mount shadows adapter target")
@@ -1226,23 +1628,50 @@ class Lifecycle:
                                 require(str(target_path).startswith("/etc/rspamd") and source_path ==
                                         self.root / "data/conf/rspamd" / target_path.relative_to("/etc/rspamd"),
                                         "Foreign parent mount overlaps adapter target")
-        require(found == (set(expected) if active else set()), "Effective Compose mount inventory does not match")
+        valid_sets = [set(layout) for layout in layouts]
+        require((active and found in valid_sets) or (not active and not found),
+                "Effective Compose mount inventory does not match")
         require(isinstance(value.get("name"), str) and bool(value["name"]), "Missing Compose project identity")
+        if active and isinstance(service.get("volumes", []), list):
+            COMPOSE_DEBUG_MOUNTS = [dict((key, mount[key]) for key in ("type", "source", "target", "read_only")
+                                         if key in mount)
+                                    for mount in service["volumes"][:64] if isinstance(mount, dict)]
+        self._last_effective_compose = value
         return value["name"]
 
     def activate(self, active):
         project = self.config(active)
-        compose(self.root, "run", "--rm", "--no-deps", "--entrypoint", "rspamadm", "rspamd-mailcow", "configtest")
-        compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
-        compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+        compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps",
+                   "--entrypoint", "/bin/sh", "rspamd-mailcow", "-ec", TEMP_RSPAMD_CONFIGTEST_SCRIPT)
+        compose_at(self.root, "rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
+        compose_at(self.root, "post_activation_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         self.verify_live(project, active)
         if active:
             identity = str(self.worker["worker_uid"]) + ":" + str(self.worker["worker_gid"])
-            compose(self.root, "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
+            compose_at(self.root, "runtime_policy_access_probe", "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
                     "test -r /etc/opensigweave-policy/policy.json && test -w /etc/opensigweave-policy/runtime && test ! -w /etc/opensigweave-policy/policy.json")
 
-    def verify_live(self, project, active):
-        ids = compose(self.root, "ps", "-q", "rspamd-mailcow").decode().split()
+    @migration_diagnostics("rspamd_runtime_capabilities", "OSW-ADP-030", "inspect_rspamd_runtime_capabilities")
+    def qualify_rspamd_runtime(self, active, *, require_active_runtime=True):
+        # Rspamd's version string identifies the build, not the Lua APIs used
+        # by this adapter. Always exercise the effective configuration. An
+        # update may defer checks for the currently installed controller until
+        # the signed candidate is activated; that candidate is fully qualified
+        # before the update transaction commits.
+        compose_at(self.root, "rspamd_capability_configtest", "exec", "-T",
+                   "rspamd-mailcow", "rspamadm", "configtest")
+        if not active or not require_active_runtime:
+            return
+        output = compose_at(self.root, "rspamd_capability_module_probe", "exec", "-T",
+                            "rspamd-mailcow", "rspamadm", "configdump", "-m").decode("ascii", errors="replace")
+        modules = rspamd_modules_from_output(output)
+        require(modules is not None, "Cannot verify active OpenSigWeave Rspamd module capabilities")
+        enabled, failed = modules
+        require("opensigweave" in enabled and "opensigweave" not in failed,
+                "OpenSigWeave Rspamd runtime capabilities are unavailable")
+
+    def verify_live(self, project, active, *, require_active_runtime=True):
+        ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected Rspamd container identity")
         result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True, timeout=30, check=True,
                                 env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
@@ -1251,9 +1680,14 @@ class Lifecycle:
         require(row.get("State", {}).get("Running") is True and labels.get("com.docker.compose.project") == project
                 and labels.get("com.docker.compose.service") == "rspamd-mailcow"
                 and not row.get("HostConfig", {}).get("Privileged"), "Unexpected running Rspamd container")
-        expected = {v["target"]: v for v in strict_json(self.override())["services"]["rspamd-mailcow"]["volumes"]}
-        matches = [m for m in row.get("Mounts", []) if m.get("Destination") in expected]
-        require(len(matches) == (len(expected) if active else 0) and len({m["Destination"] for m in matches}) == len(matches), "Active Rspamd adapter mount count differs")
+        layouts = self.override_layouts()
+        known_targets = set().union(*(set(layout) for layout in layouts))
+        matches = [m for m in row.get("Mounts", []) if m.get("Destination") in known_targets]
+        destinations = {m["Destination"] for m in matches}
+        valid_sets = [set(layout) for layout in layouts]
+        require(len(matches) == len(destinations) and ((active and destinations in valid_sets) or (not active and not matches)),
+                "Active Rspamd adapter mount count differs")
+        expected = next((layout for layout in layouts if set(layout) == destinations), {})
         for mount in row.get("Mounts", []):
             if mount in matches:
                 continue
@@ -1264,7 +1698,7 @@ class Lifecycle:
                 require(not (path == self.store or path in self.store.parents or self.store in path.parents),
                         "Live bind exposes private adapter storage")
             target_path = Path(target)
-            for item in expected:
+            for item in known_targets:
                 item_path = Path(item)
                 require(item_path not in target_path.parents, "Live mount shadows adapter target")
                 if target_path in item_path.parents:
@@ -1274,6 +1708,31 @@ class Lifecycle:
             v = expected[mount["Destination"]]
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
+        self.qualify_rspamd_runtime(active, require_active_runtime=require_active_runtime)
+        if active and require_active_runtime:
+            started_at = row.get("State", {}).get("StartedAt")
+            require(isinstance(started_at, str) and started_at,
+                    "Managed Rspamd controller runtime startup is unavailable")
+            deadline = time.monotonic() + 15
+            while True:
+                result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "logs",
+                                         "--since", started_at, "--tail", "256", ids[0]],
+                                        capture_output=True, timeout=5, check=True,
+                                        env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+                output = result.stdout + result.stderr
+                if b"OpenSigWeave: managed controller heartbeat accepted" in output:
+                    break
+                require(time.monotonic() < deadline,
+                        "Managed Rspamd controller runtime heartbeat is unavailable")
+                time.sleep(0.25)
+            version = self.worker.get("rspamd_version") if isinstance(self.worker, dict) else None
+            if (isinstance(version, str)
+                    and not re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", version)
+                    and not self._warned_rspamd_version):
+                print("OpenSigWeave: unreviewed Rspamd version passed runtime capability checks "
+                      f"(version={version}); complete live acceptance before release", file=sys.stderr)
+                self._warned_rspamd_version = True
+        return row
 
     def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):
         import base64
@@ -1286,8 +1745,15 @@ class Lifecycle:
             before = self.read(name)
             mode = stat.S_IMODE(self.paths[name].stat().st_mode) if before is not None else self.mode(name)
             if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
-                rows[name] = {"before": encoded(before), "after": encoded(data), "mode": mode}
+                row = {"before": encoded(before), "after": encoded(data), "mode": mode}
+                if name == "override" and before is not None:
+                    # Preserve host metadata if this transaction removes the
+                    # override before an interrupted rollback has to recreate it.
+                    row["override_metadata"] = _override_metadata(self.paths[name])
+                rows[name] = row
         if not rows:
+            if new_active:
+                self.prepare_module_directory()
             if recreate:
                 self.activate(new_active)
             return
@@ -1301,17 +1767,29 @@ class Lifecycle:
             for name, row in rows.items():
                 require(self.read(name) == (None if row["before"] is None else base64.b64decode(row["before"])),
                         "Managed file changed during transaction")
-                self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None)
+                if name == "override" and "override_metadata" in row:
+                    require(_override_metadata(self.paths[name]) == row["override_metadata"],
+                            "Mailcow Compose override metadata changed during transaction")
+                self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None,
+                         override_metadata=row.get("override_metadata") if name == "override" else None)
+            if new_active:
+                self.prepare_module_directory()
             if recreate:
                 if migration is not None:
                     migration.validate_delta(baseline)
                 self.activate(new_active)
-        except BaseException:
+        except BaseException as original_error:
             if migration is not None:
                 # The outer migration restores the previous adapter before
                 # recreating Rspamd; never activate an unsigned intermediate.
                 raise
-            self.recover()
+            try:
+                self.recover()
+            except BaseException as rollback_error:
+                original_failure = _migration_failure_record(original_error)
+                raise Refused(_combine_migration_failures(
+                    original_failure, rollback_error,
+                    action="preserve_transaction_and_review_host_state")) from None
             if self.read("state") is None and self.read("ignore") is None:
                 self.clear_runtime()
                 self.check_inventory()
@@ -1328,11 +1806,15 @@ class Lifecycle:
                 and all(type(record.get(key)) is bool for key in ("old_active", "new_active", "recreate")), "Invalid transaction journal")
         restored = []
         for name, row in record["rows"].items():
-            require(name in self.paths and isinstance(row, dict) and set(row) == {"before", "after", "mode"},
+            require(name in self.paths and isinstance(row, dict)
+                    and (set(row) == {"before", "after", "mode"}
+                         or (name == "override" and set(row) == {"before", "after", "mode", "override_metadata"})),
                     "Unknown or invalid recovery target")
             old = None if row["before"] is None else base64.b64decode(row["before"], validate=True)
             new = None if row["after"] is None else base64.b64decode(row["after"], validate=True)
             require(self.read(name) in (old, new), "External change during interrupted transaction; manual recovery required")
+            if name == "override" and record["old_active"] and old is not None:
+                old = self.combined_override(self.base_override_data(old, True))
             path = self.paths[name]
             try:
                 info = path.lstat()
@@ -1342,6 +1824,25 @@ class Lifecycle:
             actual_uid = info.st_uid if info is not None else None
             actual_gid = info.st_gid if info is not None else None
             mode_valid = type(row["mode"]) is int and 0 <= row["mode"] <= 0o777
+            override_metadata = row.get("override_metadata")
+            actual_mode_unsafe = (actual_mode is not None and mode_valid and (
+                actual_mode != row["mode"] if override_metadata is not None
+                else bool(actual_mode & ~row["mode"])))
+            if name == "override" and override_metadata is not None:
+                metadata_valid = _valid_override_metadata(override_metadata)
+                actual_metadata = _override_metadata(path) if info is not None and metadata_valid else None
+                if not metadata_valid or (info is not None and actual_metadata != override_metadata):
+                    raise Refused(_permission_diagnostic(
+                        path, phase="rollback", reason="unsafe_recovery_permission",
+                        expected_mode=row["mode"] if mode_valid else "0..0777",
+                        actual_mode=actual_mode,
+                        expected_uid=override_metadata.get("uid") if isinstance(override_metadata, dict) else "root",
+                        actual_uid=actual_uid,
+                        expected_gid=override_metadata.get("gid") if isinstance(override_metadata, dict) else "verified_mailcow_group",
+                        actual_gid=actual_gid,
+                        expected_acl=override_metadata.get("access_acl") if isinstance(override_metadata, dict) else "verified_acl",
+                        actual_acl=_permission_acl_value(path, "system.posix_acl_access") if info is not None else None,
+                        detail="Compose override ownership or ACL differs from the transaction record"))
             if name == "reference" and migration_record is not None:
                 expected_mode = migration_record.get("reference_mode")
                 worker = migration_record.get("worker")
@@ -1374,8 +1875,12 @@ class Lifecycle:
                         expected_gid=expected_gid, actual_gid=actual_gid,
                         expected_acl=expected_acl, actual_acl=actual_acl,
                         detail="Migration reference mode, mapped owner, or ACL differs from verified legacy metadata"))
-            elif (not mode_valid or row["mode"] & 0o022
-                  or (actual_mode is not None and actual_mode & ~row["mode"])):
+            # Mailcow's canonical Compose override is the sole host-file
+            # exception: its established 0664 mode is accepted exactly, while
+            # world-write and group-write on every other target remain denied.
+            elif (not mode_valid
+                  or (row["mode"] & 0o022 and not (name == "override" and row["mode"] == 0o664))
+                  or actual_mode_unsafe):
                 expected_uid = (f"{OWNER}_or_{WORKER_UID}" if name == "reference" and WORKER_UID is not None else OWNER)
                 expected_gid = (f"{OWNER}_or_{WORKER_GID}" if name == "reference" and WORKER_GID is not None else OWNER)
                 raise Refused(_permission_diagnostic(
@@ -1384,20 +1889,28 @@ class Lifecycle:
                     actual_mode=actual_mode, expected_uid=expected_uid, actual_uid=actual_uid,
                     expected_gid=expected_gid, actual_gid=actual_gid,
                     detail="Transaction mode is unsafe or grants permissions beyond the recorded mode"))
-            restored.append((name, old, row["mode"]))
-        for name, old, mode in restored:
-            self.put(name, old, mode)
+            restored.append((name, old, row["mode"], override_metadata))
+        for name, old, mode, override_metadata in restored:
+            self.put(name, old, mode, override_metadata=override_metadata if name == "override" else None)
+        if record["old_active"]:
+            # Also normalize journals from older versions that did not touch the
+            # override. Convert only the exact legacy managed block and retain
+            # its host mode, ownership and ACL before Rspamd is recreated.
+            self.normalize_active_override()
+            self.prepare_module_directory()
         if record["recreate"] and activate_runtime:
             self.activate(record["old_active"])
         atomic(self.journal, None)
 
     def load(self, generation, *, verify_files=True):
+        global COMPOSE_DEBUG_REVISION
         manifest = validate_manifest(
             strict_json(regular(self.paths[generation + "/manifest.json"], MAX_JSON)),
             allow_legacy_paths=True,
         )
         if verify_files:
             check_generation(self.store / generation, manifest, generation_storage=True)
+            COMPOSE_DEBUG_REVISION = manifest["source_commit"]
         settings = strict_json(regular(self.paths[generation + "/settings.json"], MAX_JSON))
         return manifest, settings
 
@@ -1583,7 +2096,7 @@ def legacy_container(root, expected, protected, *, optional_expected=None, forbi
     they must be the exact read-only bind recorded by the old manager. A
     target adapter mount must never be treated as required legacy state.
     """
-    config = strict_json(compose(root, "config", "--format", "json"))
+    config = strict_json(compose_at(root, "legacy_effective_compose_config", "config", "--format", "json"))
     service = config.get("services", {}).get("rspamd-mailcow")
     require(isinstance(service, dict) and not service.get("privileged") and isinstance(config.get("name"), str),
             "Invalid legacy Rspamd Compose project")
@@ -1708,7 +2221,7 @@ def legacy_container(root, expected, protected, *, optional_expected=None, forbi
                 _legacy_mount_error("unresolved_named_volume_device", phase="compose", source=device)
             if any(overlaps(resolved_device, path) for path in protected_paths):
                 _legacy_mount_error("named_volume_exposes_managed_storage", phase="compose", source=device)
-    ids = compose(root, "ps", "-q", "rspamd-mailcow").decode().split()
+    ids = compose_at(root, "active_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
         _legacy_mount_error("unexpected_container_identity", phase="live", observed=ids)
     result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True,
@@ -2436,12 +2949,19 @@ class LegacyMigration:
                 "Invalid reference ACL metadata in migration journal")
         failure = record.get("original_failure")
         if failure is not None:
-            require(isinstance(failure, dict) and set(failure) <= {"code", "phase", "reason", "detail", "path"}
+            failure_fields = {"code", "phase", "reason", "detail", "path", "operation", "stage", "exit_status", "diagnostic"}
+            transaction_fields = {"operation", "stage", "exit_status"}
+            require(isinstance(failure, dict) and set(failure) <= failure_fields
                     and {"code", "phase", "reason", "detail"} <= set(failure)
+                    and (not (transaction_fields & set(failure)) or transaction_fields <= set(failure))
                     and isinstance(failure["code"], str) and re.fullmatch(r"OSW-[A-Z]+-[0-9]{3}", failure["code"])
                     and isinstance(failure["phase"], str) and re.fullmatch(r"[a-z0-9_]{1,48}", failure["phase"])
                     and isinstance(failure["reason"], str) and re.fullmatch(r"[a-z0-9_]{1,96}", failure["reason"])
                     and isinstance(failure["detail"], str) and len(failure["detail"]) <= 180
+                    and ("operation" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,31}", failure["operation"]))
+                    and ("stage" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,47}", failure["stage"]))
+                    and ("exit_status" not in failure or re.fullmatch(r"-?[0-9]{1,3}|timeout|unavailable", failure["exit_status"]))
+                    and ("diagnostic" not in failure or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", failure["diagnostic"]))
                     and ("path" not in failure or (isinstance(failure["path"], str) and failure["path"].startswith("/")
                          and ".." not in Path(failure["path"]).parts and len(failure["path"]) <= 4096)),
                     "Invalid original failure metadata in migration journal")
@@ -2541,7 +3061,7 @@ class LegacyMigration:
     def validate_delta(self, baseline):
         # The old override is exclusively owned, so only its verified mounts
         # may disappear and only the new managed mounts may appear.
-        candidate = strict_json(compose(self.root, "config", "--format", "json"))
+        candidate = strict_json(compose_at(self.root, "migration_effective_compose_config", "config", "--format", "json"))
         for config, targets in ((baseline, self.expected_mounts("store" in self.read_record()["entries"])),
                                 (candidate, {v["target"]: v for v in strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]})):
             service = config["services"]["rspamd-mailcow"]
@@ -2616,8 +3136,8 @@ class LegacyMigration:
         self.life.put("reference", old, record["reference_mode"])
         self.verify_reference_acl(record, phase="rollback")
         legacy_systemctl("daemon-reload")
-        compose(self.root, "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
-        compose(self.root, "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
+        compose_at(self.root, "rollback_rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
+        compose_at(self.root, "rollback_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
         roots = tuple(self.paths[n] for n, rows in record["entries"].items() if rows["."]["kind"] == "directory")
         legacy_mounts = self.expected_mounts(record["local"])
         # Journals written before policy_mount_present existed were created
@@ -2701,7 +3221,12 @@ class LegacyMigration:
         new_state = {"schema": 2, "active": True, "installation_id": record["installation_id"] or secrets.token_hex(16), **self.life.worker}
         try:
             self.prepare(record)
-            require(not legacy_present(self.root, self.life.store), "Legacy references remain; refusing activation")
+            remaining_legacy = legacy_artifacts(self.root, self.life.store)
+            if remaining_legacy:
+                raise _legacy_artifact_failure(
+                    remaining_legacy, phase="migration", reason="legacy_references_remain",
+                    action="preserve_quarantine_and_review",
+                )
             changes = self.life.generation("active", target, desired, files)
             changes.update(ignore=IGNORE, credentials=canonical(credentials), state=canonical(new_state), script=files[SCRIPT],
                            ucl=ucl(desired, credentials["key"], target, new_state), override=self.life.override(),
@@ -3085,6 +3610,8 @@ def parse(argv):
     parser.add_argument("--engine-version")
     parser.add_argument("--script-sha256")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--debug-compose", action="store_true",
+                        help="Print bounded, redacted Compose and Rspamd stderr diagnostics after a failure")
     args = parser.parse_args(argv)
     require(not args.all or args.action == "uninstall", "--all is only valid for uninstall")
     require(sum(map(bool, (args.registration_token_stdin, args.registration_token_prompt, args.key_stdin))) <= 1,
@@ -3100,8 +3627,12 @@ def parse(argv):
 
 
 def main(script, argv):
-    global MAILCOW_ROOT
+    global MAILCOW_ROOT, COMPOSE_OPERATION, COMPOSE_DEBUG, COMPOSE_DEBUG_REVISION, COMPOSE_DEBUG_MOUNTS
     parser, args = parse(argv)
+    COMPOSE_DEBUG = args.debug_compose
+    COMPOSE_DEBUG_REVISION = "unverified"
+    COMPOSE_DEBUG_MOUNTS = []
+    COMPOSE_DEBUG_FAILURES.clear()
     if args.action == "help":
         parser.print_help()
         return 0
@@ -3111,6 +3642,7 @@ def main(script, argv):
     MAILCOW_ROOT = root
     if args.action == "recover":
         args.action = "rollback"
+    COMPOSE_OPERATION = args.action
     trusted_directory(root)
     trusted_directory(root / "data/conf")
     life = Lifecycle(root)
@@ -3144,10 +3676,18 @@ def main(script, argv):
                      or rspamd_identity_required(root))):
             life.worker = worker_identity(root)
             bind_rspamd_identity(life.worker)
-        if legacy_present(root, life.store, managed=True):
-            require(args.action in ("install", "repair"), "Legacy installation detected; run a complete Engine-generated install or repair command after old manager verify")
-            require(not os.path.lexists(life.paths["state"]) and not os.path.lexists(life.journal),
-                    "Mixed old/new adapter installation; recover before migration")
+        detected_legacy = lifecycle_legacy_artifacts(life, managed=True)
+        if detected_legacy:
+            if args.action not in ("install", "repair"):
+                raise _legacy_artifact_failure(
+                    detected_legacy, phase="preflight", reason="legacy_state_detected",
+                    action="review_listed_paths_before_migration",
+                )
+            if os.path.lexists(life.paths["state"]) or os.path.lexists(life.journal):
+                raise _legacy_artifact_failure(
+                    detected_legacy, phase="preflight", reason="mixed_legacy_managed_state",
+                    action="preserve_state_and_review",
+                )
             # Get the complete authenticated candidate before stopping the old
             # timer or making changes to the running integration.
             credentials = bootstrap_credentials(script, args)
@@ -3181,7 +3721,12 @@ def main(script, argv):
         # commands never recreate a service as a side effect.
         if os.path.lexists(life.journal):
             require(args.action not in ("status", "verify"), "Interrupted transaction; run rollback to recover")
-            require(not legacy_present(root, life.store, managed=True), "Mixed legacy state; recovery requires review")
+            recovery_legacy = legacy_artifacts(root, life.store, managed=True)
+            if recovery_legacy:
+                raise _legacy_artifact_failure(
+                    recovery_legacy, phase="recovery", reason="mixed_legacy_state",
+                    action="preserve_journal_and_review",
+                )
             life.recover()
             if life.read("state") is None and life.read("ignore") is None:
                 life.clear_runtime()
@@ -3192,8 +3737,12 @@ def main(script, argv):
                 print("Interrupted transaction recovered; SMTP unverified")
                 return 0
         state = life.state()
-        require(not legacy_present(root, life.store, managed=state is not None),
-                "Legacy or mixed installation detected; retain it and review migration before removal")
+        remaining_legacy = lifecycle_legacy_artifacts(life, managed=state is not None)
+        if remaining_legacy:
+            raise _legacy_artifact_failure(
+                remaining_legacy, phase="state_check", reason="legacy_or_mixed_state_detected",
+                action="preserve_installation_and_review",
+            )
         active = state is not None and state["active"]
         if state is not None:
             life.check_inventory()
@@ -3224,7 +3773,12 @@ def main(script, argv):
                 life.base_override(active)
                 life.config(active)
         if active:
-            life.verify_live(life.config(True), True)
+            # Preserve file, Compose, container and mount checks before an
+            # update, but defer the old generation's controller capability
+            # check until the signed candidate is active. Verify/status still
+            # require the live controller qualification here.
+            life.verify_live(life.config(True), True,
+                             require_active_runtime=args.action != "update")
         if args.action in ("status", "verify"):
             if args.action == "verify":
                 report_action("verify", state, manifest, settings, credentials,
@@ -3275,8 +3829,12 @@ def main(script, argv):
             prior_files = life.files("rollback")
             changes.update(life.generation("active", previous, prior_settings, prior_files))
             refreshed = dict(state, **life.worker)
+            original_override = life.base_override(True)
+            override = life.combined_override(original_override)
+            if override != life.read("override"):
+                life.validate_override_delta(life.read("override"), override, True, True)
             changes.update(script=prior_files[SCRIPT], state=canonical(refreshed),
-                           ucl=ucl(prior_settings, credentials["key"], previous, refreshed))
+                           ucl=ucl(prior_settings, credentials["key"], previous, refreshed), override=override)
             life.transaction(changes, True, True, True)
             report_action("rollback", refreshed, previous, prior_settings, credentials,
                           validate_policy(strict_json(life.read("policy")), fresh=False))
@@ -3298,10 +3856,15 @@ def main(script, argv):
             # rollback generation untouched, and restore config on failure.
             refreshed = dict(state, **life.worker)
             changed = desired != settings or refreshed != state
+            original_override = life.base_override(True)
+            override = life.combined_override(original_override)
+            if override != life.read("override"):
+                life.validate_override_delta(life.read("override"), override, True, True)
             try:
                 life.transaction({"active/settings.json": canonical(desired), "state": canonical(refreshed),
                                   "ucl": ucl(desired, credentials["key"], manifest, refreshed),
-                                  "policy": canonical(policy)}, True, True, changed)
+                                  "policy": canonical(policy), "override": override},
+                                 True, True, changed or override != life.read("override"))
             except (Refused, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                 if not os.path.lexists(life.journal):
                     report_action("sync", state, manifest, settings, credentials,
@@ -3331,6 +3894,10 @@ def main(script, argv):
         if same:
             files = life.files("active")
             target = manifest
+            if args.action == "update" and active:
+                # A no-op update still proves the installed controller, and
+                # must not turn a deferred preflight into an implicit bypass.
+                life.verify_live(life.config(True), True)
         else:
             with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
                 directory = Path(temporary)
@@ -3345,10 +3912,14 @@ def main(script, argv):
         if active and not same and previous_verified and (not repairing or manifest["content_sha256"] != target["content_sha256"]):
             changes.update(life.generation("rollback", manifest, settings, life.files("active")))
         import secrets
+        # Snapshot the current worker version into the candidate state. For an
+        # update this state is committed only after candidate activation has
+        # passed runtime qualification, so the stored version follows the
+        # successfully qualified Rspamd runtime.
         installed = {"schema": 2, "active": True, "installation_id": state["installation_id"] if state else secrets.token_hex(16), **life.worker}
         original_override = life.base_override(active)
-        override = life.read("override") if active and not repairing else life.combined_override(original_override)
-        if (not active and original_override is not None) or (repairing and active and override != life.read("override")):
+        override = life.combined_override(original_override)
+        if override != life.read("override"):
             life.validate_override_delta(life.read("override"), override, active, True)
         changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical(installed),
                         "script": files[SCRIPT], "ucl": ucl(desired, key, target, installed), "override": override,
@@ -3364,5 +3935,8 @@ if __name__ == "__main__":
     except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         # Never reflect raw network bodies, environment variables or credentials.
         print("OpenSigWeave: " + (str(error) if isinstance(error, Refused) else "Operation failed; no success claimed"), file=sys.stderr)
+        debug_output = _compose_debug_output()
+        if debug_output:
+            print(debug_output, file=sys.stderr, end="")
         sys.exit(4)
 PY

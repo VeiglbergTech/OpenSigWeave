@@ -132,6 +132,14 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     userData: {},
   };
   vm.runInNewContext(portalJs, signatureContext, { filename: "portal.js" });
+  const describeError = vm.runInNewContext("oswResponseError", signatureContext);
+  const reference = "0123456789abcdef0123456789abcdef";
+  const diagnostic = (code, status) => ({ status, headers: { get: key => key === "X-OSW-Error-Code" ? code : reference } });
+  assert.match(describeError(diagnostic("OSW-SIG-021", 422)), /already uses this name.*OSW-SIG-021.*Ref: 0123/);
+  assert.match(describeError(diagnostic("OSW-IDP-013", 409)), /provider ID is already in use.*OSW-IDP-013.*Ref: 0123/);
+  assert.match(describeError(diagnostic("OSW-REQ-007", 422)), /missing or invalid values.*OSW-REQ-007/);
+  assert.doesNotMatch(describeError(diagnostic("OSW-REQ-007", 422), { detail: "secret payload" }), /already|secret/);
+  assert.equal(describeError(diagnostic("unknown", 500), { detail: "secret payload" }), "Error: OSW-SYS-002");
   const signatureEditor = vm.runInNewContext("signatureManager()", signatureContext);
   assert.equal(typeof signatureEditor.insertGroupTag, "undefined",
     "the discontinued tag-insertion UI helper must be removed");

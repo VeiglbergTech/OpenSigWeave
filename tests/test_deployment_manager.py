@@ -136,7 +136,7 @@ class ConfigTests(unittest.TestCase):
                         hostname="portal.example.test", admin_email="admin@example.test",
                         allowed_hosts=invalid, generate_admin_password=True
                     )
-            for invalid in ("*", "evil.invalid", "10.0.0.0/0", "::/0", "192.168.1.999"):
+            for invalid in ("*", "evil.invalid", "0.0.0.0/0", "10.0.0.0/0", "::/0", "192.168.1.999"):
                 with self.subTest(proxies=invalid), self.assertRaises(common.DeploymentError):
                     cfg.create_values(
                         hostname="portal.example.test", admin_email="admin@example.test",

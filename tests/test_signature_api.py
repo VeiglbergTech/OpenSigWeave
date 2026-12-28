@@ -645,6 +645,32 @@ class SignatureCatalogApiTests(unittest.TestCase):
         )
         self.assertEqual(updated["domain_ids"], [second.id])
 
+    def test_duplicate_signature_name_has_a_specific_diagnostic(self):
+        first = main.create_signature_endpoint(
+            main.SignatureCreateRequest(name="Corporate", html_content="<p>First</p>"), self.admin_request, self.db,
+        )
+        second = main.create_signature_endpoint(
+            main.SignatureCreateRequest(name="Regional", html_content="<p>Second</p>"), self.admin_request, self.db,
+        )
+        with self.assertRaises(HTTPException) as duplicate_create:
+            main.create_signature_endpoint(
+                main.SignatureCreateRequest(name="corporate", html_content="<p>Duplicate</p>"), self.admin_request, self.db,
+            )
+        self.assertEqual(duplicate_create.exception.status_code, 400)
+        self.assertEqual(duplicate_create.exception.headers["X-OSW-Error-Code"], "OSW-SIG-021")
+        with self.assertRaises(HTTPException) as duplicate_update:
+            main.update_signature_endpoint(second["id"], main.SignatureUpdateRequest(name="Corporate"), self.admin_request, self.db)
+        self.assertEqual(duplicate_update.exception.status_code, 422)
+        self.assertEqual(duplicate_update.exception.headers["X-OSW-Error-Code"], "OSW-SIG-021")
+        self.assertEqual(self.db.get(main.SignatureDB, first["id"]).name, "Corporate")
+        self.assertEqual(self.db.get(main.SignatureDB, second["id"]).name, "Regional")
+        with self.assertRaises(HTTPException) as invalid_update:
+            main.update_signature_endpoint(
+                second["id"], main.SignatureUpdateRequest(name="Corporate", domain_ids=[999]), self.admin_request, self.db,
+            )
+        self.assertEqual(invalid_update.exception.status_code, 422)
+        self.assertFalse(invalid_update.exception.headers)
+
     def test_admin_can_create_and_update_signature_without_legacy_variant_api(self):
         payload = main.SignatureCreateRequest(
             name="Corporate",

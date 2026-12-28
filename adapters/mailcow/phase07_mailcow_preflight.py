@@ -36,6 +36,8 @@ REQUIRED_ADAPTER_FILES = {
     "rspamd/opensigweave_domain_policy.lua": "lua/opensigweave_domain_policy.lua",
 }
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
+RSPAMD_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.-]*)?\Z")
+REVIEWED_RSPAMD_VERSION = re.compile(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?\Z")
 
 
 def checked_digest(path: Path) -> str:
@@ -144,6 +146,7 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
         "size_configuration_matches_state": False,
         "rspamd_configtest": False,
         "rspamd_plugin_enabled": False,
+        "rspamd_runtime_capabilities": False,
         "postfix_submission_milter": False,
         "postfix_output_size": False,
         "rspamd_version_observed": False,
@@ -156,6 +159,9 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
             "result": "READY_FOR_MANUAL_STAGING_TEST_ONLY" if passed else "BLOCKED",
             "checks": checks,
             "rspamd_version": version,
+            "rspamd_compatibility_warning": (
+                f"Rspamd {version} is outside the source-reviewed baseline; runtime capability checks passed"
+                if passed and not REVIEWED_RSPAMD_VERSION.fullmatch(version) else None),
             "input_mib": expected_input_mib,
             "output_mib": expected_output_mib,
             "native_smtp_tested": False,
@@ -213,6 +219,8 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
             enabled, failed = parsed
             checks["rspamd_plugin_enabled"] = (
                 "opensigweave" in enabled and "opensigweave" not in failed)
+    checks["rspamd_runtime_capabilities"] = (
+        checks["rspamd_configtest"] and checks["rspamd_plugin_enabled"])
     if outputs["milters"] is not None:
         # Only a coarse guard; service-specific authenticated listener auditing
         # and independent submission Milter fallback remain separate gates.
@@ -228,9 +236,9 @@ def inspect(root: Path, state_path: Path, expected_commit: str,
     if outputs["version"] is not None:
         version_output = (outputs["version"].stdout + "\n"
                           + outputs["version"].stderr)
-        match = re.search(r"(?i)\brspamd(?:\s+version)?\s+(\d+\.\d+\.\d+)\b",
+        match = re.search(r"(?im)^\s*rspamd(?:\s+daemon)?(?:\s+version)?\s+([^\s]+)\s*$",
                           version_output)
-        if match:
+        if match and RSPAMD_VERSION.fullmatch(match.group(1)):
             version = match.group(1)
             checks["rspamd_version_observed"] = True
     return report()

@@ -138,6 +138,7 @@ DOMAIN_ERRORS = {
     "OSW-SIG-018": ("Group membership not found", (404,)),
     "OSW-SIG-019": ("Group is referenced by a rule; update the rule first", (409,)),
     "OSW-SIG-020": ("Group is referenced by a schedule; update the schedule first", (409,)),
+    "OSW-SIG-021": ("A signature with this name already exists", (400, 422)),
     "OSW-RULE-001": ("Schedule start must include a timezone", (422,)),
     "OSW-RULE-002": ("Schedule end must include a timezone", (422,)),
     "OSW-RULE-003": ("Schedule end must be after start", (422,)),
@@ -206,7 +207,7 @@ ENGINE_CODES = {
 
 # Existing client/host codes are registered here without changing their meaning.
 EXTERNAL_CODES = {
-    "OSW-ADP-007", "OSW-ADP-029", "OSW-ADP-030", "OSW-ADP-031",
+    "OSW-ADP-007", "OSW-ADP-029", "OSW-ADP-030", "OSW-ADP-031", "OSW-ADP-032", "OSW-ADP-033",
     "OSW-NET-001", "OSW-NET-002",
     "OSW-UI-001", "OSW-UI-002", "OSW-WS-002",
     "OSW-BST-001", "OSW-BST-002", "OSW-BST-003",

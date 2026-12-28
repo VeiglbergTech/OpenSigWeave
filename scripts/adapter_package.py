@@ -78,6 +78,8 @@ LEGACY_ASSETS = (
 )
 PROFILE_FIELDS = ("os_id", "os_version", "architecture", "python",
                   "systemd", "compose", "mailcow", "rspamd", "engine_version")
+RSPAMD_REQUIRED_CAPABILITIES = frozenset({"rspamadm_configtest"})
+RSPAMD_ALLOWED_CAPABILITIES = RSPAMD_REQUIRED_CAPABILITIES | {"opensigweave_module_loaded"}
 MANIFEST_FIELDS = {
     "schema_version", "repository", "adapter_type", "adapter_version",
     "manager_version", "channel", "release_id", "source_commit", "sequence",
@@ -149,6 +151,21 @@ def _profile(profile: object, *, evidence: bool) -> None:
         raise PackageError("COMPATIBILITY_EVIDENCE_REQUIRED")
 
 
+def detected_profile(detected: dict) -> dict:
+    """Validate host facts and the minimum local Rspamd runtime evidence."""
+    if not isinstance(detected, dict):
+        raise PackageError("INVALID_COMPATIBILITY_PROFILE")
+    profile = {field: detected.get(field) for field in PROFILE_FIELDS}
+    _profile(profile, evidence=False)
+    capabilities = detected.get("rspamd_capabilities")
+    if (not isinstance(capabilities, (list, tuple))
+            or any(not isinstance(value, str) for value in capabilities)
+            or not set(capabilities).issubset(RSPAMD_ALLOWED_CAPABILITIES)
+            or not RSPAMD_REQUIRED_CAPABILITIES.issubset(capabilities)):
+        raise PackageError("UNQUALIFIED_RSPAMD_RUNTIME")
+    return profile
+
+
 def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str | None = None,
                       expected_release: str | None = None) -> None:
     if not isinstance(m, dict) or not MANIFEST_FIELDS <= set(m) or set(m) - MANIFEST_FIELDS - {"bootstrap"}:
@@ -210,9 +227,9 @@ def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str 
 
 
 def require_compatible(manifest: dict, detected: dict) -> None:
-    """Exact profiles only until actual testing establishes broader ranges."""
-    _profile(detected, evidence=False)
-    if not any(all(row[k] == detected[k] for k in PROFILE_FIELDS)
+    """Keep exact host/Engine profiles; qualify Rspamd from runtime evidence."""
+    profile = detected_profile(detected)
+    if not any(all(row[k] == profile[k] for k in PROFILE_FIELDS if k != "rspamd")
                for row in manifest["compatibility"]["profiles"]):
         raise PackageError("UNTESTED_HOST_OR_ENGINE_COMBINATION")
 

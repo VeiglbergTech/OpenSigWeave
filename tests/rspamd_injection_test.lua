@@ -4,12 +4,18 @@ local callback, status = nil, 200
 local failure_policy = 'fail_open'
 local inline_images_mode = 'external'
 local policy_file = nil
+local runtime_sync_interval = nil
 local offline_policy_fixture = nil
 local request_error, request_scheduled = nil, true
 local request_calls = 0
 local managed_image_mode = false
 local last_request_headers = nil
 local system_sender_allowlist = nil
+-- `rspamadm lua` preloads native Rspamd modules; this fixture deliberately
+-- replaces those APIs with deterministic local mocks, just like plain Lua.
+for _, name in ipairs({'rspamd_logger','rspamd_http','rspamd_cryptobox_hash','ucl','rspamd_util'}) do
+  package.loaded[name] = nil
+end
 local response = {
   html = '<b>OpenSigWeave Footer</b> <a href="https://example.test/contact">Contact</a>',
   inject_on_replies = true,
@@ -103,6 +109,7 @@ rspamd_config = {
     inline_images=inline_images_mode,
     runtime_installation_id=managed_image_mode and string.rep('a',32) or nil,
     domain_policy_file=policy_file,
+    policy_sync_interval_seconds=runtime_sync_interval,
     system_mail_senders=system_sender_allowlist,
   } end,
   register_symbol=function(_,sym) callback=sym.callback end,
@@ -912,6 +919,25 @@ incoming.get_user = function() return nil end
 incoming.get_from = function() error('must not inspect inbound sender') end
 assert(callback(incoming) == false)
 assert(not incoming_result.pre_result, 'unauthenticated mail must remain unchanged')
+local missing_auth, missing_auth_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+missing_auth.get_user = nil
+assert(callback(missing_auth) == false and missing_auth_result.pre_result
+  and missing_auth_result.pre_result.action == 'soft reject',
+  'missing Rspamd authentication API must request SMTP 4xx')
+local throwing_auth, throwing_auth_result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+throwing_auth.get_user = function() error('synthetic auth API failure') end
+assert(callback(throwing_auth) == false and throwing_auth_result.pre_result
+  and throwing_auth_result.pre_result.action == 'soft reject',
+  'throwing Rspamd authentication API must request SMTP 4xx')
+for _, failure in ipairs({'missing', 'throwing'}) do
+  local rejection_task = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
+  if failure == 'missing' then rejection_task.set_pre_result = nil
+  else rejection_task.set_pre_result = function() error('synthetic rejection API failure') end end
+  rejection_task.set_message = function() return false end
+  local invoked, invoke_result = pcall(callback, rejection_task)
+  assert(not invoked, failure .. ' Rspamd SMTP rejection API must be surfaced as a runtime failure: '
+    .. tostring(invoke_result))
+end
 
 
 do
@@ -1051,8 +1077,34 @@ end
 failure_policy = 'enabled'
 status = 200
 dofile('adapters/mailcow/rspamd/opensigweave.lua')
+local api_incompatible, api_incompatible_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+api_incompatible.get_text_parts = nil
+assert(callback(api_incompatible) == false and api_incompatible_result.pre_result
+  and api_incompatible_result.pre_result.action == 'soft reject'
+  and not api_incompatible_result.modified,
+  'missing Rspamd task APIs must reject authenticated signature processing before mutation')
 local recovered, result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(recovered) and result.modified and not result.pre_result, 'enabled must pass a healthy message')
+-- Managed installations must not continue with a missing controller runtime.
+policy_file = '/etc/opensigweave-policy/policy.json'
+runtime_sync_interval = 30
+local old_runtime_preload = package.preload.opensigweave_runtime
+local old_runtime_loaded = package.loaded.opensigweave_runtime
+for _, runtime in ipairs({
+  function() error('synthetic missing runtime module') end,
+  function() return {} end,
+}) do
+  package.loaded.opensigweave_runtime = nil
+  package.preload.opensigweave_runtime = runtime
+  assert(not pcall(dofile, 'adapters/mailcow/rspamd/opensigweave.lua'),
+    'managed controller runtime load or register failure must block module qualification')
+end
+package.preload.opensigweave_runtime = old_runtime_preload
+package.loaded.opensigweave_runtime = old_runtime_loaded
+runtime_sync_interval = nil
+policy_file = nil
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 -- Exercise real adapter HTTP callback failure path with locally verified
 -- domain-specific exemptions. It must not depend on OpenSigWeave availability.
 local original_open = io.open

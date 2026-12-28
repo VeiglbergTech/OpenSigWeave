@@ -35,6 +35,7 @@ class ReleaseSelectionTests(unittest.TestCase):
         self.now = int(time.time())
         self.facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
                      "255", "2.40.0", "b"*40, "4.2.3", "2026.12-beta")))
+        self.facts["rspamd_capabilities"] = ["rspamadm_configtest"]
         self.rows = {}
         self.assets = {}
         self.real_page = dist._release_page
@@ -48,10 +49,11 @@ class ReleaseSelectionTests(unittest.TestCase):
         facts = facts or self.facts
         identity = pkg.release_id(version, channel)
         issued = self.now - 7200 if expired else self.now - 1
+        profile = {key: facts[key] for key in pkg.PROFILE_FIELDS}
         raw, archive = pkg.build(self.source, adapter_version=version, manager_version="0.1.0",
             channel=channel, revision="b"*40, sequence=int(version.split(".")[1])+1,
             issued_at=issued, expires_at=issued+3600, key_id=self.pin,
-            profiles=[dict(facts, evidence_commit="b"*40, evidence_run_id=123)],
+            profiles=[dict(profile, evidence_commit="b"*40, evidence_run_id=123)],
             acceptance_sha256="c"*64)
         bootstrap = b"fixture not executable"
         manifest = pkg.decode(raw)
@@ -110,16 +112,16 @@ class ReleaseSelectionTests(unittest.TestCase):
 
     def test_select_latest_compatible_without_downloading_archive_or_bootstrap(self):
         self.publish("0.3.0", facts=dict(self.facts, engine_version="2027.01-beta"))
-        self.publish("0.2.0", facts=dict(self.facts, rspamd="4.3.0"))
-        expected = self.publish("0.1.0")
+        compatible_future = self.publish("0.2.0", facts=dict(self.facts, rspamd="4.3.0"))
+        self.publish("0.1.0")
         self.publish("0.9.0", channel="stable", facts=dict(self.facts, engine_version="2026.12"))
         selected = resolver.resolve_release()
         self.assertTrue(selected.verified)
         self.assertEqual(selected.version, "0.2.0")
         matched = resolver.resolve_release(detected=self.facts)
         self.assertTrue(matched.verified)
-        self.assertEqual(matched.version, "0.1.0")
-        self.assertEqual(matched.bootstrap_sha256, expected["bootstrap"]["sha256"])
+        self.assertEqual(matched.version, "0.2.0")
+        self.assertEqual(matched.bootstrap_sha256, compatible_future["bootstrap"]["sha256"])
         self.assertEqual(matched.compatibility_scope, "host_reported_profile")
         self.assertEqual(matched.channel, "beta")
         self.assertTrue(all(call.args[0].endswith((".manifest.json", ".manifest.sig"))
@@ -153,13 +155,14 @@ class ReleaseSelectionTests(unittest.TestCase):
         with patch.object(resolver, "_cache", None):
             self.assertEqual(resolver.resolve_release().status, "verification_failed")
 
-    def test_no_matching_profile_and_expired_cache_fail_closed(self):
+    def test_rspamd_version_is_not_a_release_match_and_expired_cache_fails_closed(self):
         self.publish("0.1.0")
         self.assertTrue(resolver.resolve_release().verified)
+        qualified_unknown = resolver.resolve_release(detected=dict(self.facts, rspamd="9.9.9"))
+        self.assertTrue(qualified_unknown.verified)
+        self.assertEqual(qualified_unknown.version, "0.1.0")
         with patch.object(resolver.time, "time", return_value=self.now+3601):
             self.assertFalse(resolver.resolve_release(allow_network=False).verified)
-        self.assertEqual(resolver.resolve_release(detected=dict(self.facts, rspamd="9.9.9")).status,
-                         "no_compatible_release")
 
 
 if __name__ == "__main__":
