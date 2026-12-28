@@ -457,13 +457,19 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
     if defer then
         local method_ok, set_pre_result = pcall(function() return task.set_pre_result end)
         if method_ok and type(set_pre_result) == "function" then
-            pcall(set_pre_result, task, "soft reject",
+            local call_ok, result = pcall(set_pre_result, task, "soft reject",
                 "OpenSigWeave: Your email could not be sent because the signature could not be applied. Please try again later. Error ID: "
                     .. failure_id, "opensigweave", nil, 3)
+            if not call_ok or result == false then
+                rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=RSPAMD_REJECTION_API_FAILED", failure_id)
+                error("OpenSigWeave: SMTP rejection capability failed")
+            end
         else
             rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=RSPAMD_TASK_API_INCOMPATIBLE", failure_id)
+            error("OpenSigWeave: SMTP rejection capability unavailable")
         end
     end
+    return true
 end
 
 -- Keep remote calls bounded even if an invalid value is supplied in configuration.
@@ -483,10 +489,13 @@ end
 
 -- The old manually configured integration has no runtime interval. Only the
 -- managed shell generation enables the primary-controller policy refresh.
-if module_options.policy_sync_interval_seconds ~= nil and domain_policy then
+if module_options.policy_sync_interval_seconds ~= nil then
+    if not domain_policy then
+        error("OpenSigWeave: required controller runtime policy capability unavailable")
+    end
     local loaded, runtime = pcall(require, "opensigweave_runtime")
     if not loaded or type(runtime) ~= "table" or type(runtime.register) ~= "function" then
-        rspamd_logger.errx(rspamd_config, "OpenSigWeave: periodic runtime module unavailable; retaining local policy")
+        error("OpenSigWeave: required controller runtime module unavailable")
     else
         local registered, enabled = pcall(runtime.register, rspamd_config, module_options, domain_policy)
         if not registered or not enabled then
@@ -508,7 +517,11 @@ local function submission_receipt(task, decision)
     if SUBMISSION_RECEIPT_URL == nil then return true end
     local ok_id, queue_id = pcall(task.get_queue_id, task)
     local ok_from, from = pcall(task.get_from, task, 1)
-    local ok_user, user = pcall(task.get_user, task)
+    local get_user_ok, get_user = pcall(function() return task.get_user end)
+    local ok_user, user = false, nil
+    if get_user_ok and type(get_user) == "function" then
+        ok_user, user = pcall(get_user, task)
+    end
     local sender = ok_from and type(from) == "table" and from[1] and from[1].addr
     if not ok_id or type(queue_id) ~= "string" or #queue_id > 64
         or not queue_id:match("^[A-Za-z0-9]+$")
@@ -1525,7 +1538,16 @@ local function task_api_compatible(task)
 end
 
 local function guarded_inject_signature(task)
-    local auth_ok, user = pcall(task.get_user, task)
+    local lookup_ok, get_user = pcall(function() return task.get_user end)
+    if not lookup_ok or type(get_user) ~= "function" then
+        technical_failure(task, "RSPAMD_AUTH_API_INCOMPATIBLE", true)
+        return false
+    end
+    local auth_ok, user = pcall(get_user, task)
+    if not auth_ok then
+        technical_failure(task, "RSPAMD_AUTH_API_FAILED", true)
+        return false
+    end
     if not auth_ok or type(user) ~= "string" or user == "" then
         return false
     end

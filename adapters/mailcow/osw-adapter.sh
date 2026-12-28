@@ -24,6 +24,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, HTTPSHandler, Request
 
@@ -1710,6 +1711,22 @@ class Lifecycle:
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
         self.qualify_rspamd_runtime(active)
+        if active:
+            started_at = row.get("State", {}).get("StartedAt")
+            require(isinstance(started_at, str) and started_at,
+                    "Managed Rspamd controller runtime startup is unavailable")
+            deadline = time.monotonic() + 15
+            while True:
+                result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "logs",
+                                         "--since", started_at, "--tail", "256", ids[0]],
+                                        capture_output=True, timeout=5, check=True,
+                                        env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+                output = result.stdout + result.stderr
+                if b"OpenSigWeave: managed controller heartbeat accepted" in output:
+                    break
+                require(time.monotonic() < deadline,
+                        "Managed Rspamd controller runtime heartbeat is unavailable")
+                time.sleep(0.25)
         return row
 
     def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):

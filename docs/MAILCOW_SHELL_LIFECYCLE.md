@@ -168,10 +168,16 @@ any syntactically valid Rspamd version only after runtime checks pass. Install,
 update, migration and verification run Rspamd's effective `rspamadm configtest`;
 an active generation must also appear in `rspamadm configdump -m` as enabled and
 not failed. The managed Lua modules check the controller, HTTP, utility and UCL
-APIs they use, and authenticated signature processing checks the required task
-methods before making changes. An unreviewed version is reported as a warning
-after those checks. Malformed version output, failed config tests, unavailable
-modules or missing runtime APIs block the operation.
+APIs they use. Qualification creates a synthetic Rspamd task and invokes the
+native authentication lookup and SMTP soft-reject API, then confirms that the
+task records the expected reject action. The managed controller must load,
+register its periodic callback and deliver an accepted startup heartbeat before
+active verification succeeds. Authenticated signature processing separately
+checks the required task methods before making changes. An unreviewed version
+is reported as a warning only after these checks pass. Malformed version
+output, failed config tests, unavailable modules, missing or throwing runtime
+APIs, rejected registration or a missing controller heartbeat block the
+operation.
 
 Capability checks are preflight evidence only. They do not prove compatibility
 with the actual Mailcow image, Milter behavior or delivered mail. Run the live
