@@ -10,6 +10,11 @@ local request_calls = 0
 local managed_image_mode = false
 local last_request_headers = nil
 local system_sender_allowlist = nil
+-- `rspamadm lua` preloads native Rspamd modules; this fixture deliberately
+-- replaces those APIs with deterministic local mocks, just like plain Lua.
+for _, name in ipairs({'rspamd_logger','rspamd_http','rspamd_cryptobox_hash','ucl','rspamd_util'}) do
+  package.loaded[name] = nil
+end
 local response = {
   html = '<b>OpenSigWeave Footer</b> <a href="https://example.test/contact">Contact</a>',
   inject_on_replies = true,
@@ -1051,6 +1056,13 @@ end
 failure_policy = 'enabled'
 status = 200
 dofile('adapters/mailcow/rspamd/opensigweave.lua')
+local api_incompatible, api_incompatible_result = task_case(
+  'text/html; charset=utf-8','7bit','hello','hello',true)
+api_incompatible.get_text_parts = nil
+assert(callback(api_incompatible) == false and api_incompatible_result.pre_result
+  and api_incompatible_result.pre_result.action == 'soft reject'
+  and not api_incompatible_result.modified,
+  'missing Rspamd task APIs must reject authenticated signature processing before mutation')
 local recovered, result = task_case('text/html; charset=utf-8','7bit','hello','hello',true)
 assert(callback(recovered) and result.modified and not result.pre_result, 'enabled must pass a healthy message')
 -- Exercise real adapter HTTP callback failure path with locally verified

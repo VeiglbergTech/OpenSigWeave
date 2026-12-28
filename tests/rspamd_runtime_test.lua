@@ -34,8 +34,18 @@ os.rename=function(_,path) assert(path==CACHE); current={generated_at=now,policy
 os.remove=function() error("unexpected remove") end
 local module = assert(loadfile(source))()
 assert(module.register(config,options,policy))
+local without_periodic = {add_on_load=function() end}
+assert(not module.register(without_periodic,options,policy),
+    "missing Rspamd periodic scheduler must fail capability qualification")
+local saved_http_request = package.loaded.rspamd_http.request
+package.loaded.rspamd_http.request = nil
+assert(not module.register(config,options,policy),
+    "missing Rspamd HTTP request API must fail capability qualification")
+package.loaded.rspamd_http.request = saved_http_request
 on_load(config,"ev",{is_primary_controller=function() return false end})
 assert(not periodic)
+local controller_ok = pcall(on_load,config,"ev",{})
+assert(not controller_ok, "unverifiable controller worker identity must fail closed")
 on_load(config,"ev",{is_primary_controller=function() return true end})
 assert(periodic)
 assert(periodic() and periodic() and #requests==1)

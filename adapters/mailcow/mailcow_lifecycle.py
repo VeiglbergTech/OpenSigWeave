@@ -411,10 +411,15 @@ class MailcowLifecycle:
                 raise ValueError("unknown Mailcow revision")
             rspamd_output = self._probe(["docker", "compose", "exec", "-T",
                                          "rspamd-mailcow", "rspamd", "--version"], ctx.root)
-            match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$",
+            match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.-]*)?)\s*$",
                               rspamd_output)
             if not match:
                 raise ValueError("unknown Rspamd version")
+            # Version metadata is informational. Let the actual daemon load
+            # its effective configuration before package compatibility can
+            # proceed; the install transaction then tests the staged adapter.
+            self._probe(["docker", "compose", "exec", "-T",
+                         "rspamd-mailcow", "rspamadm", "configtest"], ctx.root)
             endpoint = urlsplit(url)
             conn = HTTPSConnection(endpoint.hostname, endpoint.port or 443, timeout=15)
             try:
@@ -438,13 +443,18 @@ class MailcowLifecycle:
                     or engine["engine_api"] != "v1" or engine["policy_write"] != "v2"
                     or not pkg._match(pkg.COMMIT, engine["source_commit"])):
                 raise ValueError("unsupported Engine contract")
-            result = {"os_id": os_release["ID"], "os_version": os_release["VERSION_ID"],
+            profile = {"os_id": os_release["ID"], "os_version": os_release["VERSION_ID"],
                       "architecture": platform.machine(), "python": platform.python_version(),
                       "systemd": systemd_version.group(2) or systemd_version.group(1),
                       "compose": compose, "mailcow": mailcow, "rspamd": match.group(1),
                       "engine_version": engine["engine_version"]}
-            pkg._profile(result, evidence=False)
-            self._compatibility_facts = result.copy()
+            pkg._profile(profile, evidence=False)
+            reviewed_rspamd = re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", match.group(1))
+            result = dict(profile, rspamd_capabilities=["rspamadm_configtest"],
+                          rspamd_compatibility_warning=(
+                              None if reviewed_rspamd else
+                              "Version is outside the source-reviewed baseline; runtime configtest passed"))
+            self._compatibility_facts = profile.copy()
             return result
         except (OSError, ValueError, UnicodeError, KeyError, TypeError, IndexError,
                 subprocess.SubprocessError):

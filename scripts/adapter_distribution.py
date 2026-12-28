@@ -170,7 +170,7 @@ def latest_version(channel: str) -> str:
 
 def fetch_latest(channel: str, *, public_key: bytes, pinned_key_id: str,
                  detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
-    pkg._profile(detected, evidence=False)
+    pkg.detected_profile(detected)
     selected = select_compatible_manifest(channel, public_key=public_key, pinned_key_id=pinned_key_id,
                                           engine_version=detected["engine_version"], detected=detected, now=now)
     return _fetch_archive(selected, public_key=public_key, pinned_key_id=pinned_key_id,
@@ -274,9 +274,11 @@ def select_compatible_manifest(channel: str, *, public_key: bytes, pinned_key_id
     if not pkg._match(pkg.ENGINE, engine_version):
         raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_UNAVAILABLE")
     if detected is not None:
-        pkg._profile(detected, evidence=False)
+        profile = pkg.detected_profile(detected)
         if detected["engine_version"] != engine_version:
             raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_MISMATCH")
+    else:
+        profile = None
     versions = published_versions(channel)
     for version in versions[:MAX_COMPATIBILITY_CANDIDATES]:
         release = fetch_release_metadata(version, channel, public_key=public_key,
@@ -284,8 +286,8 @@ def select_compatible_manifest(channel: str, *, public_key: bytes, pinned_key_id
         profiles = release.manifest["compatibility"]["profiles"]
         if not any(row["engine_version"] == engine_version for row in profiles):
             continue
-        if detected is not None and not any(
-                all(row[k] == detected[k] for k in pkg.PROFILE_FIELDS) for row in profiles):
+        if profile is not None and not any(
+                all(row[k] == profile[k] for k in pkg.PROFILE_FIELDS if k != "rspamd") for row in profiles):
             continue
         return release
     if len(versions) > MAX_COMPATIBILITY_CANDIDATES:

@@ -161,11 +161,25 @@ The upstream Rspamd 4.2.3 source supports a primary controller worker,
 [lua_worker.c](https://github.com/rspamd/rspamd/blob/4.2.3/src/lua/lua_worker.c)),
 and taskless asynchronous HTTPS using the config/event base
 ([lua_http.c](https://github.com/rspamd/rspamd/blob/4.2.3/src/lua/lua_http.c)).
-The [Mailcow Rspamd Dockerfile](https://github.com/mailcow/mailcow-dockerized/blob/master/data/Dockerfiles/rspamd/Dockerfile)
-inspected during development uses Rspamd 4.2.3 and the _rspamd identity.
-The host preflight conservatively accepts Rspamd 4.2.3 (including package
-suffixes) only. These are source-level findings, not proof of runtime
-compatibility on a specific installed Mailcow image.
+This is the source-reviewed baseline, not a version allowlist. Mailcow image
+tags and Rspamd's reported version can differ (for example, the current
+`ghcr.io/mailcow/rspamd:4.3.2-1` image reports `4.3.2-dev`). The adapter accepts
+any syntactically valid Rspamd version only after runtime checks pass. Install,
+update, migration and verification run Rspamd's effective `rspamadm configtest`;
+an active generation must also appear in `rspamadm configdump -m` as enabled and
+not failed. The managed Lua modules check the controller, HTTP, utility and UCL
+APIs they use, and authenticated signature processing checks the required task
+methods before making changes. An unreviewed version is reported as a warning
+after those checks. Malformed version output, failed config tests, unavailable
+modules or missing runtime APIs block the operation.
+
+Capability checks are preflight evidence only. They do not prove compatibility
+with the actual Mailcow image, Milter behavior or delivered mail. Run the live
+acceptance matrix in [OSW-TEST-01](MAILCOW_SETUP_ACCEPTANCE.md) against the exact
+Rspamd image and adapter revision before release. Record the version string,
+image identity, CI evidence, signature processing, SMTP failure behavior and
+recipient-side DKIM result. Do not mark an unreviewed Rspamd version release
+qualified from configtest or mock tests alone.
 
 The primary controller polls every 30 seconds by default (configurable
 30–3600 seconds), with at most one poll/report cycle in flight. HTTPS

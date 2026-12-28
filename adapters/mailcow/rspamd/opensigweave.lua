@@ -455,9 +455,14 @@ local function technical_failure(task, reason, mutation_attempted, mime_reason, 
     -- safely accept a potentially partially rewritten email, even for Off.
     local defer = mutation_attempted or should_tempfail(task)
     if defer then
-        task:set_pre_result("soft reject",
-            "OpenSigWeave: Your email could not be sent because the signature could not be applied. Please try again later. Error ID: "
-                .. failure_id, "opensigweave", nil, 3)
+        local method_ok, set_pre_result = pcall(function() return task.set_pre_result end)
+        if method_ok and type(set_pre_result) == "function" then
+            pcall(set_pre_result, task, "soft reject",
+                "OpenSigWeave: Your email could not be sent because the signature could not be applied. Please try again later. Error ID: "
+                    .. failure_id, "opensigweave", nil, 3)
+        else
+            rspamd_logger.errx(task, "OpenSigWeave failure_id=%s reason=RSPAMD_TASK_API_INCOMPATIBLE", failure_id)
+        end
     end
 end
 
@@ -485,7 +490,7 @@ if module_options.policy_sync_interval_seconds ~= nil and domain_policy then
     else
         local registered, enabled = pcall(runtime.register, rspamd_config, module_options, domain_policy)
         if not registered or not enabled then
-            rspamd_logger.errx(rspamd_config, "OpenSigWeave: periodic runtime registration failed")
+            error("OpenSigWeave: required controller runtime capability qualification failed")
         end
     end
 end
@@ -1505,9 +1510,27 @@ end
 
 -- Guard synchronous prefilter errors too. Authenticate before reporting a failure:
 -- inbound unauthenticated mail must never inherit the submission-only policy.
+local REQUIRED_TASK_METHODS = {
+    "get_user", "get_from", "get_header_raw", "get_header_count", "get_raw_headers",
+    "get_rawbody", "get_parts", "get_text_parts", "get_size", "get_newlines_type",
+    "set_message", "set_milter_reply", "set_pre_result",
+}
+
+local function task_api_compatible(task)
+    for _, name in ipairs(REQUIRED_TASK_METHODS) do
+        local ok, method = pcall(function() return task[name] end)
+        if not ok or type(method) ~= "function" then return false end
+    end
+    return true
+end
+
 local function guarded_inject_signature(task)
     local auth_ok, user = pcall(task.get_user, task)
     if not auth_ok or type(user) ~= "string" or user == "" then
+        return false
+    end
+    if not task_api_compatible(task) then
+        technical_failure(task, "RSPAMD_TASK_API_INCOMPATIBLE")
         return false
     end
     local ok, result = pcall(inject_signature, task)

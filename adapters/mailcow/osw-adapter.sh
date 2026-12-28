@@ -890,6 +890,25 @@ def bind_rspamd_identity(identity):
             "Rspamd worker maps to protected root ownership; no changes made")
 
 
+def rspamd_version_from_output(output):
+    match = re.search(
+        r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.-]*)?)\s*$",
+        output,
+    )
+    return match.group(1) if match else None
+
+
+def rspamd_modules_from_output(output):
+    enabled = re.search(r"(?mi)^\s*Modules enabled:\s*([^\r\n]*)", output)
+    failed = re.search(r"(?mi)^\s*Modules disabled \(failed\):\s*([^\r\n]*)", output)
+    if enabled is None or failed is None:
+        return None
+    return (
+        {name.strip().lower() for name in enabled.group(1).split(",") if name.strip()},
+        {name.strip().lower() for name in failed.group(1).split(",") if name.strip()},
+    )
+
+
 def host_worker_uid(identity):
     return identity.get("host_worker_uid", identity["worker_uid"])
 
@@ -901,10 +920,8 @@ def host_worker_gid(identity):
 @migration_diagnostics("worker_identity", "OSW-ADP-030", "inspect_live_rspamd_identity_and_namespace_maps")
 def worker_identity(root):
     version = compose_at(root, "rspamd_version_query", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
-    match = re.search(r"(?m)^Rspamd daemon version ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\s*$", version)
-    require(match is not None, "Unable to determine installed Rspamd version")
-    require(re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", match.group(1)),
-            "Rspamd version has not been qualified for the controller runtime; no changes made")
+    rspamd_version = rspamd_version_from_output(version)
+    require(rspamd_version is not None, "Unable to determine a valid installed Rspamd version")
     uid = compose_at(root, "worker_uid_query", "exec", "-T", "rspamd-mailcow", "id", "-u", "_rspamd").decode("ascii").strip()
     gid = compose_at(root, "worker_gid_query", "exec", "-T", "rspamd-mailcow", "id", "-g", "_rspamd").decode("ascii").strip()
     require(re.fullmatch(r"[1-9][0-9]{0,8}", uid) and re.fullmatch(r"[1-9][0-9]{0,8}", gid),
@@ -944,7 +961,7 @@ def worker_identity(root):
             "Rspamd worker maps to a protected host identity; no changes made")
     return {"worker_uid": worker_uid, "worker_gid": worker_gid,
             "host_worker_uid": host_uid, "host_worker_gid": host_gid,
-            "rspamd_version": match.group(1)}
+            "rspamd_version": rspamd_version}
 
 
 def preflight(root):
@@ -962,8 +979,8 @@ def preflight(root):
     require(isinstance(service, dict) and not service.get("privileged"), "Unsupported Rspamd Compose service")
     compose_at(root, "preflight_compose_version", "version", "--short")
     version = compose_at(root, "preflight_rspamd_version", "exec", "-T", "rspamd-mailcow", "rspamd", "--version").decode("ascii", errors="replace")
-    require(re.search(r"(?m)^Rspamd daemon version [0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\s*$", version),
-            "Unable to determine installed Rspamd version")
+    require(rspamd_version_from_output(version) is not None,
+            "Unable to determine a valid installed Rspamd version")
     compose_at(root, "preflight_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
 
 
@@ -1268,6 +1285,7 @@ class Lifecycle:
         self.journal = self.store / "transaction.json"
         self.worker = None
         self._last_effective_compose = None
+        self._warned_rspamd_version = False
         self.runtime_cache = self.store / "policy/runtime"
         self.paths = {"script": root / "osw-adapter.sh", "reference": root / "data/conf/rspamd/rspamd.conf.local",
                       "override": root / "docker-compose.override.yml", "ignore": self.store / ".gitignore",
@@ -1629,6 +1647,30 @@ class Lifecycle:
             compose_at(self.root, "runtime_policy_access_probe", "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
                     "test -r /etc/opensigweave-policy/policy.json && test -w /etc/opensigweave-policy/runtime && test ! -w /etc/opensigweave-policy/policy.json")
 
+    @migration_diagnostics("rspamd_runtime_capabilities", "OSW-ADP-030", "inspect_rspamd_runtime_capabilities")
+    def qualify_rspamd_runtime(self, active):
+        # Rspamd's version string identifies the build, not the Lua APIs used
+        # by this adapter. Exercise the effective configuration and, for an
+        # active generation, require the injector to be loaded successfully.
+        compose_at(self.root, "rspamd_capability_configtest", "exec", "-T",
+                   "rspamd-mailcow", "rspamadm", "configtest")
+        if not active:
+            return
+        output = compose_at(self.root, "rspamd_capability_module_probe", "exec", "-T",
+                            "rspamd-mailcow", "rspamadm", "configdump", "-m").decode("ascii", errors="replace")
+        modules = rspamd_modules_from_output(output)
+        require(modules is not None, "Cannot verify active OpenSigWeave Rspamd module capabilities")
+        enabled, failed = modules
+        require("opensigweave" in enabled and "opensigweave" not in failed,
+                "OpenSigWeave Rspamd runtime capabilities are unavailable")
+        version = self.worker.get("rspamd_version") if isinstance(self.worker, dict) else None
+        if (isinstance(version, str)
+                and not re.fullmatch(r"4\.2\.3(?:[-+][A-Za-z0-9.-]+)?", version)
+                and not self._warned_rspamd_version):
+            print("OpenSigWeave: unreviewed Rspamd version passed runtime capability checks "
+                  f"(version={version}); complete live acceptance before release", file=sys.stderr)
+            self._warned_rspamd_version = True
+
     def verify_live(self, project, active):
         ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected Rspamd container identity")
@@ -1667,6 +1709,7 @@ class Lifecycle:
             v = expected[mount["Destination"]]
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
+        self.qualify_rspamd_runtime(active)
         return row
 
     def transaction(self, changes, old_active, new_active, recreate, *, migration=None, baseline=None):

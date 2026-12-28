@@ -9,6 +9,12 @@ local CACHE = "/etc/opensigweave-policy/runtime/policy.json"
 local ADMIN = "/etc/opensigweave-policy/policy.json"
 local MAX_POLICY = 65536
 
+local function has_function(object, name)
+    if object == nil then return false end
+    local ok, value = pcall(function() return object[name] end)
+    return ok and type(value) == "function"
+end
+
 local function hex(value, size)
     return type(value) == "string" and #value == size and not value:find("[^a-f0-9]")
 end
@@ -48,12 +54,24 @@ function M.register(config, options, policy)
         or options.domain_policy_file ~= ADMIN or options.domain_policy_runtime_file ~= CACHE
         or type(policy.decode_snapshot) ~= "function" or type(policy.read_current) ~= "function"
         or type(util.random_hex) ~= "function" or type(util.get_time) ~= "function"
-        or type(util.create_file) ~= "function" or type(util.close_file) ~= "function" then
-        logger.errx(config, "OpenSigWeave: invalid managed runtime configuration; periodic synchronization disabled")
+        or type(util.create_file) ~= "function" or type(util.close_file) ~= "function"
+        or not has_function(config, "add_on_load") or not has_function(config, "add_periodic")
+        or not has_function(http, "request") or not has_function(ucl, "to_format")
+        or not has_function(ucl, "parser") then
+        logger.errx(config, "OpenSigWeave: required Rspamd runtime capabilities are unavailable")
         return false
     end
-    config:add_on_load(function(cfg, ev_base, worker)
-        if not worker:is_primary_controller() then return end
+
+    local function on_load(cfg, ev_base, worker)
+        if not has_function(worker, "is_primary_controller")
+            or not has_function(cfg, "add_periodic") then
+            error("OpenSigWeave: required controller worker capabilities are unavailable")
+        end
+        local controller_ok, primary = pcall(worker.is_primary_controller, worker)
+        if not controller_ok or type(primary) ~= "boolean" then
+            error("OpenSigWeave: controller worker identity could not be verified")
+        end
+        if not primary then return end
         local pending = false
         local last_success = nil
         local function observed_ms()
@@ -130,7 +148,12 @@ function M.register(config, options, policy)
         config:add_periodic(ev_base, interval, tick)
         -- No separate first task; first policy is already installed by the
         -- administrative transaction, and the first heartbeat is periodic.
-    end)
+    end
+    local registered = pcall(function() config:add_on_load(on_load) end)
+    if not registered then
+        logger.errx(config, "OpenSigWeave: Rspamd rejected controller capability registration")
+        return false
+    end
     return true
 end
 

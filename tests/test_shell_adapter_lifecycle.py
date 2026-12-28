@@ -374,6 +374,10 @@ class ShellLifecycleTests(unittest.TestCase):
                 return self.s.canonical(effective)
             if args and args[0] == "ps":
                 return b"0123456789ab\n"
+            if args[-2:] == ("rspamadm", "configtest"):
+                return b"config ok\n"
+            if args[-2:] == ("configdump", "-m"):
+                return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
             return b""
 
         def inspect(command, **kwargs):
@@ -381,6 +385,56 @@ class ShellLifecycleTests(unittest.TestCase):
 
         return (patch.object(self.s, "compose_at", side_effect=compose_at),
                 patch.object(self.s.subprocess, "run", side_effect=inspect))
+
+    def test_rspamd_versions_are_qualified_by_runtime_capabilities(self):
+        self.assertEqual(self.s.rspamd_version_from_output(
+            "Rspamd daemon version 4.2.3\n"), "4.2.3")
+        self.assertEqual(self.s.rspamd_version_from_output(
+            "Rspamd daemon version 4.3.2-dev\n"), "4.3.2-dev")
+        self.assertEqual(self.s.rspamd_version_from_output(
+            "Rspamd daemon version 6.1.0-rc.3\n"), "6.1.0-rc.3")
+        for malformed in ("Rspamd daemon version 4.3.x-dev\n",
+                          "Rspamd daemon version 4.3.2-dev extra\n",
+                          "Rspamd version unavailable\n"):
+            self.assertIsNone(self.s.rspamd_version_from_output(malformed))
+
+        calls = []
+        def healthy(root, *args):
+            calls.append(args)
+            if args[-2:] == ("configdump", "-m"):
+                return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
+            return b"config ok\n"
+
+        for version in ("4.2.3", "4.3.2-dev", "5.0.0"):
+            with self.subTest(version=version):
+                self.life.worker = {"rspamd_version": version}
+                self.life._warned_rspamd_version = False
+                calls.clear()
+                warning = io.StringIO()
+                with patch.object(self.s, "compose", side_effect=healthy), \
+                     contextlib.redirect_stderr(warning):
+                    self.life.qualify_rspamd_runtime(True)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual("configtest", calls[0][-1])
+                self.assertEqual(calls[1][-2:], ("configdump", "-m"))
+                self.assertEqual("unreviewed" in warning.getvalue(), version != "4.2.3")
+
+        failures = (
+            (lambda root, *args: (_ for _ in ()).throw(self.s.Refused("OSW-ADP-032 stage=configtest"))
+             if args[-1] == "configtest" else b"Modules enabled: opensigweave\nModules disabled (failed): \n", "OSW-ADP-032"),
+            (lambda root, *args: (b"config ok\n" if args[-1] == "configtest"
+                                  else b"Modules enabled: other\nModules disabled (failed): opensigweave\n"), "OSW-ADP-030"),
+            (lambda root, *args: (b"config ok\n" if args[-1] == "configtest"
+                                  else b"unparseable module inventory\n"), "OSW-ADP-030"),
+        )
+        for incompatible, expected_code in failures:
+            self.life.worker = {"rspamd_version": "4.3.2-dev"}
+            warning = io.StringIO()
+            with patch.object(self.s, "compose", side_effect=incompatible), \
+                 contextlib.redirect_stderr(warning), self.assertRaises(self.s.Refused) as raised:
+                self.life.qualify_rspamd_runtime(True)
+            self.assertIn(expected_code, str(raised.exception))
+            self.assertEqual(warning.getvalue(), "")
 
     @staticmethod
     def _host_metadata(path):
@@ -1055,7 +1109,14 @@ class ShellLifecycleTests(unittest.TestCase):
         row = {"State": {"Running": True}, "HostConfig": {"Privileged": False},
                "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
                "Mounts": [{"Type": "bind", "Source": v["source"], "Destination": v["target"], "RW": not v["read_only"]} for v in volumes]}
-        with patch.object(self.s, "compose", return_value=b"a" * 64), \
+        def healthy_compose(root, *args):
+            if args[-2:] == ("configdump", "-m"):
+                return b"Modules enabled: opensigweave\nModules disabled (failed): \n"
+            if args[-1] == "configtest":
+                return b"config ok\n"
+            return b"a" * 64
+
+        with patch.object(self.s, "compose", side_effect=healthy_compose), \
              patch.object(self.s.subprocess, "run", side_effect=lambda *args, **kwargs: types.SimpleNamespace(stdout=self.s.canonical([row]))):
             self.real_verify_live(self.life, "mailcow", True)
             row["Mounts"][0]["RW"] = True
@@ -1101,7 +1162,14 @@ class ShellLifecycleTests(unittest.TestCase):
                "Config": {"Labels": {"com.docker.compose.project": "mailcow", "com.docker.compose.service": "rspamd-mailcow"}},
                "Mounts": [{"Type": "bind", "Source": volume["source"], "Destination": volume["target"],
                            "RW": not volume["read_only"]} for volume in layout.values()]}
-        with patch.object(self.s, "compose", return_value=b"a" * 64), \
+        def healthy_compose(root, *args):
+            if args[-2:] == ("configdump", "-m"):
+                return b"Modules enabled: opensigweave\nModules disabled (failed): \n"
+            if args[-1] == "configtest":
+                return b"config ok\n"
+            return b"a" * 64
+
+        with patch.object(self.s, "compose", side_effect=healthy_compose), \
              patch.object(self.s.subprocess, "run",
                           side_effect=lambda *args, **kwargs: types.SimpleNamespace(stdout=self.s.canonical([row]))):
             self.real_verify_live(self.life, "mailcow", True)
