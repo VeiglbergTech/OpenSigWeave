@@ -897,9 +897,10 @@ async function main() {
       page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
       systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
     ]);
+    await systemPanel.getByRole("button", { name: "Refresh Status" }).waitFor();
     await diagnostics.getByText("Healthy", { exact: true }).waitFor();
-    // The status UI is WebSocket-driven, so inject a socket error event rather
-    // than expecting a periodic HTTP request that no longer exists.
+    // Verify that live updates still display safe diagnostics after the
+    // explicit HTTP request has settled.
     const errorState = await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("osw-realtime-status-error", {
         detail: "Synthetic dependency outage"
