@@ -36,6 +36,7 @@ class DistributionTests(unittest.TestCase):
     def test_latest_does_not_fall_back_if_selected_release_verification_fails(self):
         facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
                      "255", "2.40.0", "fixture-mailcow", "4.2.3", "2026.12-beta")))
+        facts["rspamd_capabilities"] = ["rspamadm_configtest"]
         with patch.object(dist, "published_versions", return_value=["0.10.0", "0.9.0"]), \
              patch.object(dist, "fetch_release_metadata", side_effect=pkg.PackageError("INVALID_SIGNATURE")) as fetch:
             with self.assertRaisesRegex(pkg.PackageError, "INVALID_SIGNATURE"):
@@ -45,8 +46,9 @@ class DistributionTests(unittest.TestCase):
     def test_select_latest_authentic_engine_and_host_compatible_release(self):
         facts = dict(zip(pkg.PROFILE_FIELDS, ("ubuntu", "24.04", "x86_64", "3.12.3",
                      "255", "2.40.0", "fixture-mailcow", "4.2.3", "2026.12-beta")))
+        facts["rspamd_capabilities"] = ["rspamadm_configtest"]
         def metadata(version, channel, **kwargs):
-            row = dict(facts)
+            row = {key: facts[key] for key in pkg.PROFILE_FIELDS}
             if version == "0.3.0":
                 row["engine_version"] = "2027.01-beta"
             if version == "0.2.0":
@@ -57,7 +59,7 @@ class DistributionTests(unittest.TestCase):
         with patch.object(dist, "published_versions", return_value=["0.3.0", "0.2.0", "0.1.0"]), \
              patch.object(dist, "fetch_release_metadata", side_effect=metadata):
             self.assertEqual(dist.select_compatible_manifest("beta", **options).manifest["adapter_version"], "0.2.0")
-            self.assertEqual(dist.select_compatible_manifest("beta", detected=facts, **options).manifest["adapter_version"], "0.1.0")
+            self.assertEqual(dist.select_compatible_manifest("beta", detected=facts, **options).manifest["adapter_version"], "0.2.0")
             with self.assertRaisesRegex(pkg.PackageError, "NO_COMPATIBLE"):
                 dist.select_compatible_manifest("beta", **dict(options, engine_version="2025.01-beta"))
 

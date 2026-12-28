@@ -33,7 +33,9 @@ class PackageTests(unittest.TestCase):
             "ubuntu", "24.04", "x86_64", "3.12.3", "255", "2.40.0",
             "fixture-mailcow", "4.2.3", "2026.12-beta",
         )))
-        self.profile = dict(self.detected, evidence_commit="a"*40, evidence_run_id=123)
+        self.detected["rspamd_capabilities"] = ["rspamadm_configtest"]
+        self.profile = dict({key: self.detected[key] for key in pkg.PROFILE_FIELDS},
+                            evidence_commit="a"*40, evidence_run_id=123)
         self.args = dict(adapter_version="0.1.0", manager_version="0.1.0", channel="beta",
                          revision="a"*40, sequence=1, issued_at=self.now,
                          expires_at=self.now+3600, key_id=self.key_id, profiles=[self.profile])
@@ -72,8 +74,16 @@ class PackageTests(unittest.TestCase):
                     self.verify(**changes)
 
     def test_exact_compatibility_and_evidence(self):
+        self.assertEqual(self.verify(detected=dict(self.detected, rspamd="4.3.2-dev")).manifest_sha256,
+                         pkg.digest(self.raw))
+        self.assertEqual(self.verify(detected=dict(self.detected, rspamd="5.1.0")).manifest_sha256,
+                         pkg.digest(self.raw))
+        without_capability = dict(self.detected, rspamd="4.3.2-dev")
+        del without_capability["rspamd_capabilities"]
+        with self.assertRaisesRegex(pkg.PackageError, "UNQUALIFIED_RSPAMD_RUNTIME"):
+            self.verify(detected=without_capability)
         with self.assertRaisesRegex(pkg.PackageError, "UNTESTED"):
-            self.verify(detected=dict(self.detected, rspamd="4.3.0"))
+            self.verify(detected=dict(self.detected, compose="2.41.0"))
         with self.assertRaisesRegex(pkg.PackageError, "EVIDENCE_COMMIT"):
             pkg.build(self.source, **dict(self.args, profiles=[
                 dict(self.profile, evidence_commit="b"*40)]))

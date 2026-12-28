@@ -1,6 +1,7 @@
 """Read-only Mailcow/Engine compatibility probes with controlled fixtures."""
 import json
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +14,8 @@ class CompatibilityTests(unittest.TestCase):
         self.impl = backend.MailcowLifecycle()
         self.ctx = Context("mailcow_rspamd", Path("/opt/mailcow"), "beta")
         self.probes = ["systemd 255 (255.4-1ubuntu8.12)\n+PAM",
-                       "v2.40.0", "b"*40, "Rspamd daemon version 4.2.3\n"]
+                       "v2.40.0", "b"*40, "Rspamd daemon version 4.2.3\n",
+                       "config test passed\n"]
         self.engine = {"schema_version": 1, "engine_version": "2026.12-beta",
                        "source_commit": "c"*40, "engine_api": "v1", "policy_write": "v2"}
         self.key = "k"*40
@@ -43,6 +45,10 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(result["systemd"], "255.4-1ubuntu8.12")
         self.assertEqual(result["compose"], "2.40.0")
         self.assertEqual(result["engine_version"], "2026.12-beta")
+        self.assertEqual(result["rspamd_capabilities"], ["rspamadm_configtest"])
+        self.assertIsNone(result["rspamd_compatibility_warning"])
+        self.assertTrue(any("rspamadm" in call.args[0] and "configtest" in call.args[0]
+                            for call in self.probe.call_args_list))
         self.conn.assert_called_once_with("engine.example.test", 443, timeout=15)
         request = self.conn.return_value.request.call_args
         self.assertEqual(request.args, ("GET", "/api/v1/engine/compatibility"))
@@ -50,9 +56,22 @@ class CompatibilityTests(unittest.TestCase):
         for call in self.probe.call_args_list:
             self.assertNotIn(self.key, str(call))
 
-    def test_unknown_versions_redirect_or_bad_engine_contract_fail_closed(self):
+    def test_reviewed_rspamd_package_suffix_does_not_warn(self):
+        result = self.detect(probes=[*self.probes[:3], "Rspamd daemon version 4.2.3-1\n", self.probes[4]])
+        self.assertIsNone(result["rspamd_compatibility_warning"])
+
+    def test_unknown_versions_proceed_only_after_runtime_configtest(self):
+        for version in ("4.3.2-dev", "5.0.0", "6.2.1-rc.3"):
+            with self.subTest(version=version):
+                result = self.detect(probes=[*self.probes[:3],
+                                             f"Rspamd daemon version {version}\n", self.probes[4]])
+                self.assertEqual(result["rspamd"], version)
+                self.assertIn("runtime configtest passed", result["rspamd_compatibility_warning"])
+
+    def test_malformed_versions_incompatible_runtime_and_bad_engine_fail_closed(self):
         for options in ({"status": 302}, {"status": 401}, {"engine": dict(self.engine, engine_api="v2")},
-                        {"probes": [*self.probes[:3], "not a version"]}):
+                        {"probes": [*self.probes[:3], "Rspamd daemon version 4.3.x-dev\n", self.probes[4]]},
+                        {"probes": [*self.probes[:4], subprocess.CalledProcessError(1, ["rspamadm", "configtest"])]}):
             with self.subTest(options=options):
                 with self.assertRaises(LifecycleError) as error:
                     self.detect(**options)

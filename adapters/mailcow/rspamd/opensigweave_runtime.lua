@@ -4,10 +4,49 @@ local http = require "rspamd_http"
 local util = require "rspamd_util"
 local logger = require "rspamd_logger"
 local ucl = require "ucl"
+local task_api = require "rspamd_task"
 local M = {}
 local CACHE = "/etc/opensigweave-policy/runtime/policy.json"
 local ADMIN = "/etc/opensigweave-policy/policy.json"
 local MAX_POLICY = 65536
+
+local function has_function(object, name)
+    if object == nil then return false end
+    local ok, value = pcall(function() return object[name] end)
+    return ok and type(value) == "function"
+end
+
+local function task_api_compatible(config)
+    if not has_function(task_api, "create") then return false end
+    local created, task = pcall(task_api.create, config)
+    if not created or task == nil then return false end
+
+    local user_lookup_ok, get_user = pcall(function() return task.get_user end)
+    local user_call_ok, user = false, nil
+    if user_lookup_ok and type(get_user) == "function" then
+        local called, value = pcall(get_user, task)
+        user_call_ok = called and (value == nil or type(value) == "string")
+        user = value
+    end
+
+    local reject_lookup_ok, set_pre_result = pcall(function() return task.set_pre_result end)
+    local reject_call_ok, reject_result = false, nil
+    if reject_lookup_ok and type(set_pre_result) == "function" then
+        reject_call_ok, reject_result = pcall(set_pre_result, task, "soft reject",
+            "OpenSigWeave runtime qualification", "opensigweave", nil, 3)
+    end
+    local verify_lookup_ok, has_pre_result = pcall(function() return task.has_pre_result end)
+    local verified, has_result, action = false, false, nil
+    if verify_lookup_ok and type(has_pre_result) == "function" then
+        verified, has_result, action = pcall(has_pre_result, task)
+    end
+
+    local destroy_ok, destroy = pcall(function() return task.destroy end)
+    if destroy_ok and type(destroy) == "function" then pcall(destroy, task) end
+    return user_call_ok and (user == nil or type(user) == "string")
+        and reject_call_ok and reject_result ~= false
+        and verified and has_result == true and action == "soft reject"
+end
 
 local function hex(value, size)
     return type(value) == "string" and #value == size and not value:find("[^a-f0-9]")
@@ -48,12 +87,25 @@ function M.register(config, options, policy)
         or options.domain_policy_file ~= ADMIN or options.domain_policy_runtime_file ~= CACHE
         or type(policy.decode_snapshot) ~= "function" or type(policy.read_current) ~= "function"
         or type(util.random_hex) ~= "function" or type(util.get_time) ~= "function"
-        or type(util.create_file) ~= "function" or type(util.close_file) ~= "function" then
-        logger.errx(config, "OpenSigWeave: invalid managed runtime configuration; periodic synchronization disabled")
+        or type(util.create_file) ~= "function" or type(util.close_file) ~= "function"
+        or not has_function(config, "add_on_load") or not has_function(config, "add_periodic")
+        or not has_function(http, "request") or not has_function(ucl, "to_format")
+        or not has_function(ucl, "parser") or not has_function(logger, "infox")
+        or not task_api_compatible(config) then
+        logger.errx(config, "OpenSigWeave: required Rspamd runtime capabilities are unavailable")
         return false
     end
-    config:add_on_load(function(cfg, ev_base, worker)
-        if not worker:is_primary_controller() then return end
+
+    local function on_load(cfg, ev_base, worker)
+        if not has_function(worker, "is_primary_controller")
+            or not has_function(cfg, "add_periodic") then
+            error("OpenSigWeave: required controller worker capabilities are unavailable")
+        end
+        local controller_ok, primary = pcall(worker.is_primary_controller, worker)
+        if not controller_ok or type(primary) ~= "boolean" then
+            error("OpenSigWeave: controller worker identity could not be verified")
+        end
+        if not primary then return end
         local pending = false
         local last_success = nil
         local function observed_ms()
@@ -63,6 +115,7 @@ function M.register(config, options, policy)
             pending = false
         end
         local function report(result, current)
+            pending = true
             local body = ucl.to_format({schema_version=2, adapter="mailcow_rspamd",
                 installation_id=options.runtime_installation_id, root_sha256=options.runtime_root_sha256,
                 observed_at=observed_ms(), installation_state="installed", event="heartbeat",
@@ -85,7 +138,11 @@ function M.register(config, options, policy)
                         end)
                         accepted = ok and type(value) == "table" and value.status == "accepted"
                     end
-                    if not accepted then logger.warnx(cfg, "OpenSigWeave: runtime status delivery failed or host binding rejected") end
+                    if accepted then
+                        logger.infox(cfg, "OpenSigWeave: managed controller heartbeat accepted")
+                    else
+                        logger.warnx(cfg, "OpenSigWeave: runtime status delivery failed or host binding rejected")
+                    end
                     complete()
                 end})
             if not ok or not started then complete() end
@@ -127,10 +184,17 @@ function M.register(config, options, policy)
             end
             return true
         end
-        config:add_periodic(ev_base, interval, tick)
-        -- No separate first task; first policy is already installed by the
-        -- administrative transaction, and the first heartbeat is periodic.
-    end)
+        local scheduled, handle = pcall(function() return cfg:add_periodic(ev_base, interval, tick) end)
+        if not scheduled or handle == false then
+            error("OpenSigWeave: required controller periodic runtime registration failed")
+        end
+        report("unknown", policy.read_current(ADMIN, CACHE))
+    end
+    local registered, result = pcall(function() return config:add_on_load(on_load) end)
+    if not registered or result == false then
+        logger.errx(config, "OpenSigWeave: Rspamd rejected controller capability registration")
+        return false
+    end
     return true
 end
 

@@ -36,6 +36,7 @@ from models import (
     SignatureVersionDB,
 )
 from core.oidc_role_mapping import ASSIGNABLE_ROLES, valid_oidc_groups
+from signature_renderer import SignatureTemplateValidationError, validate_signature_template
 from signature_sanitizer import sanitize_signature_html
 from core.domain_fallbacks import validate_fallback_values
 from signature_storage import MAX_SIGNATURE_BYTES, SignatureFileStore, SignatureStorageError
@@ -465,8 +466,18 @@ def inspect_admin_import(
                     conflicts.append(f"Signature version asset path is invalid: {name}")
                 if path not in assets:
                     conflicts.append(f"Signature version asset is missing: {name}")
-                elif hashlib.sha256(assets[path]).hexdigest() != version.get("sha256") or len(assets[path]) != version.get("size_bytes"):
-                    conflicts.append(f"Signature version metadata does not match its asset: {name}")
+                else:
+                    if hashlib.sha256(assets[path]).hexdigest() != version.get("sha256") or len(assets[path]) != version.get("size_bytes"):
+                        conflicts.append(f"Signature version metadata does not match its asset: {name}")
+                    try:
+                        decoded_html = assets[path].decode("utf-8")
+                    except UnicodeDecodeError:
+                        conflicts.append(f"Signature version asset is not valid UTF-8: {name}")
+                    else:
+                        try:
+                            validate_signature_template(decoded_html, field=f"signature '{name}' version {number}")
+                        except SignatureTemplateValidationError as exc:
+                            conflicts.append(exc.message)
                 size = _integer(version.get("size_bytes"), "version size")
                 if size > MAX_SIGNATURE_BYTES:
                     conflicts.append(f"Signature version exceeds the HTML size limit: {name}")

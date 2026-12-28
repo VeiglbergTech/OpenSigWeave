@@ -63,20 +63,66 @@ class CapacityPreflightTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, stdout=result, stderr="")
         raise AssertionError("unexpected command")
 
-    def inspect(self):
-        return check.inspect(self.root, self.state, SHA, 100, 120, self.runner)
+    def inspect(self, runner=None):
+        return check.inspect(self.root, self.state, SHA, 100, 120, runner or self.runner)
 
     def test_matching_configuration_can_only_authorize_manual_stage(self):
         status, report = self.inspect()
         self.assertEqual(status, 0, report)
         self.assertEqual(report["result"], "READY_FOR_MANUAL_STAGING_TEST_ONLY")
         self.assertEqual(report["rspamd_version"], "4.2.3")
+        self.assertIsNone(report["rspamd_compatibility_warning"])
         self.assertTrue(report["checks"]["managed_file_hashes"])
+        self.assertTrue(report["checks"]["rspamd_runtime_capabilities"])
         self.assertFalse(report["native_smtp_tested"])
         self.assertFalse(report["recipient_dkim_verified"])
         self.assertFalse(report["production_approved"])
         self.assertEqual(len(self.called), 5)
         self.assertNotIn("NEVER-LEAK-TEST-KEY", json.dumps(report))
+
+        def packaged_version(argv, cwd):
+            result = self.runner(argv, cwd)
+            if argv[-2:] == ["rspamd", "-v"]:
+                result.stdout = "Rspamd daemon version 4.2.3-1\n"
+            return result
+        status, packaged = self.inspect(packaged_version)
+        self.assertEqual(status, 0, packaged)
+        self.assertIsNone(packaged["rspamd_compatibility_warning"])
+
+    def test_unknown_versions_need_full_runtime_capability_evidence(self):
+        for version in ("4.3.2-dev", "5.0.0", "6.2.1-rc.3"):
+            with self.subTest(version=version):
+                def compatible(argv, cwd):
+                    result = self.runner(argv, cwd)
+                    if argv[-2:] == ["rspamd", "-v"]:
+                        result.stdout = f"Rspamd daemon version {version}\n"
+                    return result
+                status, report = self.inspect(compatible)
+                self.assertEqual(status, 0, report)
+                self.assertEqual(report["rspamd_version"], version)
+                self.assertIn("runtime capability checks passed", report["rspamd_compatibility_warning"])
+
+        def malformed(argv, cwd):
+            result = self.runner(argv, cwd)
+            if argv[-2:] == ["rspamd", "-v"]:
+                result.stdout = "Rspamd daemon version 4.3.x-dev\n"
+            return result
+        status, report = self.inspect(malformed)
+        self.assertEqual(status, 1)
+        self.assertFalse(report["checks"]["rspamd_version_observed"])
+        self.assertIsNone(report["rspamd_compatibility_warning"])
+
+        def incompatible(argv, cwd):
+            result = self.runner(argv, cwd)
+            if argv[-2:] == ["rspamd", "-v"]:
+                result.stdout = "Rspamd daemon version 4.3.2-dev\n"
+            if argv[-2:] == ["rspamadm", "configtest"]:
+                result.returncode = 1
+            return result
+        status, report = self.inspect(incompatible)
+        self.assertEqual(status, 1)
+        self.assertFalse(report["checks"]["rspamd_runtime_capabilities"])
+        self.assertIsNone(report["rspamd_compatibility_warning"])
 
     def test_changed_or_symlinked_adapter_is_not_a_pinned_revision(self):
         target = self.root / "data/conf/rspamd/lua/opensigweave_mime.lua"
