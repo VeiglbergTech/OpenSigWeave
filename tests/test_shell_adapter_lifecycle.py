@@ -346,7 +346,9 @@ class ShellLifecycleTests(unittest.TestCase):
 
     def _docker_mountpoint_patches(self, *, compose_parent=True, live_parent=True,
                                    compose_source=None, live_source=None,
-                                   compose_read_only=True, live_rw=None, duplicate_compose=False):
+                                   compose_read_only=True, live_rw=None, duplicate_compose=False,
+                                   runtime_state=None):
+        runtime_state = runtime_state if runtime_state is not None else {"qualified": True}
         plugin_dir = self.root / "data/conf/rspamd/plugins.d"
         parent_target = "/etc/rspamd/plugins.d"
         layout = copy.deepcopy(self.life.override_layouts()[0])
@@ -378,13 +380,16 @@ class ShellLifecycleTests(unittest.TestCase):
             if args[-2:] == ("rspamadm", "configtest"):
                 return b"config ok\n"
             if args[-2:] == ("configdump", "-m"):
-                return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
+                if runtime_state["qualified"]:
+                    return b"Modules enabled: opensigweave, other\nModules disabled (failed): \n"
+                return b"Modules enabled: other\nModules disabled (failed): opensigweave\n"
             return b""
 
         def inspect(command, **kwargs):
             if command[3] == "logs":
-                return subprocess.CompletedProcess(command, 0,
-                    b"OpenSigWeave: managed controller heartbeat accepted\n", b"")
+                heartbeat = (b"OpenSigWeave: managed controller heartbeat accepted\n"
+                             if runtime_state["qualified"] else b"")
+                return subprocess.CompletedProcess(command, 0, heartbeat, b"")
             return subprocess.CompletedProcess(command, 0, self.s.canonical([row]), b"")
 
         return (patch.object(self.s, "compose_at", side_effect=compose_at),
@@ -558,6 +563,78 @@ class ShellLifecycleTests(unittest.TestCase):
                         self.s.main(str(self.root_script), ["status"])
                     self.assertIn("OSW-ADP-033", str(raised.exception))
                     self.assertIn(json.dumps(str(placeholder)), str(raised.exception))
+
+    def test_legacy_managed_upgrade_accepts_only_verified_empty_mount_placeholder(self):
+        self.manifest = self.make_manifest("a" * 40)
+        self.install()
+
+        # A second managed generation proves the real legacy layout has both
+        # active and rollback generations before upgrading the old controller.
+        self.assets[self.s.FILES[1]] = b"previous managed generation fixture\n"
+        self.manifest = self.make_manifest("b" * 40)
+        self.run_action("update")
+        self.assertTrue(self.life.paths["active/manifest.json"].is_file())
+        self.assertTrue(self.life.paths["rollback/manifest.json"].is_file())
+        self.assertEqual(self.life.state()["schema"], 2)
+        self.assertTrue(self.life.state()["active"])
+
+        placeholder = self.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
+        placeholder.parent.mkdir(parents=True, exist_ok=True)
+        placeholder.write_bytes(b"")
+        placeholder.chmod(0o644)
+        state = {"worker_uid": os.getuid(), "worker_gid": os.getgid(),
+                 "rspamd_version": "4.3.2-dev"}
+        self.worker = state
+        self.s.worker_identity.return_value = state
+        self.life.worker = state
+        self.assets = {logical: (ROOT / asset).read_bytes()
+                       for asset, logical in zip(self.s.ASSETS, self.s.FILES)}
+        self.manifest = self.make_manifest("c" * 40)
+        runtime = {"qualified": False}
+        compose_patch, inspect_patch = self._docker_mountpoint_patches(runtime_state=runtime)
+
+        def activate_candidate(life, active):
+            self.assertTrue(active)
+            self.assertEqual(life.files("active")[self.s.SCRIPT], self.assets[self.s.SCRIPT])
+            runtime["qualified"] = True
+            return self.real_activate(life, active)
+
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), \
+             patch.object(self.s.Lifecycle, "activate", activate_candidate), \
+             compose_patch, inspect_patch:
+            # Verification remains fail-closed while the old controller is
+            # running. The update path accepts only the owned empty placeholder
+            # and validates the new controller during candidate activation.
+            with contextlib.redirect_stdout(io.StringIO()), \
+                 self.assertRaisesRegex(self.s.Refused, "OSW-ADP-030"):
+                self.s.main(str(self.root_script), ["verify"])
+
+            self.run_action("update")
+            self.run_action("verify")
+            runtime["qualified"] = False
+            with contextlib.redirect_stdout(io.StringIO()), \
+                 self.assertRaisesRegex(self.s.Refused, "OSW-ADP-030"):
+                self.s.main(str(self.root_script), ["update"])
+            runtime["qualified"] = True
+
+        self.assertEqual(self.life.state()["rspamd_version"], "4.3.2-dev")
+        self.assertEqual(self.life.files("active")[self.s.SCRIPT], SCRIPT.read_bytes())
+        self.assertEqual(self.life.load("active")[0]["source_commit"], "c" * 40)
+        self.assertEqual(self.life.load("rollback")[0]["source_commit"], "b" * 40)
+        plugin_mount = next(mount for mount in
+                            self.s.strict_json(self.life.override())["services"]["rspamd-mailcow"]["volumes"]
+                            if mount["target"] == "/etc/rspamd/plugins.d/opensigweave.lua")
+        self.assertEqual(plugin_mount["source"],
+                         str(self.life.paths["active/" + self.s.FILES[0]]))
+        self.assertTrue(placeholder.exists())
+        self.assertEqual(placeholder.read_bytes(), b"")
+
+        placeholder.write_bytes(b"modified legacy content")
+        with contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+            self.s.main(str(self.root_script), ["verify"])
+        self.assertEqual(placeholder.read_bytes(), b"modified legacy content")
 
     def test_genuine_legacy_artifact_reports_path_and_blocks_mixed_repair(self):
         self.install()

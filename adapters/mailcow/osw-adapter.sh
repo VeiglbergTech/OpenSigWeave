@@ -537,7 +537,10 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
                 and type(compose_mount.get("read_only", False)) is bool,
                 "Unexpected Rspamd plugin parent Compose bind")
 
-        live = life.verify_live(effective["name"], True)
+        # This is a provenance check for Docker's empty bind placeholder. The
+        # candidate's controller APIs are checked during activation/update;
+        # requiring the old generation's heartbeat here would block bootstrap.
+        live = life.verify_live(effective["name"], True, require_active_runtime=False)
         live_mounts = [mount for mount in live.get("Mounts", [])
                        if isinstance(mount, dict) and mount.get("Destination") == target]
         require(len(live_mounts) == 1, "Expected exactly one live Rspamd plugin parent bind")
@@ -1649,13 +1652,15 @@ class Lifecycle:
                     "test -r /etc/opensigweave-policy/policy.json && test -w /etc/opensigweave-policy/runtime && test ! -w /etc/opensigweave-policy/policy.json")
 
     @migration_diagnostics("rspamd_runtime_capabilities", "OSW-ADP-030", "inspect_rspamd_runtime_capabilities")
-    def qualify_rspamd_runtime(self, active):
+    def qualify_rspamd_runtime(self, active, *, require_active_runtime=True):
         # Rspamd's version string identifies the build, not the Lua APIs used
-        # by this adapter. Exercise the effective configuration and, for an
-        # active generation, require the injector to be loaded successfully.
+        # by this adapter. Always exercise the effective configuration. An
+        # update may defer checks for the currently installed controller until
+        # the signed candidate is activated; that candidate is fully qualified
+        # before the update transaction commits.
         compose_at(self.root, "rspamd_capability_configtest", "exec", "-T",
                    "rspamd-mailcow", "rspamadm", "configtest")
-        if not active:
+        if not active or not require_active_runtime:
             return
         output = compose_at(self.root, "rspamd_capability_module_probe", "exec", "-T",
                             "rspamd-mailcow", "rspamadm", "configdump", "-m").decode("ascii", errors="replace")
@@ -1665,7 +1670,7 @@ class Lifecycle:
         require("opensigweave" in enabled and "opensigweave" not in failed,
                 "OpenSigWeave Rspamd runtime capabilities are unavailable")
 
-    def verify_live(self, project, active):
+    def verify_live(self, project, active, *, require_active_runtime=True):
         ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected Rspamd container identity")
         result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True, timeout=30, check=True,
@@ -1703,8 +1708,8 @@ class Lifecycle:
             v = expected[mount["Destination"]]
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
-        self.qualify_rspamd_runtime(active)
-        if active:
+        self.qualify_rspamd_runtime(active, require_active_runtime=require_active_runtime)
+        if active and require_active_runtime:
             started_at = row.get("State", {}).get("StartedAt")
             require(isinstance(started_at, str) and started_at,
                     "Managed Rspamd controller runtime startup is unavailable")
@@ -3768,7 +3773,12 @@ def main(script, argv):
                 life.base_override(active)
                 life.config(active)
         if active:
-            life.verify_live(life.config(True), True)
+            # Preserve file, Compose, container and mount checks before an
+            # update, but defer the old generation's controller capability
+            # check until the signed candidate is active. Verify/status still
+            # require the live controller qualification here.
+            life.verify_live(life.config(True), True,
+                             require_active_runtime=args.action != "update")
         if args.action in ("status", "verify"):
             if args.action == "verify":
                 report_action("verify", state, manifest, settings, credentials,
@@ -3884,6 +3894,10 @@ def main(script, argv):
         if same:
             files = life.files("active")
             target = manifest
+            if args.action == "update" and active:
+                # A no-op update still proves the installed controller, and
+                # must not turn a deferred preflight into an implicit bypass.
+                life.verify_live(life.config(True), True)
         else:
             with tempfile.TemporaryDirectory(prefix=".osw-stage-", dir=root) as temporary:
                 directory = Path(temporary)
@@ -3898,6 +3912,10 @@ def main(script, argv):
         if active and not same and previous_verified and (not repairing or manifest["content_sha256"] != target["content_sha256"]):
             changes.update(life.generation("rollback", manifest, settings, life.files("active")))
         import secrets
+        # Snapshot the current worker version into the candidate state. For an
+        # update this state is committed only after candidate activation has
+        # passed runtime qualification, so the stored version follows the
+        # successfully qualified Rspamd runtime.
         installed = {"schema": 2, "active": True, "installation_id": state["installation_id"] if state else secrets.token_hex(16), **life.worker}
         original_override = life.base_override(active)
         override = life.combined_override(original_override)
