@@ -10,6 +10,7 @@ from models import (
     SignatureDomainDB,
     SignatureVersionDB,
 )
+from signature_renderer import validate_signature_template
 from signature_storage import SignatureFileStore, SignatureStorageError, StoredSignature
 
 
@@ -73,6 +74,7 @@ def create_signature(
 ) -> tuple[SignatureDB, SignatureVersionDB]:
     if not name.strip():
         raise ValueError("name must not be empty")
+    validate_signature_template(html_content)
     assigned_domain_ids = sorted(set(domain_ids if domain_ids is not None else ([domain_id] if domain_id is not None else [])))
     if assigned_domain_ids and any(session.get(DomainDB, item) is None for item in assigned_domain_ids):
         raise ValueError("One or more domain_ids do not exist")
@@ -130,6 +132,7 @@ def add_signature_version(
     ).scalar_one_or_none()
     if signature is None:
         raise SignatureNotFoundError(signature_id)
+    validate_signature_template(html_content)
 
     latest_version_number = session.scalar(
         select(func.max(SignatureVersionDB.version_number)).where(
@@ -219,6 +222,8 @@ def update_signature(
     domain_id: int | None = None,
     domain_ids: list[int] | None = None,
     is_active: bool,
+    html_content: str | None = None,
+    created_by: str | None = None,
 ) -> SignatureDB:
     """Update metadata and move the on-disk catalog with transaction recovery.
 
@@ -243,6 +248,23 @@ def update_signature(
     ):
         raise ValueError("One or more domain_ids do not exist")
 
+    latest_version = session.execute(
+        select(SignatureVersionDB)
+        .where(SignatureVersionDB.signature_id == signature_id)
+        .order_by(SignatureVersionDB.version_number.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if html_content is not None:
+        validate_signature_template(html_content)
+    elif bool(is_active) and latest_version is not None:
+        current_html = store.read(
+            signature.name,
+            uuid.UUID(hex=latest_version.id),
+            latest_version.sha256,
+        )
+        validate_signature_template(current_html)
+
     old_name = signature.name
     new_name = name.strip()
     _lock_catalog_name(session, new_name)
@@ -254,6 +276,8 @@ def update_signature(
 
     renamed = old_name != new_name
     moved = False
+    new_version_uuid = None
+    stored_version = None
     try:
         if renamed:
             store.rename_signature(old_name, new_name)
@@ -284,10 +308,43 @@ def update_signature(
                 signature_id=signature_id, domain_id=assigned_domain_id
             ))
         signature.is_active = bool(is_active)
+
+        if html_content is not None:
+            latest_version_number = session.scalar(
+                select(func.max(SignatureVersionDB.version_number)).where(
+                    SignatureVersionDB.signature_id == signature_id
+                )
+            )
+            version_number = (latest_version_number or 0) + 1
+            new_version_uuid = uuid.uuid4()
+            stored_version = store.write(new_version_uuid, new_name, html_content)
+            session.add(
+                SignatureVersionDB(
+                    id=new_version_uuid.hex,
+                    signature_id=signature_id,
+                    version_number=version_number,
+                    relative_path=stored_version.relative_path,
+                    sha256=stored_version.sha256,
+                    size_bytes=stored_version.size_bytes,
+                    created_by=created_by,
+                )
+            )
+
         session.commit()
         return signature
     except Exception:
         session.rollback()
+        if stored_version is not None and new_version_uuid is not None:
+            try:
+                store.delete(new_name, new_version_uuid)
+                if latest_version is not None:
+                    store.restore_current(
+                        new_name,
+                        uuid.UUID(hex=latest_version.id),
+                        latest_version.sha256,
+                    )
+            except Exception:
+                pass
         if moved:
             try:
                 store.rename_signature(new_name, old_name)

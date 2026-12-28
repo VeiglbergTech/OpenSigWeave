@@ -49,7 +49,7 @@ from database import get_db, SessionLocal
 from models import DomainDB, UserOverrideDB, SignatureDB, SignatureDomainDB, SignatureVersionDB, SignatureRuleDB, SignatureRuleConditionDB, IdentityCacheDB, SignatureGroupDB, SignatureGroupDomainDB, SignatureGroupMemberDB, GroupSelectionStateDB, SignatureScheduleDB, BrandingSettingsDB
 from rate_limiter import RateLimitMiddleware
 
-from signature_renderer import render_signature_template, prepare_group_placeholders, strip_group_placeholders
+from signature_renderer import render_signature_template, prepare_group_placeholders, strip_group_placeholders, validate_signature_template, SignatureTemplateValidationError
 from identity.providers.authentik import AuthentikAttributeProvider
 from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
@@ -305,9 +305,13 @@ class SignatureUpdateRequest(NoLegacySignatureSelectionRequest):
     domain_id: Optional[int] = None
     domain_ids: Optional[List[int]] = None
     is_active: bool = True
+    html_content: Optional[str] = Field(default=None, min_length=1, max_length=65536)
 
 class SignatureVersionCreateRequest(NoLegacySignatureSelectionRequest):
     html_content: str = Field(min_length=1, max_length=65536)
+
+class SignatureValidateRequest(BaseModel):
+    html_content: str = Field(max_length=65536)
 
 class SignatureRuleConditionRequest(BaseModel):
     kind: Literal[
@@ -467,6 +471,29 @@ app = FastAPI(title="OpenSigWeave API", version="1.0.0", docs_url=None, redoc_ur
 
 
 app.add_exception_handler(RequestValidationError, setup_errors.validation)
+
+
+def _template_validation_status(html_content: str, *, field: str = "html_content") -> dict:
+    try:
+        validate_signature_template(html_content, field=field)
+    except SignatureTemplateValidationError as exc:
+        return {"valid": False, **exc.to_dict()}
+    return {"valid": True}
+
+
+@app.exception_handler(SignatureTemplateValidationError)
+async def _signature_template_validation_handler(
+    request: Request, exc: SignatureTemplateValidationError
+):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": exc.message,
+            "error_code": "OSW-SIG-011",
+            "validation": exc.to_dict(),
+        },
+        headers=diagnostic_headers("OSW-SIG-011"),
+    )
 
 
 @app.on_event("startup")
@@ -2296,6 +2323,13 @@ async def preview_admin_user_signature(req: AdminOverrideSave, request: Request,
     return {"html": result.html, "rotation_state_changed": False}
 
 
+@app.post("/api/signatures/validate")
+def validate_signature_endpoint(req: SignatureValidateRequest, request: Request):
+    require_signature_user(request)
+    validate_signature_template(req.html_content)
+    return {"valid": True}
+
+
 @app.post("/api/my-signature")
 def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depends(get_db)):
     user = require_signature_user(request)
@@ -2307,6 +2341,7 @@ def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depen
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     if override and override.is_disabled:
         raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator", headers=diagnostic_headers("OSW-SIG-003"))
+    validate_signature_template(req.html_content)
     safe_html = sanitize_signature_html(req.html_content)
     if override:
         override.html_content_source = req.html_content
@@ -2714,6 +2749,8 @@ def save_admin_override(req: AdminOverrideSave, request: Request, db: Session = 
     normalized_email = req.user_email.strip().casefold()
     if normalized_email.count("@") != 1 or any(ch.isspace() for ch in normalized_email):
         raise HTTPException(status_code=422, detail="Invalid email address", headers=diagnostic_headers("OSW-USR-003"))
+    if not req.is_disabled:
+        validate_signature_template(req.html_content)
     safe_html = sanitize_signature_html(req.html_content)
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == normalized_email).first()
     if override:
@@ -4274,10 +4311,14 @@ def update_signature_endpoint(
 ):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
+    user = request.session.get("user") or {}
     try:
         signature = update_signature(
             db, signature_file_store, signature_id, name=payload.name,
-            domain_id=payload.domain_id, domain_ids=payload.domain_ids, is_active=payload.is_active,
+            domain_id=payload.domain_id, domain_ids=payload.domain_ids,
+            is_active=payload.is_active,
+            html_content=payload.html_content,
+            created_by=user.get("email"),
         )
     except SignatureNotFoundError:
         raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
@@ -4376,6 +4417,7 @@ def get_signature_version(
         "created_at": version.created_at,
         "html_content": html_content,
         "is_current": version.id == latest_version_id,
+        "template_validation": _template_validation_status(html_content),
     }
 
 
