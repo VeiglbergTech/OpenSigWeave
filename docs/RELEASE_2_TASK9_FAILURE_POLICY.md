@@ -77,7 +77,7 @@ Docker coverage. None simulate live Mailcow's final SMTP/Milter/DKIM state.
 
 ## Read-only Postfix listener audit — later isolated staging only
 
-Do not change production, WAL-TEST-01, or inbound port 25 as part of this
+Do not change production, OSW-TEST-01, or inbound port 25 as part of this
 task. At a separate approved disposable Mailcow test installation, run
 from its own Docker Compose root:
 

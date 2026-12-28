@@ -77,8 +77,8 @@ All of these endpoints require an authenticated administrator with a current ser
 - `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.
 - `PUT /api/admin/oidc-role-mappings/{mapping_id}` updates a mapping using the same body; `DELETE` removes it and returns HTTP 204.
 - `GET /api/admin/oidc-group-suggestions?provider_id=<id>` optionally retrieves suggestions from configured Authentik API access. Suggestions are never authorization evidence.
-- `GET /api/admin/browser-session-settings` returns `duration_seconds` and `offer_remember_me`.
-- `PUT /api/admin/browser-session-settings` accepts a JSON object with `duration_seconds` (900, 1800, 3600, 28800, 86400, 604800, or 2592000) and boolean `offer_remember_me`. New installations default to 3600 seconds and false.
+- `GET /api/admin/browser-session-settings` (also `/api/admin/local-browser-session-settings`) returns the fixed local one-hour policy, with Remember me disabled. PUT on either endpoint is denied.
+- External Web Interface provider policies are edited through the provider API. Omit `remember_duration_seconds` when `offer_remember_me` is false; attempts to change the dormant value are rejected.
 - `GET /api/session/status` returns HTTP 204 for an authorized portal user, HTTP 401 for a revoked/expired session. It cannot confer a role.
 - `POST /logout` revokes the issuing browser's server-side session entry; other browsers keep their own independently registered sessions.
 

@@ -42,8 +42,9 @@ async function fetch(url, opts={}) {
     const u = new URL(url, 'https://test.example');
     const path = u.pathname;
     calls.push({path, method, body:opts.body});
-    if (path === '/api/admin/browser-session-settings')
-        return response({duration_seconds:3600, offer_remember_me:true});
+    if (path === '/api/admin/local-browser-session-settings')
+        return response({duration_seconds:3600, offer_remember_me:true,
+                         remember_duration_seconds:86400});
     if (path === '/api/admin/oidc-role-mappings/roles') return response(roles);
     if (path === '/api/admin/identity-providers' && method === 'GET') return response(store.providers);
     if (path.startsWith('/api/admin/identity-providers/') && method === 'PUT') {
@@ -105,6 +106,24 @@ async function run() {
     editor.$nextTick=async()=>{};
     await editor.fetchAll();
     assert.equal(editor.mappingRoles.length,5);
+    const policy = editor.form.browser_session_settings;
+    policy.offer_remember_me = true;
+    policy.remember_duration_seconds = 28800;
+    editor.updateProviderStandardDuration({target:{value:"86400"}});
+    assert.equal(policy.remember_duration_seconds,604800);
+    assert.deepEqual(Array.from(editor.providerRememberDurationOptions(),v=>v.value),[604800,2592000]);
+    editor.updateProviderStandardDuration({target:{value:"2592000"}});
+    assert.equal(policy.offer_remember_me,false);
+    assert.equal(editor.providerRememberUnavailable(),true);
+    assert.equal(editor.providerRememberDurationOptions().length,0);
+    editor.updateProviderStandardDuration({target:{value:"900"}});
+    assert.equal(editor.providerRememberUnavailable(),false);
+    assert.equal(policy.offer_remember_me,false);
+    assert.equal(Object.hasOwn(editor.validSessionPolicy(policy),"remember_duration_seconds"),false);
+    editor.updateProviderRememberEnabled({target:{checked:true}});
+    assert.equal(policy.offer_remember_me,true);
+    assert.ok(editor.providerRememberDurationOptions().some(v=>v.value===policy.remember_duration_seconds));
+    assert.equal(editor.validSessionPolicy({duration_seconds:3600,offer_remember_me:true,remember_duration_seconds:3600}),null);
     assert.ok(!calls.some(call=>call.path === '/api/admin/oidc-role-mappings' ||
         call.path === '/api/admin/idp-provisioning-groups'),
         'Group API calls must be lazy until an actual provider is edited');

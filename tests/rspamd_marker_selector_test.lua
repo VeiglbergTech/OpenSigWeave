@@ -1,4 +1,7 @@
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
+for _, name in ipairs({'rspamd_logger','rspamd_http','ucl','rspamd_util'}) do
+  package.loaded[name] = nil
+end
 
 local captured_request = nil
 local registered_callback = nil
@@ -47,7 +50,7 @@ rspamd_config = {
   end,
 }
 
-dofile('rspamd/opensigweave.lua')
+dofile('adapters/mailcow/rspamd/opensigweave.lua')
 assert(type(registered_callback) == 'function', 'plugin callback not registered')
 
 local function text_part(content, html)
@@ -60,14 +63,19 @@ end
 local function run(parts)
   captured_request = nil
   local task = {
-    get_from=function() return {{addr='martin@example.test'}} end,
-    get_user=function() return 'martin@example.test' end,
+    get_from=function() return {{addr='user@example.test'}} end,
+    get_user=function() return 'user@example.test' end,
     get_header_raw=function() return nil end,
     get_header_count=function() return 0 end,
     get_text_parts=function() return parts end,
     get_size=function() return 1024 end,
     get_parts=function() return {} end,
     get_raw_headers=function() return 'From: sender@example.test\r\n' end,
+    get_rawbody=function() return '' end,
+    get_newlines_type=function() return 'crlf' end,
+    set_message=function() return true end,
+    set_milter_reply=function() return true end,
+    set_pre_result=function() return true end,
   }
   assert(registered_callback(task) == true)
   assert(captured_request, 'HTTP request not scheduled')

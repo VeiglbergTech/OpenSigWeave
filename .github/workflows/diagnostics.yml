@@ -6,9 +6,9 @@ on:
   push:
     branches: [dev]
     paths:
-      - "rspamd/opensigweave.lua"
-      - "rspamd/opensigweave_mime.lua"
-      - "rspamd/opensigweave_cid.lua"
+      - "adapters/mailcow/rspamd/opensigweave.lua"
+      - "adapters/mailcow/rspamd/opensigweave_mime.lua"
+      - "adapters/mailcow/rspamd/opensigweave_cid.lua"
       - "scripts/benchmark_rspamd_mime.py"
       - "scripts/verify_rspamd_phase06_integrity.py"
       - "tests/rspamd_mime_bench_case.lua"
@@ -210,7 +210,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install fixture dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
       - name: Build a disposable application and PostgreSQL
         shell: bash
         run: |
@@ -360,7 +360,7 @@ jobs:
       - name: Check JavaScript syntax
         run: node --check tests/benchmark_web.cjs
       - name: Install local-admin hash dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r deploy/requirements.txt
       - name: Install Playwright test client
         run: npm install --no-save --package-lock=false playwright@1.56.0
       - name: Build disposable application and PostgreSQL

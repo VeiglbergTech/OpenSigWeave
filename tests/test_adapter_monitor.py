@@ -14,8 +14,8 @@ from tests.legacy_adapter_release_selection import ReleaseSelection
 
 class AdapterHealthTests(unittest.TestCase):
     def test_private_controller_allowed(self):
-        self.assertEqual(validate_controller_url("http://10.35.12.29:11334"),
-                         "http://10.35.12.29:11334")
+        self.assertEqual(validate_controller_url("http://10.0.0.29:11334"),
+                         "http://10.0.0.29:11334")
 
     def test_public_and_injected_urls_denied(self):
         for bad in ("http://8.8.8.8:11334", "http://127.0.0.1:11334/symbols",

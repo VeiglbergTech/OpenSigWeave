@@ -1,18 +1,25 @@
 # Safe upgrades and recovery – Release 2 candidate
 
+> **Managed source checkouts with osw.sh** use [the unified lifecycle](UNIFIED_LIFECYCLE.md).
+> Use `./osw.sh install --beta` on approved Beta, `./osw.sh update` for the
+> recorded channel and `./osw.sh repair` for the installed revision.
+> Stable deployment and channel changes remain blocked. Separate install.sh
+> and update.sh examples below apply only to older releases or bundles that ship them.
+
+
 > **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
 
 
 > **Deployment automation:** `./install.sh`, `./generate_config.sh` and
 > `./update.sh` are described in [INSTALL_UPDATE.md](INSTALL_UPDATE.md).
 > This document is the Release-2 upgrade/recovery acceptance checklist; it
-> does not authorize changes on WAL-TEST-01, production, or any mail server.
+> does not authorize changes on OSW-TEST-01, production, or any mail server.
 
 **Status:** Candidate procedure, not a production acceptance certificate. Published release deployment path: standalone Docker Compose stack on manually approved `main`, with prebuilt GHCR application image. Unreleased `beta` remains the staging checkout. Do not promote into main during the candidate audit. Keep Mailcow/Rspamd integration disabled in production until the [adapter acceptance matrix](MAILCOW_RSPAMD_INTEGRATION.md) has passed.
 
 **Native HTTPS migration guard:** preserve `opensigweave-tls` (both `server.crt` and `server.key`) in a separately encrypted recovery copy; application profile backups do not automatically include this named volume. Before a staged upgrade verify the chosen host HTTP/HTTPS ports, expected fingerprint and absence of external reverse-proxy interference. Do not silently convert `APP_PORT` or `APP_BIND_ADDRESS`. A successful `./update.sh --check` is not a restore drill. See [NATIVE_HTTPS.md](NATIVE_HTTPS.md).
 
-**Cross-distribution image rollback (Issue #79):** The OSW application's container OS may change without changing the host or Docker volume owners. Before first Tumbleweed rollout, test a real published Debian OSW image with persistent PostgreSQL data, `.idp` secrets, signature assets, backup volume, and native HTTPS certificate/key; replace **only** the application image, verify persistent contents, and test `repair` and reverse image rollback. Old releases must never be forced to parse new hybrid-age or database schemas they do not recognize. Capture a separately verified classic-age or format-compatible backup and all external keys before migration. This drill is **pending** and not implied by source CI.
+**Cross-distribution image rollback (Issue #79) & security release train (Issue #82):** The OSW application's container OS may change without changing the host or Docker volume owners. Before first Tumbleweed rollout, test a real published Debian OSW image with persistent PostgreSQL data, `.idp` secrets, signature assets, backup volume, and native HTTPS certificate/key; replace **only** the application image, verify persistent contents, and test `repair` and reverse image rollback. Old releases must never be forced to parse new hybrid-age or database schemas they do not recognize (`scripts/security_release_train.py rollback-check --target-lacks-pq` verifies archive/identity compatibility before rollback). Capture a separately verified classic-age or format-compatible backup and all external keys before migration. See [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md). This drill is **pending** and not implied by source CI.
 
 ## 1. Preflight and backup
 

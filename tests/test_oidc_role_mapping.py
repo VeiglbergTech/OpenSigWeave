@@ -28,7 +28,7 @@ from admin_import import apply_admin_import, inspect_admin_import
 from core.access_control import Role, managed_login_still_authorized, role_from_session, roles_from_session, has_permission, Capability
 from core.oidc_role_mapping import browser_role_groups_for_roles, resolve_oidc_role, resolve_provider_roles, valid_oidc_groups
 from database import Base
-from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB
+from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB, IdPBrowserSessionPolicyDB
 from signature_storage import SignatureFileStore
 
 
@@ -54,6 +54,10 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
             db.add_all([
                 IdentityProviderDB(id="oidc-one", display_name="One", provider_type="authentik", is_enabled=True),
                 IdentityProviderDB(id="oidc-two", display_name="Two", provider_type="oidc", is_enabled=True),
+                IdPBrowserSessionPolicyDB(provider_id="oidc-one", duration_seconds=3600,
+                                         offer_remember_me=False, remember_duration_seconds=28800),
+                IdPBrowserSessionPolicyDB(provider_id="oidc-two", duration_seconds=3600,
+                                         offer_remember_me=False, remember_duration_seconds=28800),
                 DomainDB(domain_name="example.org", authentication_provider_id="oidc-one", is_active=True),
             ])
 

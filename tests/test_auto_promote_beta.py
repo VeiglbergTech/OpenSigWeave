@@ -56,6 +56,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
         self.assertEqual(workflow_state(runs, TESTS_WORKFLOW), "failed")
 
     def test_postfix_required_only_for_relevant_files(self):
+        self.assertTrue(requires_postfix(["adapters/postfix/milter.py"]))
         self.assertTrue(requires_postfix(["adapters/postfix_milter.py"]))
         self.assertTrue(requires_postfix([".github/workflows/postfix-milter-compat.yml"]))
         self.assertFalse(requires_postfix(["templates/index.html", "README.md"]))
@@ -113,7 +114,7 @@ class AutoPromotionPolicyTests(unittest.TestCase):
         compared = {"status": "ahead", "behind_by": 0, "ahead_by": 2,
                     "merge_base_commit": {"sha": old},
                     "files": [{"filename": "docs/archive.md",
-                               "previous_filename": "adapters/postfix_milter.py",
+                               "previous_filename": "adapters/postfix/milter.py",
                                "status": "renamed"}]}
         with patch("scripts.auto_promote_beta.api", return_value=compared):
             paths = changed_files("VeiglbergTech/OpenSigWeave", old, sha)

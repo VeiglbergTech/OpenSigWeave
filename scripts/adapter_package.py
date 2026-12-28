@@ -29,7 +29,7 @@ SCHEMA = 1
 SEMVER = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
-ENGINE = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:-beta(?:[1-9][0-9]*)?)?\Z")
+ENGINE = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[1-9][0-9]*)?|-sec[1-9][0-9]*)?\Z")
 CHANNELS = ("stable", "beta")
 MAX_MANIFEST = 64 * 1024
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -37,6 +37,28 @@ MAX_UNPACKED = 16 * 1024 * 1024
 MAX_FILE = 1024 * 1024
 MAX_METADATA_LIFETIME = 90 * 86400
 ASSETS = (
+    "adapters/mailcow/mailcow_acl_trust.py",
+    "adapters/mailcow/mailcow_compose_snapshot.py",
+    "adapters/mailcow/mailcow_lifecycle.py",
+    "adapters/mailcow/mailcow_policy_mount.py",
+    "adapters/mailcow/mailcow_rspamd_runtime.py",
+    "adapters/mailcow/mailcow_setup.py",
+    "adapters/mailcow/rspamd/opensigweave.lua",
+    "adapters/mailcow/rspamd/opensigweave_cid.lua",
+    "adapters/mailcow/rspamd/opensigweave_domain_policy.lua",
+    "adapters/mailcow/rspamd/opensigweave_mime.lua",
+    "adapters/mailcow/sync_domain_policy.py",
+    "scripts/adapter_distribution.py",
+    "scripts/adapter_lock.py",
+    "scripts/adapter_package.py",
+    "scripts/adapter_trust.py",
+    "scripts/osw_adapter.py",
+)
+RUNTIME_MODULES = tuple(name for name in ASSETS if name.endswith(".py"))
+# Source paths from schema-1 releases published before the adapter layout
+# refactor. These names are accepted only while recognizing existing staged
+# release directories during full uninstall; current manifests cannot use them.
+LEGACY_ASSETS = (
     "rspamd/opensigweave.lua",
     "rspamd/opensigweave_cid.lua",
     "rspamd/opensigweave_domain_policy.lua",
@@ -45,14 +67,19 @@ ASSETS = (
     "scripts/adapter_lock.py",
     "scripts/adapter_package.py",
     "scripts/adapter_trust.py",
+    "scripts/mailcow_acl_trust.py",
+    "scripts/mailcow_compose_snapshot.py",
     "scripts/mailcow_lifecycle.py",
     "scripts/mailcow_policy_mount.py",
+    "scripts/mailcow_rspamd_runtime.py",
     "scripts/mailcow_setup.py",
     "scripts/osw_adapter.py",
     "scripts/sync_domain_policy.py",
 )
 PROFILE_FIELDS = ("os_id", "os_version", "architecture", "python",
                   "systemd", "compose", "mailcow", "rspamd", "engine_version")
+RSPAMD_REQUIRED_CAPABILITIES = frozenset({"rspamadm_configtest"})
+RSPAMD_ALLOWED_CAPABILITIES = RSPAMD_REQUIRED_CAPABILITIES | {"opensigweave_module_loaded"}
 MANIFEST_FIELDS = {
     "schema_version", "repository", "adapter_type", "adapter_version",
     "manager_version", "channel", "release_id", "source_commit", "sequence",
@@ -124,6 +151,21 @@ def _profile(profile: object, *, evidence: bool) -> None:
         raise PackageError("COMPATIBILITY_EVIDENCE_REQUIRED")
 
 
+def detected_profile(detected: dict) -> dict:
+    """Validate host facts and the minimum local Rspamd runtime evidence."""
+    if not isinstance(detected, dict):
+        raise PackageError("INVALID_COMPATIBILITY_PROFILE")
+    profile = {field: detected.get(field) for field in PROFILE_FIELDS}
+    _profile(profile, evidence=False)
+    capabilities = detected.get("rspamd_capabilities")
+    if (not isinstance(capabilities, (list, tuple))
+            or any(not isinstance(value, str) for value in capabilities)
+            or not set(capabilities).issubset(RSPAMD_ALLOWED_CAPABILITIES)
+            or not RSPAMD_REQUIRED_CAPABILITIES.issubset(capabilities)):
+        raise PackageError("UNQUALIFIED_RSPAMD_RUNTIME")
+    return profile
+
+
 def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str | None = None,
                       expected_release: str | None = None) -> None:
     if not isinstance(m, dict) or not MANIFEST_FIELDS <= set(m) or set(m) - MANIFEST_FIELDS - {"bootstrap"}:
@@ -185,9 +227,9 @@ def validate_manifest(m: dict, *, now: int | None = None, expected_channel: str 
 
 
 def require_compatible(manifest: dict, detected: dict) -> None:
-    """Exact profiles only until actual testing establishes broader ranges."""
-    _profile(detected, evidence=False)
-    if not any(all(row[k] == detected[k] for k in PROFILE_FIELDS)
+    """Keep exact host/Engine profiles; qualify Rspamd from runtime evidence."""
+    profile = detected_profile(detected)
+    if not any(all(row[k] == profile[k] for k in PROFILE_FIELDS if k != "rspamd")
                for row in manifest["compatibility"]["profiles"]):
         raise PackageError("UNTESTED_HOST_OR_ENGINE_COMBINATION")
 

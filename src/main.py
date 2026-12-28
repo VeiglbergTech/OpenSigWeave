@@ -23,10 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator, field_valida
 from typing import List, Optional, Literal
 
 from dotenv import load_dotenv
+from core.oidc_logout import correlation_hash, validate_logout_token, revoke_logout_event
+from core.pending_browser_auth import (
+    start_pending_authentication, consume_pending_authentication, safe_return_path,
+)
 from core.browser_session import (
     BrowserSessionMiddleware, MAX_SESSION_SECONDS, SESSION_DURATIONS,
-    read_browser_settings, finish_browser_login, browser_session_allowed,
-    browser_session_record_valid, revoke_browser_session,
+    read_browser_settings, read_provider_session_policy, session_policy_for_user,
+    finish_browser_login, browser_session_allowed,
+    browser_session_record_valid, revoke_browser_session, constrain_issued_sessions,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -44,13 +49,13 @@ from database import get_db, SessionLocal
 from models import DomainDB, UserOverrideDB, SignatureDB, SignatureDomainDB, SignatureVersionDB, SignatureRuleDB, SignatureRuleConditionDB, IdentityCacheDB, SignatureGroupDB, SignatureGroupDomainDB, SignatureGroupMemberDB, GroupSelectionStateDB, SignatureScheduleDB, BrandingSettingsDB
 from rate_limiter import RateLimitMiddleware
 
-from signature_renderer import render_signature_template, prepare_group_placeholders, strip_group_placeholders
+from signature_renderer import render_signature_template, prepare_group_placeholders, strip_group_placeholders, validate_signature_template, SignatureTemplateValidationError
 from identity.providers.authentik import AuthentikAttributeProvider
 from identity.providers.base import IdentityProviderUnavailable
 from identity.attributes import IdentityAttributes
 from core.domain_fallbacks import validate_fallback_values
 from identity.registry import IdentityProviderRegistry, ProviderConfigError
-from models import IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, BrowserSessionSettingsDB
+from models import (IdentityProviderDB, SystemSetupDB, LocalAdminDB, OIDCGroupRoleMappingDB, IdPProvisioningGroupDB, IdPBrowserSessionPolicyDB, BrowserSessionDB, PendingBrowserAuthenticationDB)
 from core.adapter_monitor import MAIL_SERVERS, validate_controller_url
 from fastapi.exceptions import RequestValidationError
 from core import adapter_setup_errors as setup_errors
@@ -100,7 +105,7 @@ from core.branding import (
     BUILTIN_LOGO_PATH,
     BUILTIN_FAVICON_PATH,
 )
-from signature_catalog import SignatureNotFoundError, SignatureVersionNotFoundError, add_signature_version, create_signature, restore_signature_version, update_signature
+from signature_catalog import DuplicateSignatureNameError, SignatureNotFoundError, SignatureVersionNotFoundError, add_signature_version, create_signature, restore_signature_version, update_signature
 from signature_storage import SignatureFileStore, SignatureStorageError, MAX_SIGNATURE_IMAGE_BYTES, DEFAULT_SIGNATURE_IMAGE_BYTES
 from signature_deletion import (
     inspect_signature_deletion, delete_signature_with_cleanup,
@@ -300,9 +305,13 @@ class SignatureUpdateRequest(NoLegacySignatureSelectionRequest):
     domain_id: Optional[int] = None
     domain_ids: Optional[List[int]] = None
     is_active: bool = True
+    html_content: Optional[str] = Field(default=None, min_length=1, max_length=65536)
 
 class SignatureVersionCreateRequest(NoLegacySignatureSelectionRequest):
     html_content: str = Field(min_length=1, max_length=65536)
+
+class SignatureValidateRequest(BaseModel):
+    html_content: str = Field(max_length=65536)
 
 class SignatureRuleConditionRequest(BaseModel):
     kind: Literal[
@@ -464,6 +473,29 @@ app = FastAPI(title="OpenSigWeave API", version="1.0.0", docs_url=None, redoc_ur
 app.add_exception_handler(RequestValidationError, setup_errors.validation)
 
 
+def _template_validation_status(html_content: str, *, field: str = "html_content") -> dict:
+    try:
+        validate_signature_template(html_content, field=field)
+    except SignatureTemplateValidationError as exc:
+        return {"valid": False, **exc.to_dict()}
+    return {"valid": True}
+
+
+@app.exception_handler(SignatureTemplateValidationError)
+async def _signature_template_validation_handler(
+    request: Request, exc: SignatureTemplateValidationError
+):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": exc.message,
+            "error_code": "OSW-SIG-011",
+            "validation": exc.to_dict(),
+        },
+        headers=diagnostic_headers("OSW-SIG-011"),
+    )
+
+
 @app.on_event("startup")
 def recover_interrupted_signature_deletions():
     """Reconcile quarantined HTML with committed SQL before serving requests."""
@@ -608,7 +640,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Enforce a strict script policy on password and first-run setup pages.
         # The interactive CKEditor/Alpine portal stays report-only until its
         # dynamic styles and CSP-compatible controls are regression-tested.
-        if request.url.path in {"/login", "/setup"}:
+        if request.url.path in {"/login", "/login/stay-signed-in", "/setup"}:
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; script-src 'self'; script-src-attr 'none'; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -660,7 +692,10 @@ def _browser_policy_with_remember_setting(user: dict) -> tuple[bool, bool]:
     other ASGI requests from completing and returning their connections.
     """
     with SessionLocal() as db:
-        settings = read_browser_settings(db)
+        try:
+            settings = session_policy_for_user(db, user)
+        except ValueError:
+            return False, False  # Deleted/disabled IdP never inherits local policy.
         valid = (browser_session_allowed(user, settings)
                  and browser_session_record_valid(db, user))
         return valid, settings["offer_remember_me"]
@@ -687,8 +722,8 @@ class BrowserSessionPolicyGuardMiddleware(BaseHTTPMiddleware):
                     valid, offer_remember_me = await to_thread.run_sync(
                         _browser_policy_with_remember_setting, user
                     )
-                    if valid and not offer_remember_me:
-                        request.session.pop("remember_me", None)
+                    # Remember-me deactivation is enforced by the current
+                    # shorter policy, without changing any issued expiry.
                 except SQLAlchemyError as exc:
                     logger.error("Browser session policy unavailable (%s)", type(exc).__name__)
                     return JSONResponse({"detail": "Session verification unavailable"}, status_code=503, headers=diagnostic_headers("OSW-AUTH-004"))
@@ -989,7 +1024,8 @@ def required_admin_capability(path: str, method: str = "GET") -> AccessCapabilit
     if path.startswith(("/api/admin/exports", "/api/admin/imports")):
         return AccessCapability.IMPORT_EXPORT
     if path.startswith(("/api/admin/identity-providers", "/api/admin/oidc-",
-                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-")):
+                        "/api/admin/idp-provisioning-", "/api/admin/browser-session-",
+                        "/api/admin/local-browser-session-settings")):
         return AccessCapability.PROVIDER_CONFIG
     # User-directory enumeration, identity settings, mail adapters, branding,
     # domains and unknown admin endpoints stay exclusive to full admins.
@@ -1072,15 +1108,11 @@ def login_page(request: Request, error: bool = False, status_code: int = 200, db
         "has_custom_logo": False,
         "has_custom_favicon": False,
     }
-    session_settings = read_browser_settings(db)
-    duration_minutes = session_settings["duration_seconds"] // 60
     return templates.TemplateResponse(request, "login.html", {
         "request": request,
         "csrf_token": csrf_token,
         "error": error,
         "oidc_providers": configured_login_providers(db),
-        "offer_remember_me": session_settings["offer_remember_me"],
-        "session_duration_minutes": duration_minutes,
         **brand,
     }, status_code=status_code)
 
@@ -1229,15 +1261,131 @@ async def submit_browser_admin_setup(request: Request, db: Session = Depends(get
         "groups": ["signature-admins", "signature-users"],
         "attributes": {}, "auth_source": "local",
     }
-    finish_browser_login(request.session, read_browser_settings(db), db=db)
+    return _finish_authenticated_signin(request, db, redirect_path="/admin/system")
+
+
+def _finish_authenticated_signin(request: Request, db: Session, *, redirect_path: str = "/"):
+    """All sign-in methods finalize through one server-verified policy."""
+    identity = request.session.get("user")
+    if not isinstance(identity, dict) or not session_is_active(identity):
+        raise ValueError("No verified browser login")
+    settings = session_policy_for_user(db, identity)
+    redirect_path = safe_return_path(redirect_path)
+    if settings["offer_remember_me"]:
+        start_pending_authentication(request.session, db, identity, session_secret,
+                                     redirect_path=redirect_path)
+        return RedirectResponse("/login/stay-signed-in", status_code=303)
+    request.session.clear()
+    request.session["user"] = identity
+    finish_browser_login(request.session, settings, db=db)
     request.session["csrf_token"] = secrets.token_urlsafe(32)
-    return RedirectResponse(url="/admin/system", status_code=303)
+    return RedirectResponse(redirect_path, status_code=303)
+
+
+@app.get("/login/stay-signed-in")
+async def stay_signed_in_page(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    ticket = request.session.get("pending_browser_auth")
+    csrf = request.session.get("pending_browser_csrf")
+    if not isinstance(ticket, str) or not isinstance(csrf, str):
+        return RedirectResponse("/login", status_code=303)
+    try:
+        from models import PendingBrowserAuthenticationDB
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None or row.expires_at <= int(datetime.now(timezone.utc).timestamp()):
+            raise ValueError("Pending authentication expired")
+        settings = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if not settings["offer_remember_me"]:
+            # Changed while the user was answering: require a fresh login rather
+            # than silently granting a new, unrequested session duration.
+            raise ValueError("The session policy has changed")
+    except (ValueError, UnicodeError):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+    def duration_label(seconds):
+        if seconds >= 86400:
+            days = seconds // 86400
+            return f"{days} day" + ("s" if days != 1 else "")
+        if seconds >= 3600:
+            hours = seconds // 3600
+            return f"{hours} hour" + ("s" if hours != 1 else "")
+        minutes = seconds // 60
+        return f"{minutes} minute" + ("s" if minutes != 1 else "")
+    return templates.TemplateResponse(request, "stay_signed_in.html", {
+        "request": request, "csrf_token": csrf,
+        "standard_duration": duration_label(settings["duration_seconds"]),
+        "remember_duration": duration_label(settings["remember_duration_seconds"]),
+        **branding_context(db),
+    }, headers={"Cache-Control": "no-store, private"})
+
+
+@app.post("/login/stay-signed-in")
+async def stay_signed_in_submit(request: Request, db: Session = Depends(get_db)):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(status_code=415, detail="Invalid confirmation form")
+    raw = await request.body()
+    if len(raw) > 2048:
+        raise HTTPException(status_code=413, detail="Confirmation form too large")
+    try:
+        parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=4)
+        if any(len(v) != 1 for v in parsed.values()):
+            raise ValueError("Repeated confirmation field")
+        csrf = parsed.get("csrf_token", [""])[0]
+        selection = parsed.get("selection", [""])[0]
+        # Verify the pending browser binding and CSRF before granting access.
+        ticket = request.session.get("pending_browser_auth")
+        from models import PendingBrowserAuthenticationDB
+        if not isinstance(ticket, str):
+            raise ValueError("No pending authentication")
+        row = db.get(PendingBrowserAuthenticationDB,
+                     hashlib.sha256(ticket.encode("ascii")).hexdigest())
+        if row is None:
+            raise ValueError("Pending authentication not found")
+        policy = read_provider_session_policy(db, row.auth_source, row.auth_provider_id)
+        if selection == "remember" and not policy["offer_remember_me"]:
+            raise ValueError("Extended session is no longer available")
+        identity, redirect_path, remember = consume_pending_authentication(
+            request.session, db, session_secret, csrf, selection, commit=False)
+        if identity.get("auth_source") in {"ldap", "oidc"}:
+            if not managed_login_still_authorized(db, identity):
+                raise ValueError("Identity provider authorization changed")
+        # Re-read in case the policy changed during the pending request.
+        policy = session_policy_for_user(db, identity)
+        if remember and not policy["offer_remember_me"]:
+            raise ValueError("Extended session disabled")
+        request.session["user"] = identity
+        finish_browser_login(request.session, policy, db=db, remember=remember)
+        request.session["csrf_token"] = secrets.token_urlsafe(32)
+        return RedirectResponse(redirect_path, status_code=303)
+    except (ValueError, UnicodeError, KeyError, TypeError):
+        db.rollback()
+        # A failed confirmation requires a fresh login, even if the issuance
+        # transaction rolled back after successfully consuming the ticket.
+        if isinstance(locals().get("ticket"), str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            from models import PendingBrowserAuthenticationDB
+            db.query(PendingBrowserAuthenticationDB).filter(
+                PendingBrowserAuthenticationDB.token_hash == hashlib.sha256(ticket.encode("ascii")).hexdigest()
+            ).delete(synchronize_session=False)
+            db.commit()
+        request.session.clear()
+        reference = new_reference()
+        logger.warning("Pending authentication rejected: code=OSW-AUTH-003 reference=%s", reference)
+        return RedirectResponse("/login?error=authentication_failed", status_code=303,
+                                headers={**diagnostic_headers("OSW-AUTH-003"),
+                                         "X-OSW-Correlation-ID": reference,
+                                         "Cache-Control": "no-store, private"})
 
 
 @app.get("/login")
 async def login(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse(url="/", status_code=303)
+    if request.session.get("pending_browser_auth"):
+        return RedirectResponse(url="/login/stay-signed-in", status_code=303)
     if _web_admin_setup_pending(db):
         return RedirectResponse("/setup", status_code=303)
     return login_page(
@@ -1256,12 +1404,7 @@ async def managed_oidc_login(provider_id: str, request: Request, db: Session = D
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
     try:
         client, config = managed_oidc_client(provider_id)
-        settings = read_browser_settings(db)
-        remember = (settings["offer_remember_me"]
-                    and getattr(request, "query_params", {}).get("remember_me") == "1")
         request.session["pending_managed_login"] = {"provider_id": provider_id}
-        if remember:
-            request.session["pending_managed_login"]["remember_me"] = True
         return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
     except Exception as exc:
         logger.warning("Managed OIDC sign-in could not start (%s)", type(exc).__name__)
@@ -1278,8 +1421,6 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     except (UnicodeDecodeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid login form")
     form = {key: values[0] for key, values in form_data.items() if values}
-    session_settings = read_browser_settings(db)
-    remember_requested = bool(session_settings["offer_remember_me"] and form.get("remember_me") == "on")
     expected_csrf = request.session.pop("login_csrf", None)
     supplied_csrf = form.get("csrf_token", "")
     if (
@@ -1315,9 +1456,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             "auth_source": "local",
             "issued_at": int(datetime.now(timezone.utc).timestamp()),
         }
-        finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
-        return RedirectResponse(url="/", status_code=303)
+        return _finish_authenticated_signin(request, db)
 
     email_domain = submitted_email.rsplit("@", 1)[1]
     domain = db.query(DomainDB).filter(func.lower(DomainDB.domain_name) == email_domain).first()
@@ -1367,16 +1506,13 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
                 "auth_provider_id": provider_id,
                 "issued_at": int(datetime.now(timezone.utc).timestamp()),
             }
-            finish_browser_login(request.session, session_settings, db=db, remember=remember_requested)
-            request.session["csrf_token"] = secrets.token_urlsafe(32)
-            return RedirectResponse(url="/", status_code=303)
+            return _finish_authenticated_signin(request, db)
         if provider_meta.provider_type in {"authentik", "oidc"}:
             try:
                 client, config = managed_oidc_client(provider_id)
                 request.session["pending_managed_login"] = {
                     "email": submitted_email,
                     "provider_id": provider_id,
-                    **({"remember_me": True} if remember_requested else {}),
                 }
                 return await client.authorize_redirect(request, config["OIDC_REDIRECT_URI"])
             except Exception as exc:
@@ -1490,14 +1626,10 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
             "attributes": safe_attributes,
             "auth_source": "oidc",
             "auth_provider_id": provider_id,
+            "oidc_subject_hash": correlation_hash(user["sub"]),
+            "oidc_sid_hash": correlation_hash(user["sid"]) if user.get("sid") else None,
             "issued_at": issued_at,
-            "auth_expires_at": expires_at,
         }
-        finish_browser_login(
-            request.session, read_browser_settings(db), db=db,
-            remember=pending.get("remember_me") is True,
-        )
-        request.session["csrf_token"] = secrets.token_urlsafe(32)
     except Exception as exc:
         logger.warning(
             "Managed OIDC callback rejected for provider %s (reason=%s, type=%s)",
@@ -1505,7 +1637,37 @@ async def managed_oidc_callback(provider_id: str, request: Request, db: Session 
         )
         request.session.clear()
         return RedirectResponse(url="/login?error=authentication_failed", status_code=303)
-    return RedirectResponse(url="/", status_code=303)
+    return _finish_authenticated_signin(request, db)
+
+
+@app.post("/auth/{provider_id}/backchannel-logout")
+async def oidc_backchannel_logout(provider_id: str, request: Request, db: Session = Depends(get_db)):
+    """Unauthenticated transport; the signed logout token authenticates the IdP."""
+    try:
+        provider = db.get(IdentityProviderDB, provider_id)
+        if provider is None or not provider.is_enabled or provider.provider_type not in {"oidc", "authentik"}:
+            raise ValueError("Unknown logout provider")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise ValueError("Invalid logout content type")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 20000:
+                raise ValueError("Logout request too large")
+        form = parse_qs(raw.decode("utf-8"), strict_parsing=True, max_num_fields=1)
+        if set(form) != {"logout_token"} or len(form["logout_token"]) != 1:
+            raise ValueError("Invalid logout form")
+        client, config = managed_oidc_client(provider_id)
+        metadata = await client.load_server_metadata()
+        jwks = await client.fetch_jwk_set()
+        event = validate_logout_token(form["logout_token"][0], metadata, jwks, config["OIDC_CLIENT_ID"])
+        revoke_logout_event(db, provider_id, event)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("OIDC logout rejected (%s)", type(exc).__name__)
+        return JSONResponse({"error": "invalid_request"}, status_code=400,
+                            headers={**diagnostic_headers("OSW-REQ-001"), "Cache-Control": "no-store"})
+    return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 
 app.add_api_route("/auth/{provider_id}", managed_oidc_callback, methods=["GET"], name="managed_oidc_callback")
@@ -1755,10 +1917,111 @@ def read_domains(request: Request, db: Session = Depends(get_db)):
         for item in domains
     ]
 
+def _authorize_adapter_request(
+    db: Session,
+    x_engine_key: Optional[str],
+    *,
+    required_scope: str,
+    adapter_id: Optional[str] = None,
+):
+    """Authenticate an adapter via per-adapter credential (preferred) or legacy ENGINE_API_KEY."""
+    from core.adapter_registration import verify_adapter_credential
+    cred = verify_adapter_credential(
+        db,
+        x_engine_key,
+        required_scope=required_scope,
+        adapter_id=adapter_id,
+    )
+    if cred is not None:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+        return "adapter", cred
+    if ENGINE_API_KEY and hmac.compare_digest(
+        (x_engine_key or "").encode("utf-8"),
+        ENGINE_API_KEY.encode("utf-8"),
+    ):
+        return "legacy", None
+    return None, None
+
+
+class AdapterRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(min_length=32, max_length=256)
+    target_root: Optional[str] = Field(default=None, max_length=512)
+    adapter_type: str = Field(default="mailcow_rspamd", max_length=32)
+
+
+@app.post("/api/v1/adapter/register")
+def register_adapter(
+    payload: AdapterRegisterRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Atomically redeem a short-lived single-use registration token for dedicated adapter credentials."""
+    from core.adapter_registration import RegistrationError, redeem_registration_token
+    response.headers["Cache-Control"] = "no-store, private"
+    try:
+        cred, raw_secret = redeem_registration_token(
+            db,
+            payload.token,
+            target_root=payload.target_root,
+            adapter_type=payload.adapter_type,
+        )
+        db.commit()
+    except RegistrationError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.message,
+            headers=diagnostic_headers(exc.code),
+        ) from None
+    return {
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+        "adapter_credential": raw_secret,
+        "adapter_type": cred.adapter_type,
+        "target_root": cred.target_root,
+    }
+
+
+@app.post("/api/v1/adapter/revoke")
+def self_revoke_adapter(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Allow an adapter to revoke only its own dedicated credential during uninstall --all."""
+    from core.adapter_registration import self_revoke_adapter_credential
+    response.headers["Cache-Control"] = "no-store, private"
+    cred = self_revoke_adapter_credential(db, x_engine_key)
+    if cred is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or already revoked adapter credential",
+            headers=diagnostic_headers("OSW-ADP-027"),
+        )
+    db.commit()
+    return {
+        "revoked": True,
+        "adapter_id": cred.adapter_id,
+        "credential_id": cred.id,
+    }
+
+
 @app.get("/api/v1/engine/compatibility")
-def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_compatibility(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Minimal authenticated release facts for adapter compatibility checks."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:compatibility", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     tag, revision, _ = engine_identity()
     if not tag:
@@ -1769,10 +2032,17 @@ def engine_adapter_compatibility(response: Response, x_engine_key: Optional[str]
 
 
 @app.get("/api/v1/engine/adapter-manifest")
-def engine_adapter_manifest(response: Response, x_engine_key: Optional[str] = Header(None)):
+def engine_adapter_manifest(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Authenticated source inventory; staged, not an installation authorization."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:manifest", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.adapter_build_manifest import load_build_manifest
     try:
@@ -1794,11 +2064,17 @@ def _desired_mailcow_config(row):
 
 
 @app.get("/api/v1/engine/adapter-config")
-def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Header(None),
-                          db: Session = Depends(get_db)):
+def engine_adapter_config(
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Read desired configuration only; never return the shared API key."""
-    if not ENGINE_API_KEY or not hmac.compare_digest(
-            (x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:config", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     try:
         config = _desired_mailcow_config(db.get(SystemSetupDB, 1))
@@ -1809,11 +2085,18 @@ def engine_adapter_config(response: Response, x_engine_key: Optional[str] = Head
 
 
 @app.post("/api/v1/engine/adapter-status")
-async def report_adapter_status(request: Request, response: Response,
-                                x_engine_key: Optional[str] = Header(None),
-                                db: Session = Depends(get_db)):
+async def report_adapter_status(
+    request: Request,
+    response: Response,
+    x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
+    db: Session = Depends(get_db),
+):
     """Bounded self-report only; never execute host actions or grant mailflow proof."""
-    if not ENGINE_API_KEY or not hmac.compare_digest((x_engine_key or "").encode("utf-8"), ENGINE_API_KEY.encode("utf-8")):
+    auth_kind, cred = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:status", adapter_id=x_adapter_id
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     # Authenticate before parsing and never echo invalid report values.
     try:
@@ -1832,6 +2115,8 @@ async def report_adapter_status(request: Request, response: Response,
             raise HTTPException(status_code=409, detail="Mailcow adapter not configured", headers=diagnostic_headers("OSW-ADP-012"))
         try:
             settings = host_settings(row.adapter_bootstrap)
+            if cred is not None and cred.target_root != settings.root:
+                raise ValueError("Adapter credential target root mismatch")
             now = datetime.now(timezone.utc).timestamp()
             if isinstance(report, RuntimeReport):
                 record, status = receive_runtime(row.adapter_status_report, report,
@@ -1857,11 +2142,14 @@ def download_domain_failure_policy(
     request: Request,
     response: Response,
     x_engine_key: Optional[str] = Header(None),
+    x_adapter_id: Optional[str] = Header(None, alias="X-Adapter-Id"),
     db: Session = Depends(get_db),
 ):
     """Authenticated, no-store snapshot for mailserver-local fail-open exemptions."""
-    authorized_adapter = bool(ENGINE_API_KEY) and hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY)
-    if not authorized_adapter and not is_admin_user(request):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:policy", adapter_id=x_adapter_id
+    )
+    if not auth_kind and not is_admin_user(request):
         raise HTTPException(status_code=401, detail="Unauthorized", headers=diagnostic_headers("OSW-ADP-017"))
     from core.domain_failure_policy import build_snapshot
     response.headers["Cache-Control"] = "no-store, private"
@@ -2035,6 +2323,13 @@ async def preview_admin_user_signature(req: AdminOverrideSave, request: Request,
     return {"html": result.html, "rotation_state_changed": False}
 
 
+@app.post("/api/signatures/validate")
+def validate_signature_endpoint(req: SignatureValidateRequest, request: Request):
+    require_signature_user(request)
+    validate_signature_template(req.html_content)
+    return {"valid": True}
+
+
 @app.post("/api/my-signature")
 def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depends(get_db)):
     user = require_signature_user(request)
@@ -2046,6 +2341,7 @@ def save_my_signature(req: OverrideUpdate, request: Request, db: Session = Depen
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == email).first()
     if override and override.is_disabled:
         raise HTTPException(status_code=403, detail="Your personal signature has been disabled by an administrator", headers=diagnostic_headers("OSW-SIG-003"))
+    validate_signature_template(req.html_content)
     safe_html = sanitize_signature_html(req.html_content)
     if override:
         override.html_content_source = req.html_content
@@ -2109,27 +2405,41 @@ class BrowserSessionSettingsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000]
     offer_remember_me: bool
+    # Optional only for existing two-field API clients. New Web Interface
+    # forms always submit the third duration explicitly.
+    remember_duration_seconds: Literal[900, 1800, 3600, 28800, 86400, 604800, 2592000] | None = None
+
+    @model_validator(mode="after")
+    def check_remember_duration(self):
+        if (self.offer_remember_me and self.remember_duration_seconds is not None
+                and self.remember_duration_seconds <= self.duration_seconds):
+            raise ValueError("Remember me duration must exceed the standard session duration")
+        return self
 
 
-@app.get("/api/admin/browser-session-settings")
+def _compatible_remember_duration(standard: int, extended: int | None,
+                                  previous: int | None) -> int:
+    if extended is not None:
+        return extended
+    if previous in SESSION_DURATIONS and previous > standard:
+        return previous
+    return next((v for v in SESSION_DURATIONS if v > standard), standard)
+
+
+@app.get("/api/admin/local-browser-session-settings")
+@app.get("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def get_browser_session_settings(request: Request, db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
     return read_browser_settings(db)
 
 
-@app.put("/api/admin/browser-session-settings")
+@app.put("/api/admin/local-browser-session-settings")
+@app.put("/api/admin/browser-session-settings")  # Legacy endpoint: now local-only
 def set_browser_session_settings(payload: BrowserSessionSettingsInput, request: Request,
                                  db: Session = Depends(get_db)):
     _oidc_mapping_admin(request)
-    row = db.get(BrowserSessionSettingsDB, 1)
-    if row is None:
-        row = BrowserSessionSettingsDB(id=1)
-        db.add(row)
-    row.duration_seconds = payload.duration_seconds
-    row.offer_remember_me = payload.offer_remember_me
-    db.commit()
-    return read_browser_settings(db)
-
+    # Retain the legacy route and RBAC/CSRF checks, but accept no writes.
+    raise HTTPException(status_code=403, detail="Local administrator session policy is fixed")
 
 @app.get("/api/admin/oidc-group-suggestions")
 async def oidc_group_suggestions(request: Request, provider_id: str,
@@ -2439,6 +2749,8 @@ def save_admin_override(req: AdminOverrideSave, request: Request, db: Session = 
     normalized_email = req.user_email.strip().casefold()
     if normalized_email.count("@") != 1 or any(ch.isspace() for ch in normalized_email):
         raise HTTPException(status_code=422, detail="Invalid email address", headers=diagnostic_headers("OSW-USR-003"))
+    if not req.is_disabled:
+        validate_signature_template(req.html_content)
     safe_html = sanitize_signature_html(req.html_content)
     override = db.query(UserOverrideDB).filter(func.lower(UserOverrideDB.user_email) == normalized_email).first()
     if override:
@@ -2526,7 +2838,13 @@ def list_identity_providers(request: Request, db: Session = Depends(get_db)):
             "id": row.id, "display_name": row.display_name, "provider_type": row.provider_type,
             "is_enabled": row.is_enabled, "settings": {}, "secret_configured": False,
         }
-        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk})
+        policy = db.get(IdPBrowserSessionPolicyDB, row.id)
+        result.append({**safe, "is_enabled": row.is_enabled, "configured": row.id in disk,
+                       "browser_session_settings": {
+                           "duration_seconds": policy.duration_seconds if policy else 3600,
+                           "offer_remember_me": policy.offer_remember_me if policy else False,
+                           "remember_duration_seconds": policy.remember_duration_seconds if policy else 28800,
+                       }})
     return result
 
 
@@ -2536,6 +2854,52 @@ class IdentityProviderCreateRequest(BaseModel):
     provider_type: Literal["authentik", "oidc", "ldap"]
     settings: dict = Field(default_factory=dict)
     is_enabled: bool = True
+    configuration_section: Literal["web", "provisioning"] | None = None
+    browser_session_settings: BrowserSessionSettingsInput | None = None
+
+    @model_validator(mode="after")
+    def enforce_editor_boundary(self):
+        if self.browser_session_settings is not None and self.configuration_section != "web":
+            raise ValueError("Browser session settings belong exclusively to Web Interface")
+        return self
+
+
+def _write_provider_browser_policy(db: Session, provider_id: str,
+                                   policy: BrowserSessionSettingsInput | None):
+    row = db.query(IdPBrowserSessionPolicyDB).filter(
+        IdPBrowserSessionPolicyDB.provider_id == provider_id).with_for_update().one_or_none()
+    if row is None:
+        row = IdPBrowserSessionPolicyDB(provider_id=provider_id, duration_seconds=3600,
+                                         offer_remember_me=False, remember_duration_seconds=28800)
+        db.add(row)
+    if policy is not None:
+        row.duration_seconds = policy.duration_seconds
+        row.offer_remember_me = policy.offer_remember_me
+        if not policy.offer_remember_me:
+            # Disabled means the dormant value cannot be written. The UI omits
+            # it entirely; legacy clients may echo the unchanged stored value.
+            if (policy.remember_duration_seconds is not None
+                    and policy.remember_duration_seconds != row.remember_duration_seconds):
+                raise HTTPException(status_code=422, detail="Remember me duration is read-only when disabled")
+            extended = row.remember_duration_seconds
+        else:
+            extended = _compatible_remember_duration(
+                policy.duration_seconds, policy.remember_duration_seconds,
+                row.remember_duration_seconds)
+        if policy.offer_remember_me and extended <= policy.duration_seconds:
+            raise HTTPException(status_code=422, detail="Remember me requires a longer duration")
+        row.remember_duration_seconds = extended
+        for source in ("ldap", "oidc"):
+            constrain_issued_sessions(db, source, provider_id, policy.duration_seconds,
+                                      policy.offer_remember_me, extended)
+
+
+def _revoke_provider_sessions(db: Session, provider_id: str):
+    db.query(BrowserSessionDB).filter(BrowserSessionDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
+    db.query(PendingBrowserAuthenticationDB).filter(
+        PendingBrowserAuthenticationDB.auth_provider_id == provider_id).delete(
+        synchronize_session=False)
 
 
 @app.post("/api/admin/identity-providers", status_code=201)
@@ -2544,10 +2908,18 @@ def create_identity_provider(payload: IdentityProviderCreateRequest, request: Re
     if db.get(IdentityProviderDB, payload.id): raise HTTPException(status_code=409, detail="Identity provider already exists", headers=diagnostic_headers("OSW-IDP-013"))
     try: item = identity_provider_registry.save(payload.id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
-    db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"], provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
-    try: db.commit()
+    try:
+        # Persist the parent before inserting the policy's foreign-key row.
+        # Both rows are committed (or rolled back) in one transaction.
+        db.add(IdentityProviderDB(id=item["id"], display_name=item["display_name"],
+                                  provider_type=item["provider_type"], is_enabled=item["is_enabled"]))
+        db.flush()
+        _write_provider_browser_policy(db, payload.id, payload.browser_session_settings)
+        db.commit()
     except Exception:
-        db.rollback(); identity_provider_registry.delete(payload.id); raise
+        db.rollback()
+        identity_provider_registry.delete(payload.id)
+        raise
     return item
 
 
@@ -2559,7 +2931,10 @@ def update_identity_provider(provider_id: str, payload: IdentityProviderCreateRe
     if payload.provider_type != row.provider_type: raise HTTPException(status_code=422, detail="Provider type cannot be changed; create a new provider instead.", headers=diagnostic_headers("OSW-IDP-014"))
     try: item = identity_provider_registry.save(provider_id, payload.display_name, payload.provider_type, payload.settings, payload.is_enabled)
     except (ProviderConfigError, ValueError, OSError) as exc: raise HTTPException(status_code=422, detail=str(exc))
+    if row.is_enabled and not item["is_enabled"]:
+        _revoke_provider_sessions(db, provider_id)
     row.display_name, row.provider_type, row.is_enabled = item["display_name"], item["provider_type"], item["is_enabled"]
+    _write_provider_browser_policy(db, provider_id, payload.browser_session_settings)
     db.commit()
     return item
 
@@ -2583,6 +2958,7 @@ def delete_identity_provider(provider_id: str, request: Request, db: Session = D
     if db.query(DomainDB).filter((DomainDB.identity_provider_id == provider_id) | (DomainDB.authentication_provider_id == provider_id)).first():
         raise HTTPException(status_code=409, detail="Unassign this provider from all domains before deleting it.", headers=diagnostic_headers("OSW-IDP-016"))
     identity_provider_registry.delete(provider_id)
+    _revoke_provider_sessions(db, provider_id)
     db.delete(row); db.commit()
     return {"status": "deleted"}
 
@@ -2830,18 +3206,172 @@ def copy_mail_adapter_command(payload: CommandRequest, request: Request, respons
             payload.source_commit != target["source_commit"] or payload.content_sha256 != target["content_sha256"]):
         return setup_errors.error("target_changed", "Review the current Engine target before copying.", 409)
     try:
-        if payload.action in ("install", "repair"):
+        if payload.action == "update":
             from core.adapter_build_manifest import load_build_manifest
             manifest = load_build_manifest()
             if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
                 raise ValueError("Engine target changed")
-            command = install_command(desired, manifest, ENGINE_API_KEY, action=payload.action)
+            command = install_command(desired, manifest, action="update")
+        elif payload.action in ("install", "repair"):
+            from core.adapter_build_manifest import load_build_manifest
+            from core.adapter_registration import derive_adapter_id, issue_registration_token
+            manifest = load_build_manifest()
+            if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+                raise ValueError("Engine target changed")
+            command = install_command(desired, manifest, action=payload.action)
+            adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+            actor = (request.session.get("user") or {}).get("email") or "admin"
+            replaces_id = None
+            if payload.action in ("install", "repair"):
+                from models import AdapterCredentialDB
+                existing_cred = (
+                    db.query(AdapterCredentialDB)
+                    .filter(
+                        AdapterCredentialDB.adapter_id == adapter_id,
+                        AdapterCredentialDB.status == "active",
+                    )
+                    .order_by(AdapterCredentialDB.created_at.desc())
+                    .first()
+                )
+                if existing_cred is not None:
+                    replaces_id = existing_cred.id
+            token_row, raw_token = issue_registration_token(
+                db,
+                adapter_id=adapter_id,
+                adapter_type="mailcow_rspamd",
+                action=payload.action,
+                target_root=settings.root,
+                config_revision=payload.config_revision,
+                created_by=actor,
+                replaces_credential_id=replaces_id,
+            )
+            db.commit()
+            response.headers["Cache-Control"] = "no-store, private"
+            return {
+                "command": command,
+                "registration_token": raw_token,
+                "adapter_id": adapter_id,
+                "token_expires_at": token_row.expires_at.isoformat(),
+            }
         else:
             command = local_command(settings.root, payload.action)
     except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        db.rollback()
         return setup_errors.error("command_integrity", "Could not verify the current command. Review the Engine target.", 409)
     response.headers["Cache-Control"] = "no-store, private"
     return {"command": command}
+
+
+@app.get("/api/admin/mail-adapter-credentials")
+def list_mail_adapter_credentials(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """View adapter identity and credential status; never return secret values."""
+    if not is_admin_user(request):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    from core.adapter_registration import list_adapter_credentials
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"credentials": list_adapter_credentials(db)}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/revoke")
+def revoke_mail_adapter_credential(
+    credential_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Administratively revoke a specific adapter credential."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    from core.adapter_registration import revoke_adapter_credential
+    revoked_count = revoke_adapter_credential(db, credential_id=credential_id, reason="admin_revoked")
+    db.commit()
+    response.headers["Cache-Control"] = "no-store, private"
+    return {"revoked": revoked_count > 0, "credential_id": credential_id}
+
+
+@app.post("/api/admin/mail-adapter-credentials/{credential_id}/replace")
+def replace_mail_adapter_credential(
+    credential_id: str,
+    payload: CommandRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Issue a one-time replacement registration token; invalidates previous credential upon activation."""
+    if not is_admin_user(request) or not has_permission(
+            roles_from_session(request.session.get("user")), AccessCapability.ADMIN_WRITE):
+        return setup_errors.error("forbidden", "Administrator browser access is required.", 403)
+    expected = request.session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        return setup_errors.error("csrf_failed", "Reload the page to renew the security token.", 403)
+    if request.url.scheme != "https":
+        return setup_errors.error("https_required", "Use HTTPS for credential administration.", 403)
+    row = db.get(SystemSetupDB, 1)
+    settings, selection, report, desired, valid = _adapter_state(row)
+    if not valid or not desired or payload.config_revision != desired["config_revision"] or any(
+            field != "controller_url" or row.monitoring_enabled
+            for field in _public_system_settings(row).get("review_fields", [])):
+        return setup_errors.error("configuration_changed", "Reload and review the saved configuration before replacing credentials.", 409)
+    if payload.action != "repair":
+        return setup_errors.error("command_unavailable", "Use the repair action to replace an adapter credential.", 409)
+    target = selection.public() if selection else None
+    key_available = bool(re.fullmatch(r"[!-~]{32,4096}", ENGINE_API_KEY or ""))
+    options, reason = command_options(desired, target, report, key_available=key_available)
+    if not options["repair"]:
+        return setup_errors.error("command_unavailable", reason or "Credential replacement is unavailable.", 409)
+    if (payload.source_commit != target["source_commit"] or
+            payload.content_sha256 != target["content_sha256"]):
+        return setup_errors.error("target_changed", "Review the current Engine target before replacing credentials.", 409)
+    from models import AdapterCredentialDB
+    existing = db.get(AdapterCredentialDB, credential_id)
+    if existing is None or existing.status != "active":
+        return setup_errors.error("credential_unavailable", "Active adapter credential not found.", 404)
+    try:
+        from core.adapter_build_manifest import load_build_manifest
+        from core.adapter_registration import derive_adapter_id, issue_registration_token
+        manifest = load_build_manifest()
+        if (manifest["source_commit"], manifest["content_sha256"]) != (payload.source_commit, payload.content_sha256):
+            raise ValueError("Engine target changed")
+        expected_adapter_id = derive_adapter_id("mailcow_rspamd", settings.root)
+        if (existing.adapter_type != "mailcow_rspamd" or existing.target_root != settings.root
+                or existing.adapter_id != expected_adapter_id):
+            return setup_errors.error("credential_unavailable", "Credential is not bound to the current Mailcow target.", 409)
+        command = install_command(desired, manifest, action="repair", replace_credential=True)
+        actor = (request.session.get("user") or {}).get("email") or "admin"
+        token_row, raw_token = issue_registration_token(
+            db,
+            adapter_id=existing.adapter_id,
+            adapter_type=existing.adapter_type,
+            action="replace",
+            target_root=existing.target_root,
+            config_revision=payload.config_revision,
+            created_by=actor,
+            replaces_credential_id=existing.id,
+        )
+        db.commit()
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+        db.rollback()
+        return setup_errors.error("command_integrity", "Could not generate credential replacement command.", 409)
+    response.headers["Cache-Control"] = "no-store, private"
+    return {
+        "command": command,
+        "registration_token": raw_token,
+        "adapter_id": existing.adapter_id,
+        "replaces_credential_id": existing.id,
+        "token_expires_at": token_row.expires_at.isoformat(),
+    }
 
 
 @app.post("/api/admin/mail-adapter-check")
@@ -3021,6 +3551,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                     event = await asyncio.wait_for(queue.get(), timeout=20)
                 except asyncio.TimeoutError:
                     event = None
+                if not session_identity_is_active(user):
+                    await websocket.close(code=1008)
+                    return
                 if "session_expires_at" in user:
                     try:
                         if not await to_thread.run_sync(_browser_policy_is_current, user):
@@ -3082,6 +3615,16 @@ async def portal_realtime_socket(websocket: WebSocket):
             message = await websocket.receive_json()
             if not isinstance(message, dict):
                 continue
+            # Recheck inbound operations as well as periodic outbound events.
+            try:
+                if (not session_identity_is_active(user) or
+                        ("session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user)) or
+                        (user.get("auth_source") in {"ldap", "oidc"} and not await to_thread.run_sync(_managed_session_is_current, user))):
+                    await websocket.close(code=1008)
+                    return
+            except SQLAlchemyError:
+                await websocket.close(code=1011)
+                return
             action = message.get("type")
             if action == "subscribe-status" and can_system:
                 subscribed = True
@@ -3750,6 +4293,8 @@ def create_signature_endpoint(
             is_active=payload.is_active,
             created_by=user.get("email"),
         )
+    except DuplicateSignatureNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=diagnostic_headers("OSW-SIG-021")) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {
@@ -3768,13 +4313,19 @@ def update_signature_endpoint(
 ):
     if not is_admin_user(request):
         raise HTTPException(status_code=403, detail="Admins only")
+    user = request.session.get("user") or {}
     try:
         signature = update_signature(
             db, signature_file_store, signature_id, name=payload.name,
-            domain_id=payload.domain_id, domain_ids=payload.domain_ids, is_active=payload.is_active,
+            domain_id=payload.domain_id, domain_ids=payload.domain_ids,
+            is_active=payload.is_active,
+            html_content=payload.html_content,
+            created_by=user.get("email"),
         )
     except SignatureNotFoundError:
         raise HTTPException(status_code=404, detail="Signature not found", headers=diagnostic_headers("OSW-SIG-004"))
+    except DuplicateSignatureNameError as exc:
+        raise HTTPException(status_code=422, detail=str(exc), headers=diagnostic_headers("OSW-SIG-021")) from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     domain_ids = [row.domain_id for row in db.query(SignatureDomainDB).filter(SignatureDomainDB.signature_id == signature.id).order_by(SignatureDomainDB.domain_id).all()]
@@ -3870,6 +4421,7 @@ def get_signature_version(
         "created_at": version.created_at,
         "html_content": html_content,
         "is_current": version.id == latest_version_id,
+        "template_validation": _template_validation_status(html_content),
     }
 
 
@@ -3997,6 +4549,8 @@ def preview_catalog_signature(signature_id: str, request: Request, db: Session =
     }
     try:
         html = _render_catalog_preview(db, raw, domain.id if domain else None, values)
+    except SignatureTemplateValidationError:
+        raise
     except TemplateError:
         raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {"html": html, "signature_id": signature.id, "rotation_state_changed": False}
@@ -4043,6 +4597,8 @@ def preview_signature_group(
     }
     try:
         html = _render_catalog_preview(db, raw_html, domain_id, preview_values)
+    except SignatureTemplateValidationError:
+        raise
     except TemplateError:
         raise HTTPException(status_code=422, detail="Invalid signature template", headers=diagnostic_headers("OSW-SIG-011"))
     return {
@@ -4669,7 +5225,10 @@ async def get_engine_signature(
 ):
     """HTTP transport wrapper; all selection and rendering lives in the service."""
     response.headers["Cache-Control"] = "no-store, private"
-    if not ENGINE_API_KEY or not hmac.compare_digest(x_engine_key or "", ENGINE_API_KEY):
+    auth_kind, _ = _authorize_adapter_request(
+        db, x_engine_key, required_scope="adapter:signatures"
+    )
+    if not auth_kind:
         raise HTTPException(status_code=401, detail="Unauthorized Engine Request", headers=diagnostic_headers("OSW-ENG-001"))
 
     try:

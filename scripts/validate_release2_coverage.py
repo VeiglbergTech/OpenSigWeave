@@ -88,7 +88,7 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
     # authorization/backup tests without reducing the actual coverage.
     required_commands = (
         "python -m unittest discover -s tests -v",
-        "luac5.1 -p rspamd/opensigweave.lua",
+        "luac5.1 -p adapters/mailcow/rspamd/opensigweave.lua",
         "lua5.1 tests/rspamd_mime_matrix_test.lua",
         "python tests/verify_rspamd_mime_matrix.py",
         "docker compose up -d --build --wait",
@@ -99,7 +99,7 @@ def validate(matrix: dict, root: Path = ROOT) -> dict:
     )
     if any(value not in tests_yaml for value in required_commands):
         raise ValueError("CI test pyramid has missing critical executable stages")
-    if tests_yaml.count("run: alembic upgrade head") < 2:
+    if tests_yaml.count("run: alembic -c deploy/alembic.ini upgrade head") < 2:
         raise ValueError("Both PostgreSQL and SQLite migration checks are required")
     if not (root / "tests/test_release2_authorization.py").is_file():
         raise ValueError("Release-2 authorization regression module is missing")

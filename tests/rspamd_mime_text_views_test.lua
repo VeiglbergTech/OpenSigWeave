@@ -1,7 +1,7 @@
 -- Verify Rspamd 4.2.3 text-view semantics in the multipart MIME writer.
 -- In particular, find(pattern, start) uses offsets relative to start in 4.2.3.
 -- The fake userdata refuses a full tostring() for large raw bodies/attachments.
-package.path = "rspamd/?.lua;" .. package.path
+package.path = "adapters/mailcow/rspamd/?.lua;" .. package.path
 package.preload["rspamd_util"] = function()
   return {encode_qp = function(content) return content end}
 end

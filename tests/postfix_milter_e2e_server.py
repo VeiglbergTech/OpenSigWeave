@@ -2,7 +2,7 @@
 import logging
 import Milter
 
-from adapters.postfix_milter import build_milter_class
+from adapters.postfix.milter import build_milter_class
 
 logging.basicConfig(level="INFO")
 

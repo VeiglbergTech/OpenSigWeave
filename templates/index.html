@@ -203,26 +203,7 @@
     </table>
   </div>
 </section>
-    <section class="osw-idp-section osw-card space-y-4" aria-labelledby="osw-session-title">
-      <div>
-        <h2 id="osw-session-title" class="text-xl font-semibold">Session management</h2>
-        <p class="mt-1 text-sm text-gray-400">Absolute browser-session lifetime. This is not an inactivity timeout. An OIDC token or identity provider may impose an earlier expiry.</p>
-      </div>
-      <label class="osw-idp-field" for="osw-session-duration">Session lifetime
-        <select id="osw-session-duration" class="osw-idp-input" x-model="sessionSettings.duration_seconds">
-          <template x-for="duration in sessionDurations" :key="duration.value">
-            <option :value="duration.value" x-text="duration.label"></option>
-          </template>
-        </select>
-      </label>
-      <label class="osw-idp-enabled" for="osw-session-remember">
-        <input id="osw-session-remember" type="checkbox" role="switch" x-model="sessionSettings.offer_remember_me" class="osw-switch">
-        Offer “Stay signed in” on the login page
-      </label>
-      <div class="flex justify-end">
-        <button type="button" @click="saveSessionSettings()" :disabled="sessionSaving" class="rounded bg-blue-600 hover:bg-blue-500 px-4 py-2 text-sm disabled:opacity-40" x-text="sessionSaving ? 'Saving…' : 'Save session settings'"></button>
-      </div>
-    </section>
+
   </div>
   <div class="osw-modal-root">
   <div class="osw-modal-placement">
@@ -231,7 +212,8 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <p id="provider-id-error-web" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
       <select x-show="form.provider_type !== 'authentik'" x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
@@ -242,6 +224,23 @@
     <label class="osw-idp-enabled"><input type="checkbox" x-model="form.is_enabled" class="osw-switch" role="switch"> Enabled</label>
   </div>
         <p class="osw-idp-help">LDAP can also be assigned for directory provisioning. Existing Authentik providers retain their API settings.</p>
+         <section x-show="editorSection === 'web'" class="osw-idp-inline-section osw-card space-y-3" aria-label="Browser Session Settings">
+           <h3 class="font-semibold">Browser Session Settings</h3>
+           <p class="osw-idp-help">Provider-specific Web Interface sessions. Independent from User Provisioning.</p>
+           <label class="osw-idp-field">Standard session duration
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.duration_seconds" @change="updateProviderStandardDuration($event)">
+               <template x-for="duration in sessionDurations" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+             </select>
+           </label>
+           <label class="osw-idp-enabled"><input type="checkbox" role="switch" class="osw-switch" x-model="form.browser_session_settings.offer_remember_me" @change="updateProviderRememberEnabled($event)" :disabled="providerRememberUnavailable()"> Enable Remember me</label>
+           <label class="osw-idp-field" x-show="form.browser_session_settings.offer_remember_me" x-cloak>Remember me session duration
+             <select class="osw-idp-input" x-model.number="form.browser_session_settings.remember_duration_seconds" :disabled="!form.browser_session_settings.offer_remember_me || providerRememberUnavailable()">
+               <template x-for="duration in providerRememberDurationOptions()" :key="duration.value"><option :value="duration.value" x-text="duration.label"></option></template>
+             </select>
+           </label>
+           <p x-show="providerRememberUnavailable()" class="osw-idp-help">Remember me is unavailable at the maximum standard duration.</p>
+           <p x-show="form.browser_session_settings.offer_remember_me && Number(form.browser_session_settings.remember_duration_seconds) <= Number(form.browser_session_settings.duration_seconds)" role="alert" class="text-sm text-red-400">Extended duration must exceed standard duration.</p>
+         </section>
   <div x-show="form.provider_type === 'oidc' || form.provider_type === 'authentik'" class="osw-idp-form-grid">
     <label class="osw-idp-field">Client ID<input x-model="form.settings.OIDC_CLIENT_ID" autocomplete="off" class="osw-idp-input"></label>
     <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
@@ -318,7 +317,8 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-provisioning' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <p id="provider-id-error-provisioning" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
       <select x-model="form.provider_type" @change="changeType" :disabled="!!form.original_id" class="osw-idp-input">
@@ -483,6 +483,7 @@
                             <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">General Settings</h4>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <label class="text-sm text-gray-300">Name<input x-model="form.name" maxlength="255" class="mt-1 w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-white"></label>
+                            <p x-show="signatureSaveError" x-text="signatureSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
                             <label class="flex items-center gap-3 cursor-pointer text-sm text-gray-300 md:col-span-2">
                                 <input type="checkbox" x-model="form.is_active" class="osw-switch" role="switch">
                                 Active signature
@@ -515,8 +516,9 @@
                             <p class="mt-2 text-xs text-gray-500">Paste or drop PNG, JPEG, WebP or GIF images (6 MiB by default; up to 12 MiB if enabled in Branding).</p>
                             <div x-data="htmlEditorToggle" class="mt-3">
                                 <button type="button" @click="showHtml = !showHtml" class="text-sm text-gray-400 hover:text-white">Advanced: Edit Raw HTML</button>
-                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
+                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
                             </div>
+                            <div x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-2 text-xs text-red-200" x-text="templateValidationError"></div>
                         </div>
                         </section>
                         </div>
@@ -1243,7 +1245,33 @@
                         <span class="osw-adapter-action"><button type="button" class="osw-button osw-button--secondary" :data-action="item.id" @click="copyAdapterCommand(item.id)" :disabled="!commandReady(item.id)" x-text="item.label"></button></span>
                       </template>
                     </div>
-                    <p class="text-sm">Run copied commands on the Mailcow host. Install and Repair include the key; protect your clipboard and shell history. Repair reinstalls verified adapter files and configuration. Uninstall --all removes adapter data.</p>
+                    <div x-show="adapterRegistrationToken" x-cloak class="osw-adapter-token"><span>One-time registration token (paste at the no-echo host prompt if requested; expires in 10 minutes):</span> <code x-text="adapterRegistrationToken"></code> <button type="button" class="osw-button osw-button--secondary" @click="copyAdapterToken()">Copy token</button></div>
+                    <p class="text-sm">Run copied commands on the Mailcow host. Install uses a short-lived one-time token to register a dedicated credential; ordinary Repair reuses the saved credential, while Replace issues a new one. The token is never part of the command or global Engine API key; protect your clipboard. Uninstall --all removes adapter data and attempts remote credential revocation.</p>
+                    <div class="border-t border-gray-700 pt-3 space-y-2" aria-labelledby="osw-adapter-credentials-title">
+                      <div class="flex flex-wrap justify-between items-center gap-2">
+                        <h4 id="osw-adapter-credentials-title" class="font-semibold text-sm">Adapter Credentials</h4>
+                        <button type="button" class="osw-button osw-button--secondary" @click="loadAdapterCredentials()" :disabled="loadingAdapterCredentials" x-text="loadingAdapterCredentials ? 'Refreshing…' : 'Refresh Credentials'">Refresh Credentials</button>
+                      </div>
+                      <p x-show="!adapterCredentials.length" class="text-sm">No dedicated adapter credentials registered yet.</p>
+                      <template x-if="adapterCredentials.length">
+                        <table class="osw-adapter-status-table text-sm">
+                          <thead><tr><th scope="col">Adapter ID</th><th scope="col">Status</th><th scope="col">Last Used</th><th scope="col">Actions</th></tr></thead>
+                          <tbody>
+                            <template x-for="cred in adapterCredentials" :key="cred.credential_id">
+                              <tr>
+                                <td><code x-text="cred.adapter_id"></code></td>
+                                <td x-text="cred.status"></td>
+                                <td x-text="cred.last_used_at || 'Never'"></td>
+                                <td class="flex flex-wrap gap-2">
+                                  <button type="button" class="osw-button osw-button--secondary" x-show="cred.status === 'active'" :disabled="copyingCommand || adapterSettingsDirty" @click="replaceAdapterCredential(cred.credential_id)">Replace</button>
+                                  <button type="button" class="osw-button osw-button--secondary" x-show="cred.status === 'active'" :disabled="copyingCommand" @click="revokeAdapterCredential(cred.credential_id)">Revoke</button>
+                                </td>
+                              </tr>
+                            </template>
+                          </tbody>
+                        </table>
+                      </template>
+                    </div>
                   </div>
                   <p x-show="mailServer !== 'mailcow_rspamd'" class="text-sm" x-text="manualInstructions || 'Select and save a mail server.'"></p>
                 </section>

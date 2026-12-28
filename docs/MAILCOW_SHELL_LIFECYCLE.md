@@ -1,8 +1,8 @@
 # Mailcow shell adapter lifecycle — staging
 
-PR #57 introduces `scripts/osw-adapter.sh` as the sole new administrative
+PR #57 introduced the Mailcow lifecycle entry point, now implemented at `adapters/mailcow/osw-adapter.sh`; `scripts/osw-adapter.sh` remains a compatibility wrapper for the same administrative
 entry point. The Engine's immutable build inventory now includes the script
-and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [WAL-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
+and five Lua files (including the controller runtime). Normal versioned beta builds freeze `installable: true`; Stable freezes `installable: false`. Alpha or unversioned builds have no manifest. Beta eligibility is not production approval. See [OSW-TEST-01 acceptance](MAILCOW_SETUP_ACCEPTANCE.md).
 
 ## Host contract and prerequisites
 
@@ -16,11 +16,13 @@ for an administrative command. Static analysis explicitly extracts its body.
 The Engine-generated installation command verifies the script's
 SHA-256 before execution from a trusted root-owned location. The initial
 install also validates its own hash, Engine URL, Engine release version,
-channel, exact source commit, and Engine compatibility response. The key
-is supplied noninteractively via original stdin (`--key-stdin`), not argv,
-environment variables, or URL. Use a protected terminal/clipboard; the
-copied command may leave a secret in shell history. Do not copy
-credentials into issue reports. Later commands use the protected local key.
+channel, exact source commit, and Engine compatibility response. The Engine
+returns a short-lived registration token separately from the three-line
+command; the token is entered only at a controlling-terminal prompt with echo
+disabled. It is never embedded in the command, argv, environment variables,
+URLs or logs. The older `--registration-token-stdin` and `--key-stdin` options
+remain for compatibility; new portal commands do not distribute the global
+Engine API key. Later commands use a root-only per-adapter credential.
 
 The default root for a blank or omitted Engine Mailcow directory is `/opt/mailcow`.
 The local script derives its root from its own containing directory; initial bootstrap may specify `--root`. Paths and ancestors must be root-owned, normalized,
@@ -36,7 +38,7 @@ without modifying them.
 
 | Command | Behavior in the new lifecycle |
 | --- | --- |
-| `install` | Validate local Mailcow, authenticated Engine identity, trusted target, configuration and policy; stage individually verified files, install or re-enable the managed generation. |
+| `install` | Validate local Mailcow, authenticated Engine identity, trusted target, configuration and policy; stage individually verified files, install or re-enable the managed generation. A fresh host registers with a one-time token; an existing host reuses its saved per-adapter credential. |
 | `update` | Select only the current Engine target; no automatic channel switch; retain one previous software generation and replace the root script when its bytes change. |
 | `sync` | Fetch desired administrative settings and immediate domain policy; never fetch adapter software. Only a changed config causes a recreate. |
 | `status` | Read local state, file integrity, policy and effective/live mount evidence. Does not claim SMTP verification. |
@@ -44,12 +46,25 @@ without modifying them.
 | `rollback` | Recover an interrupted journal or swap to the verified previous generation; retain current credentials and current dynamic policy. |
 | `uninstall` | Remove the owned integration reference and Compose override; retain local generation, configuration, key and script for reinstallation. |
 | `uninstall --all` | Remove only the fixed, verified adapter inventory and root script; abort on unknown files or foreign changes. |
-| `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Copy Repair from the portal to recover an older or damaged root script. |
+| `repair` | Verified full reconfiguration of owned files and mounts, preserving the host binding and previous valid rollback generation. Ordinary repair reuses the saved per-adapter credential; an explicit credential replacement adds `--replace-credential` and redeems the separate one-time token. Copy Repair from the portal to recover an older or damaged root script. |
 | `help` | Usage without root or mailserver access. |
 
-The initial bootstrap options are `--root`, `--engine-url`,
-`--key-stdin`, `--commit`, `--channel`, `--engine-version`,
-and `--script-sha256`. No interactive credential prompt is implemented.
+For a managed legacy generation whose controller cannot pass current runtime
+qualification, run `update` from the corrected Engine-generated adapter
+entrypoint. It still validates local integrity, ownership, Compose state,
+container identity and live mounts, then requires full runtime qualification
+of the signed candidate before the update transaction commits. `verify`
+remains fail-closed until that update succeeds; a no-op update still requires
+full qualification of the installed controller. The empty plugin file Docker
+creates for its bind is ignored only when its ownership, mode and emptiness,
+verified managed generation, Compose bind and live bind all match; altered or
+additional legacy files remain blocking.
+
+The initial bootstrap options include `--root`, `--engine-url`,
+`--registration-token-prompt`, `--commit`, `--channel`, `--engine-version`,
+and `--script-sha256`. The prompt requires `/dev/tty` and fails closed if a
+no-echo terminal cannot be opened. `--registration-token-stdin` and
+`--key-stdin` remain for older automation.
 Exit code 4 means an operation was refused or failed; no success is claimed.
 Argument syntax errors use the parser's exit code 2.
 
@@ -73,8 +88,13 @@ containing fixed bind declarations. The existing Rspamd
 the mounted UCL file. Unrelated bytes and modes are preserved. Static
 module/config mounts and the administrative policy directory are read-only.
 Only the nested runtime cache is writable. The script discovers the image's
-_rspamd UID/GID and version, creates a restricted cache directory, and
-checks read/write access in the active container. Real-image behavior still
+_rspamd UID/GID and version, translates the account through the running
+container's host UID/GID maps, creates a restricted cache directory with the
+mapped host ownership, and checks read/write access in the active container.
+Legacy Rspamd module and policy paths accept only root ownership or that
+exact mapped worker identity; protected OpenSigWeave storage stays root-owned.
+The migration inventory also records and verifies file ownership and POSIX
+ACL metadata before moving and cleaning legacy files. Real-image behavior still
 requires live confirmation before production manifests may be enabled.
 
 A nonblocking lock on the Mailcow root directory serializes operations
@@ -152,11 +172,31 @@ The upstream Rspamd 4.2.3 source supports a primary controller worker,
 [lua_worker.c](https://github.com/rspamd/rspamd/blob/4.2.3/src/lua/lua_worker.c)),
 and taskless asynchronous HTTPS using the config/event base
 ([lua_http.c](https://github.com/rspamd/rspamd/blob/4.2.3/src/lua/lua_http.c)).
-The [Mailcow Rspamd Dockerfile](https://github.com/mailcow/mailcow-dockerized/blob/master/data/Dockerfiles/rspamd/Dockerfile)
-inspected during development uses Rspamd 4.2.3 and the _rspamd identity.
-The host preflight conservatively accepts Rspamd 4.2.3 (including package
-suffixes) only. These are source-level findings, not proof of runtime
-compatibility on a specific installed Mailcow image.
+This is the source-reviewed baseline, not a version allowlist. Mailcow image
+tags and Rspamd's reported version can differ (for example, the current
+`ghcr.io/mailcow/rspamd:4.3.2-1` image reports `4.3.2-dev`). The adapter accepts
+any syntactically valid Rspamd version only after runtime checks pass. Install,
+update, migration and verification run Rspamd's effective `rspamadm configtest`;
+an active generation must also appear in `rspamadm configdump -m` as enabled and
+not failed. The managed Lua modules check the controller, HTTP, utility and UCL
+APIs they use. Qualification creates a synthetic Rspamd task and invokes the
+native authentication lookup and SMTP soft-reject API, then confirms that the
+task records the expected reject action. The managed controller must load,
+register its periodic callback and deliver an accepted startup heartbeat before
+active verification succeeds. Authenticated signature processing separately
+checks the required task methods before making changes. An unreviewed version
+is reported as a warning only after these checks pass. Malformed version
+output, failed config tests, unavailable modules, missing or throwing runtime
+APIs, rejected registration or a missing controller heartbeat block the
+operation.
+
+Capability checks are preflight evidence only. They do not prove compatibility
+with the actual Mailcow image, Milter behavior or delivered mail. Run the live
+acceptance matrix in [OSW-TEST-01](MAILCOW_SETUP_ACCEPTANCE.md) against the exact
+Rspamd image and adapter revision before release. Record the version string,
+image identity, CI evidence, signature processing, SMTP failure behavior and
+recipient-side DKIM result. Do not mark an unreviewed Rspamd version release
+qualified from configtest or mock tests alone.
 
 The primary controller polls every 30 seconds by default (configurable
 30–3600 seconds), with at most one poll/report cycle in flight. HTTPS
@@ -176,9 +216,9 @@ time independently.
 
 Keep normal production manifests non-installable until actual Mailcow/Rspamd/Compose
 activation and migration, multiworker behavior, SMTP, MIME delivery and DKIM
-have been validated before beta → main. Regular beta builds are eligible for testing after verified CI. Historical distribution programs remain solely as regression fixtures and
+have been validated before beta → main. OSW-TEST-01 live acceptance is also required before closing Issue #66. Regular beta builds are eligible for testing after verified CI; the live acceptance does not gate merge to `dev` or normal CI-gated promotion from `dev` to `beta`. Historical distribution programs remain solely as regression fixtures and
 are excluded from the Engine image. Legacy report parsing is retained only
-for migration; it never certifies the current lifecycle. Merge to dev and normal CI-gated beta promotion are permitted; main and Stable require separate live acceptance.
+for migration; it never certifies the current lifecycle. Main and Stable require separate live acceptance.
 
 Local evidence for the migration and runtime change: 27 targeted Python
 tests passed using real filesystem transactions and simulated Engine,
@@ -201,18 +241,18 @@ The saved revision covers the supported host settings, including policy interval
 MIME size and response limits, timeout, inline image mode and system senders.
 Only `sync` or explicit installation/update applies these settings on the host.
 
-The eight management actions are install, update, sync, status, verify, rollback,
-uninstall and uninstall --all. The browser requests a command on demand with
+The management actions are install, update, sync, status, verify, rollback,
+uninstall, uninstall --all and repair. The browser requests a command on demand with
 POST `/api/admin/mail-adapter-command`, the saved revision and current target
 commit/content hash. The endpoint requires an authenticated administrator
 browser session, CSRF token and HTTPS; it rejects stale configuration or target
 identity. It never executes a command. GET/PUT settings expose eligibility,
-not credentials or secret-bearing commands. The key stays masked in the UI;
-only the explicit installation clipboard action receives the complete command.
-Responses are no-store. Protect the clipboard, terminal history and any host
-sudo input/output logging because the copied installation script contains the
-key. The bootstrap passes the key via stdin, not an argument or environment
-variable, and checks the exact downloaded bytes before execution.
+not credentials or secret-bearing commands. The global Engine API key stays
+masked and is not distributed to the host. A no-store response contains the
+token-free, three-line command and a separate short-lived token; the browser
+keeps that token only in transient memory and clears it at server expiry. The
+host bootstrap checks the exact downloaded bytes before execution and reads a
+required token from `/dev/tty` with echo disabled.
 
 The System Status tab has eight compact evidence rows. Missing or stale host
 reports are Unknown, not Online, and a previous integrity scan does not become

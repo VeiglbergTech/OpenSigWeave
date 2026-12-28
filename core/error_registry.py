@@ -64,6 +64,10 @@ DOMAIN_ERRORS = {
     "OSW-ADP-014": ("Configure a mail adapter before checking it", (409,)),
     "OSW-ADP-015": ("Could not complete the adapter check", (503,)),
     "OSW-ADP-016": ("Invalid authenticated adapter context", (400,)),
+    "OSW-ADP-025": ("Adapter registration failed or token invalid", (401, 403, 422)),
+    "OSW-ADP-026": ("Registration token expired or already consumed", (409, 410)),
+    "OSW-ADP-027": ("Adapter credential invalid or revoked", (401,)),
+    "OSW-ADP-028": ("Remote adapter credential revocation could not be confirmed", ()),
     "OSW-IDP-001": ("Identity provider not found", (404, 422)),
     "OSW-IDP-002": ("Authentication provider not found", (422,)),
     "OSW-IDP-003": ("An existing identity provider is required", (422,)),
@@ -134,6 +138,7 @@ DOMAIN_ERRORS = {
     "OSW-SIG-018": ("Group membership not found", (404,)),
     "OSW-SIG-019": ("Group is referenced by a rule; update the rule first", (409,)),
     "OSW-SIG-020": ("Group is referenced by a schedule; update the schedule first", (409,)),
+    "OSW-SIG-021": ("A signature with this name already exists", (400, 422)),
     "OSW-RULE-001": ("Schedule start must include a timezone", (422,)),
     "OSW-RULE-002": ("Schedule end must include a timezone", (422,)),
     "OSW-RULE-003": ("Schedule end must be after start", (422,)),
@@ -202,10 +207,14 @@ ENGINE_CODES = {
 
 # Existing client/host codes are registered here without changing their meaning.
 EXTERNAL_CODES = {
-    "OSW-ADP-007", "OSW-NET-001", "OSW-NET-002",
+    "OSW-ADP-007", "OSW-ADP-029", "OSW-ADP-030", "OSW-ADP-031", "OSW-ADP-032", "OSW-ADP-033",
+    "OSW-NET-001", "OSW-NET-002",
     "OSW-UI-001", "OSW-UI-002", "OSW-WS-002",
     "OSW-BST-001", "OSW-BST-002", "OSW-BST-003",
     "OSW-BST-004", "OSW-BST-005", "OSW-BST-006",
+    "OSW-RSP-001", "OSW-RSP-002", "OSW-RSP-003", "OSW-RSP-004",
+    "OSW-SNP-001", "OSW-SNP-002", "OSW-SNP-003",
+    "OSW-SNP-004", "OSW-SNP-005", "OSW-SNP-006",
 }
 SERVER_CODES = frozenset(PUBLIC_CODES.values()) | frozenset(HTTP_CODES.values()) | frozenset(DOMAIN_ERRORS)
 ALL_CODES = SERVER_CODES | EXTERNAL_CODES
@@ -248,7 +257,7 @@ class ApiErrorReferenceMiddleware:
             return await self.app(scope, receive, send)
         path = scope["path"]
         api = path.startswith(("/api/", "/domains/"))
-        if not api and path not in {"/login", "/setup", "/logout"}:
+        if not api and path not in {"/login", "/setup", "/logout", "/login/stay-signed-in"} and not (path.startswith("/auth/") and path.endswith("/backchannel-logout")):
             return await self.app(scope, receive, send)
         started = False
 

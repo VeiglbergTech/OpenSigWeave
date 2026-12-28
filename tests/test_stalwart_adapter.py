@@ -2,7 +2,7 @@
 import unittest
 from quopri import decodestring
 
-from adapters.stalwart import build_stalwart_hook_response
+from adapters.stalwart.hook import build_stalwart_hook_response
 
 
 def request(headers, contents):
@@ -14,6 +14,11 @@ def request(headers, contents):
 
 
 class StalwartAdapterTests(unittest.TestCase):
+    def test_package_surface_preserves_existing_import(self):
+        from adapters.stalwart import build_stalwart_hook_response as public_api
+
+        self.assertIs(public_api, build_stalwart_hook_response)
+
     def test_injects_into_simple_html_and_adds_idempotency_header(self):
         payload = request(
             [["From", " sender@example.org\r\n"], ["Content-Type", " text/html; charset=utf-8\r\n"]],

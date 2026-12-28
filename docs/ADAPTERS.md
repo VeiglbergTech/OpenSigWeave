@@ -16,6 +16,29 @@ OpenSigWeave core owns signature catalog, identity resolution, policy/rules, gro
 
 No adapter may duplicate signature-selection or template-rendering logic. No adapter may bypass sender authorization performed by the mail platform.
 
+## Repository layout
+
+Integration-specific code and assets live in `adapters/<integration>/`. The
+Mailcow/Rspamd Lua modules and lifecycle implementation are under
+`adapters/mailcow/`, the Postfix Milter is under `adapters/postfix/`, and
+Stalwart MIME-hook logic is under `adapters/stalwart/`. Shared adapter
+contracts and engine services remain under `core/`; the FastAPI route remains
+in `src/main.py` and calls the Stalwart helper through its package API.
+
+The supported Mailcow host command is still `osw-adapter.sh`. Its canonical
+repository implementation is `adapters/mailcow/osw-adapter.sh`; the existing
+`scripts/osw-adapter.sh` entry point remains a wrapper. Source manifests and
+signed release inventories name the canonical adapter paths, while installed
+Rspamd paths, host runtime filenames, and lifecycle state identifiers stay
+compatible with existing installations.
+
+For a new integration, add its implementation under `adapters/<integration>/`,
+wire it to the shared contract or service, and add any HTTP route in the
+central application router. Update signed inventories, integrity checks,
+container and release packaging, path-filtered CI, tests, and operator docs in
+the same refactor. Keep shared contracts, services, and route handling in
+their existing central modules.
+
 ## Engine service extraction
 
 The framework-independent service is implemented and documented in [ENGINE_SERVICE.md](ENGINE_SERVICE.md). HTTP/Rspamd and in-process adapters share the same typed request/result contract and selection/rendering implementation. External adapters use the versioned HTTP endpoint; in-process adapters call the shared service directly. Direct service, route and adapter regression tests are part of the CI verification.
@@ -112,7 +135,7 @@ A product is not considered supported merely because it can make HTTP requests. 
 
 ## Credential evolution
 
-The current private Mailcow/Rspamd integration uses the protected `ENGINE_API_KEY` over verified HTTPS. Do not put adapter secrets into source code or tracked Lua/config examples. Independently revocable scoped adapter credentials (adapter ID, secret hash, scopes, last-used time and revocation) are a **future contract/security design consideration**, not an already implemented or silently mandatory public API in Release 2. Any additional adapter or multi-tenant use requires a separate threat model and acceptance.
+The Mailcow/Rspamd integration registers a dedicated credential for each adapter through a short-lived, single-use token. The Engine stores a salted credential hash, scopes requests to that adapter identity and target root, and supports status, replacement and revocation without returning secret values. The host stores the credential atomically in root-only protected storage; install and ordinary repair reuse a saved credential, while explicit replacement redeems a new token and revokes the old credential when activation succeeds. The legacy `ENGINE_API_KEY` path remains only for existing installations during migration. Do not put adapter secrets into source code or tracked Lua/config examples. Any additional adapter or multi-tenant use requires its own threat model and acceptance.
 
 ## Built-in authenticated connection status
 
@@ -133,15 +156,14 @@ remains unknown, not a negative inference about SMTP.
 
 A successful engine lookup does **not** prove MIME rewriting, SMTP acceptance,
 final DKIM verification or current Rspamd health. A configured mail adapter
-that sends no mail may appear Unverified. This mechanism uses the existing
-shared adapter credential; deployments needing cryptographically distinct
-mailserver identities should migrate to per-adapter revocable tokens when that
-feature becomes available.
+that sends no mail may appear Unverified. Mailcow uses a dedicated,
+revocable per-adapter credential obtained through the one-time registration
+flow; the global Engine API key stays on the Engine.
 
 The same setup works when OpenSigWeave and a mailserver share a host, use
 different Docker networks, or run on separate hosts: configure a reachable
-HTTPS engine URL and trusted TLS certificate and the matching existing API
-key. No additional Compose service, published Rspamd controller port, Docker
+HTTPS Engine URL and trusted TLS certificate, then complete the one-time
+adapter registration from the authenticated administrator portal. No additional Compose service, published Rspamd controller port, Docker
 socket or monitoring plugin is required. OpenSigWeave's Admin → System screen
 offers copyable commands from the immutable Engine manifest; the shell verifies
 individual files and pins them to the exact tested source. The controller
@@ -155,7 +177,7 @@ An adapter is releasable only after unit/contract tests, static analysis, suppor
 
 ## Postfix Milter adapter (experimental)
 
-`adapters/postfix_milter.py` implements the SMTP Milter sidecar using PyMilter 1.0.6. It obtains the envelope sender from the Postfix transaction, requires a non-empty SASL identity, passes the optional mode/signature selectors to the versioned engine endpoint over HTTPS, and leaves sender/alias authorization to Postfix (`smtpd_sender_login_maps` plus `reject_authenticated_sender_login_mismatch`). It performs bounded MIME rewriting, preserves binary attachment payloads in tests, skips signed/encrypted messages, honors reply placement, removes client-supplied OpenSigWeave control headers and adds a processing marker after successful injection. Neither the processing header nor an HTML body comment is trusted as an idempotency signal on input, because either can be forged by the SMTP sender. The isolated CI integration starts the real adapter callback class in PyMilter, connects a disposable Postfix SMTP server, and verifies final delivered MIME for authenticated and unauthenticated messages. The engine is stubbed in that test: real API credentials/TLS trust, DKIM ordering and a production Postfix deployment are not yet certified. See [POSTFIX_MILTER_DESIGN.md](POSTFIX_MILTER_DESIGN.md).
+`adapters/postfix/milter.py` implements the SMTP Milter sidecar using PyMilter 1.0.6. It obtains the envelope sender from the Postfix transaction, requires a non-empty SASL identity, passes the optional mode/signature selectors to the versioned engine endpoint over HTTPS, and leaves sender/alias authorization to Postfix (`smtpd_sender_login_maps` plus `reject_authenticated_sender_login_mismatch`). It performs bounded MIME rewriting, preserves binary attachment payloads in tests, skips signed/encrypted messages, honors reply placement, removes client-supplied OpenSigWeave control headers and adds a processing marker after successful injection. Neither the processing header nor an HTML body comment is trusted as an idempotency signal on input, because either can be forged by the SMTP sender. The isolated CI integration starts the real adapter callback class in PyMilter, connects a disposable Postfix SMTP server, and verifies final delivered MIME for authenticated and unauthenticated messages. The engine is stubbed in that test: real API credentials/TLS trust, DKIM ordering and a production Postfix deployment are not yet certified. See [POSTFIX_MILTER_DESIGN.md](POSTFIX_MILTER_DESIGN.md).
 
 ## Stalwart MTA-hook adapter (experimental)
 

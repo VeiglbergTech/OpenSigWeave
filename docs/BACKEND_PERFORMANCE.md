@@ -189,7 +189,7 @@ checks, permitting a failed backend benchmark SHA to reach beta. It now
 requires a successful exact-commit backend benchmark for every dev push
 matching that workflow's paths. Missing, running, failed or cancelled required
 benchmark checks block beta promotion. Existing automated, fast-forward-only
-promotion remains the only writer of beta, with main and WAL-TEST-01 untouched.
+promotion remains the only writer of beta, with main and OSW-TEST-01 untouched.
 
 ## Release-2 support-boundary clarification (Prompt 21)
 

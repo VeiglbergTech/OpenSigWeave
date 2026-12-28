@@ -10,7 +10,9 @@ GitHub Rulesets, not this file alone, enforce write restrictions.
 | --- | --- | --- |
 | `dev` | Maintainer or explicitly authorized development integration; feature, bugfix and refactoring PRs use **Rebase and merge** | All code, documentation and dependency changes start here; Tests and Security scan run on the committed SHA |
 | `beta` | **Only the scoped GitHub App** used by `auto-promote-beta.yml` | Successful exact-`dev`-SHA Tests, Security scan and relevant conditional CI; fast-forward without force, rebase or merge commit |
-| `main` | **Manual, explicitly approved PR from `beta`** | Green `beta` push CI, real-world beta acceptance, passing promotion-policy gate and required checks, maintainer sign-off |
+| `main` | **Manual, explicitly approved PR from `beta`** (or a verified cherry-picked `security/YYYY.MM-secN` PR per [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md)) | Green `beta` (or cherry-picked `dev`) push CI, real-world acceptance where applicable, passing promotion-policy gate and required checks, maintainer sign-off |
+
+For security-only CVE releases without unrelated `beta` features, short-lived `security/YYYY.MM-secN` / `security/YYYY.MM.N` branches start from approved `main`, cherry-pick reviewed `dev` security commits (`-x`), forbid schema migrations, and propagate fixes independently into `dev` and `beta`; see [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md).
 
 ### Development pull request merge method
 

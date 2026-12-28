@@ -17,7 +17,7 @@ def read(path: str) -> str:
 
 class Release2ArchitectureTests(unittest.TestCase):
     def test_mailcow_managed_install_does_not_deploy_second_mailflow(self):
-        installer = read("scripts/mailcow_setup.py")
+        installer = read("adapters/mailcow/mailcow_setup.py")
         self.assertIn('parser.add_argument("action", choices=', installer)
         for action in ("prepare", "activate", "status", "sync", "rollback",
                        "rollback-update", "recover", "diff"):
@@ -28,7 +28,7 @@ class Release2ArchitectureTests(unittest.TestCase):
                       "prepare-full", "activate-full", "rollback-all"):
             with self.subTest(token=token):
                 self.assertNotIn(token, installer)
-        for path in ("compose.yaml", "compose.build.yaml", "install.sh", "update.sh"):
+        for path in ("compose.yaml", "compose.build.yaml", "osw.sh", "deploy/legacy/install.sh", "deploy/legacy/update.sh"):
             with self.subTest(path=path):
                 data = read(path)
                 self.assertNotIn("opensigweave_submission_gate", data)
@@ -48,7 +48,7 @@ class Release2ArchitectureTests(unittest.TestCase):
         self.assertNotIn("why the second independent\nMilter is required", mail_matrix)
 
     def test_systemmail_scope_does_not_disable_authentication(self):
-        lua = read("rspamd/opensigweave.lua")
+        lua = read("adapters/mailcow/rspamd/opensigweave.lua")
         self.assertIn("task:get_user()", lua)
         self.assertIn('type(user) ~= "string" or user == ""', lua)
         docs = read("docs/MAIL_ADAPTER_ARCHITECTURE.md")
@@ -90,6 +90,28 @@ class Release2ArchitectureTests(unittest.TestCase):
         self.assertNotIn("PR `dev -> beta`", policy)
         self.assertIn("only by verified automatic non-forced fast-forward",
                       read("docs/CI_ARCHITECTURE.md"))
+
+    def test_wal_live_acceptance_gates_stable_and_issue_closure_not_dev_or_beta(self):
+        trust = read("docs/MAILCOW_ACL_TRUST_BOUNDARY.md")
+        runbook = read("docs/MAILCOW_SETUP_ACCEPTANCE.md")
+        lifecycle = read("docs/MAILCOW_SHELL_LIFECYCLE.md")
+
+        self.assertIn(
+            "required before Stable promotion and before closing Issue #66",
+            trust,
+        )
+        self.assertIn(
+            "does not gate Dev integration or normal CI-gated Beta promotion",
+            trust,
+        )
+        self.assertIn(
+            "not required before merging into `dev` or normal exact-CI-gated promotion from `dev` to `beta`",
+            runbook,
+        )
+        self.assertIn(
+            "the live acceptance does not gate merge to `dev` or normal CI-gated promotion from `dev` to `beta`",
+            lifecycle,
+        )
 
     def test_contract_is_internal_and_change_matrix_is_available(self):
         self.assertIn("internal to OpenSigWeave for Release 2", read("docs/ADAPTERS.md"))

@@ -170,7 +170,7 @@ def latest_version(channel: str) -> str:
 
 def fetch_latest(channel: str, *, public_key: bytes, pinned_key_id: str,
                  detected: dict, now: int | None = None) -> pkg.VerifiedPackage:
-    pkg._profile(detected, evidence=False)
+    pkg.detected_profile(detected)
     selected = select_compatible_manifest(channel, public_key=public_key, pinned_key_id=pinned_key_id,
                                           engine_version=detected["engine_version"], detected=detected, now=now)
     return _fetch_archive(selected, public_key=public_key, pinned_key_id=pinned_key_id,
@@ -274,9 +274,11 @@ def select_compatible_manifest(channel: str, *, public_key: bytes, pinned_key_id
     if not pkg._match(pkg.ENGINE, engine_version):
         raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_UNAVAILABLE")
     if detected is not None:
-        pkg._profile(detected, evidence=False)
+        profile = pkg.detected_profile(detected)
         if detected["engine_version"] != engine_version:
             raise pkg.PackageError("ENGINE_RELEASE_IDENTITY_MISMATCH")
+    else:
+        profile = None
     versions = published_versions(channel)
     for version in versions[:MAX_COMPATIBILITY_CANDIDATES]:
         release = fetch_release_metadata(version, channel, public_key=public_key,
@@ -284,8 +286,8 @@ def select_compatible_manifest(channel: str, *, public_key: bytes, pinned_key_id
         profiles = release.manifest["compatibility"]["profiles"]
         if not any(row["engine_version"] == engine_version for row in profiles):
             continue
-        if detected is not None and not any(
-                all(row[k] == detected[k] for k in pkg.PROFILE_FIELDS) for row in profiles):
+        if profile is not None and not any(
+                all(row[k] == profile[k] for k in pkg.PROFILE_FIELDS if k != "rspamd") for row in profiles):
             continue
         return release
     if len(versions) > MAX_COMPATIBILITY_CANDIDATES:
@@ -434,12 +436,18 @@ def update_status(package: pkg.VerifiedPackage, ctx, state) -> dict:
 
 def _check_staged(root: Path, expected: dict[str, bytes]) -> None:
     manager._secure_dir(root)
+    expected_directories = set()
+    for name in expected:
+        parent = Path(name).parent
+        while parent != Path("."):
+            expected_directories.add(parent.as_posix())
+            parent = parent.parent
     seen = set()
     for path in root.rglob("*"):
         rel = path.relative_to(root).as_posix()
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
-            if rel not in {"scripts", "rspamd"}:
+            if rel not in expected_directories:
                 raise pkg.PackageError("UNEXPECTED_STAGED_DIRECTORY")
             manager._secure_dir(path)
         else:
@@ -472,13 +480,19 @@ def stage(package: pkg.VerifiedPackage) -> Path:
         try:
             for name, data in expected.items():
                 dest = temp / name
-                dest.parent.mkdir(mode=0o755, exist_ok=True)
+                dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
                 with dest.open("xb") as stream:
                     os.fchmod(stream.fileno(), 0o644)
                     stream.write(data)
                     stream.flush()
                     os.fsync(stream.fileno())
-            for directory in (temp / "scripts", temp / "rspamd", temp):
+            directories = {temp}
+            for name in expected:
+                parent = (temp / name).parent
+                while parent != temp:
+                    directories.add(parent)
+                    parent = parent.parent
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True):
                 manager._fsync_dir(directory)
             # Same protected filesystem; serialized publishers. Never
             # replace an already existing release directory.

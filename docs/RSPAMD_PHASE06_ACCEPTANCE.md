@@ -1,7 +1,7 @@
 # Prompt 06 — MIME/CID 100-MiB performance and integrity acceptance
 
 Date: 2026-12-12  
-Branch: dev ONLY; no beta/main promotion or Mailcow/WAL-TEST-01 deployment.  
+Branch: dev ONLY; no beta/main promotion or Mailcow/OSW-TEST-01 deployment.
 Source under test: 96ad6c2078ae9a47b0255767959266f82bf91d3b  
 GitHub Actions evidence: https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/49033747871
 
@@ -126,7 +126,7 @@ before raising any production threshold. Mandatory matrix (all sizes refer to
   tested Mailcow enforcement before claiming fail-closed in all outages.
 
 **Release gate:** do not change production defaults, promote to beta/main,
-touch WAL-TEST-01 or certify 100-MiB mail support until the complete native
+touch OSW-TEST-01 or certify 100-MiB mail support until the complete native
 matrix above has archived sanitized, auditable evidence. If a host is too
 small for a requested physical cell, record it as untested; do not make a
 performance or availability claim for that cell.

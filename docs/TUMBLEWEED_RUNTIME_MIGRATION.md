@@ -23,7 +23,7 @@ The [SUSE record](https://www.suse.com/security/cve/CVE-2026-137717.html) descri
 
 **Observed security evidence:** [run 50030188404](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/50030188404) and [run 50030667227](https://github.com/VeiglbergTech/OpenSigWeave/actions/runs/50030667227) both passed native AMD64 and ARM64 RPM/OS/Python scans, signing-key-aware RPM inventory, KDC applicability checks, CycloneDX and other security audits. Trivy recognized 142 operating system packages per architecture, inventory included 147 RPM records and the SBOM included 202 components. The **OS snapshot identity differed across architectures**: AMD64 `20261215`, ARM64 `20261214`, despite sharing the pinned multiarch base manifest. This is expected to be treated as **separate architecture evidence**, not as identical package snapshots.
 
-**Digest maintenance:** Dependabot checks pinned base image digests on `dev` daily and proposes pull requests; no rolling Tumbleweed snapshot may be published automatically. A digest update must revalidate both architecture package inventories, advisories, compatibility and the exact built-image digest. This checks for new image manifests, but it does not by itself guarantee a security patch lands within the two-hour target; that independent release train is tracked in [#82](https://github.com/VeiglbergTech/OpenSigWeave/issues/82).
+**Digest maintenance:** Dependabot checks pinned base image digests on `dev` daily and proposes pull requests; no rolling Tumbleweed snapshot may be published automatically. A digest update must revalidate both architecture package inventories, advisories, compatibility and the exact built-image digest. This checks for new image manifests, but it does not by itself guarantee a security patch lands within the two-hour target; that independent release train is tracked in [#82](https://github.com/VeiglbergTech/OpenSigWeave/issues/82) and implemented on the development branch in [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md) (live `main` rehearsal remains pending).
 
 ### Kerberos KDC-specific applicability evidence — December 2026
 
@@ -41,7 +41,7 @@ Sources: [MIT krb5 1.22.4 release](https://www.mit.edu/~kerberos/krb5-latest/), 
 | --- | --- | --- |
 | Root Dockerfile | Python 3.15.2 on Debian Trixie with Sid package mixing | Replace with signed Tumbleweed image and native RPMs, pinned multi-arch digest; use independent builder/runtime stages; retain exact app startup order |
 | Frontend | Node/Alpine builder, pinned CKEditor assets | Keep unchanged |
-| Python | Pinned `requirements.txt`, `PYTHONPATH=/app:/app/src` | Install in isolated Python 3.15 venv, validate imports, no pip/compiler in runtime |
+| Python | Pinned `deploy/requirements.txt`, `PYTHONPATH=/app:/app/src` | Install in isolated Python 3.15 venv, validate imports, no pip/compiler in runtime |
 | Compose | Stable services `opensigweave`, `postgres`, named volumes, read-only root, dropped capabilities, no-new-privileges | Preserve unchanged; extend runtime verification, seccomp evidence |
 | Host lifecycle | Root `install.sh`, `update.sh`, `generate_config.sh` call managed Python scripts | Preserve host-side OS checks and recovery; audit published-image migration and rollback |
 | `osw.sh` | Not present on the inspected `dev` tree; host entrypoints use existing script names | Do not invent a replacement or silently change the installation contract |

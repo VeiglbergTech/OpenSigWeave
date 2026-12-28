@@ -26,7 +26,7 @@ import rate_limiter
 from core.access_control import Capability, Role, has_permission
 from core.oidc_role_mapping import browser_role_groups_for_roles
 from database import Base
-from models import DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB
+from models import AdapterRegistrationTokenDB, DomainDB, IdentityProviderDB, OIDCGroupRoleMappingDB
 
 
 ROLE_ORDER = (
@@ -360,9 +360,9 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
         script = b"#!/bin/bash\nexit 0\n"
         manifest = {"repository": "VeiglbergTech/OpenSigWeave", "source_commit": "f"*40, "content_sha256": "e"*64,
                     "engine_version": "2026.12-beta", "channel": "beta", "installable": True,
-                    "files": [{"path": "scripts/osw-adapter.sh", "size": len(script),
+                    "files": [{"path": "adapters/mailcow/osw-adapter.sh", "size": len(script),
                                "sha256": hashlib.sha256(script).hexdigest(),
-                               "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "f"*40 + "/scripts/osw-adapter.sh"}]}
+                               "url": "https://raw.githubusercontent.com/VeiglbergTech/OpenSigWeave/" + "f"*40 + "/adapters/mailcow/osw-adapter.sh"}]}
         self.login({Role.ADMINISTRATOR})
         with patch.object(main, "resolve_release", return_value=target), \
              patch.object(main, "ENGINE_API_KEY", key), \
@@ -399,14 +399,63 @@ class AllBrowserRoleCombinationsHTTPTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text[:100] if action not in ("install", "repair") else "bootstrap failed")
                 self.assertIn("no-store", response.headers["Cache-Control"])
                 command = response.json()["command"]
-                if action in ("install", "repair"):
-                    self.assertTrue(key in command, "complete key missing from copied command")
-                    self.assertIn("--key-stdin", command)
+                if action in ("install", "repair", "update"):
+                    self.assertNotIn(key, command, "global ENGINE_API_KEY must not be distributed in install command")
+                    self.assertEqual(len(command.split("\n")), 3)
+                    self.assertNotIn("oswreg_", command)
+                    self.assertNotIn("OSW_TOKEN", command)
                     self.assertIn(manifest["files"][0]["sha256"], command)
+                    if action == "update":
+                        self.assertNotIn("registration_token", response.json())
+                    else:
+                        self.assertIn("--registration-token-prompt", command)
+                        self.assertTrue(response.json()["registration_token"].startswith("oswreg_"))
                 else:
                     self.assertEqual(command, "sudo -- /opt/mailcow/osw-adapter.sh " +
                                      ("uninstall --all" if action == "uninstall-all" else action))
                     self.assertNotIn(key, command)
+            from core.adapter_registration import derive_adapter_id, issue_registration_token, redeem_registration_token
+            adapter_id = derive_adapter_id("mailcow_rspamd", "/opt/mailcow")
+            with self.Session.begin() as db:
+                initial_token_row, initial_token = issue_registration_token(
+                    db, adapter_id=adapter_id, adapter_type="mailcow_rspamd", action="install",
+                    target_root="/opt/mailcow", config_revision=data["desired_config_revision"],
+                )
+                initial_credential, _ = redeem_registration_token(
+                    db, initial_token, target_root="/opt/mailcow", adapter_type="mailcow_rspamd",
+                )
+                previous_credential_id = initial_credential.id
+            reinstall = self.client.post(copy_path, json=body, headers=csrf)
+            self.assertEqual(reinstall.status_code, 200)
+            reinstall_data = reinstall.json()
+            self.assertNotIn(key, reinstall.text)
+            reinstall_prefix = reinstall_data["registration_token"].split("_")[1]
+            with self.Session() as db:
+                reinstall_row = db.query(AdapterRegistrationTokenDB).filter_by(token_prefix=reinstall_prefix).one()
+                self.assertEqual(reinstall_row.action, "install")
+                self.assertEqual(reinstall_row.replaces_credential_id, previous_credential_id)
+            stale_replacement = self.client.post(
+                f"/api/admin/mail-adapter-credentials/{previous_credential_id}/replace",
+                json=dict(body, action="repair", source_commit="0" * 40), headers=csrf,
+            )
+            self.assertEqual(stale_replacement.status_code, 409)
+            self.assertNotIn("registration_token", stale_replacement.text)
+            replacement = self.client.post(
+                f"/api/admin/mail-adapter-credentials/{previous_credential_id}/replace",
+                json=dict(body, action="repair"), headers=csrf,
+            )
+            self.assertEqual(replacement.status_code, 200, replacement.text[:300])
+            self.assertIn("no-store", replacement.headers["Cache-Control"])
+            replacement_data = replacement.json()
+            self.assertIn("--replace-credential", replacement_data["command"])
+            self.assertEqual(replacement_data["command"].count("\n"), 2)
+            self.assertNotIn(replacement_data["registration_token"], replacement_data["command"])
+            self.assertNotIn(key, replacement.text)
+            replacement_prefix = replacement_data["registration_token"].split("_")[1]
+            with self.Session() as db:
+                replacement_row = db.query(AdapterRegistrationTokenDB).filter_by(token_prefix=replacement_prefix).one()
+                self.assertEqual(replacement_row.action, "replace")
+                self.assertEqual(replacement_row.replaces_credential_id, previous_credential_id)
             # Management machine credentials do not authorize secret-bearing browser copy.
             self.client.cookies.clear()
             with patch.object(main, "MANAGEMENT_API_KEY", secrets.token_hex(32)):

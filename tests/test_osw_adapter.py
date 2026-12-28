@@ -18,6 +18,12 @@ class FakeAdapter:
         return Path(value)
     def discover(self, ctx):
         return self.state
+    def plan_protected_key_migration(self, ctx):
+        self.calls.append(("migration-check",))
+        return {"eligible": True, "changes_applied": False}
+    def migrate_protected_key(self, ctx):
+        self.calls.append(("migrate-key",))
+
     def verify_source(self, candidate):
         self.calls.append(("verify_source", candidate.revision))
     def plan(self, ctx, candidate, **kwargs):
@@ -88,6 +94,46 @@ class ManagerTests(unittest.TestCase):
     def install(self):
         return self.run_cli("install", "--mailserver-root", str(self.root),
                             "--channel", "beta", "--yes", *self.source())
+    def test_protected_key_opt_in_only_accepted_on_install_and_forwarded(self):
+        for action in ("update", "repair", "rollback", "check"):
+            with self.subTest(action=action):
+                code, output = self.run_cli(action, "--protected-engine-key",
+                                            "--mailserver-root", str(self.root))
+                self.assertEqual(code, manager.Exit.INPUT)
+                self.assertIn("PROTECTED_KEY_FRESH_INSTALL_ONLY", output)
+        with patch.object(self.fake, "apply", wraps=self.fake.apply) as apply:
+            code, _ = self.run_cli(
+                "install", "--protected-engine-key", "--mailserver-root",
+                str(self.root), "--channel", "beta", "--yes", *self.source())
+            self.assertEqual(code, 0)
+            self.assertTrue(apply.call_args.kwargs["protected_engine_key"])
+
+    def test_migration_check_is_read_only_and_returns_machine_readable_plan(self):
+        code, result = self.run_cli("migration-check", "--mailserver-root",
+                                    str(self.root), "--json")
+        self.assertEqual(code, manager.Exit.CONFLICT)
+        self.assertIn("MANAGED_INSTALL_REQUIRED", result)
+        self.assertEqual(self.install()[0], 0)
+        code, result = self.run_cli("migration-check", "--mailserver-root",
+                                    str(self.root), "--json")
+        self.assertEqual(code, 0)
+        report = json.loads(result)
+        self.assertTrue(report["eligible"])
+        self.assertFalse(report["changes_applied"])
+        self.assertIn(("migration-check",), self.fake.calls)
+        self.assertNotIn("apply", [call[0] for call in self.fake.calls[-1:]])
+
+    def test_migrate_key_requires_existing_install_and_explicit_approval(self):
+        code, result = self.run_cli("migrate-key", "--mailserver-root",
+                                    str(self.root), "--yes")
+        self.assertEqual(code, manager.Exit.INTEGRITY)
+        self.assertNotIn(("migrate-key",), self.fake.calls)
+        self.assertEqual(self.install()[0], 0)
+        code, result = self.run_cli("migrate-key", "--mailserver-root",
+                                    str(self.root), "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn(("migrate-key",), self.fake.calls)
+
     def test_version_is_unprivileged_and_does_not_claim_other_adapters(self):
         code, output = self.run_cli("version", "--json")
         self.assertEqual(code, 0)

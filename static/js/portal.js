@@ -2,7 +2,7 @@ const userData = JSON.parse(document.body.dataset.userData || "{}");
 const opensigweaveCsrfToken = document.body.dataset.csrfToken || "";
 const originalFetch = window.fetch.bind(window);
 // BEGIN SHARED ERROR DIAGNOSTICS (keep registry parity tests green).
-const OSW_KNOWN_CODES = new Set(["OSW-ADP-001","OSW-ADP-002","OSW-ADP-003","OSW-ADP-004","OSW-ADP-005","OSW-ADP-006","OSW-ADP-007","OSW-ADP-008","OSW-ADP-009","OSW-ADP-010","OSW-ADP-011","OSW-ADP-012","OSW-ADP-013","OSW-ADP-014","OSW-ADP-015","OSW-ADP-016","OSW-ADP-017","OSW-ADP-018","OSW-ADP-019","OSW-ADP-020","OSW-ADP-021","OSW-ADP-022","OSW-ADP-023","OSW-ADP-024","OSW-AUTH-001","OSW-AUTH-002","OSW-AUTH-003","OSW-AUTH-004","OSW-AUTH-005","OSW-AUTH-006","OSW-AUTH-007","OSW-AUTH-008","OSW-AUTH-009","OSW-AUTH-010","OSW-BKP-001","OSW-BKP-002","OSW-BKP-003","OSW-BKP-004","OSW-BKP-005","OSW-BKP-006","OSW-BKP-007","OSW-BKP-008","OSW-BKP-009","OSW-BKP-010","OSW-BKP-011","OSW-BKP-012","OSW-BKP-013","OSW-BKP-014","OSW-BKP-015","OSW-BKP-016","OSW-BKP-017","OSW-BKP-018","OSW-BKP-019","OSW-BKP-020","OSW-BKP-021","OSW-BRD-001","OSW-BRD-002","OSW-BRD-003","OSW-BRD-004","OSW-BRD-005","OSW-BRD-006","OSW-BST-001","OSW-BST-002","OSW-BST-003","OSW-BST-004","OSW-BST-005","OSW-BST-006","OSW-BST-007","OSW-BST-008","OSW-BST-009","OSW-DB-001","OSW-DB-002","OSW-DB-003","OSW-DOM-001","OSW-DOM-002","OSW-DOM-003","OSW-DOM-004","OSW-ENG-001","OSW-ENG-002","OSW-ENG-003","OSW-ENG-004","OSW-ENG-005","OSW-ENG-006","OSW-ENG-007","OSW-ENG-008","OSW-ENG-009","OSW-ENG-010","OSW-ENG-011","OSW-ENG-012","OSW-ENG-013","OSW-EXP-001","OSW-IDP-001","OSW-IDP-002","OSW-IDP-003","OSW-IDP-004","OSW-IDP-005","OSW-IDP-006","OSW-IDP-007","OSW-IDP-008","OSW-IDP-009","OSW-IDP-010","OSW-IDP-011","OSW-IDP-012","OSW-IDP-013","OSW-IDP-014","OSW-IDP-015","OSW-IDP-016","OSW-IMP-001","OSW-IMP-002","OSW-MIME-001","OSW-MIME-002","OSW-MIME-003","OSW-MIME-004","OSW-MIME-005","OSW-MIME-006","OSW-MIME-007","OSW-NET-001","OSW-NET-002","OSW-REQ-001","OSW-REQ-002","OSW-REQ-003","OSW-REQ-004","OSW-REQ-005","OSW-REQ-006","OSW-REQ-007","OSW-REQ-008","OSW-REQ-009","OSW-RULE-001","OSW-RULE-002","OSW-RULE-003","OSW-RULE-004","OSW-RULE-005","OSW-RULE-006","OSW-RULE-007","OSW-RULE-008","OSW-RULE-009","OSW-RULE-010","OSW-RULE-011","OSW-RULE-012","OSW-RULE-013","OSW-RULE-014","OSW-RULE-015","OSW-RULE-016","OSW-RULE-017","OSW-RULE-018","OSW-RULE-019","OSW-RULE-020","OSW-RULE-021","OSW-SIG-001","OSW-SIG-002","OSW-SIG-003","OSW-SIG-004","OSW-SIG-005","OSW-SIG-006","OSW-SIG-007","OSW-SIG-008","OSW-SIG-009","OSW-SIG-010","OSW-SIG-011","OSW-SIG-012","OSW-SIG-013","OSW-SIG-014","OSW-SIG-015","OSW-SIG-016","OSW-SIG-017","OSW-SIG-018","OSW-SIG-019","OSW-SIG-020","OSW-SYS-001","OSW-SYS-002","OSW-SYS-003","OSW-SYS-004","OSW-UI-001","OSW-UI-002","OSW-USR-001","OSW-USR-002","OSW-USR-003","OSW-WS-001","OSW-WS-002"]);
+const OSW_KNOWN_CODES = new Set(["OSW-ADP-001","OSW-ADP-002","OSW-ADP-003","OSW-ADP-004","OSW-ADP-005","OSW-ADP-006","OSW-ADP-007","OSW-ADP-008","OSW-ADP-009","OSW-ADP-010","OSW-ADP-011","OSW-ADP-012","OSW-ADP-013","OSW-ADP-014","OSW-ADP-015","OSW-ADP-016","OSW-ADP-017","OSW-ADP-018","OSW-ADP-019","OSW-ADP-020","OSW-ADP-021","OSW-ADP-022","OSW-ADP-023","OSW-ADP-024","OSW-ADP-025","OSW-ADP-026","OSW-ADP-027","OSW-ADP-028","OSW-ADP-029","OSW-ADP-030","OSW-ADP-031","OSW-ADP-032","OSW-ADP-033","OSW-AUTH-001","OSW-AUTH-002","OSW-AUTH-003","OSW-AUTH-004","OSW-AUTH-005","OSW-AUTH-006","OSW-AUTH-007","OSW-AUTH-008","OSW-AUTH-009","OSW-AUTH-010","OSW-BKP-001","OSW-BKP-002","OSW-BKP-003","OSW-BKP-004","OSW-BKP-005","OSW-BKP-006","OSW-BKP-007","OSW-BKP-008","OSW-BKP-009","OSW-BKP-010","OSW-BKP-011","OSW-BKP-012","OSW-BKP-013","OSW-BKP-014","OSW-BKP-015","OSW-BKP-016","OSW-BKP-017","OSW-BKP-018","OSW-BKP-019","OSW-BKP-020","OSW-BKP-021","OSW-BRD-001","OSW-BRD-002","OSW-BRD-003","OSW-BRD-004","OSW-BRD-005","OSW-BRD-006","OSW-BST-001","OSW-BST-002","OSW-BST-003","OSW-BST-004","OSW-BST-005","OSW-BST-006","OSW-BST-007","OSW-BST-008","OSW-BST-009","OSW-DB-001","OSW-DB-002","OSW-DB-003","OSW-DOM-001","OSW-DOM-002","OSW-DOM-003","OSW-DOM-004","OSW-ENG-001","OSW-ENG-002","OSW-ENG-003","OSW-ENG-004","OSW-ENG-005","OSW-ENG-006","OSW-ENG-007","OSW-ENG-008","OSW-ENG-009","OSW-ENG-010","OSW-ENG-011","OSW-ENG-012","OSW-ENG-013","OSW-EXP-001","OSW-IDP-001","OSW-IDP-002","OSW-IDP-003","OSW-IDP-004","OSW-IDP-005","OSW-IDP-006","OSW-IDP-007","OSW-IDP-008","OSW-IDP-009","OSW-IDP-010","OSW-IDP-011","OSW-IDP-012","OSW-IDP-013","OSW-IDP-014","OSW-IDP-015","OSW-IDP-016","OSW-IMP-001","OSW-IMP-002","OSW-MIME-001","OSW-MIME-002","OSW-MIME-003","OSW-MIME-004","OSW-MIME-005","OSW-MIME-006","OSW-MIME-007","OSW-NET-001","OSW-NET-002","OSW-REQ-001","OSW-REQ-002","OSW-REQ-003","OSW-REQ-004","OSW-REQ-005","OSW-REQ-006","OSW-REQ-007","OSW-REQ-008","OSW-REQ-009","OSW-RSP-001","OSW-RSP-002","OSW-RSP-003","OSW-RSP-004","OSW-RULE-001","OSW-RULE-002","OSW-RULE-003","OSW-RULE-004","OSW-RULE-005","OSW-RULE-006","OSW-RULE-007","OSW-RULE-008","OSW-RULE-009","OSW-RULE-010","OSW-RULE-011","OSW-RULE-012","OSW-RULE-013","OSW-RULE-014","OSW-RULE-015","OSW-RULE-016","OSW-RULE-017","OSW-RULE-018","OSW-RULE-019","OSW-RULE-020","OSW-RULE-021","OSW-SIG-001","OSW-SIG-002","OSW-SIG-003","OSW-SIG-004","OSW-SIG-005","OSW-SIG-006","OSW-SIG-007","OSW-SIG-008","OSW-SIG-009","OSW-SIG-010","OSW-SIG-011","OSW-SIG-012","OSW-SIG-013","OSW-SIG-014","OSW-SIG-015","OSW-SIG-016","OSW-SIG-017","OSW-SIG-018","OSW-SIG-019","OSW-SIG-020","OSW-SIG-021","OSW-SNP-001","OSW-SNP-002","OSW-SNP-003","OSW-SNP-004","OSW-SNP-005","OSW-SNP-006","OSW-SYS-001","OSW-SYS-002","OSW-SYS-003","OSW-SYS-004","OSW-UI-001","OSW-UI-002","OSW-USR-001","OSW-USR-002","OSW-USR-003","OSW-WS-001","OSW-WS-002"]);
 const OSW_HTTP_CODES = {400:"OSW-REQ-001",401:"OSW-AUTH-003",403:"OSW-AUTH-001",
     404:"OSW-REQ-002",405:"OSW-REQ-003",409:"OSW-REQ-004",413:"OSW-REQ-005",
     415:"OSW-REQ-006",422:"OSW-REQ-007",429:"OSW-REQ-008",502:"OSW-SYS-003",
@@ -23,20 +23,37 @@ function oswFormatError(code, reference = "") {
     return "Error: " + (OSW_KNOWN_CODES.has(code) ? code : "OSW-UI-001") +
         (oswReference(reference) ? " · Ref: " + reference : "");
 }
+const OSW_ACTIONABLE_ERRORS = {
+    "OSW-REQ-004": "The request conflicts with existing settings. Review the current values before retrying.",
+    "OSW-REQ-007": "Review the form for missing or invalid values, then try again.",
+    "OSW-IDP-005": "This group mapping already exists for the provider. Edit the existing mapping or choose another group.",
+    "OSW-IDP-009": "This provisioning group already exists for the provider. Edit the existing group or choose another group.",
+    "OSW-IDP-013": "This provider ID is already in use. Choose a different ID or edit the existing provider.",
+    "OSW-IDP-014": "Create a provider of the desired type. An existing provider's type cannot be changed.",
+    "OSW-IDP-016": "Unassign this provider from all domains before deleting it.",
+    "OSW-BKP-002": "A backup location already uses this name. Choose a different name.",
+    "OSW-BKP-011": "A backup rule already uses this name. Choose a different name.",
+    "OSW-SIG-015": "This group slug is already in use. Choose a different slug.",
+    "OSW-SIG-021": "A signature already uses this name. Choose a different name or edit the existing signature.",
+};
+function oswActionableError(code, reference = "") {
+    const diagnostic = oswFormatError(code, reference);
+    return Object.hasOwn(OSW_ACTIONABLE_ERRORS, code) ? OSW_ACTIONABLE_ERRORS[code] + " " + diagnostic : diagnostic;
+}
 function oswResponseError(response, data = null, adapter = false) {
     const headerCode = response?.headers?.get?.("X-OSW-Error-Code");
     const headerReference = response?.headers?.get?.("X-OSW-Correlation-ID");
     if (OSW_KNOWN_CODES.has(headerCode)) {
         const matchingReference = data?.error_code === headerCode ? data.correlation_id : "";
-        return oswFormatError(headerCode, oswReference(headerReference) || matchingReference);
+        return oswActionableError(headerCode, oswReference(headerReference) || matchingReference);
     }
     if (OSW_KNOWN_CODES.has(data?.error_code))
-        return oswFormatError(data.error_code, data.correlation_id);
+        return oswActionableError(data.error_code, data.correlation_id);
     if (adapter && Object.hasOwn(OSW_LEGACY_ADAPTER_CODES, data?.code))
         return oswFormatError(OSW_LEGACY_ADAPTER_CODES[data.code], data.correlation_id);
     const status = response?.status;
     const fallback = adapter ? ({409:"OSW-ADP-003",422:"OSW-ADP-001"})[status] : null;
-    return oswFormatError(fallback || OSW_HTTP_CODES[status] ||
+    return oswActionableError(fallback || OSW_HTTP_CODES[status] ||
         (response?.ok === true ? "OSW-NET-002" : status === 0 ? "OSW-NET-001" :
             status >= 500 ? "OSW-SYS-002" : status >= 400 ? "OSW-REQ-001" : "OSW-NET-002"));
 }
@@ -48,6 +65,13 @@ class OswDiagnosticError extends Error {
 }
 function oswHttpError(response, data = null, adapter = false) {
     return new OswDiagnosticError(oswResponseError(response, data, adapter));
+}
+async function oswTemplateErrorFromResponse(response) {
+    let data = null;
+    try { data = await response.clone().json(); } catch (_err) {}
+    const base = oswResponseError(response, data);
+    const detail = data?.validation?.message || (data?.error_code === "OSW-SIG-011" ? data?.detail : "");
+    return detail ? `${detail} (${base})` : base;
 }
 function oswCaughtError(error) {
     if (error instanceof OswDiagnosticError) return error.message;
@@ -304,7 +328,12 @@ const portalTabData = (() => {
             // Inline settings fields are a live form (not an editing modal).
             // Preserve unsaved changes even after the snapshot TTL expires.
             const root = document.querySelector('[x-data="brandingManager"]');
-            const dirty = () => { view.draftDirty = true; };
+            const dirty = event => {
+                view.draftDirty = true;
+                const model = event.target?.getAttribute("x-model");
+                if (model?.startsWith("settings."))
+                    manager.draftFields.add(model.slice("settings.".length));
+            };
             root?.addEventListener("input", dirty);
             root?.addEventListener("change", dirty);
         }
@@ -336,7 +365,12 @@ const portalTabData = (() => {
     return {
         register, activate, invalidate,
         markDraft(section) { const view = views.get(section); if (view) view.draftDirty = true; },
-        markClean(section) { const view = views.get(section); if (view) view.draftDirty = false; }
+        markClean(section) {
+            const view = views.get(section);
+            if (!view) return;
+            view.draftDirty = false;
+            view.manager.draftFields?.clear();
+        }
     };
 })();
 
@@ -531,7 +565,10 @@ const portalTabData = (() => {
                 uploadUrl: "/api/admin/signature-assets",
                 csrfToken: opensigweaveCsrfToken,
                 readOnly: manager.isViewingHistoricalVersion,
-                onChange: html => { manager.form.html_content = html; }
+                onChange: html => {
+                    manager.form.html_content = html;
+                    manager.scheduleTemplateValidation(html);
+                }
             });
             // The dialog may have been closed or replaced while assets loaded.
             if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
@@ -631,7 +668,7 @@ const portalTabData = (() => {
             if (res.ok) {
                 await reloadPersonalEffective();
                 notify("Signature saved.");
-            } else notify(oswResponseError(res), "error");
+            } else notify(await oswTemplateErrorFromResponse(res), "error");
         }
 
         // Shared import dialog for personal and administrator user overrides.
@@ -896,9 +933,8 @@ function identityProviderManager() { return {
     // separate roles registry or browser-side privilege source is introduced.
     mappingRoles: [], editorMappings: [], editorProvisioningGroups: [],
     storedMappings: [], storedProvisioningGroups: [],
-    editorLoading: false, editorError: '', editorGeneration: 0, editorRowSequence: 0,
+    editorLoading: false, editorError: '', providerSaveError: '', editorGeneration: 0, editorRowSequence: 0,
     groupSuggestions: [], suggestionsAvailable: false, suggestionNotice: '',
-    sessionSettings: {duration_seconds:3600, offer_remember_me:false}, sessionSaving: false,
     sessionDurations: [
         {value:900,label:'15 minutes'}, {value:1800,label:'30 minutes'},
         {value:3600,label:'1 hour'}, {value:28800,label:'8 hours'},
@@ -906,7 +942,11 @@ function identityProviderManager() { return {
         {value:2592000,label:'30 days'}
     ],
     init() { portalTabData.register("identity-providers", this, "fetchAll"); },
-    form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true, settings:{}},
+    // Ensure every x-model has initialized data before Alpine mounts the hidden editor.
+    form: {id:'', original_id:null, display_name:'', provider_type:'oidc', is_enabled:true,
+           settings:{}, browser_session_settings:{
+               duration_seconds:3600, offer_remember_me:false, remember_duration_seconds:28800
+           }},
     webProviders() {
         // New Authentik API-only provisioning providers are not web logins.
         // Keep previously configured combined Authentik OIDC logins visible
@@ -973,32 +1013,43 @@ function identityProviderManager() { return {
             return false;
         }
         this.providers = await response.json();
-        await Promise.all([this.loadSessionSettings(), this.loadMappingRoles()]);
+        await this.loadMappingRoles();
         return true;
     },
-    async loadSessionSettings() {
-        const response=await fetch('/api/admin/browser-session-settings');
-        if (response.ok) this.sessionSettings=await response.json();
-        else notify(oswResponseError(response), 'error');
+    rememberDurationOptions(policy) {
+        return this.sessionDurations.filter(v => v.value > Number(policy.duration_seconds));
     },
-    async saveSessionSettings() {
-        if (this.sessionSaving) return;
-        this.sessionSaving=true;
-        try {
-            const response=await fetch('/api/admin/browser-session-settings', {
-                method:'PUT', headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({
-                    duration_seconds:Number(this.sessionSettings.duration_seconds),
-                    offer_remember_me:!!this.sessionSettings.offer_remember_me
-                })
-            });
-            if (!response.ok) throw oswHttpError(response);
-            this.sessionSettings=await response.json();
-            notify('Browser session settings saved.');
-        } catch (_error) {
-            notify(oswCaughtError(_error), 'error');
-            await this.loadSessionSettings();
-        } finally { this.sessionSaving=false; }
+    providerRememberDurationOptions() { return this.rememberDurationOptions(this.form.browser_session_settings); },
+    providerRememberUnavailable() { return this.providerRememberDurationOptions().length === 0; },
+    normalizeRememberDuration(policy) {
+        const options = this.rememberDurationOptions(policy);
+        if (!options.length) {
+            policy.offer_remember_me = false;
+        } else if (policy.offer_remember_me && !options.some(v => v.value === Number(policy.remember_duration_seconds))) {
+            policy.remember_duration_seconds = options[0].value;
+        }
+    },
+    updateProviderStandardDuration(event) {
+        const policy = this.form.browser_session_settings;
+        policy.duration_seconds = Number(event.target.value);
+        this.normalizeRememberDuration(policy);
+    },
+    updateProviderRememberEnabled(event) {
+        const policy = this.form.browser_session_settings;
+        policy.offer_remember_me = Boolean(event.target.checked);
+        this.normalizeRememberDuration(policy);
+    },
+    validSessionPolicy(policy) {
+        const values={
+            duration_seconds:Number(policy.duration_seconds),
+            offer_remember_me:!!policy.offer_remember_me
+        };
+        if (!this.sessionDurations.some(v=>v.value===values.duration_seconds)) return null;
+        if (values.offer_remember_me) {
+            values.remember_duration_seconds = Number(policy.remember_duration_seconds);
+            if (!this.rememberDurationOptions(policy).some(v=>v.value===values.remember_duration_seconds)) return null;
+        }
+        return values;
     },
     mappingRoleLabel(role) {
         const match = this.mappingRoles.find(item => item.value === role);
@@ -1020,7 +1071,7 @@ function identityProviderManager() { return {
         ++this.editorGeneration;
         this.editorMappings = []; this.editorProvisioningGroups = [];
         this.storedMappings = []; this.storedProvisioningGroups = [];
-        this.editorError = ''; this.editorLoading = false;
+        this.editorError = ''; this.providerSaveError = ''; this.editorLoading = false;
         this.groupSuggestions = []; this.suggestionsAvailable = false;
     },
     async openProviderEditor(provider, section) {
@@ -1179,7 +1230,8 @@ function identityProviderManager() { return {
         this.editorSection=section;
         const type=section==='provisioning'?'ldap':'oidc';
         this.form={id:'',original_id:null,display_name:'',provider_type:type,is_enabled:true,
-            settings:this.defaultsForType(type)};
+            settings:this.defaultsForType(type),
+            browser_session_settings:{duration_seconds:3600,offer_remember_me:false,remember_duration_seconds:28800}};
         this.resetEditorGroups();
         this.editing=true;
     },
@@ -1210,7 +1262,10 @@ function identityProviderManager() { return {
             delete settings.LDAP_CA_CERT_FILE;
         }
         this.form={id:provider.id,original_id:provider.id,display_name:provider.display_name,
-            provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings};
+            provider_type:provider.provider_type,is_enabled:provider.is_enabled,settings,
+            browser_session_settings:{duration_seconds:3600,offer_remember_me:false,remember_duration_seconds:28800,
+                ...(provider.browser_session_settings || {})}};
+        if (section === 'web') this.normalizeRememberDuration(this.form.browser_session_settings);
         this.editorSection=section;
         this.resetEditorGroups();
         this.editing=true;
@@ -1218,14 +1273,21 @@ function identityProviderManager() { return {
     async saveProvider() {
         if (this.$nextTick) await this.$nextTick();
         if (this.saving || this.editorLoading || this.editorError) return;
+        this.providerSaveError = '';
         if (!this.form.id.trim() || !this.form.display_name.trim()) {
             notify('Provider ID and display name are required.', 'error'); return;
         }
         const validation = this.validateEditorGroups();
         if (validation) { notify(validation, 'error'); return; }
+        const browserPolicy=this.editorSection==='web'
+            ? this.validSessionPolicy(this.form.browser_session_settings) : null;
+        if (this.editorSection==='web' && !browserPolicy) {
+            notify('Remember me duration must exceed standard duration.', 'error'); return;
+        }
         const payload = {id:this.form.id,display_name:this.form.display_name,
             provider_type:this.form.provider_type,is_enabled:this.form.is_enabled,
-            settings:{...this.form.settings}};
+            settings:{...this.form.settings},configuration_section:this.editorSection,
+            ...(browserPolicy ? {browser_session_settings:browserPolicy} : {})};
         const url = this.form.original_id
             ? '/api/admin/identity-providers/'+encodeURIComponent(this.form.original_id)
             : '/api/admin/identity-providers';
@@ -1233,6 +1295,10 @@ function identityProviderManager() { return {
         try {
             const response = await fetch(url,{method:this.form.original_id?'PUT':'POST',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+            if (!response.ok && response.headers?.get?.('X-OSW-Error-Code') === 'OSW-IDP-013') {
+                this.providerSaveError = oswResponseError(response);
+                return;
+            }
             if (!response.ok) throw oswHttpError(response);
             // The new provider exists even if a subsequent group operation fails.
             this.form.original_id = this.form.id;
@@ -1273,7 +1339,8 @@ function identityProviderManager() { return {
         function signatureManager() {
             return {
                 init() { portalTabData.register("signatures", this, "fetchAll"); },
-                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, editing: false,
+                signatureSaveError: '',
+                signatures: [], domains: [], searchQuery: '', statusFilter: 'all', domainFilter: 'all', imageImportUrl: '', imageImportOpen: false, imageImportBusy: false, imageImportController: null, versions: [], selectedVersionId: '', loadedVersionHtml: '', loadedEditorHtml: '', versionRequestToken: 0, editorLoading: false, templateValidationError: '', templateValidationTimer: null, templateValidationToken: 0, editing: false,
                 form: { id: null, name: '', domain_ids: [], is_active: true, html_content: '' },
                 get currentVersion() { return this.versions.find(version => version.is_current) || this.versions[0] || null; },
                 get selectedVersion() { return this.versions.find(version => version.id === this.selectedVersionId) || null; },
@@ -1490,6 +1557,7 @@ function identityProviderManager() { return {
                     } catch (error) { notify(oswCaughtError(error), 'error'); return false; }
                 },
                 newSignature() {
+                    this.signatureSaveError = '';
                     this.closeImageImportDialog();
                     this.form = { id: null, name: '', domain_ids: [], is_active: true, html_content: '' };
                     this.versions = [];
@@ -1502,6 +1570,7 @@ function identityProviderManager() { return {
                     this.$nextTick(() => initSignatureRichEditor(this));
                 },
                 async editSignature(signature) {
+                    this.signatureSaveError = '';
                     this.closeImageImportDialog();
                     this.form = { id: signature.id, name: signature.name,
                         domain_ids: Array.isArray(signature.domain_ids) ? signature.domain_ids.map(Number) : (signature.domain_id == null ? [] : [Number(signature.domain_id)]),
@@ -1552,6 +1621,38 @@ function identityProviderManager() { return {
                     } else {
                         this.loadedEditorHtml = this.loadedVersionHtml;
                     }
+                    if (version.template_validation && version.template_validation.valid === false) {
+                        this.templateValidationError = version.template_validation.message || 'Invalid signature template.';
+                        notify(this.templateValidationError, 'error');
+                    } else {
+                        this.templateValidationError = '';
+                    }
+                },
+                scheduleTemplateValidation(html) {
+                    if (this.isViewingHistoricalVersion) return;
+                    if (this.templateValidationTimer) clearTimeout(this.templateValidationTimer);
+                    this.templateValidationTimer = setTimeout(() => {
+                        this.templateValidationTimer = null;
+                        this.validateTemplateNow(html);
+                    }, 350);
+                },
+                async validateTemplateNow(htmlOverride) {
+                    const editorHtml = typeof htmlOverride === 'string'
+                        ? htmlOverride
+                        : (signatureRichEditor ? signatureRichEditor.getData() : this.form.html_content);
+                    const token = ++this.templateValidationToken;
+                    const response = await fetch('/api/signatures/validate', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ html_content: editorHtml || '' }),
+                    });
+                    if (token !== this.templateValidationToken || !this.editing) return false;
+                    if (response.ok) {
+                        this.templateValidationError = '';
+                        return true;
+                    }
+                    this.templateValidationError = await oswTemplateErrorFromResponse(response);
+                    return false;
                 },
                 async restoreSelectedVersion() {
                     if (!this.form.id || !this.selectedVersionId || !this.isViewingHistoricalVersion) return;
@@ -1560,12 +1661,13 @@ function identityProviderManager() { return {
                         + '/versions/' + encodeURIComponent(this.selectedVersionId) + '/restore',
                         { method: 'POST' }
                     );
-                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
+                    if (!response.ok) { notify(await oswTemplateErrorFromResponse(response), 'error'); return; }
                     notify('Selected version restored as a new current version.');
                     await this.loadVersions(this.form.id);
                     await this.fetchAll();
                 },
                 async saveSignature() {
+                    this.signatureSaveError = '';
                     // An earlier editor instance must never overwrite a new form
                     // while the requested signature is still loading.
                     if (this.editorLoading) {
@@ -1587,14 +1689,31 @@ function identityProviderManager() { return {
                             body: JSON.stringify({ name: this.form.name, domain_ids: domainIds,
                                 is_active: this.form.is_active, html_content: this.form.html_content }) });
                     } else {
-                        response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ name: this.form.name, domain_ids: domainIds, is_active: this.form.is_active }) });
-                        if (response.ok && hasContentChanges && this.form.html_content.trim()) {
-                            response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id) + '/versions',
-                                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html_content: this.form.html_content }) });
+                        const updatePayload = {
+                            name: this.form.name,
+                            domain_ids: domainIds,
+                            is_active: this.form.is_active,
+                        };
+                        if (hasContentChanges && this.form.html_content.trim()) {
+                            updatePayload.html_content = this.form.html_content;
                         }
+                        response = await fetch('/api/admin/signatures/' + encodeURIComponent(this.form.id), {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(updatePayload),
+                        });
                     }
-                    if (!response.ok) { notify(oswResponseError(response), 'error'); return; }
+                    if (!response.ok) {
+                        if (response.headers?.get?.('X-OSW-Error-Code') === 'OSW-SIG-021') {
+                            this.signatureSaveError = oswResponseError(response);
+                        } else {
+                            const message = await oswTemplateErrorFromResponse(response);
+                            if (response.status === 422) this.templateValidationError = message;
+                            notify(message, 'error');
+                        }
+                        return;
+                    }
+                    this.templateValidationError = '';
                     notify('Signature saved.');
                     this.editing = false;
                     await this.fetchAll();
@@ -2104,12 +2223,20 @@ function identityProviderManager() { return {
             return {
                 init() { portalTabData.register("branding", this, "fetchSettings"); },
                 settings: { app_name: 'OpenSigWeave', app_color: '#ff7043', logo_url: '/branding/logo.png', dark_logo_url: '/branding/logo-dark.png', has_custom_dark_logo: false, favicon_url: '/branding/favicon' },
+                draftFields: new Set(),
                 logoDataUrl: null, darkLogoDataUrl: null, faviconDataUrl: null, logoFileName: '', darkLogoFileName: '', faviconFileName: '', resetLogo: false, resetDarkLogo: false, resetFavicon: false, cacheKey: Date.now(), saving: false,
                 async fetchSettings() {
                     try {
                         const response = await fetch('/api/admin/branding', { cache: 'no-store' });
                         if (!response.ok) throw oswHttpError(response);
-                        this.settings = await response.json();
+                        const settings = await response.json();
+                        // A first load can still be in flight when an admin
+                        // starts editing. Keep those live draft values while
+                        // filling the other fields from the server snapshot.
+                        for (const field of this.draftFields) {
+                            if (Object.hasOwn(settings, field)) settings[field] = this.settings[field];
+                        }
+                        this.settings = settings;
                         this.cacheKey = Date.now();
                         return true;
                     } catch (error) {
@@ -2581,7 +2708,7 @@ function identityProviderManager() { return {
                     const finalHtml = document.getElementById('admin-raw-html-editor').value;
                     const res = await fetch('/api/admin/overrides', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ user_email: this.editingUserEmail, html_content: finalHtml, is_disabled: this.editingUserDisabled }) });
                     if(res.ok) { notify(`User override saved for ${this.editingUserEmail}`); document.getElementById('admin-raw-html-editor').dispatchEvent(new CustomEvent('osw-dialog-saved', { bubbles: true })); this.editingUserEmail = ''; this.fetchOverrides(); this.fetchUsers(); }
-                    else notify(oswResponseError(res), 'error');
+                    else notify(await oswTemplateErrorFromResponse(res), 'error');
                 }
             }
         }
@@ -3366,7 +3493,7 @@ function systemStatusManager() {
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
         records: [],
         managementTab: "status", loadingAdapterSettings: false, savingAdapterSettings: false,
-        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false,
+        adapterFieldErrors: {}, adapterSaved: false, copyingCommand: false, adapterRegistrationToken: "", adapterRegistrationTokenExpiresAt: 0, adapterTokenTimer: null,
         adapterSettingsError: "", adapterSetupCompleted: false,
         mailServer: "unconfigured", failurePolicy: "enabled", monitoringEnabled: false,
         monitoringInterval: 300, controllerUrl: "", engineUrl: "",
@@ -3697,8 +3824,45 @@ function systemStatusManager() {
                 this.adapterChecking = false;
             }
         },
+        clearAdapterToken() {
+            clearTimeout(this.adapterTokenTimer);
+            this.adapterTokenTimer = null;
+            this.adapterRegistrationToken = "";
+            this.adapterRegistrationTokenExpiresAt = 0;
+        },
+        showAdapterToken(token, expiresAt) {
+            // Keep the token transient and never display or copy it past the server expiry.
+            this.clearAdapterToken();
+            const expires = Date.parse(expiresAt);
+            if (typeof token !== "string" || !token || !Number.isFinite(expires) || expires <= Date.now()) return;
+            this.adapterRegistrationToken = token;
+            this.adapterRegistrationTokenExpiresAt = expires;
+            const displayedToken = token;
+            this.adapterTokenTimer = setTimeout(() => {
+                if (this.adapterRegistrationToken === displayedToken) this.clearAdapterToken();
+            }, Math.min(600000, expires - Date.now()));
+        },
+        async copyAdapterToken() {
+            if (!this.adapterRegistrationToken) return false;
+            if (Date.now() >= this.adapterRegistrationTokenExpiresAt) {
+                this.clearAdapterToken();
+                this.adapterSettingsError = "Error: OSW-ADP-026";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            }
+            try {
+                await navigator.clipboard.writeText(this.adapterRegistrationToken);
+                notify("One-time registration token copied.");
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-ADP-007";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            }
+        },
         async copyAdapterCommand(action) {
             if (!this.commandReady(action)) return false;
+            this.clearAdapterToken();
             const savedForm = this.savedAdapterForm;
             const revision = this.desiredConfigRevision;
             const target = this.target;
@@ -3734,8 +3898,9 @@ function systemStatusManager() {
                 }
                 // Do not store or render the secret-bearing response.
                 await navigator.clipboard.writeText(data.command);
+                this.showAdapterToken(data.registration_token, data.token_expires_at);
                 this.adapterSettingsError = "";
-                notify("Host command copied. Run it on the Mailcow host.");
+                notify(data.registration_token ? "Host command copied. Use the separate one-time token if the host prompts for it." : "Host command copied. Run it on the Mailcow host.");
                 return true;
             } catch (_error) {
                 this.adapterSettingsError = "Error: OSW-ADP-007";
@@ -3749,6 +3914,95 @@ function systemStatusManager() {
                         !this.resetHostBinding && this.savedAdapterForm === savedForm) {
                     void this.loadAdapterSettings();
                 }
+            }
+        },
+        adapterCredentials: [],
+        loadingAdapterCredentials: false,
+        async loadAdapterCredentials() {
+            this.loadingAdapterCredentials = true;
+            try {
+                const response = await fetch("/api/admin/mail-adapter-credentials", {
+                    method: "GET", credentials: "same-origin", cache: "no-store"
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !Array.isArray(data.credentials)) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    return;
+                }
+                this.adapterCredentials = data.credentials;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-NET-001";
+            } finally {
+                this.loadingAdapterCredentials = false;
+            }
+        },
+        async revokeAdapterCredential(credentialId) {
+            if (!credentialId || this.copyingCommand) return false;
+            this.copyingCommand = true;
+            try {
+                const response = await fetch(`/api/admin/mail-adapter-credentials/${encodeURIComponent(credentialId)}/revoke`, {
+                    method: "POST", credentials: "same-origin", cache: "no-store"
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
+                this.adapterSettingsError = "";
+                notify("Adapter credential revoked.");
+                void this.loadAdapterCredentials();
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-NET-001";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            } finally {
+                this.copyingCommand = false;
+            }
+        },
+        async replaceAdapterCredential(credentialId) {
+            if (!credentialId || this.copyingCommand || this.adapterSettingsDirty) return false;
+            const savedForm = this.savedAdapterForm;
+            const revision = this.desiredConfigRevision;
+            const target = this.target;
+            this.clearAdapterToken();
+            this.copyingCommand = true;
+            try {
+                const response = await fetch(`/api/admin/mail-adapter-credentials/${encodeURIComponent(credentialId)}/replace`, {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        action: "repair",
+                        config_revision: revision,
+                        source_commit: target.source_commit || null,
+                        content_sha256: target.content_sha256 || null
+                    })
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || typeof data.command !== "string" || !data.command) {
+                    this.adapterSettingsError = this.adapterErrorCode(response, data);
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
+                if (this.savedAdapterForm !== savedForm || this.desiredConfigRevision !== revision ||
+                        this.adapterSettingsDirty || this.target.source_commit !== target.source_commit ||
+                        this.target.content_sha256 !== target.content_sha256) {
+                    this.adapterSettingsError = "Error: OSW-ADP-002";
+                    notify(this.adapterSettingsError, "error");
+                    return false;
+                }
+                await navigator.clipboard.writeText(data.command);
+                this.showAdapterToken(data.registration_token, data.token_expires_at);
+                this.adapterSettingsError = "";
+                notify("Replacement command copied. Paste the token at its no-echo prompt to activate the new credential.");
+                return true;
+            } catch (_error) {
+                this.adapterSettingsError = "Error: OSW-ADP-007";
+                notify(this.adapterSettingsError, "error");
+                return false;
+            } finally {
+                this.copyingCommand = false;
             }
         },
         refresh() {

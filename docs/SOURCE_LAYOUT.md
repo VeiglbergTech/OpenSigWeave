@@ -6,14 +6,13 @@ top-level Python import names (for example `backup_engine` and
 files** from the repository root to `src/`, but intentionally does **not**
 rename their modules, rearrange Alembic migrations or change API contracts.
 
-## Files deliberately left in the root
+## Source and deployment paths
 
-`main.py`, `models.py`, `database.py` and `auth_config.py`
-are kept at their previous paths for application startup and existing
-references. `Dockerfile`, `requirements.txt`, `alembic.ini`,
-`compose*.yaml`, `.env.example` and the public shell scripts stay
-in place because deployment, update tooling and existing installation
-contracts refer to those names and locations.
+`main.py`, `models.py`, `database.py` and `auth_config.py` now live under
+`src/`. From the checkout root use `pip install -r deploy/requirements.txt`
+and `alembic -c deploy/alembic.ini current`. The image retains
+`/app/alembic.ini`. All three Compose paths and the Docker build context
+are unchanged. See [the layout inventory](SOURCE_LAYOUT_AUDIT.md).
 
 ## Python import path
 
@@ -49,3 +48,8 @@ the same logical modules.
 - Do not continue moving import-sensitive files without verifying Python,
   shell, Docker, database migration, backup/restore and SOGo/Rspamd tests
   on the exact same Git commit SHA.
+
+## Current root inventory
+
+See [root layout review](SOURCE_LAYOUT_AUDIT.md) for the dated issue #49 inventory,
+classification and remaining verification requirements.

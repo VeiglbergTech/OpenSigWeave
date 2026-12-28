@@ -18,7 +18,9 @@ services:
 
   opensigweave:
     # Release deployments pull a published GHCR image; no host source build.
-    image: ghcr.io/veiglbergtech/opensigweave:${OSW_IMAGE_TAG:-alpha}
+    image: ${OSW_IMAGE_REF:-ghcr.io/veiglbergtech/opensigweave:${OSW_IMAGE_TAG:-alpha}}
+    # Beta managed lifecycle persists 'never' in .env, even without overlays.
+    pull_policy: ${OSW_PULL_POLICY:-missing}
     restart: unless-stopped
     init: true
     env_file:

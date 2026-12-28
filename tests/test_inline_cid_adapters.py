@@ -6,8 +6,8 @@ from email import policy
 from email.parser import BytesParser
 
 from core.inline_mime import InlineImageError, attach_inline_images
-from adapters.postfix_milter import rewrite_message
-from adapters.stalwart import build_stalwart_hook_response
+from adapters.postfix.milter import rewrite_message
+from adapters.stalwart.hook import build_stalwart_hook_response
 
 
 def asset():

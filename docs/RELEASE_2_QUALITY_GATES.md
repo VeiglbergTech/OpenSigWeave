@@ -5,7 +5,7 @@
 
 **Source:** `OpenSigWeave_Release2_Prompts_Gesamt.md`, Prompt 20.
 **Release status: NOT APPROVED.** This document describes what is
-automated, not authorization to touch Mailcow/WAL-TEST-01, send real mail,
+automated, not authorization to touch Mailcow/OSW-TEST-01, send real mail,
 publish a stable release or close #14/#34/#36. The binding coverage index
 is [release2_test_coverage.json](release2_test_coverage.json) (schema 1).
 
