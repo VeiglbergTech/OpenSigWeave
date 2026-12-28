@@ -359,14 +359,30 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_journal.advance") as advance, patch(
                 "scripts.lifecycle_journal.finalize") as finalize, patch(
                 "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
-                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=True), redirect_stdout(StringIO()) as output:
             cli._install_verified_beta()
+            self.assertEqual(output.getvalue().splitlines(), [
+                f"[ OK ] OpenSigWeave Beta installation complete: version={record['version']} commit={'a' * 40}"])
             execute.assert_called_once_with("install_manager.py", "--channel", "beta",
                                             "--disposable-rehearsal", "--native-https")
             begin.assert_called_once()
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "install")
             self.assertNotIn("OSW_MANAGED_LIFECYCLE", __import__("os").environ)
+
+    def test_successful_manager_findings_are_not_repeated_by_the_parent(self):
+        from scripts import deploy_common as host
+        env = {"APP_WEB_MODE": "native", "LOCAL_ADMIN_PASSWORD_HASH": ""}
+        for result, repeated in ((0, False), (7, True)):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as work, \
+                 patch.dict("os.environ", {}, clear=True), patch.object(cli, "ROOT", Path(work)), \
+                 patch.object(host, "parse_env", return_value=env), patch.object(host, "_verify_health") as verify, \
+                 patch.object(cli, "_execute", return_value=result), redirect_stdout(StringIO()) as output:
+                (Path(work) / ".env").touch()
+                self.assertEqual(cli._execute_managed("install_manager.py"), result)
+                host.healthcheck(env)
+                verify.assert_called_once()
+                self.assertEqual("checks passed" in output.getvalue(), repeated)
 
     def test_invalid_proxy_preflight_clears_empty_journal_and_corrected_retry_succeeds(self):
         record = fixture("beta")

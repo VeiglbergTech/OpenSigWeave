@@ -69,8 +69,13 @@ deploying this candidate.
 
 ## Optional cleanup of the previous image
 
-After successful verification, managed Beta updates report the installed
-version and commit. If the update changes Mailcow integration files, review
+After successful verification, managed Beta installs, updates and repairs
+print one final summary with the installed version and commit. Optional image
+cleanup is reported separately and does not change that result. Every
+configuration and health check still runs, but an unchanged local
+administrator warning or health confirmation is printed only once per
+invocation. A changed result, or a recovery after a failed check, is printed
+immediately. If the update changes Mailcow integration files, review
 the installed version in the Engine's mail adapter settings and use the
 verified update command there if it is offered. A verified pre-update backup
 reports its rule, location and archive name for the documented restore procedure.

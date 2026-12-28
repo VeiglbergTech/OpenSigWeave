@@ -179,12 +179,19 @@ def _execute_managed(script: str, *args: str) -> int:
     previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
     os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
     try:
-        return _execute(script, *args)
+        result = _execute(script, *args)
     finally:
         if previous is None:
             os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
         else:
             os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    if result == 0 and (ROOT / ".env").is_file():
+        try:
+            from scripts import deploy_common as host
+        except ModuleNotFoundError:
+            import deploy_common as host
+        host.note_manager_findings(host.parse_env(ROOT / ".env"))
+    return result
 
 
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -366,6 +373,7 @@ def _install_verified_beta() -> None:
     for start, finish in zip(order, order[1:]):
         advance(JOURNAL, expected_stage=start, next_stage=finish)
     finalize(JOURNAL, METADATA, inspected)
+    host.ok(f"OpenSigWeave Beta installation complete: version={inspected['version']} commit={revision}")
 
 
 def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
@@ -573,7 +581,8 @@ def _repair_verified_beta(record: dict) -> int:
         for previous, following in zip(stages, stages[1:]):
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         finalize(JOURNAL, METADATA, inspected)
-        print("Verified exact-image Beta repair complete; database and source unchanged")
+        host.ok(f"OpenSigWeave Beta repair complete: version={inspected['version']} "
+                f"commit={inspected['git_commit']}; database and source unchanged")
         return 0
 
 
@@ -628,7 +637,8 @@ def _resume_verified_beta_repair(record: dict) -> int:
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         installed["last_successful_operation"] = "repair"
         finalize(JOURNAL, METADATA, installed)
-        print("Verified already healthy Beta repair and cleared recovery journal")
+        host.ok(f"OpenSigWeave Beta repair recovery complete: version={installed['version']} "
+                f"commit={installed['git_commit']}")
         return 0
 
 
@@ -691,7 +701,7 @@ def _resume_verified_beta_update(record: dict) -> int:
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         actual["last_successful_operation"] = "update"
         finalize(JOURNAL, METADATA, actual)
-        print("Verified already healthy Beta update and cleared outer recovery journal")
+        host.ok(f"OpenSigWeave Beta update recovery complete: version={actual['version']} commit={target}")
         return 0
 
 
@@ -743,7 +753,7 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
         recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         if _discard_failed_fresh_preflight_install():
-            print("Cleared verified side-effect-free failed Beta install preflight journal")
+            host.info("Cleared the journal of a failed Beta installation that made no persistent changes")
         else:
             # Resume never deploys or migrates: it only validates an already
             # healthy exact target before clearing a journal.
@@ -780,11 +790,10 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
         if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
             requested = "beta" if args.beta else "stable"
             _adopt_verified_existing_installation(requested)
-            print(f"Verified existing {requested} installation; protected metadata recorded")
+            host.ok(f"Verified the existing {requested.capitalize()} installation and recorded its lifecycle metadata")
             return 0
         if args.beta:
             _install_verified_beta()
-            print("Verified managed Beta installation completed with persistent local image identity")
             return 0
         if args.disposable_rehearsal:
             raise LifecycleBlocked("Disposable rehearsal is only valid for Beta")

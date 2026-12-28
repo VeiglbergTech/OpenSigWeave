@@ -5,6 +5,7 @@ The Docker daemon is the final authority: never force removal or prune.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,15 @@ class CleanupRefused(ValueError):
 
 class ImageRemovalFailed(CleanupRefused):
     """Docker could not complete the non-forced image removal."""
+
+
+@contextmanager
+def _refusal(reason: str):
+    """Replace a host command failure with a fixed reason, never its output."""
+    try:
+        yield
+    except host.DeploymentError:
+        raise CleanupRefused(reason) from None
 
 
 def eligibility(previous: dict, installed: dict) -> str | None:
@@ -122,9 +132,11 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
             raise CleanupRefused("Installed source revision no longer matches Git checkout")
         # Ensure the previous Git object is still available for an exact
         # manual rebuild. This alone does not establish schema compatibility.
-        host.git("cat-file", "-e", previous["git_commit"] + "^{commit}")
+        with _refusal("Previous source commit is unavailable for a manual rebuild"):
+            host.git("cat-file", "-e", previous["git_commit"] + "^{commit}")
         environment = host.parse_env(host.ROOT / ".env")
-        host.healthcheck(environment)
+        with _refusal("Running deployment did not pass its health checks"):
+            host.healthcheck(environment)
         current_container = host.compose("ps", "-q", "opensigweave").strip()
         if not CONTAINER_ID.fullmatch(current_container):
             raise CleanupRefused("Cannot identify healthy running application container")
@@ -134,7 +146,8 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
         if active_id != installed["image_id"]:
             raise CleanupRefused("Active container does not use the committed image identity")
         old_id = previous["image_id"]
-        actual_id = host.docker("image", "inspect", "--format", "{{.Id}}", old_id).strip()
+        with _refusal("Previous image is missing or Docker could not inspect it"):
+            actual_id = host.docker("image", "inspect", "--format", "{{.Id}}", old_id).strip()
         if actual_id != old_id:
             raise CleanupRefused("Previous immutable image identity could not be verified")
         revision = host.docker(
