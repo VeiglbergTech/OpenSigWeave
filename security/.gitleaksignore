@@ -28,3 +28,8 @@ c95643ba0b653a639e3e0fcc8956206c244cf119:tests/test_legacy_shell_migration.py:ge
 74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:218
 74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:255
 74bbb3d4e653008dd98220380e80ab0275a85a61:tests/test_legacy_shell_migration.py:generic-api-key:271
+
+# Synthetic test-only SECRET_KEY literal in historical placeholder validation
+# auth regression (commit 3df5b9e). The current dev tree no longer contains it;
+# only this exact Gitleaks finding is suppressed, not other commits or lines.
+3df5b9e0649e1102667139d4c58148a36b6a9ddb:tests/test_placeholder_validation.py:generic-api-key:419
