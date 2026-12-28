@@ -87,8 +87,8 @@ def resolve_release(*, detected: dict | None = None, allow_network: bool = True)
     scope = "engine_only"
     if detected is not None:
         try:
-            pkg._profile(detected, evidence=False)
-            if detected["engine_version"] != version:
+            profile = pkg.detected_profile(detected)
+            if profile["engine_version"] != version:
                 detected = None
             else:
                 scope = "host_reported_profile"
