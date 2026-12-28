@@ -7,6 +7,7 @@ local ucl = require "ucl"
 local task_api = require "rspamd_task"
 local M = {}
 local CACHE = "/etc/opensigweave-policy/runtime/policy.json"
+local HEARTBEAT = "/etc/opensigweave-policy/runtime/heartbeat.json"
 local ADMIN = "/etc/opensigweave-policy/policy.json"
 local MAX_POLICY = 65536
 
@@ -52,13 +53,13 @@ local function hex(value, size)
     return type(value) == "string" and #value == size and not value:find("[^a-f0-9]")
 end
 
-local function write_policy(raw)
+local function write_cache(path, raw)
     -- This directory is a dedicated bind mount, writable only by the Rspamd
     -- service identity. A random same-directory name avoids collisions and
     -- rename publishes a complete file to all workers at once.
     local suffix = util.random_hex(32)
     if not hex(suffix, 32) then return false end
-    local temporary = CACHE .. "." .. suffix .. ".tmp"
+    local temporary = path .. "." .. suffix .. ".tmp"
     local fd = util.create_file(temporary, 384) -- 0600, independent of umask
     if not fd then return false end
     if not util.close_file(fd) then os.remove(temporary); return false end
@@ -66,11 +67,15 @@ local function write_policy(raw)
     if not file then os.remove(temporary); return false end
     local written = file:write(raw)
     local closed = file:close()
-    if not written or not closed or not os.rename(temporary, CACHE) then
+    if not written or not closed or not os.rename(temporary, path) then
         os.remove(temporary)
         return false
     end
     return true
+end
+
+local function write_policy(raw)
+    return write_cache(CACHE, raw)
 end
 
 function M.register(config, options, policy)
@@ -111,6 +116,15 @@ function M.register(config, options, policy)
         local function observed_ms()
             return math.floor(util.get_time() * 1000)
         end
+        local function write_heartbeat()
+            local raw = ucl.to_format({schema=1, event="heartbeat",
+                installation_id=options.runtime_installation_id,
+                source_commit=options.runtime_source_commit,
+                content_sha256=options.runtime_content_sha256,
+                applied_config_revision=options.runtime_config_revision,
+                observed_at=observed_ms()}, "json-compact")
+            return type(raw) == "string" and #raw <= 4096 and write_cache(HEARTBEAT, raw)
+        end
         local function complete()
             pending = false
         end
@@ -139,7 +153,12 @@ function M.register(config, options, policy)
                         accepted = ok and type(value) == "table" and value.status == "accepted"
                     end
                     if accepted then
-                        logger.infox(cfg, "OpenSigWeave: managed controller heartbeat accepted")
+                        local receipt_ok, recorded = pcall(write_heartbeat)
+                        if receipt_ok and recorded then
+                            logger.infox(cfg, "OpenSigWeave: managed controller heartbeat accepted")
+                        else
+                            logger.warnx(cfg, "OpenSigWeave: accepted controller heartbeat receipt could not be recorded")
+                        end
                     else
                         logger.warnx(cfg, "OpenSigWeave: runtime status delivery failed or host binding rejected")
                     end

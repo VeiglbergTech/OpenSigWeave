@@ -1,20 +1,28 @@
 -- Real callback logic, simulated Rspamd worker/HTTP/filesystem interfaces.
-local source = arg[1] or "adapters/mailcow/rspamd/opensigweave_runtime.lua"
-local requests, on_load, periodic, writes, status_body = {}, nil, nil, {}, nil
+local source = (arg and arg[1]) or "/etc/osw-adapter/lua/opensigweave_runtime.lua"
+local requests, on_load, periodic, policy_writes, heartbeat_writes, formats, status_body = {}, nil, nil, {}, {}, {}, nil
 local warnings, accepted_heartbeats = 0, 0
 local task_mode = "ok"
 local now = 1800000000
 local CACHE = "/etc/opensigweave-policy/runtime/policy.json"
+local HEARTBEAT = "/etc/opensigweave-policy/runtime/heartbeat.json"
 local ADMIN = "/etc/opensigweave-policy/policy.json"
 local current = {generated_at=now-1, policy_version=string.rep("a",64)}
 package.loaded.rspamd_http = {request=function(opts) requests[#requests+1] = opts; return true end}
 package.loaded.rspamd_util = {get_time=function() return now end, random_hex=function(n) return string.rep("b",n) end,
-    create_file=function(path,mode) assert(path:sub(1,#CACHE)==CACHE and mode==384); return 42 end,
+    create_file=function(path,mode)
+        assert((path:sub(1,#CACHE)==CACHE or path:sub(1,#HEARTBEAT)==HEARTBEAT) and mode==384)
+        return 42
+    end,
     close_file=function(fd) assert(fd==42); return true end}
 package.loaded.rspamd_logger = {errx=function() end, warnx=function() warnings=warnings+1 end,
     infox=function(_, message) if message == "OpenSigWeave: managed controller heartbeat accepted" then
         accepted_heartbeats=accepted_heartbeats+1 end end}
-package.loaded.ucl = {to_format=function(body) status_body = body; return "fixture" end,
+package.loaded.ucl = {to_format=function(body)
+    formats[#formats+1] = body
+    if body.schema_version == 2 then status_body = body end
+    return "fixture"
+end,
     parser=function() local value; return {parse_string=function(_, body) value=body; return true end,
         get_object=function() return {status=value} end} end}
 package.loaded.rspamd_task = {create=function()
@@ -47,10 +55,16 @@ local policy = {decode_snapshot=function(raw, fresh)
 end, read_current=function(admin, runtime) assert(admin==ADMIN and runtime==CACHE); return current end}
 local original_open, original_rename, original_remove = io.open, os.rename, os.remove
 io.open=function(path, mode)
-    assert(mode=="wb" and path:sub(1,#CACHE)==CACHE and path:sub(#CACHE+1):match("^%.[a-f0-9]+%.tmp$"))
-    return {write=function(_,raw) writes[#writes+1]=raw; return true end, close=function() return true end}
+    assert(mode=="wb" and (path:sub(1,#CACHE)==CACHE or path:sub(1,#HEARTBEAT)==HEARTBEAT)
+        and path:match("%.[a-f0-9]+%.tmp$"))
+    local target = path:sub(1,#HEARTBEAT)==HEARTBEAT and heartbeat_writes or policy_writes
+    return {write=function(_,raw) target[#target+1]=raw; return true end, close=function() return true end}
 end
-os.rename=function(_,path) assert(path==CACHE); current={generated_at=now,policy_version=string.rep("f",64)}; return true end
+os.rename=function(_,path)
+    assert(path==CACHE or path==HEARTBEAT)
+    if path == CACHE then current={generated_at=now,policy_version=string.rep("f",64)} end
+    return true
+end
 os.remove=function() error("unexpected remove") end
 local module = assert(loadfile(source))()
 assert(module.register(config,options,policy))
@@ -89,26 +103,36 @@ assert(periodic)
 assert(#requests==1 and requests[1].method=="POST", "primary registration must send a runtime heartbeat")
 requests[1].callback(nil,200,"accepted")
 assert(accepted_heartbeats==1)
+assert(#heartbeat_writes==1 and formats[2].schema==1 and formats[2].event=="heartbeat")
+assert(formats[2].installation_id==string.rep("a",32)
+    and formats[2].source_commit==string.rep("c",40)
+    and formats[2].content_sha256==string.rep("d",64)
+    and formats[2].applied_config_revision==string.rep("e",64)
+    and formats[2].observed_at==now*1000,
+    "accepted controller heartbeat must publish a generation-bound host receipt")
 assert(periodic() and periodic() and #requests==2)
 assert(requests[2].method=="GET" and requests[2].no_ssl_verify==false and requests[2].max_size==65536)
 requests[2].callback(nil,200,"valid")
-assert(#writes==1 and #requests==3 and status_body.last_sync_result=="success" and status_body.integrity=="unknown")
+assert(#policy_writes==1 and #heartbeat_writes==1 and #requests==3
+    and status_body.last_sync_result=="success" and status_body.integrity=="unknown")
 assert(status_body.policy_version==string.rep("f",64) and status_body.last_successful_sync_at==now*1000)
 assert(periodic() and #requests==3)
 requests[3].callback(nil,200,"accepted")
+assert(#heartbeat_writes==2)
 assert(warnings==0)
 now=now+30
 assert(periodic() and #requests==4)
 requests[4].callback("outage",503,nil)
-assert(#writes==1 and status_body.last_sync_result=="failed" and status_body.last_successful_sync_at==(now-30)*1000)
+assert(#policy_writes==1 and status_body.last_sync_result=="failed" and status_body.last_successful_sync_at==(now-30)*1000)
 requests[5].callback("outage",503)
 now=now+30
 assert(periodic() and #requests==6)
 requests[6].callback(nil,200,"valid")
-assert(#writes==2 and status_body.last_sync_result=="success")
+assert(#policy_writes==2 and status_body.last_sync_result=="success")
 local before=warnings
 requests[7].callback(nil,200,"host_conflict")
-assert(warnings==before+1)
+assert(warnings==before+1 and #heartbeat_writes==2,
+    "rejected Engine heartbeat must not publish a qualification receipt")
 -- Recreated primary controller starts a new independent cycle; invalid policy
 -- never replaces the last known good file.
 on_load(config,"ev",{is_primary_controller=function() return true end})
@@ -117,6 +141,6 @@ assert(#requests==8 and requests[8].method=="POST")
 requests[8].callback(nil,200,"accepted")
 assert(periodic() and #requests==9)
 requests[9].callback(nil,200,"invalid")
-assert(#writes==2 and status_body.last_sync_result=="failed")
+assert(#policy_writes==2 and status_body.last_sync_result=="failed")
 io.open, os.rename, os.remove=original_open,original_rename,original_remove
-print("Primary controller, no overlap, policy refresh, heartbeat and recovery PASS")
+print("Primary controller, accepted heartbeat receipt, no overlap, policy refresh and recovery PASS")
