@@ -141,10 +141,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.doesNotMatch(describeError(diagnostic("OSW-REQ-007", 422), { detail: "secret payload" }), /already|secret/);
   assert.equal(describeError(diagnostic("unknown", 500), { detail: "secret payload" }), "Error: OSW-SYS-002");
   const signatureEditor = vm.runInNewContext("signatureManager()", signatureContext);
-  const reference = "1".repeat(32);
+  const validationReference = "1".repeat(32);
   const validationResponse = (kind, code = "OSW-SIG-011") => ({
     ok: false, status: 422,
-    headers: { get: key => ({ "X-OSW-Error-Code": code, "X-OSW-Correlation-ID": reference })[key] },
+    headers: { get: key => ({ "X-OSW-Error-Code": code, "X-OSW-Correlation-ID": validationReference })[key] },
     clone: () => ({ json: async () => ({
       error_code: code,
       validation: { kind, line: 1, column: 4, message: "private raw parser HTML" },
@@ -155,7 +155,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(placeholderError.notice.title, "Invalid placeholder syntax");
   assert.equal(placeholderError.notice.example, "{{ first_name }}");
   assert.equal(placeholderError.notice.location, "Line 1, column 4");
-  assert.equal(placeholderError.notice.reference, reference);
+  assert.equal(placeholderError.notice.reference, validationReference);
   assert.equal(placeholderError.notice.code, "OSW-SIG-011");
   assert.doesNotMatch(placeholderError.message, /private raw parser HTML|html_content/);
   assert.equal((await readTemplateError(validationResponse("block"))).notice.title, "Invalid template block");
