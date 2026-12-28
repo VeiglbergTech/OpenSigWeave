@@ -56,3 +56,19 @@ commits = [
   "659fad98a28c7f8d5a7db7595584dac21d274b69",
   "731ad71103f3f624a40084e87bc33b34515d77f3",
 ]
+
+# The placeholder-validation auth test used a deterministic non-production
+# ENGINE_API_KEY. Ignore only that exact test line in its introducing commit.
+[[allowlists]]
+description = "Historical test-only key in placeholder validation auth test"
+condition = "AND"
+commits = [
+  "3df5b9e0649e1102667139d4c58148a36b6a9ddb",
+]
+paths = [
+  '''^tests/test_placeholder_validation\.py$''',
+]
+regexTarget = "line"
+regexes = [
+  '''os\.environ\.setdefault\("ENGINE_API_KEY", "test-engine-key-for-placeholder-validation-123456"\)''',
+]
