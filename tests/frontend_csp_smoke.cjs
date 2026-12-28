@@ -141,6 +141,59 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.doesNotMatch(describeError(diagnostic("OSW-REQ-007", 422), { detail: "secret payload" }), /already|secret/);
   assert.equal(describeError(diagnostic("unknown", 500), { detail: "secret payload" }), "Error: OSW-SYS-002");
   const signatureEditor = vm.runInNewContext("signatureManager()", signatureContext);
+  const validationReference = "1".repeat(32);
+  const validationResponse = (kind, code = "OSW-SIG-011") => ({
+    ok: false, status: 422,
+    headers: { get: key => ({ "X-OSW-Error-Code": code, "X-OSW-Correlation-ID": validationReference })[key] },
+    clone: () => ({ json: async () => ({
+      error_code: code,
+      validation: { kind, line: 1, column: 4, message: "private raw parser HTML" },
+    }) }),
+  });
+  const readTemplateError = vm.runInNewContext("oswReadTemplateError", signatureContext);
+  const placeholderError = await readTemplateError(validationResponse("placeholder"));
+  assert.equal(placeholderError.notice.title, "Invalid placeholder syntax");
+  assert.equal(placeholderError.notice.example, "{{ first_name }}");
+  assert.equal(placeholderError.notice.location, "Line 1, column 4");
+  assert.equal(placeholderError.notice.reference, validationReference);
+  assert.equal(placeholderError.notice.code, "OSW-SIG-011");
+  assert.doesNotMatch(placeholderError.message, /private raw parser HTML|html_content/);
+  assert.equal((await readTemplateError(validationResponse("block"))).notice.title, "Invalid template block");
+  assert.equal((await readTemplateError(validationResponse("comment"))).notice.title, "Invalid template comment");
+  assert.equal((await readTemplateError(validationResponse("expression"))).notice.title, "Unsupported template expression");
+  assert.equal((await readTemplateError(validationResponse("unknown"))).notice.title, "Invalid signature template");
+  assert.equal((await readTemplateError(validationResponse("placeholder", "OSW-REQ-007"))).notice, null);
+  signatureEditor.editing = true;
+  window.fetch = async () => validationResponse("placeholder");
+  await signatureEditor.validateTemplateNow("{{ first_name )) }}");
+  assert.equal(signatureEditor.templateValidationError.title, "Invalid placeholder syntax");
+  window.fetch = async () => ({ ok: true, json: async () => [] });
+  await signatureEditor.validateTemplateNow("{{ first_name }}");
+  assert.equal(signatureEditor.templateValidationError, null);
+  signatureEditor.form.id = "signature-id";
+  signatureEditor.editing = true;
+  const historicalReference = "2".repeat(32);
+  window.fetch = async () => ({
+    ok: true,
+    headers: { get: () => null },
+    json: async () => ({
+      id: "version-id",
+      html_content: "<p>{{ broken ) }}</p>",
+      template_validation: {
+        valid: false,
+        kind: "placeholder",
+        line: 1,
+        column: 4,
+        message: "private raw parser HTML",
+        correlation_id: historicalReference,
+      },
+    }),
+  });
+  await signatureEditor.loadVersion("version-id");
+  assert.equal(signatureEditor.templateValidationError.reference, historicalReference);
+  assert.equal(signatureEditor.templateValidationError.code, "OSW-SIG-011");
+  assert.doesNotMatch(JSON.stringify(signatureEditor.templateValidationError), /private raw parser HTML|html_content/);
+  signatureEditor.editing = false;
   assert.equal(typeof signatureEditor.insertGroupTag, "undefined",
     "the discontinued tag-insertion UI helper must be removed");
   assert.equal(template.includes("Advanced: Insert signature group tag"), false,

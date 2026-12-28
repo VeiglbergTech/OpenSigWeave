@@ -518,7 +518,16 @@
                                 <button type="button" @click="showHtml = !showHtml" class="text-sm text-gray-400 hover:text-white">Advanced: Edit Raw HTML</button>
                                 <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
                             </div>
-                            <div x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-2 text-xs text-red-200" x-text="templateValidationError"></div>
+                            <div id="signature-template-validation" x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-3 text-red-200">
+                                <p class="font-semibold text-sm" x-text="templateValidationError ? templateValidationError.title : ''"></p>
+                                <p class="mt-1 text-sm" x-text="templateValidationError ? templateValidationError.guidance : ''"></p>
+                                <div class="mt-2 rounded border border-red-700 px-2 py-2">
+                                    <p class="text-xs">Correct syntax</p>
+                                    <code class="block mt-1 text-xs break-words whitespace-pre-wrap" x-text="templateValidationError ? templateValidationError.example : ''"></code>
+                                </div>
+                                <p class="mt-2 text-xs"><span x-show="templateValidationError ? templateValidationError.location : false" x-text="templateValidationError ? templateValidationError.location + ' · ' : ''"></span><span x-text="templateValidationError ? templateValidationError.code : ''"></span></p>
+                                <p x-show="templateValidationError ? templateValidationError.reference : false" class="mt-1 text-xs break-all" x-text="templateValidationError ? 'Reference: ' + templateValidationError.reference : ''"></p>
+                            </div>
                         </div>
                         </section>
                         </div>
