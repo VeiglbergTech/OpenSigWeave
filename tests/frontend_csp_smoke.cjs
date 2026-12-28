@@ -170,6 +170,29 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   window.fetch = async () => ({ ok: true, json: async () => [] });
   await signatureEditor.validateTemplateNow("{{ first_name }}");
   assert.equal(signatureEditor.templateValidationError, null);
+  signatureEditor.form.id = "signature-id";
+  signatureEditor.editing = true;
+  const historicalReference = "2".repeat(32);
+  window.fetch = async () => ({
+    ok: true,
+    headers: { get: () => null },
+    json: async () => ({
+      id: "version-id",
+      html_content: "<p>{{ broken ) }}</p>",
+      template_validation: {
+        valid: false,
+        kind: "placeholder",
+        line: 1,
+        column: 4,
+        message: "private raw parser HTML",
+        correlation_id: historicalReference,
+      },
+    }),
+  });
+  await signatureEditor.loadVersion("version-id");
+  assert.equal(signatureEditor.templateValidationError.reference, historicalReference);
+  assert.equal(signatureEditor.templateValidationError.code, "OSW-SIG-011");
+  assert.doesNotMatch(JSON.stringify(signatureEditor.templateValidationError), /private raw parser HTML|html_content/);
   signatureEditor.editing = false;
   assert.equal(typeof signatureEditor.insertGroupTag, "undefined",
     "the discontinued tag-insertion UI helper must be removed");
