@@ -574,9 +574,11 @@ class DisposableBetaOnboardingTests(unittest.TestCase):
 
 
 class BetaRebuildContractTests(unittest.TestCase):
+    @patch.dict(os.environ, {"OSW_MANAGED_LIFECYCLE": "1"})
     def test_beta_rebuild_is_not_skipped_on_matching_git_commit(self):
         # The checkout may match beta while the running container is still alpha.
         sha = "a" * 40
+        info, ok = Mock(), Mock()
 
         def fake_git(*args):
             if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
@@ -601,7 +603,7 @@ class BetaRebuildContractTests(unittest.TestCase):
              patch.object(update, "migrate_config"), \
              patch.object(update, "clear_update_journal"), \
              patch.multiple(update, _env_sha256=Mock(return_value="a" * 64),
-                            assert_pinned_running_image=Mock(), healthcheck=Mock()), \
+                            assert_pinned_running_image=Mock(), healthcheck=Mock(), info=info, ok=ok), \
              patch.object(update, "capture_migration_integrity", return_value={
                  "format": "opensigweave-migration-integrity-v1",
                  "source_revision": "0017_backup_rule_management",
@@ -615,6 +617,8 @@ class BetaRebuildContractTests(unittest.TestCase):
         self.assertTrue(any(call.args[:3] == ("build", "--pull", "opensigweave")
                             for call in compose.call_args_list),
                         "Matching beta Git SHA must still build the local image")
+        info.assert_any_call(f"Building OpenSigWeave Beta {update.BETA_ENGINE_TAG} from verified commit {sha}")
+        ok.assert_not_called()
 
 
 class BetaImageAndMigrationTests(unittest.TestCase):
@@ -749,6 +753,15 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_verified_backup_output_escapes_control_characters(self):
+        archive = {"status": "verified", "rule_name": "Daily\nArchive", "location_name": "Primary",
+                   "file_key": "verified.age"}
+        with patch.object(update, "_backup_command", return_value=archive), patch.object(update, "ok") as ok:
+            self.assertEqual(update.create_backup(), archive)
+        ok.assert_called_once_with(
+            'Encrypted pre-update backup verified: rule="Daily\\nArchive", location="Primary", archive="verified.age"',
+        )
+
     def test_check_read_only_and_never_backups(self):
         with patch.object(update, "current_channel", return_value="dev"), \
              patch.object(update, "current_sha", return_value="a" * 40), \

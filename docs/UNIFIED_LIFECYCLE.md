@@ -69,9 +69,17 @@ deploying this candidate.
 
 ## Optional cleanup of the previous image
 
+After successful verification, managed Beta updates report the installed
+version and commit. If the update changes Mailcow integration files, review
+the installed version in the Engine's mail adapter settings and use the
+verified update command there if it is offered. A verified pre-update backup
+reports its rule, location and archive name for the documented restore procedure.
+
 For a successful **same-channel** Beta update or Beta repair, the CLI may
-offer the English question `Want to delete old images? [y/N]` after
-committing the new running image identity. A non-interactive invocation and
+warn that removing the previous application image removes its local
+quick-recovery option. Then it asks `Remove the previous OpenSigWeave Beta
+application image if it is unused? [y/N]`. Both messages follow verification
+and commitment of the new running image identity. A non-interactive invocation and
 an empty/negative answer retain old images. Explicitly authorize unattended
 cleanup with `./osw.sh update --cleanup-old-image` or
 `./osw.sh repair --cleanup-old-image`. This cleanup option is rejected for
@@ -88,6 +96,13 @@ check precedes a single, non-forced `docker image rm <exact-old-id>`.
 No `prune`, force removal, volumes, base images, or foreign images are
 touched. Any uncertainty or Docker error retains the image without
 invalidating the successful operation.
+
+| Cleanup diagnostic | Meaning |
+| --- | --- |
+| `OSW-CLN-001` | The previous image is ineligible for cleanup. The output shows the eligibility rule. |
+| `OSW-CLN-002` | Cleanup verification found a retained reference or could not establish safe ownership or recovery. The output shows the failed check. |
+| `OSW-CLN-003` | Docker rejected the targeted, non-forced image removal. |
+| `OSW-CLN-004` | Cleanup verification could not complete. The previous image was retained. |
 
 Cleanup removes the local quick-recovery image. It is intentionally blocked
 when database schema or persistent filesystem layout changed because

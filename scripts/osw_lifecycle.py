@@ -175,6 +175,18 @@ def _execute(script: str, *args: str) -> int:
                           env=env, check=False, **kwargs).returncode
 
 
+def _execute_managed(script: str, *args: str) -> int:
+    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
+    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
+    try:
+        return _execute(script, *args)
+    finally:
+        if previous is None:
+            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
+        else:
+            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+
+
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="./osw.sh",
@@ -333,16 +345,8 @@ def _install_verified_beta() -> None:
     # Recovery state must be established before the installer creates any
     # credentials, Compose project, named volume or migrated schema.
     begin(JOURNAL, operation="install", target_channel="beta", target_commit=revision)
-    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
-    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
-    try:
-        result = _execute("install_manager.py", "--channel", "beta",
-                          "--disposable-rehearsal", "--native-https")
-    finally:
-        if previous is None:
-            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
-        else:
-            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    result = _execute_managed("install_manager.py", "--channel", "beta",
+                              "--disposable-rehearsal", "--native-https")
     if result != 0:
         if _discard_failed_fresh_preflight_install(revision):
             raise LifecycleBlocked(
@@ -410,7 +414,7 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     # Provenance and lifecycle transaction identity are durable before the
     # audited updater may check out any source or touch persistent data.
     begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
-    result = _execute("update_manager.py", *options)
+    result = _execute_managed("update_manager.py", *options)
     if result != 0:
         raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
     inspected = inspect_legacy()
@@ -426,7 +430,7 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     for previous, following in zip(stages, stages[1:]):
         advance(JOURNAL, expected_stage=previous, next_stage=following)
     finalize(JOURNAL, METADATA, inspected)
-    print(f"Verified managed Beta update complete: {remote}")
+    host.ok(f"OpenSigWeave Beta update complete: version={inspected['version']} commit={remote}")
     return 0
 
 
@@ -700,14 +704,14 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
             from lifecycle_cleanup import offer_cleanup
         installed = read(METADATA)
         if installed is None:
-            print("[WARN] Old image retained: committed metadata missing", file=sys.stderr)
+            print("[WARN] OSW-CLN-004 · Previous image retained: committed metadata missing", file=sys.stderr)
             return
         offer_cleanup(
             previous, installed, metadata_path=METADATA, journal_path=JOURNAL,
             explicit=explicit,
         )
     except Exception:
-        print("[WARN] Old image retained: post-deployment cleanup could not be verified",
+        print("[WARN] OSW-CLN-004 · Previous image retained: post-deployment cleanup verification did not complete",
               file=sys.stderr)
 
 
