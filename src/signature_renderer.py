@@ -28,12 +28,14 @@ class SignatureTemplateValidationError(TemplateError):
         line: int | None = None,
         column: int | None = None,
         reason: str = "invalid template syntax",
+        kind: str = "template",
         guidance: str = "Check that every placeholder starts with '{{' and ends with '}}'.",
     ) -> None:
         self.field = field
         self.line = line
         self.column = column
         self.reason = reason
+        self.kind = kind
         self.guidance = guidance
         if line is not None and column is not None:
             location = f"line {line}, column {column}"
@@ -50,6 +52,7 @@ class SignatureTemplateValidationError(TemplateError):
             "line": self.line,
             "column": self.column,
             "reason": self.reason,
+            "kind": self.kind,
             "guidance": self.guidance,
             "message": self.message,
         }
@@ -94,6 +97,31 @@ def _find_unclosed_tag_location(
         if col is not None:
             return lineno, col
     return error_line, None
+
+
+def _validation_kind(
+    template_html: str, line: int | None, column: int | None, parser_message: str
+) -> str:
+    """Classify diagnostics for display only; never return parser text or HTML."""
+    if "end of comment tag" in parser_message:
+        return "comment"
+    if any(hint in parser_message for hint in (
+        "end of statement block", "unknown tag", "innermost block", "tag name",
+    )):
+        return "block"
+    if "end of print statement" in parser_message:
+        return "placeholder"
+    lines = template_html.splitlines()
+    if line is None or not 1 <= line <= len(lines):
+        return "template"
+    source_line = lines[line - 1]
+    kinds = {"{{": "placeholder", "{%": "block", "{#": "comment"}
+    if column is not None:
+        return kinds.get(source_line[column - 1:column + 1], "template")
+    # When Jinja supplies only a line, use a specific label only if that
+    # line has a single kind of opener. Mixed tags remain a generic error.
+    matches = {kind for opener, kind in kinds.items() if opener in source_line}
+    return next(iter(matches)) if len(matches) == 1 else "template"
 
 
 def validate_signature_template(
@@ -148,6 +176,8 @@ def validate_signature_template(
             line=loc_line,
             column=loc_col,
             reason=reason,
+            kind=("expression" if reason == "unsupported template filter or expression"
+                  else _validation_kind(template_html, loc_line, loc_col, raw_msg)),
             guidance=guidance,
         ) from exc
 
