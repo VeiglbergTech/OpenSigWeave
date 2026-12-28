@@ -65,7 +65,10 @@ to the established failure policy. Do not remove the validation to work
 around a failed forward.
 
 The Lua unit/integration fixtures and Python MIME strict-parser checks do
-not replace a live Rspamd 4.2.3 Mailcow submission. To investigate a
+not replace a live submission through the exact Mailcow Rspamd image under
+test. Rspamd 4.2.3 is the source-reviewed baseline; later and development
+versions need successful runtime capability checks and live acceptance before
+release. To investigate a
 failure, correlate the SMTP `Error ID` with the same `failure_id` in
 Rspamd logs and record only the `reason`, `mime_code`, policy and test type.
 Do not upload user messages, credentials, or raw exception strings to issue

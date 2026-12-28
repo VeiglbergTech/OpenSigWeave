@@ -1,4 +1,7 @@
 package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
+for _, name in ipairs({'rspamd_logger','rspamd_http','ucl','rspamd_util'}) do
+  package.loaded[name] = nil
+end
 
 local captured_request = nil
 local registered_callback = nil
@@ -68,6 +71,11 @@ local function run(parts)
     get_size=function() return 1024 end,
     get_parts=function() return {} end,
     get_raw_headers=function() return 'From: sender@example.test\r\n' end,
+    get_rawbody=function() return '' end,
+    get_newlines_type=function() return 'crlf' end,
+    set_message=function() return true end,
+    set_milter_reply=function() return true end,
+    set_pre_result=function() return true end,
   }
   assert(registered_callback(task) == true)
   assert(captured_request, 'HTTP request not scheduled')
