@@ -1,5 +1,14 @@
 -- Real callback logic, simulated Rspamd worker/HTTP/filesystem interfaces.
-local source = (arg and arg[1]) or "/etc/osw-adapter/lua/opensigweave_runtime.lua"
+local source = arg and arg[1]
+if not source then
+    local installed = io.open("/etc/osw-adapter/lua/opensigweave_runtime.lua", "rb")
+    if installed then
+        installed:close()
+        source = "/etc/osw-adapter/lua/opensigweave_runtime.lua"
+    else
+        source = "adapters/mailcow/rspamd/opensigweave_runtime.lua"
+    end
+end
 local requests, on_load, periodic, policy_writes, heartbeat_writes, formats, status_body = {}, nil, nil, {}, {}, {}, nil
 local warnings, accepted_heartbeats = 0, 0
 local task_mode = "ok"
