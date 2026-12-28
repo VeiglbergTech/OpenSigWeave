@@ -3451,13 +3451,13 @@ function systemStatusManager() {
         max_message_size_mib: 100, max_output_size_mib: 125, system_mail_senders: []
     });
     return {
-        loading: false, error: "", state: "Not checked",
+        loading: false, statusRequestPending: false, statusObservedAt: 0, error: "", state: "Not checked",
         checkedAt: "—", database: "Unknown", storage: "Unknown",
         assets: "Unknown", localAdmin: "Unknown", managementApi: "Unknown",
         alertStatus: "Not configured", alertPending: 0, alertActive: 0,
         alertLastUpdate: "—", alertIncidents: [],
         engineEvidence: "Unknown", identityEvidence: "Unknown",
-        backupEvidence: "Not checked", policyDesiredVersion: "Unavailable",
+        backupEvidence: "Not checked", policyDesiredVersion: "Unavailable", policyHostReport: null,
         policyHostState: "Unknown", policyHostAction: "",
         policyHostLastSync: "Unknown", moduleEvidence: "Unknown",
         moduleAction: "", manualProbeId: "", manualProbeCode: "",
@@ -3495,6 +3495,19 @@ function systemStatusManager() {
             if (this.freshHostReport && this.hostReport.configuration_status === "out_of_sync") return "Out of sync";
             return this.mailServer === "mailcow_rspamd" && this.desiredConfigRevision ? "Pending" : "Unknown";
         },
+        get policySynchronizationStatus() {
+            const report = this.policyHostReport || this.hostReport;
+            if (report.status === "stale") return "Stale";
+            if (report.status !== "reported" || !Number.isFinite(report.fresh_until)) return "Unavailable";
+            if (this.statusClock > report.fresh_until * 1000) return "Stale";
+            if (report.installation_state !== "installed") return "Unavailable";
+            if (report.sync_result === "failed") return "Failed";
+            if (!/^[a-f0-9]{64}$/.test(this.policyDesiredVersion)) return "Unavailable";
+            if (!/^[a-f0-9]{64}$/.test(report.policy_version || "")) return "Pending";
+            if (report.policy_version !== this.policyDesiredVersion) return "Out of sync";
+            return report.sync_result === "success" && Number.isFinite(report.last_successful_sync_at)
+                && report.last_successful_sync_at > 0 ? "Synchronized" : "Pending";
+        },
         get compactStatusRows() {
             const r = this.hostReport;
             const fresh = this.freshHostReport;
@@ -3504,20 +3517,12 @@ function systemStatusManager() {
             const recentRequest = Number.isFinite(connected) && this.statusClock >= connected
                 && this.statusClock - connected <= 120000;
             const engineOnline = this.engineRespondedAt > 0 && this.statusClock - this.engineRespondedAt <= 120000;
-            let policy = "Unknown";
-            if (installed) {
-                if (r.sync_result === "failed") policy = "Failed";
-                else if (r.policy_version && /^[a-f0-9]{64}$/.test(this.policyDesiredVersion)) {
-                    policy = r.policy_version === this.policyDesiredVersion
-                        ? (r.sync_result === "success" ? "Synchronized" : "Pending") : "Out of sync";
-                } else policy = "Pending";
-            }
             const values = [
                 ["Engine", engineOnline ? "Online" : "Unknown"],
                 ["Mail server", installed || recentRequest ? "Online" : "Unknown"],
                 ["Adapter", installed ? "Online" : uninstalled ? "Not installed" :
                     fresh && ["damaged", "interrupted"].includes(r.installation_state) ? "Failed" : "Unknown"],
-                ["Policy synchronization", policy],
+                ["Policy synchronization", this.policySynchronizationStatus],
                 ["Configuration", installed && r.configuration_status === "synchronized" ? "Synchronized" :
                     installed && r.configuration_status === "out_of_sync" ? "Out of sync" :
                     this.desiredConfigRevision || r.desired_config_revision ? "Pending" : "Unknown"],
@@ -3536,6 +3541,7 @@ function systemStatusManager() {
         },
         get diagnosticRows() {
             const r = this.hostReport, t = this.target;
+            const policy = this.policyHostReport || r;
             return [
                 ["Engine version", t.engine_version], ["Target source commit", t.source_commit],
                 ["Target content SHA-256", t.content_sha256], ["Target channel", t.channel],
@@ -3549,9 +3555,9 @@ function systemStatusManager() {
                 ["Last administrative event", r.event],
                 ["Desired configuration revision", this.desiredConfigRevision || r.desired_config_revision],
                 ["Applied configuration revision", r.applied_config_revision],
-                ["Desired policy version", this.policyDesiredVersion], ["Reported policy version", r.policy_version],
-                ["Last successful policy sync", this.hostReportTime(r.last_successful_sync_at)],
-                ["Last sync result", r.sync_result], ["Integrity result", r.integrity],
+                ["Desired policy version", this.policyDesiredVersion], ["Reported policy version", policy.policy_version],
+                ["Last successful policy sync", this.hostReportTime(policy.last_successful_sync_at)],
+                ["Last sync result", policy.sync_result], ["Integrity result", r.integrity],
                 ["Integrity checked at", this.hostReportTime(r.integrity_checked_at ? Math.floor(r.integrity_checked_at/1000) : null)],
                 ["Compatibility evidence", r.compatibility],
                 ["Compatibility checked at", this.hostReportTime(r.compatibility_checked_at ? Math.floor(r.compatibility_checked_at/1000) : null)],
@@ -3691,7 +3697,7 @@ function systemStatusManager() {
             this.relativeClockTimer = setTimeout(updateRelativeLabels, 15000);
             this.statusListener = event => this.applyStatus(event.detail);
             this.statusErrorListener = event => {
-                this.loading = false;
+                if (this.statusRequestPending) return;
                 this.error = oswResponseError({status: 503, ok: false}, event.detail);
                 this.state = "Unavailable";
             };
@@ -3701,10 +3707,6 @@ function systemStatusManager() {
                     connected: "Connected", connecting: "Connecting",
                     disconnected: "Reconnecting", unavailable: "Unavailable"
                 })[state] || "Unavailable";
-                if (state === "disconnected" || state === "unavailable") {
-                    this.loading = false;
-                    this.error = oswFormatError("OSW-WS-002");
-                } else if (state === "connected" && this.error === oswFormatError("OSW-WS-002")) this.error = "";
             };
             window.addEventListener("osw-realtime-status", this.statusListener);
             window.addEventListener("osw-realtime-status-error", this.statusErrorListener);
@@ -3975,15 +3977,34 @@ function systemStatusManager() {
                 this.copyingCommand = false;
             }
         },
-        refresh() {
+        async refresh() {
+            if (this.statusRequestPending) return false;
+            this.statusRequestPending = true;
             this.error = "";
-            this.loading = portalRealtime.refreshStatus();
-            if (document.body.dataset.canManageSystem === "true" && !this.adapterSettingsDirty) void this.loadAdapterSettings();
-            if (!this.loading) this.error = "Live WebSocket connection unavailable; status is not refreshed.";
+            this.loading = true;
+            if (document.body.dataset.canManageSystem === "true" && !this.adapterSettingsDirty) {
+                void this.loadAdapterSettings();
+            }
+            try {
+                const response = await fetch("/api/admin/system-status", {
+                    cache: "no-store", headers: { Accept: "application/json" },
+                });
+                if (!response.ok) throw oswHttpError(response);
+                this.applyStatus(await response.json());
+                return true;
+            } catch (error) {
+                this.error = oswCaughtError(error);
+                return false;
+            } finally {
+                this.statusRequestPending = false;
+                this.loading = false;
+            }
         },
         applyStatus(data) {
             if (!data || typeof data !== "object") return;
-            this.loading = false;
+            const observedAt = Date.parse(data.checked_at || "");
+            if (Number.isFinite(observedAt) && observedAt < this.statusObservedAt) return;
+            if (Number.isFinite(observedAt)) this.statusObservedAt = observedAt;
             this.error = "";
             this.state = data.status === "healthy" ? "Healthy" : "Degraded";
             if (data.engine?.status === "application_responding") this.engineRespondedAt = Date.now();
@@ -4020,6 +4041,8 @@ function systemStatusManager() {
             this.alertIncidents = Array.isArray(alerts.incidents) ? alerts.incidents : [];
             const adapter = data.mail_adapter || {};
             this.hostReport = data.adapter_host_report || {};
+            // Policy comparison uses both versions from the same snapshot.
+            this.policyHostReport = this.hostReport;
             if (adapter.mail_server && this.mailServer !== adapter.mail_server &&
                     document.body.dataset.canManageSystem === "true" && !this.adapterSettingsBusy) {
                 // A concurrent administrator may have changed the configuration.
