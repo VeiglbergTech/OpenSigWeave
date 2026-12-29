@@ -54,3 +54,14 @@
     max-width: 100%;
     overflow-x: auto;
 }
+
+/* Only the default canvas colors change. Authored content keeps its styles. */
+html[data-preview-theme="dark"] body.osw-email-canvas,
+.ck[data-editor-theme="dark"] .ck-editor__main > .ck-editor__editable.osw-email-canvas {
+    background: #171719 !important;
+    color: #f4f4f5 !important;
+}
+html[data-preview-theme="dark"] a:link,
+.ck[data-editor-theme="dark"] .osw-email-canvas a:link {
+    color: #90d2ff;
+}

@@ -77,7 +77,10 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
     def test_label_and_both_themes_remain_supported(self):
         self.assertIn('placeholder: "Font"', EDITOR)
         self.assertIn('label: "Font family"', EDITOR)
-        self.assertIn('html[data-theme="light"] .ck', CSS)
+        for mode in ("light", "dark"):
+            self.assertIn(f'[data-editor-theme="{mode}"]', CSS)
+        self.assertIn("editor.ui.view.body.bodyCollectionContainer.dataset.editorTheme", EDITOR)
+        self.assertIn("menu.dataset.editorTheme", EDITOR)
         self.assertIn("--ck-color-base-background: var(--osw-panel)", CSS)
         self.assertIn("background: #fff !important; color: #111827 !important", CSS)
 

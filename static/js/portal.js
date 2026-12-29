@@ -630,6 +630,7 @@ const portalTabData = (() => {
             // The dialog may have been closed or replaced while assets loaded.
             if (request !== signatureEditorRequestSerial || !manager.editing || manager.form.id !== signatureId) return;
             signatureRichEditor = adapter;
+            checkAllLocks();
             if (source && adapter && adapter.getData() !== source.value) adapter.setData(source.value);
             // Preserve original source despite CKEditor's initial normalization.
             manager.loadedEditorHtml = adapter ? adapter.getData() : manager.form.html_content;
@@ -650,7 +651,8 @@ const portalTabData = (() => {
         function checkOutlookMarkupWarnings() {
             const editors = [
                 ['raw-html-editor', 'outlook-markup-warning'],
-                                ['admin-raw-html-editor', 'admin-outlook-markup-warning']
+                ['signature-html-source', 'signature-outlook-markup-warning'],
+                ['admin-raw-html-editor', 'admin-outlook-markup-warning']
             ];
             const outlookMarkup = /<!--\s*\[if\s+mso\b|<\s*v:[a-z][\w-]*/i;
             editors.forEach(([editorId, warningId]) => {
@@ -918,7 +920,6 @@ const portalTabData = (() => {
         previewAdminSignature(email) { this.emit("open-preview", { html: document.getElementById("admin-raw-html-editor")?.value || "", previewEmail: email }); }
     };
 }
-function htmlEditorToggle() { return { showHtml: false }; }
 
 function eligibleProfileProvider(provider) {
     return provider && provider.is_enabled && provider.configured &&
@@ -1724,6 +1725,7 @@ function identityProviderManager() { return {
                     this.form.html_content = this.loadedVersionHtml;
                     const source = document.getElementById('signature-html-source');
                     if (source) source.value = this.form.html_content;
+                    checkAllLocks();
                     if (signatureRichEditor) {
                         signatureRichEditor.setData(this.form.html_content);
                         signatureRichEditor.setReadOnly(this.isViewingHistoricalVersion);
@@ -2923,7 +2925,7 @@ let signatureCanvasStylesPromise = null;
 function signatureCanvasStyles() {
     if (!signatureCanvasStylesPromise) {
         signatureCanvasStylesPromise = fetch(
-            "/static/css/email-canvas.css?v=fluid-zoom-20261129",
+            "/static/css/email-canvas.css?v=independent-themes-v1",
             { credentials: "same-origin", cache: "force-cache" }
         ).then(response => {
             if (!response.ok) throw new Error("Email canvas stylesheet unavailable");
@@ -2942,7 +2944,10 @@ async function setSignaturePreviewHtml(frame, html, isCurrent) {
     // The sandboxed srcdoc has no same-origin access to the parent document.
     // Pass only a validated numeric ratio; never add scripts or widen sandbox.
     const factor = window.OpenSigWeaveEmailZoom?.factor() || 1;
-    const prefix = '<!doctype html><html><head><meta charset="utf-8">'
+    const preference = document.getElementById("preview-theme").value;
+    const dark = (preference || document.documentElement.dataset.theme) === "dark";
+    document.getElementById("preview-simulation").hidden = !dark;
+    const prefix = '<!doctype html><html data-preview-theme="' + (dark ? "dark" : "light") + '"><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width, initial-scale=1">'
         + '<meta name="color-scheme" content="light">'
         + '<style>' + styles + '</style>'
@@ -4240,7 +4245,6 @@ function systemStatusManager() {
 
 document.addEventListener("alpine:init", () => {
     Alpine.data("portalShell", portalShell);
-    Alpine.data("htmlEditorToggle", htmlEditorToggle);
     Alpine.data("domainManager", domainManager);
     Alpine.data("identityProviderManager", identityProviderManager);
     Alpine.data("domainSettingsModal", domainSettingsModal);

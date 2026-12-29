@@ -8,7 +8,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SHEET = "/static/css/email-canvas.css?v=fluid-zoom-20261129"
+SHEET = "/static/css/email-canvas.css?v=independent-themes-v1"
 
 
 class EmailCanvasContractTests(unittest.TestCase):

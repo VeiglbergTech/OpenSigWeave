@@ -2,7 +2,7 @@
     "use strict";
 
     const allowedPlugins = [
-        "Essentials", "Paragraph", "Heading", "Bold", "Italic", "Underline",
+        "SourceEditing", "Essentials", "Paragraph", "Heading", "Bold", "Italic", "Underline",
         "Font", "Link", "List", "Alignment", "Table", "TableToolbar",
         "GeneralHtmlSupport", "PasteFromOffice", "BlockQuote", "HorizontalLine", "Image", "ImageInline", "ImageBlock", "ImageToolbar", "ImageResize"
     ];
@@ -493,6 +493,96 @@
         update();
     }
 
+    function signatureAppearancePlugin(editor) {
+        const factory = editor.ui.componentFactory;
+        factory.add("editorTheme", locale => {
+            const { createDropdown, addListToDropdown, Collection, UIModel } = window.CKEDITOR;
+            const dropdown = createDropdown(locale);
+            const items = new Collection();
+            for (const [theme, label] of [["", "Follow portal"], ["light", "☀ Light"], ["dark", "☾ Dark"]]) {
+                items.add({ type: "button", model: new UIModel({ theme, label, withText: true }) });
+            }
+            addListToDropdown(dropdown, items, { ariaLabel: "Editor theme" });
+            let override = "";
+            function refresh() {
+                const theme = override || document.documentElement.dataset.theme || "dark";
+                const root = editor.ui.view.element;
+                root.dataset.editorTheme = theme;
+                editor.ui.view.body.bodyCollectionContainer.dataset.editorTheme = theme;
+                for (const input of root.querySelectorAll(".osw-font-text-field[aria-controls]")) {
+                    const menu = document.getElementById(input.getAttribute("aria-controls"));
+                    if (menu) menu.dataset.editorTheme = theme;
+                }
+                for (const item of items) item.model.isOn = item.model.theme === override;
+                dropdown.buttonView.set({
+                    withText: true,
+                    label: (theme === "dark" ? "☾" : "☀") + " Editor theme",
+                    tooltip: override || "Follow portal"
+                });
+            }
+            dropdown.on("execute", event => {
+                override = event.source.theme;
+                refresh();
+            });
+            editor.once("ready", () => {
+                refresh();
+                window.addEventListener("opensigweave-theme-change", refresh);
+            });
+            editor.once("destroy", () => window.removeEventListener("opensigweave-theme-change", refresh));
+            return dropdown;
+        });
+        // The native button is disabled by read-only locks. Allow inspection
+        // of historical HTML and recovery of unsupported markup in the same UI.
+        factory.add("rawSource", locale => {
+            const button = new window.CKEDITOR.ButtonView(locale);
+            const source = editor.plugins.get("SourceEditing");
+            button.set({ label: "Raw HTML", withText: true });
+            button.bind("isVisible").to(editor, "isReadOnly");
+            button.bind("isOn").to(source, "isSourceEditingMode");
+            button.bind("isEnabled").to(editor.plugins.get("PendingActions"), "hasAny", busy => !busy);
+            button.on("execute", () => { source.isSourceEditingMode = !source.isSourceEditingMode; });
+            return button;
+        });
+    }
+
+    // Inspect an inert fragment, never attach user markup to the live page.
+    function needsRawSource(html, normalized) {
+        if (html === normalized) return false;
+        if (/<!--|<\s*\w+:|<!doctype/i.test(html)) return true;
+        const fragment = document.createElement("template");
+        fragment.innerHTML = html;
+        const output = document.createElement("template");
+        output.innerHTML = normalized;
+        // Match counts, not just presence. Another image retaining its
+        // width or a second link retaining its URL must not mask a loss.
+        function inventory(content) {
+            const counts = new Map();
+            function add(key) { counts.set(key, (counts.get(key) || 0) + 1); }
+            for (const node of content.querySelectorAll("*")) {
+                const tag = node.localName;
+                if (!["span", "div", "font"].includes(tag)) {
+                    add(tag === "b" ? "strong" : tag === "i" ? "em" : tag);
+                }
+                for (const { name, value } of node.attributes) {
+                    if (name === "style") {
+                        for (const property of node.style) add("style:" + property);
+                    } else if (name === "class") {
+                        for (const token of node.classList) add("class:" + token);
+                    } else add(name + "=" + value);
+                }
+            }
+            return counts;
+        }
+        for (const node of fragment.content.querySelectorAll("*")) {
+            if (!allowedElements.includes(node.localName)) return true;
+        }
+        const retained = inventory(output.content);
+        for (const [key, count] of inventory(fragment.content)) {
+            if ((retained.get(key) || 0) < count) return true;
+        }
+        return false;
+    }
+
     async function create(element, options) {
         const config = options || {};
         const library = window.CKEDITOR;
@@ -507,7 +597,7 @@
         }
         const plugins = pluginNames.map(name => library[name]);
         const toolbar = [
-            "undo", "redo", "|",
+            "sourceEditing", "rawSource", "editorTheme", "|", "undo", "redo", "|",
             "signatureFontFamily", "signatureFontSize", "fontColor", "fontBackgroundColor", "|",
             "bold", "italic", "underline", "link", "|",
             "bulletedList", "numberedList", "|", "alignment", "insertTable"
@@ -516,7 +606,7 @@
         toolbar.push("|", "blockQuote", "horizontalLine");
         const editorConfig = {
             licenseKey: "GPL",
-            plugins,
+            plugins: [...plugins, signatureAppearancePlugin],
             toolbar: { items: toolbar, shouldNotGroupWhenFull: true },
             // Numeric options plus supportAllValues preserve imported px/pt
             // formatting, even when the value is absent from the preset UI.
@@ -613,22 +703,100 @@
         let normalizedBaseline = editor.getData();
         let settingData = false;
 
+        const source = editor.plugins.get("SourceEditing");
+        const warning = document.createElement("p");
+        warning.setAttribute("role", "alert");
+        warning.textContent = "Some HTML cannot be edited visually without loss. Use Raw HTML in the toolbar.";
+        editor.ui.view.element.before(warning);
+        let draft = null;
+        let original = null;
+        let sourceField = null;
+        let rawLocked = false;
+        // Keep exact spellings at source boundaries for visual undo/redo.
+        // Never reuse a snapshot across loads (including version changes).
+        const snapshots = new Map();
+        function rememberSource() {
+            if (sourceHtml === normalizedBaseline) snapshots.delete(normalizedBaseline);
+            else snapshots.set(normalizedBaseline, sourceHtml);
+            if (snapshots.size > 50) snapshots.delete(snapshots.keys().next().value);
+        }
+        function protectSource() {
+            const unsafe = needsRawSource(sourceHtml, normalizedBaseline);
+            warning.hidden = !unsafe;
+            if (unsafe === rawLocked) return;
+            rawLocked = unsafe;
+            if (unsafe) editor.enableReadOnlyMode("signature-fidelity");
+            else editor.disableReadOnlyMode("signature-fidelity");
+        }
+        protectSource();
+
+        // SourceEditing formats the model on entry and uses data-value as
+        // its change detector. Keep that baseline intact for a no-op switch.
+        source.on("change:isSourceEditingMode", (_event, _name, active) => {
+            if (active) {
+                original = getSourceOrEditedData();
+                draft = original;
+                settingData = true;
+            }
+        }, { priority: "high" });
+        source.on("change:isSourceEditingMode", (_event, _name, active) => {
+            if (active) {
+                sourceField = editor.ui.getEditableElement("sourceEditing:main");
+                const wrapper = sourceField.parentElement;
+                const formatted = wrapper.dataset.value;
+                sourceField.value = original;
+                sourceField.readOnly = readOnlyLock;
+                const initialValue = sourceField.value;
+                sourceField.addEventListener("input", () => {
+                    draft = sourceField.value === initialValue ? original : sourceField.value;
+                    if (draft === original) wrapper.dataset.value = formatted;
+                    if (onChange) onChange(draft);
+                });
+            } else {
+                // Native SourceEditing commits one undoable model batch on exit.
+                if (draft !== original) {
+                    rememberSource();
+                    sourceHtml = draft;
+                    normalizedBaseline = editor.getData();
+                    rememberSource();
+                }
+                draft = null;
+                original = null;
+                sourceField = null;
+                settingData = false;
+                protectSource();
+            }
+        }, { priority: "low" });
+
         // CKEditor normalizes or drops unsupported markup (including Outlook
         // comments/VML) during conversion. Merely opening, selecting or saving
         // must not overwrite the exact source in the database or version file.
         function getSourceOrEditedData() {
+            if (draft !== null) return draft;
             const normalized = editor.getData();
             return normalized === normalizedBaseline ? sourceHtml : normalized;
         }
-        editor.model.document.on("change:data", function () {
-            if (!settingData && onChange) onChange(getSourceOrEditedData());
+        editor.model.document.on("change:data", function (_event, batch) {
+            if (settingData) return;
+            if (batch.isUndo) {
+                const normalized = editor.getData();
+                if (snapshots.has(normalized)) {
+                    sourceHtml = snapshots.get(normalized);
+                    normalizedBaseline = normalized;
+                    protectSource();
+                }
+            }
+            if (onChange) onChange(getSourceOrEditedData());
         });
         function loadSource(html) {
+            if (source.isSourceEditingMode) source.isSourceEditingMode = false;
+            snapshots.clear();
             sourceHtml = typeof html === "string" ? html : "";
             settingData = true;
             try {
                 editor.setData(sourceHtml);
                 normalizedBaseline = editor.getData();
+                protectSource();
             } finally {
                 settingData = false;
             }
@@ -644,7 +812,7 @@
             getData: getSourceOrEditedData,
             setOnChange: function (callback) { onChange = typeof callback === "function" ? callback : null; },
             setData: loadSource,
-            focus: function () { editor.editing.view.focus(); },
+            focus: function () { if (sourceField) sourceField.focus(); else editor.editing.view.focus(); },
             // Place a real model caret after the last block, even when the
             // final child is a selected image widget. Keyboard Ctrl+End can
             // keep the image selected and replace it on subsequent typing.
@@ -665,6 +833,11 @@
                     asset.search || asset.hash || editor.isReadOnly) {
                     throw new Error("Only local managed signature images may be inserted.");
                 }
+                if (sourceField) {
+                    imageImportSelection = null;
+                    this.insertText('<img src="' + asset.pathname + '" alt="">');
+                    return;
+                }
                 if (imageImportSelection) {
                     editor.model.change(writer => writer.setSelection(imageImportSelection));
                 }
@@ -677,10 +850,18 @@
             },
             clearImageImportSelection: function () { imageImportSelection = null; },
             insertText: function (value) {
+                if (rawLocked && !readOnlyLock && !sourceField) source.isSourceEditingMode = true;
+                if (sourceField) {
+                    if (sourceField.readOnly) return;
+                    sourceField.setRangeText(String(value), sourceField.selectionStart, sourceField.selectionEnd, "end");
+                    sourceField.dispatchEvent(new Event("input", { bubbles: true }));
+                    return;
+                }
                 editor.editing.view.focus();
                 editor.execute("insertText", { text: String(value || "") });
             },
             setReadOnly: function (value) {
+                if (sourceField) sourceField.readOnly = !!value;
                 if (value && !readOnlyLock) {
                     editor.enableReadOnlyMode("opensigweave");
                     readOnlyLock = true;
@@ -689,7 +870,7 @@
                     readOnlyLock = false;
                 }
             },
-            destroy: function () { return editor.destroy(); }
+            destroy: function () { warning.remove(); return editor.destroy(); }
         };
     }
 
