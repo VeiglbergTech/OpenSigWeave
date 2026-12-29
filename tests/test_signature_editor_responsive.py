@@ -31,9 +31,10 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         source_check = EDITOR.split("function needsRawSource", 1)[1].split(
             "async function create", 1
         )[0]
-        self.assertEqual(source_check.count('parseFromString('), 2)
-        self.assertIn('parseFromString(html, "text/html")', source_check)
-        self.assertIn('parseFromString(normalized, "text/html")', source_check)
+        self.assertEqual(source_check.count('processor.toView('), 2)
+        self.assertIn('processor.toView(html)', source_check)
+        self.assertIn('processor.toView(normalized)', source_check)
+        self.assertIn('needsRawSource(sourceHtml, normalizedBaseline, editor.data.processor)', EDITOR)
         self.assertNotIn("innerHTML", source_check)
         self.assertNotIn("document.body.append", source_check)
 
