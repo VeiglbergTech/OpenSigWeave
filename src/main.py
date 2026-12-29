@@ -3732,13 +3732,11 @@ def _log_portal_websocket_rejection(
     logger.warning(
         "Portal WebSocket handshake rejected: reason=%s origin_scheme=%s websocket_scheme=%s "
         "scheme_matches=%s origin_authority_valid=%s effective_host_valid=%s "
-        "origin_matches_effective_host=%s trusted_forwarded_authority_present=%s "
-        "upstream_differs_from_forwarded_authority=%s cookie_present=%s status=%s",
+        "origin_matches_effective_host=%s cookie_present=%s status=%s",
         reason, context["origin_scheme"], context["websocket_scheme"],
         context["scheme_matches"], context["origin_authority_valid"],
         context["effective_host_valid"], context["origin_matches_effective_host"],
-        context["trusted_forwarded_authority_present"],
-        context["upstream_differs_from_forwarded_authority"], context["cookie_present"], status,
+        context["cookie_present"], status,
     )
 
 
