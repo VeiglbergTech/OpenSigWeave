@@ -407,6 +407,10 @@ jobs:
             BROWSER_TEST_NORMAL_USER_SESSION="$normal_user_session" \
             BROWSER_TEST_RESTRICTED_USER_SESSION="$restricted_user_session" \
             timeout --signal=TERM --kill-after=30s 12m node tests/browser_smoke.cjs
+          # Browser smoke deliberately exercises many login redirects. Reset
+          # its disposable rate-limit buckets before the separate container-
+          # restart branding check so that check sees a fresh login window.
+          docker compose exec -T opensigweave python -c 'from database import SessionLocal; from models import RateLimitBucketDB; db=SessionLocal(); db.query(RateLimitBucketDB).delete(); db.commit(); db.close()'
           # Verify administrator-provided branding survives a real application-container restart.
           # PostgreSQL is kept running; only the stateless web container is restarted.
           docker compose exec -T opensigweave python - <<'PY'
