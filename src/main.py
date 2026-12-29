@@ -3676,15 +3676,6 @@ def _normalized_websocket_authority(authority: str, scheme: str) -> tuple[str, i
         return None
 
 
-def _safe_websocket_authority(authority: object, scheme: str) -> str:
-    normalized = _normalized_websocket_authority(authority, scheme) if isinstance(authority, str) else None
-    if normalized is None:
-        return "invalid"
-    host, port = normalized
-    display_host = f"[{host}]" if ":" in host else host
-    return f"{display_host}:{port}"
-
-
 def _portal_websocket_rejection_context(websocket: WebSocket) -> dict[str, object]:
     headers = websocket.headers
     scope = getattr(websocket, "scope", {})
@@ -3693,31 +3684,62 @@ def _portal_websocket_rejection_context(websocket: WebSocket) -> dict[str, objec
         origin = urlsplit(headers.get("origin", ""))
     except ValueError:
         origin = urlsplit("")
-    scheme = origin.scheme if origin.scheme in {"http", "https"} else "https"
+    origin_scheme = {"http": "http", "https": "https"}.get(origin.scheme, "invalid")
+    websocket_scheme = (
+        {"ws": "ws", "wss": "wss"}.get(scope.get("scheme"), "unknown")
+        if isinstance(scope, dict) else "unknown"
+    )
+    comparison_scheme = origin_scheme if origin_scheme in {"http", "https"} else "https"
     upstream_host = state.get("upstream_host") if isinstance(state, dict) else None
     forwarded_host = state.get("trusted_forwarded_host") if isinstance(state, dict) else None
+    origin_authority = _normalized_websocket_authority(origin.netloc, comparison_scheme)
+    header_host = headers.get("host", "")
+    effective_host = forwarded_host if isinstance(state, dict) and "trusted_forwarded_host" in state else header_host
+    effective_authority = (
+        _normalized_websocket_authority(effective_host, comparison_scheme)
+        if isinstance(effective_host, str) else None
+    )
+    upstream_authority = (
+        _normalized_websocket_authority(upstream_host, comparison_scheme)
+        if isinstance(upstream_host, str) and upstream_host else None
+    )
+    forwarded_authority = (
+        _normalized_websocket_authority(forwarded_host, comparison_scheme)
+        if isinstance(forwarded_host, str) and forwarded_host else None
+    )
     return {
-        "origin_scheme": origin.scheme if origin.scheme in {"http", "https"} else "invalid",
-        "origin_authority": _safe_websocket_authority(origin.netloc, scheme),
-        "host_authority": _safe_websocket_authority(
-            upstream_host if isinstance(upstream_host, str) and upstream_host else headers.get("host", ""),
-            scheme,
+        "origin_scheme": origin_scheme,
+        "websocket_scheme": websocket_scheme,
+        "scheme_matches": websocket_scheme == ({"http": "ws", "https": "wss"}.get(origin_scheme)),
+        "origin_authority_valid": origin_authority is not None,
+        "effective_host_valid": effective_authority is not None,
+        "origin_matches_effective_host": (
+            origin_authority is not None and origin_authority == effective_authority
         ),
-        "trusted_forwarded_authority": (
-            _safe_websocket_authority(forwarded_host, scheme)
-            if isinstance(state, dict) and "trusted_forwarded_host" in state else "absent"
+        "trusted_forwarded_authority_present": forwarded_authority is not None,
+        "upstream_differs_from_forwarded_authority": (
+            upstream_authority is not None and forwarded_authority is not None
+            and upstream_authority != forwarded_authority
         ),
-        "websocket_scheme": (scope.get("scheme") if isinstance(scope, dict)
-                             and scope.get("scheme") in {"ws", "wss"} else "unknown"),
         "cookie_present": bool(headers.get("cookie")),
     }
 
 
-def _log_portal_websocket_rejection(reason: str, websocket: WebSocket, **safe_fields) -> None:
+def _log_portal_websocket_rejection(
+    reason: str, websocket: WebSocket, status: int | None = None,
+) -> None:
     context = _portal_websocket_rejection_context(websocket)
-    context.update(safe_fields)
-    fields = " ".join(f"{key}={value}" for key, value in context.items())
-    logger.warning("Portal WebSocket handshake rejected: reason=%s %s", reason, fields)
+    logger.warning(
+        "Portal WebSocket handshake rejected: reason=%s origin_scheme=%s websocket_scheme=%s "
+        "scheme_matches=%s origin_authority_valid=%s effective_host_valid=%s "
+        "origin_matches_effective_host=%s trusted_forwarded_authority_present=%s "
+        "upstream_differs_from_forwarded_authority=%s cookie_present=%s status=%s",
+        reason, context["origin_scheme"], context["websocket_scheme"],
+        context["scheme_matches"], context["origin_authority_valid"],
+        context["effective_host_valid"], context["origin_matches_effective_host"],
+        context["trusted_forwarded_authority_present"],
+        context["upstream_differs_from_forwarded_authority"], context["cookie_present"], status,
+    )
 
 
 def _portal_status_for_stream() -> dict:
@@ -3749,18 +3771,18 @@ async def portal_realtime_socket(websocket: WebSocket):
         _log_portal_websocket_rejection("portal_session_rejected", websocket, status=exc.status_code)
         await websocket.close(code=1008)
         return
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         _log_portal_websocket_rejection(
-            "portal_session_store_unavailable", websocket, error_type=type(exc).__name__,
+            "portal_session_store_unavailable", websocket,
         )
         await websocket.close(code=1008)
         return
     if "session_expires_at" in user:
         try:
             policy_current = await to_thread.run_sync(_browser_policy_is_current, user)
-        except SQLAlchemyError as exc:
+        except SQLAlchemyError:
             _log_portal_websocket_rejection(
-                "browser_session_policy_unavailable", websocket, error_type=type(exc).__name__,
+                "browser_session_policy_unavailable", websocket,
             )
             await websocket.close(code=1008)
             return
@@ -3774,9 +3796,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                 _log_portal_websocket_rejection("managed_session_rejected", websocket)
                 await websocket.close(code=1008)
                 return
-        except SQLAlchemyError as exc:
+        except SQLAlchemyError:
             _log_portal_websocket_rejection(
-                "managed_session_store_unavailable", websocket, error_type=type(exc).__name__,
+                "managed_session_store_unavailable", websocket,
             )
             await websocket.close(code=1011)
             return

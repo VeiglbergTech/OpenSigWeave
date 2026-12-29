@@ -207,7 +207,9 @@ class PortalRealtimeTests(unittest.TestCase):
         self.assertFalse(rejected.accepted)
         self.assertEqual(rejected.close_code, 1008)
         self.assertIn("reason=origin_check_failed", diagnostic)
-        self.assertIn("origin_authority=invalid", diagnostic)
+        self.assertIn("origin_authority_valid=False", diagnostic)
+        self.assertIn("origin_matches_effective_host=False", diagnostic)
+        self.assertIn("trusted_forwarded_authority_present=False", diagnostic)
         self.assertIn("cookie_present=True", diagnostic)
         for secret in ("operator", "origin-secret", "private", "origin-token", "opaque-session-cookie-value"):
             self.assertNotIn(secret, diagnostic)
