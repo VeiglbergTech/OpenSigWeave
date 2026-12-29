@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import ipaddress
 from anyio import to_thread
 import uuid
 import json
@@ -864,6 +865,14 @@ app.add_middleware(ApiErrorReferenceMiddleware)
 templates = Jinja2Templates(directory="templates")
 templates.env.globals["static_version"] = static_asset_revision
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+def create_runtime_app():
+    """Wrap the app with proxy handling that preserves trusted public Host."""
+    from core.trusted_proxy import TrustedProxyHeadersMiddleware
+
+    trusted_proxies = os.environ.get("TRUSTED_PROXY_CIDRS", "").strip() or "127.0.0.1"
+    return TrustedProxyHeadersMiddleware(app, trusted_hosts=trusted_proxies)
 
 
 @app.get("/livez", include_in_schema=False)
@@ -3618,16 +3627,97 @@ def _admin_system_status_snapshot(db: Session) -> dict:
 
 def _portal_websocket_same_origin(websocket: WebSocket) -> bool:
     # Browser WebSocket handshakes carry Origin. Reject cross-site cookie use
-    # and non-browser callers that cannot prove a same-origin handshake.
-    origin = urlsplit(websocket.headers.get("origin", ""))
-    host = websocket.headers.get("host", "")
-    return (
-        origin.scheme in {"http", "https"}
-        and bool(origin.hostname)
-        and origin.netloc.casefold() == host.casefold()
-        and not origin.username and not origin.password
-        and not origin.path and not origin.query and not origin.fragment
+    # and non-browser callers that cannot prove a same-origin handshake. The
+    # trusted proxy middleware preserves the public authority when an HTTPS
+    # upstream changes Host to its own host and port.
+    try:
+        origin = urlsplit(websocket.headers.get("origin", ""))
+    except ValueError:
+        return False
+    if (origin.scheme not in {"http", "https"} or not origin.hostname
+            or origin.username is not None or origin.password is not None
+            or origin.path or origin.query or origin.fragment):
+        return False
+    scope = getattr(websocket, "scope", {})
+    scope_scheme = scope.get("scheme") if isinstance(scope, dict) else None
+    if scope_scheme and scope_scheme != ("wss" if origin.scheme == "https" else "ws"):
+        return False
+    state = scope.get("state", {}) if isinstance(scope, dict) else {}
+    if isinstance(state, dict) and "trusted_forwarded_host" in state:
+        host = state["trusted_forwarded_host"]
+    else:
+        host = websocket.headers.get("host", "")
+    origin_authority = _normalized_websocket_authority(origin.netloc, origin.scheme)
+    return origin_authority is not None and origin_authority == _normalized_websocket_authority(
+        host, origin.scheme,
     )
+
+
+def _normalized_websocket_authority(authority: str, scheme: str) -> tuple[str, int] | None:
+    """Normalize an HTTP authority without accepting paths or userinfo."""
+    if (not isinstance(authority, str) or not authority or "," in authority
+            or any(character.isspace() for character in authority)):
+        return None
+    try:
+        parsed = urlsplit("//" + authority)
+        if (not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.path
+                or parsed.query or parsed.fragment or parsed.netloc.endswith(":")):
+            return None
+        hostname = parsed.hostname
+        try:
+            normalized_host = ipaddress.ip_address(hostname).compressed
+        except ValueError:
+            normalized_host = hostname.rstrip(".").encode("idna").decode("ascii").casefold()
+        port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        if not 1 <= port <= 65535:
+            return None
+        return normalized_host, port
+    except (UnicodeError, ValueError):
+        return None
+
+
+def _safe_websocket_authority(authority: object, scheme: str) -> str:
+    normalized = _normalized_websocket_authority(authority, scheme) if isinstance(authority, str) else None
+    if normalized is None:
+        return "invalid"
+    host, port = normalized
+    display_host = f"[{host}]" if ":" in host else host
+    return f"{display_host}:{port}"
+
+
+def _portal_websocket_rejection_context(websocket: WebSocket) -> dict[str, object]:
+    headers = websocket.headers
+    scope = getattr(websocket, "scope", {})
+    state = scope.get("state", {}) if isinstance(scope, dict) else {}
+    try:
+        origin = urlsplit(headers.get("origin", ""))
+    except ValueError:
+        origin = urlsplit("")
+    scheme = origin.scheme if origin.scheme in {"http", "https"} else "https"
+    upstream_host = state.get("upstream_host") if isinstance(state, dict) else None
+    forwarded_host = state.get("trusted_forwarded_host") if isinstance(state, dict) else None
+    return {
+        "origin_scheme": origin.scheme if origin.scheme in {"http", "https"} else "invalid",
+        "origin_authority": _safe_websocket_authority(origin.netloc, scheme),
+        "host_authority": _safe_websocket_authority(
+            upstream_host if isinstance(upstream_host, str) and upstream_host else headers.get("host", ""),
+            scheme,
+        ),
+        "trusted_forwarded_authority": (
+            _safe_websocket_authority(forwarded_host, scheme)
+            if isinstance(state, dict) and "trusted_forwarded_host" in state else "absent"
+        ),
+        "websocket_scheme": (scope.get("scheme") if isinstance(scope, dict)
+                             and scope.get("scheme") in {"ws", "wss"} else "unknown"),
+        "cookie_present": bool(headers.get("cookie")),
+    }
+
+
+def _log_portal_websocket_rejection(reason: str, websocket: WebSocket, **safe_fields) -> None:
+    context = _portal_websocket_rejection_context(websocket)
+    context.update(safe_fields)
+    fields = " ".join(f"{key}={value}" for key, value in context.items())
+    logger.warning("Portal WebSocket handshake rejected: reason=%s %s", reason, fields)
 
 
 def _portal_status_for_stream() -> dict:
@@ -3650,21 +3740,44 @@ PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS = 20
 @app.websocket("/ws/portal")
 async def portal_realtime_socket(websocket: WebSocket):
     if not _portal_websocket_same_origin(websocket):
+        _log_portal_websocket_rejection("origin_check_failed", websocket)
         await websocket.close(code=1008)
         return
     try:
         user = require_portal_user(websocket)
-        if "session_expires_at" in user and not await to_thread.run_sync(_browser_policy_is_current, user):
-            raise HTTPException(status_code=401, detail="Browser session expired")
-    except (HTTPException, SQLAlchemyError):
+    except HTTPException as exc:
+        _log_portal_websocket_rejection("portal_session_rejected", websocket, status=exc.status_code)
         await websocket.close(code=1008)
         return
+    except SQLAlchemyError as exc:
+        _log_portal_websocket_rejection(
+            "portal_session_store_unavailable", websocket, error_type=type(exc).__name__,
+        )
+        await websocket.close(code=1008)
+        return
+    if "session_expires_at" in user:
+        try:
+            policy_current = await to_thread.run_sync(_browser_policy_is_current, user)
+        except SQLAlchemyError as exc:
+            _log_portal_websocket_rejection(
+                "browser_session_policy_unavailable", websocket, error_type=type(exc).__name__,
+            )
+            await websocket.close(code=1008)
+            return
+        if not policy_current:
+            _log_portal_websocket_rejection("browser_session_policy_rejected", websocket)
+            await websocket.close(code=1008)
+            return
     if user.get("auth_source") in {"ldap", "oidc"}:
         try:
             if not await to_thread.run_sync(_managed_session_is_current, user):
+                _log_portal_websocket_rejection("managed_session_rejected", websocket)
                 await websocket.close(code=1008)
                 return
-        except SQLAlchemyError:
+        except SQLAlchemyError as exc:
+            _log_portal_websocket_rejection(
+                "managed_session_store_unavailable", websocket, error_type=type(exc).__name__,
+            )
             await websocket.close(code=1011)
             return
     ws_roles = roles_from_session(user)

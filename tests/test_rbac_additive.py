@@ -216,7 +216,7 @@ class AdditiveRoleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         cookie = self.client.cookies.get(self.COOKIE)
         headers = {"Origin": "https://app.example.org", "Host": "app.example.org",
                    "Cookie": f"{self.COOKIE}={cookie}"}
-        with self.client.websocket_connect("/ws/portal", headers=headers) as ws:
+        with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=headers) as ws:
             ready = ws.receive_json()
             self.assertTrue(ready["status_available"])
 

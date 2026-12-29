@@ -53,9 +53,11 @@ System diagnostics are sent as an initial snapshot, after relevant writes and mo
 
 The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime.
 
-Reverse proxies must pass the authenticated browser WebSocket through without changing its security context. Use HTTPS for the portal and WSS for `/ws/portal`; preserve the public `Host`, the browser `Origin`, and the session `Cookie`; pass HTTP/1.1 `Upgrade` and `Connection` headers; and keep the upstream read timeout above the 20-second heartbeat interval. The server requires the `Origin` host to match `Host` exactly, so do not rewrite either value or broaden an origin allowlist. Caddy’s normal `reverse_proxy` handles WebSocket upgrades and forwards cookies and origin headers. For Nginx, define this `map` in the `http` block and set these headers in the portal’s existing `location` block:
+Reverse proxies must pass the authenticated browser WebSocket through without changing its security context. Use HTTPS for the portal and WSS for `/ws/portal`; preserve the browser `Origin` and session `Cookie`; pass HTTP/1.1 `Upgrade` and `Connection` headers; and keep the upstream read timeout above the 20-second heartbeat interval. Direct requests require the browser Origin authority to match Host. A trusted proxy can preserve the public authority in `X-Forwarded-Host`: OpenSigWeave uses that header only when the immediate proxy peer is listed in `TRUSTED_PROXY_CIDRS`, then applies the normal `APP_ALLOWED_HOSTS` check to the resulting public Host. Forwarded `http`/`https` schemes are handled by Uvicorn only from the same trusted peers; HTTPS origins require a WSS connection. Keep the proxy CIDR narrow and restrict the application port with the host firewall.
 
-The browser integration suite verifies authenticated status delivery over both direct HTTPS/WSS and a TLS-terminating reverse proxy that preserves the public `Host`, `Origin`, `Cookie`, and WebSocket upgrade. It also checks that the status data and transport indicator appear independently from policy synchronization evidence.
+Caddy's ordinary `reverse_proxy` forwards WebSocket upgrades, cookies, Origin and `X-Forwarded-Host`. Caddy 2.11.9 rewrites Host to the HTTPS upstream authority by default; the trusted forwarded-host handling lets that deployment keep its normal configuration without a proxy-specific Host rewrite. The browser integration suite verifies authenticated status delivery through Caddy HTTPS-to-HTTPS with a trusted test CA, through a TLS-terminating HTTP upstream, and directly over HTTPS/WSS. For Nginx, define this `map` in the `http` block and set these headers in the portal's existing `location` block:
+
+The browser integration suite also checks that status data and transport indicators remain independent from policy synchronization evidence.
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -67,13 +69,16 @@ location / {
     proxy_pass http://opensigweave;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
     proxy_read_timeout 75s;
 }
 ```
 
-Nginx forwards `Origin` and `Cookie` by default; do not strip or rewrite those headers in other proxy rules. Keep the existing secure-cookie and portal authorization settings.
+Nginx forwards `Origin` and `Cookie` by default; do not strip or rewrite those headers in other proxy rules. Include the immediate Nginx peer in `TRUSTED_PROXY_CIDRS`. Keep the existing secure-cookie and portal authorization settings.
 
 ## Authentication and authorization
 

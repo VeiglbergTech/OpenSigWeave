@@ -103,6 +103,34 @@ class PortalSessionTests(unittest.TestCase):
         self.assertNotIn('is_admin = "signature-admins" in user.get("groups", [])', source)
         self.assertIn("and can_system:", source)
 
+    def test_websocket_origin_uses_only_trusted_forwarded_authority(self):
+        origin = "https://app.example.org:45123"
+        rewritten_host = "app.example.org:8443"
+
+        def fake(state=None, forwarded_header=None, scheme="wss"):
+            headers = {"origin": origin, "host": rewritten_host}
+            if forwarded_header is not None:
+                headers["x-forwarded-host"] = forwarded_header
+            return SimpleNamespace(headers=headers, scope={"scheme": scheme, "state": state or {}})
+
+        normalized_default_port = SimpleNamespace(
+            headers={"origin": "https://app.example.org", "host": "APP.EXAMPLE.ORG.:443"},
+            scope={"scheme": "wss", "state": {}},
+        )
+        self.assertTrue(main._portal_websocket_same_origin(normalized_default_port))
+        self.assertFalse(main._portal_websocket_same_origin(fake()))
+        self.assertFalse(main._portal_websocket_same_origin(
+            fake(forwarded_header=origin.removeprefix("https://"))))
+        self.assertTrue(main._portal_websocket_same_origin(fake({
+            "trusted_forwarded_host": origin.removeprefix("https://"),
+        })))
+        self.assertFalse(main._portal_websocket_same_origin(fake({
+            "trusted_forwarded_host": "evil.example.org:45123",
+        })))
+        self.assertFalse(main._portal_websocket_same_origin(fake({
+            "trusted_forwarded_host": origin.removeprefix("https://"),
+        }, scheme="ws")))
+
     def test_realtime_status_and_backup_avoid_browser_polling(self):
         portal = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
         template = (ROOT / "templates/index.html").read_text(encoding="utf-8")

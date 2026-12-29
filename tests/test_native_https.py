@@ -88,6 +88,11 @@ class PortSelectionTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_proxy_and_native_runtimes_use_trusted_forwarded_authority_wrapper(self):
+        source = Path(web.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count('"main:create_runtime_app"'), 2)
+        self.assertEqual(source.count("factory=True, proxy_headers=False"), 2)
+
     def test_fresh_native_config_includes_explicit_mode_ports_and_overlay(self):
         with patch.object(cfg, "prompt", return_value="0.0.0.0"), \
              patch.object(ports, "select_ports", return_value=(80, 443)), \

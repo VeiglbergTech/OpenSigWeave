@@ -222,7 +222,7 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
             "Cookie": f"{self.COOKIE}={signed_cookie}",
         }
         with patch.object(main, "SessionLocal", self.Session):
-            with self.client.websocket_connect("/ws/portal", headers=headers) as ws:
+            with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=headers) as ws:
                 message = ws.receive_json()
                 self.assertEqual(message["type"], "ready")
                 self.assertFalse(message["status_available"])
@@ -231,7 +231,7 @@ class OIDCRoleMappingTests(unittest.IsolatedAsyncioTestCase):
                 db.get(OIDCGroupRoleMappingDB, "a" * 32).is_enabled = False
 
             with self.assertRaises(WebSocketDisconnect) as denied:
-                with self.client.websocket_connect("/ws/portal", headers=headers) as ws:
+                with self.client.websocket_connect("wss://app.example.org/ws/portal", headers=headers) as ws:
                     ws.receive_json()
             self.assertEqual(denied.exception.code, 1008)
 

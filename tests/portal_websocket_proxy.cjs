@@ -20,7 +20,7 @@ const server = https.createServer({
     port: Number(upstreamPort),
     method: request.method,
     path: request.url,
-    headers: request.headers,
+    headers: { ...request.headers, "x-forwarded-proto": "https" },
   }, upstreamResponse => {
     response.writeHead(upstreamResponse.statusCode, upstreamResponse.statusMessage,
       upstreamResponse.headers);
@@ -34,8 +34,14 @@ server.on("upgrade", (request, client, head) => {
   const upstream = net.connect(Number(upstreamPort), "127.0.0.1");
   upstream.once("connect", () => {
     const lines = [`${request.method} ${request.url} HTTP/${request.httpVersion}`];
+    const headers = new Map();
     for (let index = 0; index < request.rawHeaders.length; index += 2) {
-      lines.push(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}`);
+      headers.set(request.rawHeaders[index].toLowerCase(),
+        [request.rawHeaders[index], request.rawHeaders[index + 1]]);
+    }
+    headers.set("x-forwarded-proto", ["X-Forwarded-Proto", "https"]);
+    for (const [name, value] of headers.values()) {
+      lines.push(`${name}: ${value}`);
     }
     upstream.write(lines.join("\r\n") + "\r\n\r\n");
     if (head.length) upstream.write(head);

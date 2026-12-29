@@ -164,6 +164,69 @@ class PortalRealtimeTests(unittest.TestCase):
         self.assertFalse(websocket.accepted)
         self.assertEqual(websocket.close_code, 1008)
 
+    def test_preaccept_rejection_logs_are_sanitized_and_classified(self):
+        os.environ.setdefault("SECRET_KEY", "test-secret-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("ENGINE_API_KEY", "test-engine-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("APP_ALLOWED_HOSTS", "app.example.org")
+        os.environ.setdefault("LOCAL_ADMIN_EMAIL", "admin@example.org")
+        if not os.environ.get("LOCAL_ADMIN_PASSWORD_HASH"):
+            from auth_config import hash_local_admin_password
+            os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("test-password-only-local")
+
+        import main
+        from fastapi import HTTPException
+
+        class FakeWebSocket:
+            scope = {"scheme": "wss", "state": {}}
+
+            def __init__(self, origin="https://app.example.org"):
+                self.headers = {
+                    "origin": origin,
+                    "host": "app.example.org",
+                    "cookie": "opaque-session-cookie-value",
+                }
+                self.accepted = False
+                self.close_code = None
+
+            async def accept(self):
+                self.accepted = True
+
+            async def close(self, code=1000):
+                self.close_code = code
+
+        async def exercise_origin_rejection():
+            websocket = FakeWebSocket(
+                "https://operator:origin-secret@app.example.org/private?token=origin-token",
+            )
+            await main.portal_realtime_socket(websocket)
+            return websocket
+
+        with self.assertLogs(main.logger, level="WARNING") as captured:
+            rejected = asyncio.run(exercise_origin_rejection())
+        diagnostic = "\n".join(captured.output)
+        self.assertFalse(rejected.accepted)
+        self.assertEqual(rejected.close_code, 1008)
+        self.assertIn("reason=origin_check_failed", diagnostic)
+        self.assertIn("origin_authority=invalid", diagnostic)
+        self.assertIn("cookie_present=True", diagnostic)
+        for secret in ("operator", "origin-secret", "private", "origin-token", "opaque-session-cookie-value"):
+            self.assertNotIn(secret, diagnostic)
+
+        async def exercise_auth_rejection():
+            websocket = FakeWebSocket()
+            with patch.object(main, "require_portal_user",
+                              side_effect=HTTPException(status_code=401, detail="private auth detail")):
+                await main.portal_realtime_socket(websocket)
+            return websocket
+
+        with self.assertLogs(main.logger, level="WARNING") as captured:
+            rejected = asyncio.run(exercise_auth_rejection())
+        diagnostic = "\n".join(captured.output)
+        self.assertEqual(rejected.close_code, 1008)
+        self.assertIn("reason=portal_session_rejected", diagnostic)
+        self.assertIn("status=401", diagnostic)
+        self.assertNotIn("private auth detail", diagnostic)
+
 
 if __name__ == "__main__":
     unittest.main()
