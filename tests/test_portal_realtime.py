@@ -2,6 +2,7 @@
 import asyncio
 import os
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +68,8 @@ class PortalRealtimeTests(unittest.TestCase):
 
             def __init__(self):
                 self.frames = []
+                self.status_sent_at = None
+                self.heartbeat_sent_at = None
                 self.disconnect = asyncio.Event()
                 self.subscribed = False
 
@@ -75,7 +78,10 @@ class PortalRealtimeTests(unittest.TestCase):
 
             async def send_json(self, frame):
                 self.frames.append(frame)
+                if frame.get("type") == "system-status":
+                    self.status_sent_at = time.monotonic()
                 if frame.get("type") == "heartbeat":
+                    self.heartbeat_sent_at = time.monotonic()
                     self.disconnect.set()
                 await asyncio.sleep(0)
 
@@ -102,7 +108,7 @@ class PortalRealtimeTests(unittest.TestCase):
                 return function(*args, **kwargs)
 
             with patch.object(main, "portal_realtime_hub", hub), \
-                 patch.object(main, "PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS", 0.01), \
+                 patch.object(main, "PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS", 0.05), \
                  patch.object(main.asyncio, "to_thread", inline_to_thread), \
                  patch.object(main, "_portal_websocket_same_origin", return_value=True), \
                  patch.object(main, "require_portal_user", return_value=user), \
@@ -111,13 +117,16 @@ class PortalRealtimeTests(unittest.TestCase):
                  patch.object(main, "session_identity_is_active", return_value=True), \
                  patch.object(main, "_portal_status_for_stream", return_value=status):
                 await main.portal_realtime_socket(websocket)
-            return websocket.frames
+            return websocket
 
-        frames = asyncio.run(exercise())
+        websocket = asyncio.run(exercise())
+        frames = websocket.frames
         self.assertIn("system-status", [frame["type"] for frame in frames])
         self.assertIn("heartbeat", [frame["type"] for frame in frames])
         heartbeat = next(frame for frame in frames if frame["type"] == "heartbeat")
         self.assertEqual(heartbeat["status_checked_at"], "2026-12-29T00:00:00+00:00")
+        self.assertEqual(main.PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS, 20)
+        self.assertGreaterEqual(websocket.heartbeat_sent_at - websocket.status_sent_at, 0.04)
 
     def test_websocket_authentication_failure_closes_before_accept(self):
         os.environ.setdefault("SECRET_KEY", "test-secret-key-with-more-than-thirty-two-characters")

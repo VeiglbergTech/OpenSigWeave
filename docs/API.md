@@ -55,6 +55,8 @@ The current notification bus is in-process; with `UVICORN_WORKERS=1` (the defaul
 
 Reverse proxies must pass the authenticated browser WebSocket through without changing its security context. Use HTTPS for the portal and WSS for `/ws/portal`; preserve the public `Host`, the browser `Origin`, and the session `Cookie`; pass HTTP/1.1 `Upgrade` and `Connection` headers; and keep the upstream read timeout above the 20-second heartbeat interval. The server requires the `Origin` host to match `Host` exactly, so do not rewrite either value or broaden an origin allowlist. Caddy’s normal `reverse_proxy` handles WebSocket upgrades and forwards cookies and origin headers. For Nginx, define this `map` in the `http` block and set these headers in the portal’s existing `location` block:
 
+The browser integration suite verifies authenticated status delivery over both direct HTTPS/WSS and a TLS-terminating reverse proxy that preserves the public `Host`, `Origin`, `Cookie`, and WebSocket upgrade. It also checks that the status data and transport indicator appear independently from policy synchronization evidence.
+
 ```nginx
 map $http_upgrade $connection_upgrade {
     default upgrade;
