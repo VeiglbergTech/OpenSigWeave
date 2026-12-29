@@ -3644,6 +3644,9 @@ def _portal_backup_revision() -> tuple:
         return tuple(tuple(str(value) for value in row) for row in rows)
 
 
+PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS = 20
+
+
 @app.websocket("/ws/portal")
 async def portal_realtime_socket(websocket: WebSocket):
     if not _portal_websocket_same_origin(websocket):
@@ -3676,10 +3679,13 @@ async def portal_realtime_socket(websocket: WebSocket):
     async def push_events():
         last_status = None
         last_backup_revision = None
+        last_heartbeat_at = asyncio.get_running_loop().time()
         try:
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=20)
+                    event = await asyncio.wait_for(
+                        queue.get(), timeout=PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS,
+                    )
                 except asyncio.TimeoutError:
                     event = None
                 if not session_identity_is_active(user):
@@ -3719,6 +3725,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                             await websocket.send_json({"type": "resource-changed", "path": "/api/admin/backups/history"})
                     except Exception as exc:
                         logger.warning("Realtime backup history snapshot failed (%s)", type(exc).__name__)
+                heartbeat_sent = False
+                now = asyncio.get_running_loop().time()
+                heartbeat_due = event is None or now - last_heartbeat_at >= PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS
                 if subscribed:
                     try:
                         status = await asyncio.to_thread(_portal_status_for_stream)
@@ -3730,6 +3739,15 @@ async def portal_realtime_socket(websocket: WebSocket):
                         if fingerprint != last_status or (event and event.get("type") == "refresh-status"):
                             await websocket.send_json({"type": "system-status", "data": status})
                             last_status = fingerprint
+                            heartbeat_sent = True
+                            last_heartbeat_at = now
+                        elif heartbeat_due:
+                            await websocket.send_json({
+                                "type": "heartbeat",
+                                "status_checked_at": status.get("checked_at"),
+                            })
+                            heartbeat_sent = True
+                            last_heartbeat_at = now
                     except Exception as exc:
                         if last_status != "error":
                             reference = new_reference()
@@ -3737,6 +3755,9 @@ async def portal_realtime_socket(websocket: WebSocket):
                             await websocket.send_json({"type": "system-status-error", "message": "System status unavailable",
                                                        "error_code": "OSW-WS-001", "correlation_id": reference})
                         last_status = "error"
+                if heartbeat_due and not heartbeat_sent:
+                    await websocket.send_json({"type": "heartbeat"})
+                    last_heartbeat_at = now
         except asyncio.CancelledError:
             raise
 

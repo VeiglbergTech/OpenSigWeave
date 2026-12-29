@@ -19,6 +19,19 @@ module.exports = async function navigationSessionSmoke({
     await context.addCookies(adminCookies);
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
+    await page.addInitScript(() => {
+      const NativeWebSocket = window.WebSocket;
+      window.__oswPortalSockets = [];
+      window.__oswStatusFrameCount = 0;
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(target, args) {
+          const instance = Reflect.construct(target, args);
+          if (String(args[0]).endsWith("/ws/portal")) window.__oswPortalSockets.push(instance);
+          return instance;
+        },
+      });
+      window.addEventListener("osw-realtime-status", () => window.__oswStatusFrameCount++);
+    });
     const socketPromise = page.waitForEvent("websocket", {
       predicate: socket => socket.url().endsWith("/ws/portal"), timeout: 15000
     });
@@ -89,6 +102,33 @@ module.exports = async function navigationSessionSmoke({
       assert.equal(new URL(page.url()).pathname, "/admin/rules");
       assert.equal(closes(), 0, "temporary HTTP failures must not close the WebSocket");
       checkpoint("offline session status: no false logout or request storm");
+    } finally { await context.close(); }
+  }
+
+  // An idle socket reconnects and re-subscribes, so its status snapshot is
+  // resynchronized. If the cookie then expires, a rejected pre-accept
+  // handshake must be classified by the normal session endpoint and redirect.
+  {
+    const { context, page } = await adminContext();
+    try {
+      await page.waitForFunction(() => window.__oswStatusFrameCount > 0);
+      const initialFrames = await page.evaluate(() => window.__oswStatusFrameCount);
+      await page.evaluate(() => window.__oswPortalSockets.at(-1).close(3000, "test reconnect"));
+      await page.waitForFunction(() => window.__oswPortalSockets.length >= 2);
+      await page.waitForFunction(initial =>
+        window.__oswPortalSockets.at(-1)?.readyState === WebSocket.OPEN &&
+        window.__oswStatusFrameCount > initial, initialFrames);
+      assert.equal(await page.evaluate(() => window.__oswPortalSockets.length), 2,
+        "one transient disconnect must create one replacement socket");
+      checkpoint("WebSocket reconnect: authenticated status snapshot resynchronized");
+
+      const expiredCheck = page.waitForResponse(response =>
+        response.url().endsWith("/api/session/status") && response.status() === 401);
+      await context.clearCookies();
+      await page.evaluate(() => window.__oswPortalSockets.at(-1).close(3000, "test expired session"));
+      await expiredCheck;
+      await page.waitForURL(url => url.pathname === "/login");
+      checkpoint("WebSocket handshake auth failure: session revalidated and redirected");
     } finally { await context.close(); }
   }
 

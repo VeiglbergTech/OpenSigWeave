@@ -2121,6 +2121,7 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
 .osw-adapter-indicator::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: #94a3b8; }
 .osw-adapter-indicator[data-tone="ok"]::before { background: #16a34a; }
 .osw-adapter-indicator[data-tone="error"]::before { background: #dc2626; }
+.osw-adapter-indicator[data-tone="warning"]::before { background: #d97706; }
 .osw-adapter-diagnostic-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 16rem),1fr)); gap: .75rem; }
 .osw-adapter-diagnostic-grid dt { font-weight: 500; }
 .osw-adapter-diagnostic-grid dd { margin: .2rem 0 0; }

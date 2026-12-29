@@ -206,6 +206,15 @@ const portalRealtime = (() => {
     const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
     const connectionState = state => emit("osw-realtime-connection", state);
 
+    function scheduleReconnect() {
+        if (intentionallyClosed || reconnectTimer !== null) return;
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+        }, reconnectDelay);
+        reconnectDelay = Math.min(30000, reconnectDelay * 2);
+    }
+
     function send(type) {
         if (!socket || socket.readyState !== WebSocket.OPEN) return false;
         socket.send(JSON.stringify({ type }));
@@ -219,20 +228,29 @@ const portalRealtime = (() => {
         if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
         if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-        socket = new WebSocket(scheme + "//" + window.location.host + "/ws/portal");
+        let nextSocket;
+        try {
+            nextSocket = new WebSocket(scheme + "//" + window.location.host + "/ws/portal");
+        } catch (_error) {
+            connectionState("disconnected");
+            scheduleReconnect();
+            return;
+        }
+        socket = nextSocket;
         connectionState("connecting");
-        socket.addEventListener("open", () => {
+        nextSocket.addEventListener("open", () => {
             reconnectDelay = 1000;
             connectionState("connected");
             if (statusWanted) send("subscribe-status");
             if (backupWanted) send("subscribe-backups");
         });
-        socket.addEventListener("message", event => {
+        nextSocket.addEventListener("message", event => {
             let message;
             try { message = JSON.parse(event.data); } catch (_error) { return; }
             if (!message || typeof message !== "object") return;
             if (message.type === "system-status") emit("osw-realtime-status", message.data);
             if (message.type === "system-status-error") emit("osw-realtime-status-error", message);
+            if (message.type === "heartbeat") emit("osw-realtime-heartbeat", message);
             if (message.type === "resource-changed") {
                 const path = String(message.path || "");
                 emit("osw-realtime-change", path);
@@ -260,17 +278,28 @@ const portalRealtime = (() => {
                 }
             }
         });
-        socket.addEventListener("close", event => {
-            socket = null;
+        nextSocket.addEventListener("close", event => {
+            if (socket === nextSocket) socket = null;
             connectionState("disconnected");
             if (intentionallyClosed) return;
-            // A rejected handshake (policy/auth) should not be retried forever.
+            // Policy closes are terminal for this connection. Validate the
+            // portal session so expiry redirects, while a live session keeps
+            // a clear unavailable state for origin or role policy failures.
             if (event.code === 1008 || event.code === 4401 || event.code === 4403) {
                 connectionState("unavailable");
+                void checkPortalSession(true);
                 return;
             }
-            reconnectTimer = setTimeout(connect, reconnectDelay);
-            reconnectDelay = Math.min(30000, reconnectDelay * 2);
+            // Browsers report a failed pre-accept handshake as 1006. Check
+            // the normal authenticated session endpoint before retrying so a
+            // revoked session is not mistaken for a proxy interruption.
+            if (event.code === 1006) {
+                void checkPortalSession(true).finally(() => {
+                    if (!portalSessionRedirecting) scheduleReconnect();
+                });
+                return;
+            }
+            scheduleReconnect();
         });
     }
     return {
@@ -3576,7 +3605,8 @@ function systemStatusManager() {
         max_message_size_mib: 100, max_output_size_mib: 125, system_mail_senders: []
     });
     return {
-        loading: false, statusRequestPending: false, statusObservedAt: 0, error: "", state: "Not checked",
+        loading: false, statusRequestPending: false, statusObservedAt: 0, statusConfirmedAt: 0,
+        error: "", state: "Not checked",
         checkedAt: "—", database: "Unknown", storage: "Unknown",
         assets: "Unknown", localAdmin: "Unknown", managementApi: "Unknown",
         alertStatus: "Not configured", alertPending: 0, alertActive: 0,
@@ -3605,6 +3635,14 @@ function systemStatusManager() {
             {id:"repair", label:"Repair"}, {id:"uninstall", label:"Uninstall"}, {id:"uninstall-all", label:"Uninstall --all"}
         ],
         get adapterSettingsBusy() { return this.loadingAdapterSettings || this.savingAdapterSettings || this.copyingCommand; },
+        get statusFreshness() {
+            if (!this.statusConfirmedAt) return "Not checked";
+            return this.statusClock - this.statusConfirmedAt <= 60000 ? "Current" : "Stale";
+        },
+        get statusFreshnessTone() {
+            return this.statusFreshness === "Current" ? "ok" :
+                this.statusFreshness === "Stale" ? "warning" : "neutral";
+        },
         get adapterSettingsDirty() {
             return JSON.stringify(this.adapterFormPayload()) !== this.savedAdapterForm;
         },
@@ -3807,6 +3845,7 @@ function systemStatusManager() {
                 ? lastCheck.toLocaleString() : "Never";
         },
         connection: "Connecting", statusListener: null, statusErrorListener: null,
+        heartbeatListener: null,
         connectionListener: null,
         init() { this.start(); },
         start() {
@@ -3821,6 +3860,15 @@ function systemStatusManager() {
             };
             this.relativeClockTimer = setTimeout(updateRelativeLabels, 15000);
             this.statusListener = event => this.applyStatus(event.detail);
+            this.heartbeatListener = event => {
+                const checkedAt = Date.parse(event.detail?.status_checked_at || "");
+                if (Number.isFinite(checkedAt) && checkedAt >= this.statusObservedAt) {
+                    this.statusObservedAt = checkedAt;
+                    this.statusConfirmedAt = Date.now();
+                    this.statusClock = this.statusConfirmedAt;
+                    this.checkedAt = new Date(checkedAt).toLocaleString();
+                }
+            };
             this.statusErrorListener = event => {
                 if (this.statusRequestPending) return;
                 this.error = oswResponseError({status: 503, ok: false}, event.detail);
@@ -3834,11 +3882,13 @@ function systemStatusManager() {
                 })[state] || "Unavailable";
             };
             window.addEventListener("osw-realtime-status", this.statusListener);
+            window.addEventListener("osw-realtime-heartbeat", this.heartbeatListener);
             window.addEventListener("osw-realtime-status-error", this.statusErrorListener);
             window.addEventListener("osw-realtime-connection", this.connectionListener);
         },
         destroy() {
             if (this.statusListener) window.removeEventListener("osw-realtime-status", this.statusListener);
+            if (this.heartbeatListener) window.removeEventListener("osw-realtime-heartbeat", this.heartbeatListener);
             if (this.statusErrorListener) window.removeEventListener("osw-realtime-status-error", this.statusErrorListener);
             if (this.connectionListener) window.removeEventListener("osw-realtime-connection", this.connectionListener);
             if (this.relativeClockTimer !== null) clearTimeout(this.relativeClockTimer);
@@ -4130,6 +4180,8 @@ function systemStatusManager() {
             const observedAt = Date.parse(data.checked_at || "");
             if (Number.isFinite(observedAt) && observedAt < this.statusObservedAt) return;
             if (Number.isFinite(observedAt)) this.statusObservedAt = observedAt;
+            this.statusConfirmedAt = Date.now();
+            this.statusClock = this.statusConfirmedAt;
             this.error = "";
             this.state = data.status === "healthy" ? "Healthy" : "Degraded";
             if (data.engine?.status === "application_responding") this.engineRespondedAt = Date.now();
