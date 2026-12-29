@@ -726,6 +726,28 @@ class SignatureCatalogApiTests(unittest.TestCase):
         self.assertEqual([item["version_number"] for item in after_preview], [2, 1])
         self.assertEqual([item["is_current"] for item in after_preview], [True, False])
 
+    def test_invalid_historical_version_validation_includes_correlation_reference(self):
+        created = main.create_signature_endpoint(
+            main.SignatureCreateRequest(
+                name="Invalid historical validation",
+                html_content="<p>Version 1</p>",
+            ),
+            self.admin_request,
+            self.db,
+        )
+        with patch.object(main.signature_file_store, "read", return_value="<p>{{ broken ) }}</p>"):
+            version = main.get_signature_version(
+                created["id"],
+                created["version_id"],
+                self.admin_request,
+                self.db,
+            )
+
+        validation = version["template_validation"]
+        self.assertFalse(validation["valid"])
+        self.assertRegex(validation["correlation_id"], r"^[a-f0-9]{32}$")
+        self.assertEqual(version["html_content"], "<p>{{ broken ) }}</p>")
+
     def test_admin_restore_creates_new_current_version_and_preserves_history(self):
         created = main.create_signature_endpoint(
             main.SignatureCreateRequest(

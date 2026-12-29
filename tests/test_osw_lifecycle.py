@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 import json
 import os
 import sys
@@ -358,14 +359,30 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_journal.advance") as advance, patch(
                 "scripts.lifecycle_journal.finalize") as finalize, patch(
                 "scripts.lifecycle_legacy.inspect_legacy", return_value=record), patch(
-                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=True):
+                "scripts.osw_lifecycle.sys.stdin.isatty", return_value=True), redirect_stdout(StringIO()) as output:
             cli._install_verified_beta()
+            self.assertEqual(output.getvalue().splitlines(), [
+                f"[ OK ] OpenSigWeave Beta installation complete: version={record['version']} commit={'a' * 40}"])
             execute.assert_called_once_with("install_manager.py", "--channel", "beta",
                                             "--disposable-rehearsal", "--native-https")
             begin.assert_called_once()
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["last_successful_operation"], "install")
             self.assertNotIn("OSW_MANAGED_LIFECYCLE", __import__("os").environ)
+
+    def test_successful_manager_findings_are_not_repeated_by_the_parent(self):
+        from scripts import deploy_common as host
+        env = {"APP_WEB_MODE": "native", "LOCAL_ADMIN_PASSWORD_HASH": ""}
+        for result, repeated in ((0, False), (7, True)):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as work, \
+                 patch.dict("os.environ", {}, clear=True), patch.object(cli, "ROOT", Path(work)), \
+                 patch.object(host, "parse_env", return_value=env), patch.object(host, "_verify_health") as verify, \
+                 patch.object(cli, "_execute", return_value=result), redirect_stdout(StringIO()) as output:
+                (Path(work) / ".env").touch()
+                self.assertEqual(cli._execute_managed("install_manager.py"), result)
+                host.healthcheck(env)
+                verify.assert_called_once()
+                self.assertEqual("checks passed" in output.getvalue(), repeated)
 
     def test_invalid_proxy_preflight_clears_empty_journal_and_corrected_retry_succeeds(self):
         record = fixture("beta")
@@ -606,6 +623,13 @@ class LifecycleCliTests(unittest.TestCase):
     def test_same_channel_beta_update_commits_only_after_verified_result(self, execute):
         record = {**fixture("beta"), "compose_project": "osw-existing"}
         verified = dict(record)
+        output = StringIO()
+
+        def run_manager(*_args):
+            self.assertEqual(os.environ.get("OSW_MANAGED_LIFECYCLE"), "1")
+            return 0
+
+        execute.side_effect = run_manager
         with patch("scripts.deploy_common.bundle_mode", return_value=False), patch(
                 "scripts.deploy_common.current_channel", return_value="beta"), patch(
                 "scripts.deploy_common.pristine"), patch(
@@ -616,12 +640,15 @@ class LifecycleCliTests(unittest.TestCase):
                 "scripts.lifecycle_journal.advance") as advance, patch(
                 "scripts.lifecycle_journal.finalize") as finalize, patch(
                 "scripts.lifecycle_legacy.inspect_legacy",
-                return_value={**verified, "git_commit": "d" * 40}):
+                return_value={**verified, "git_commit": "d" * 40}), redirect_stdout(output):
             self.assertEqual(cli._update_verified_beta(record, cli._args(["update"])), 0)
             execute.assert_called_once_with("update_manager.py", "--beta")
             begin.assert_called_once()
             self.assertEqual(advance.call_count, 5)
             self.assertEqual(finalize.call_args.args[2]["git_commit"], "d" * 40)
+        self.assertEqual(output.getvalue().splitlines(), [
+            f"[ OK ] OpenSigWeave Beta update complete: version={record['version']} commit={'d' * 40}",
+        ])
 
     @patch.object(cli, "JOURNAL", Path("/nonexistent-osw-lifecycle-journal-test.json"))
     @patch.object(cli, "_execute", return_value=7)

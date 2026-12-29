@@ -213,7 +213,10 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
             compose("up", "-d", "--no-build", "--wait", "--wait-timeout",
                     "240", "opensigweave", timeout=1800)
         else:
-            info("Building unreleased dev/beta code with explicit build overlay")
+            if selected == "beta":
+                info(f"Building OpenSigWeave Beta {BETA_ENGINE_TAG} from commit {current_sha()}")
+            else:
+                info(f"Building the {selected} development image from commit {current_sha()}")
             os.environ["OSW_BUILD_REVISION"] = current_sha()
             os.environ["OSW_BUILD_TAG"] = BETA_ENGINE_TAG if selected == "beta" else ""
             try:
@@ -225,8 +228,8 @@ def perform_install(channel: str | None, *, hostname: str | None = None,
         healthcheck(env)
         if selected == "main":
             verify_running_release_container(env)
-        ok("Installation successful")
-        print(f"Channel: {selected} | Commit: {current_sha()}")
+        if os.environ.get("OSW_MANAGED_LIFECYCLE") != "1":
+            ok(f"Installation successful: channel={selected} commit={current_sha()}")
         print(f"Directory: {ROOT}")
         host = env["APP_ALLOWED_HOSTS"].split(",")[0]
         if env.get("APP_WEB_MODE") == "native":

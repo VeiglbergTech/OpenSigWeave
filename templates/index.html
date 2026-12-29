@@ -22,7 +22,7 @@
 
     <div x-data="toastManager" @notify.window="add($event)" class="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
         <template x-for="toast in toasts" :key="toast.id">
-            <div class="animate-toast px-4 py-3 rounded shadow-lg text-white font-medium text-sm pointer-events-auto flex items-center gap-2" :class="toast.type === 'error' ? 'bg-red-600' : 'bg-green-600'" @mouseenter="pause(toast.id)" @mouseleave="resume(toast.id)" role="status"><span x-text="toast.msg"></span></div>
+            <div class="animate-toast px-4 py-3 rounded shadow-lg text-white font-medium text-sm pointer-events-auto flex items-center gap-2" :class="toast.type === 'error' ? 'bg-red-700' : 'bg-green-700'" @mouseenter="pause(toast.id)" @mouseleave="resume(toast.id)" role="status"><span x-text="toast.msg"></span></div>
         </template>
     </div>
 
@@ -38,7 +38,7 @@
                 {% if is_user %}<button :aria-pressed="tab === 'personal'" @click="openPersonal()" :class="tab === 'personal' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition">My Signature</button>{% endif %}
                 {% if is_admin %}<button :aria-pressed="tab === 'admin'" @click="openAdmin()" :class="tab === 'admin' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-white'" class="px-4 py-1.5 rounded-md text-sm font-medium transition flex items-center gap-2">Admin</button>{% endif %}
             </div>
-            <button id="theme-toggle" type="button" aria-label="Switch to light mode" aria-pressed="false" class="rounded-md border border-gray-600 bg-gray-900 px-3 py-1.5 text-sm font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500">Light mode</button>
+            {% include 'theme_toggle.html' %}
             <div class="h-6 w-px bg-gray-600"></div>
             <div class="text-sm"><span class="text-gray-400 block">{{ user.email }}</span><button type="button" id="logout-button" class="text-blue-400 hover:text-blue-300 text-xs">Sign out</button></div>
         </div>
@@ -101,7 +101,7 @@
                         <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                             <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                             <div class="flex gap-2">
-                                <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-green-700 hover:bg-green-600 border border-green-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
                                 </button>
                                 <button @click="previewUserSignature()" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Preview Signature</button>
@@ -212,7 +212,7 @@
       <div class="osw-modal-body">
         
   <div class="osw-idp-form-grid">
-    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSaveError = ''" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
+    <label class="osw-idp-field">Provider ID<input x-model="form.id" @input="providerSlugChanged()" :aria-invalid="providerSaveError ? 'true' : null" :aria-describedby="providerSaveError ? 'provider-id-error-web' : null" :disabled="!!form.original_id" placeholder="provider-id" class="osw-idp-input"></label>
     <p id="provider-id-error-web" x-show="providerSaveError" x-text="providerSaveError" x-cloak role="alert" class="osw-idp-warning"></p>
     <label class="osw-idp-field">Display Name<input x-model="form.display_name" placeholder="Company Identity Provider" class="osw-idp-input"></label>
     <label class="osw-idp-field">Provider Type
@@ -246,7 +246,13 @@
     <label class="osw-idp-field">Client Secret<input x-model="form.settings.OIDC_CLIENT_SECRET" type="password" placeholder="Leave empty to keep the existing secret" autocomplete="new-password" class="osw-idp-input"></label>
     <label class="osw-idp-field">Discovery URL<input x-model="form.settings.OIDC_DISCOVERY_URL" placeholder="https://idp.example.org/.well-known/openid-configuration" class="osw-idp-input"></label>
     <label class="osw-idp-field">Scope<input x-model="form.settings.OIDC_SCOPES" placeholder="openid email profile groups" class="osw-idp-input"></label>
-    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label></div>
+    <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Callback / Redirect URI<input x-model="form.settings.OIDC_REDIRECT_URI" placeholder="https://signatures.example.org/auth/provider-id" class="osw-idp-input"></label>
+      <div class="osw-idp-actions mt-2">
+        <button type="button" @click="copyRedirectUri()" :disabled="!form.settings.OIDC_REDIRECT_URI" class="text-blue-400 text-sm disabled:opacity-40">Copy redirect URI</button>
+        <button type="button" @click="resetRedirectUri()" :disabled="!redirectDefault()" class="text-blue-400 text-sm disabled:opacity-40">Reset to default</button>
+      </div>
+      <p x-show="!redirectTemplate" class="osw-idp-help">Set the public Engine URL under Admin → System to generate the default URI.</p>
+    </div>
     <div class="osw-idp-span-all"><label class="osw-idp-field">OIDC Post-logout Redirect URI (optional)<input x-model="form.settings.OIDC_POST_LOGOUT_REDIRECT_URI" placeholder="https://signatures.example.org/login" class="osw-idp-input"></label></div>
   </div>
   <div x-show="form.provider_type === 'ldap'" class="osw-idp-form-grid">
@@ -518,7 +524,16 @@
                                 <button type="button" @click="showHtml = !showHtml" class="text-sm text-gray-400 hover:text-white">Advanced: Edit Raw HTML</button>
                                 <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
                             </div>
-                            <div x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-2 text-xs text-red-200" x-text="templateValidationError"></div>
+                            <div id="signature-template-validation" x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-3 text-red-200">
+                                <p class="font-semibold text-sm" x-text="templateValidationError ? templateValidationError.title : ''"></p>
+                                <p class="mt-1 text-sm" x-text="templateValidationError ? templateValidationError.guidance : ''"></p>
+                                <div class="mt-2 rounded border border-red-700 px-2 py-2">
+                                    <p class="text-xs">Correct syntax</p>
+                                    <code class="block mt-1 text-xs break-words whitespace-pre-wrap" x-text="templateValidationError ? templateValidationError.example : ''"></code>
+                                </div>
+                                <p class="mt-2 text-xs"><span x-show="templateValidationError ? templateValidationError.location : false" x-text="templateValidationError ? templateValidationError.location + ' · ' : ''"></span><span x-text="templateValidationError ? templateValidationError.code : ''"></span></p>
+                                <p x-show="templateValidationError ? templateValidationError.reference : false" class="mt-1 text-xs break-all" x-text="templateValidationError ? 'Reference: ' + templateValidationError.reference : ''"></p>
+                            </div>
                         </div>
                         </section>
                         </div>
@@ -832,7 +847,7 @@
                 </div>
                 <ul class="list-disc pl-5 text-xs text-gray-400"><template x-for="(item, index) in preview.excluded" :key="index"><li x-text="item"></li></template></ul>
                 <div class="flex justify-end">
-                    <button @click="applyImport()" :disabled="busy || !preview || !preview.can_apply" class="px-4 py-2 rounded bg-green-700 hover:bg-green-600 disabled:opacity-50 text-sm font-medium">Apply Reviewed Import</button>
+                    <button @click="applyImport()" :disabled="busy || !preview || !preview.can_apply" class="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-sm font-medium">Apply Reviewed Import</button>
                 </div>
             </div>
             <div x-show="importComplete" x-cloak class="rounded border border-green-700 bg-green-950/30 p-4 text-sm text-green-200">
@@ -1529,7 +1544,7 @@
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                                     <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                                     <div class="flex gap-2">
-                                        <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-green-700 hover:bg-green-600 border border-green-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                        <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
                                         </button>
                                         <button @click="previewAdminSignature(editingUserEmail)" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Live Preview</button>

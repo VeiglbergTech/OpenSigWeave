@@ -60,6 +60,7 @@ ROOT = _runtime_root()
 CHANNELS = ("dev", "beta", "main")
 _LOCK_STATE = threading.local()
 _INHERITED_LOCK_ENV = "OSW_DEPLOYMENT_LOCK_FD"
+_REPORTED_FINDINGS_ENV = "OSW_REPORTED_FINDINGS"
 BETA_ENGINE_TAG = "2026.12-beta"  # Compatibility line for protected beta source builds.
 CONFIG_KEYS = (
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
@@ -88,6 +89,53 @@ def ok(message: str) -> None:
 
 def warn(message: str) -> None:
     print(f"[WARN] {message}", flush=True)
+
+
+def _reported_findings() -> dict[str, str]:
+    try:
+        value = json.loads(os.environ.get(_REPORTED_FINDINGS_ENV, "{}"))
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _record_finding(topic: str, message: str | None) -> bool:
+    """Remember the latest finding for a topic; return whether it changed."""
+    findings = _reported_findings()
+    if findings.get(topic) == message:
+        return False
+    if message is None:
+        findings.pop(topic, None)
+    else:
+        findings[topic] = message
+    # The managers run as child processes of the lifecycle command. The
+    # environment carries fixed, non-secret messages for this invocation only.
+    os.environ[_REPORTED_FINDINGS_ENV] = json.dumps(findings, sort_keys=True)
+    return True
+
+
+def _report_finding(topic: str, message: str | None, emit) -> None:
+    """Print a new or changed finding once. Callers always run the check."""
+    if _record_finding(topic, message) and message is not None:
+        emit(message)
+
+
+def _local_admin_finding(env: dict[str, str]) -> str | None:
+    if env.get("LOCAL_ADMIN_PASSWORD_HASH"):
+        return None
+    return "Local administrator login is disabled; ensure an external identity provider remains available"
+
+
+def _health_finding(env: dict[str, str]) -> str:
+    if env.get("APP_WEB_MODE") == "native":
+        return "Native HTTPS, PostgreSQL, Alembic and storage checks passed"
+    return "PostgreSQL, application, Alembic, signature and IDP storage checks passed"
+
+
+def note_manager_findings(env: dict[str, str]) -> None:
+    """Adopt findings a successful child manager has already printed."""
+    _record_finding("local-admin", _local_admin_finding(env))
+    _record_finding("health", _health_finding(env))
 
 
 def run(*args: str, timeout: int = 300, cwd: Path | None = None) -> str:
@@ -409,8 +457,7 @@ def validate_config(env: dict[str, str]) -> None:
         raise DeploymentError("Invalid local administrator email or scrypt hash", 4)
     if email and not is_valid_email(email):
         raise DeploymentError("Invalid local administrator email", 4)
-    if not admin_hash:
-        warn("Local administrator login is disabled; ensure an external identity provider remains available")
+    _report_finding("local-admin", _local_admin_finding(env), warn)
     hosts = env["APP_ALLOWED_HOSTS"].split(",")
     if not hosts or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", x) for x in hosts):
         raise DeploymentError("APP_ALLOWED_HOSTS must contain explicit hostnames", 4)
@@ -526,6 +573,16 @@ def check_migration() -> str:
 
 
 def healthcheck(env: dict[str, str]) -> None:
+    try:
+        _verify_health(env)
+    except Exception:
+        # A recovery after a failure is a new finding and must be visible.
+        _record_finding("health", None)
+        raise
+    _report_finding("health", _health_finding(env), ok)
+
+
+def _verify_health(env: dict[str, str]) -> None:
     service_state("postgres")
     service_state("opensigweave")
     check_migration()
@@ -547,7 +604,6 @@ def healthcheck(env: dict[str, str]) -> None:
         compose("exec", "-T", "opensigweave", "python", "-c", probe)
         compose("exec", "-T", "opensigweave", "test", "-d", "/data/signatures")
         compose("exec", "-T", "opensigweave", "test", "-d", "/app/.idp")
-        ok("Native HTTPS, PostgreSQL, Alembic and storage checks passed")
         return
     # Legacy external reverse-proxy mode retains its original HTTP readiness probe.
     connection = HTTPConnection(address, port, timeout=10)
@@ -566,4 +622,3 @@ def healthcheck(env: dict[str, str]) -> None:
         connection.close()
     compose("exec", "-T", "opensigweave", "test", "-d", "/data/signatures")
     compose("exec", "-T", "opensigweave", "test", "-d", "/app/.idp")
-    ok("PostgreSQL, application, Alembic, signature and IDP storage checks passed")

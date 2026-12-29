@@ -4,6 +4,7 @@ import unittest
 
 from core.adapter_runtime import (AdapterSettings, RuntimeReport, canonical, desired_config, digest,
                                   receive_runtime, summarize_runtime, unique_fields)
+from core.operations_diagnostics import desired_policy_evidence
 
 
 class RuntimeContractTests(unittest.TestCase):
@@ -95,6 +96,44 @@ class RuntimeContractTests(unittest.TestCase):
         changed, _ = self.receive(record, **dict(changes, content_sha256="f"*64))
         self.assertIsNone(changed["last_compatibility"])
         self.assertIsNone(changed["last_sync"])
+
+    def test_policy_change_is_acknowledged_only_by_the_matching_host_revision(self):
+        def desired(enabled):
+            row = SimpleNamespace(domain_name="example.test", is_active=True, signature_required=enabled)
+            return desired_policy_evidence([row])["desired_version"]
+
+        def summary(record, elapsed=10000):
+            return summarize_runtime(record, self.desired, self.selected, now_ms=self.now+elapsed)
+
+        def heartbeat(record, offset, result, version, success_at):
+            return self.receive(record, event="heartbeat", integrity="unknown", integrity_checked_at=None,
+                                compatibility="unknown", observed_at=self.now+offset, policy_version=version,
+                                last_sync_result=result, last_successful_sync_at=success_at)[0]
+
+        before, after = desired(False), desired(True)
+        self.assertNotEqual(before, after)
+
+        # A controller start reports the stored policy without confirming a sync.
+        record = heartbeat(None, 0, "unknown", before, None)
+        self.assertEqual(summary(record)["sync_result"], "unknown")
+        self.assertIsNone(summary(record)["last_successful_sync_at"])
+        record = heartbeat(record, 1000, "success", before, self.now+1000)
+        self.assertEqual((summary(record)["policy_version"], summary(record)["sync_result"]), (before, "success"))
+
+        # A failed fetch keeps the old revision and its last success time.
+        record = heartbeat(record, 2000, "failed", before, self.now+1000)
+        self.assertEqual((summary(record)["policy_version"], summary(record)["sync_result"]), (before, "failed"))
+        self.assertEqual(summary(record)["last_successful_sync_at"], (self.now+1000)//1000)
+
+        # An unconfirmed new revision must not inherit the earlier success.
+        restarted = heartbeat(record, 3000, "unknown", after, None)
+        self.assertEqual(summary(restarted)["sync_result"], "unknown")
+        self.assertIsNone(summary(restarted)["last_successful_sync_at"])
+
+        record = heartbeat(record, 3000, "success", after, self.now+3000)
+        self.assertEqual((summary(record)["policy_version"], summary(record)["sync_result"]), (after, "success"))
+        self.assertEqual(summary(record)["last_successful_sync_at"], (self.now+3000)//1000)
+        self.assertEqual(summary(record, 200000)["status"], "stale")
 
     def test_summary_drift_stale_and_no_smtp_claim(self):
         record, _ = self.receive()
