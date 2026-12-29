@@ -27,6 +27,16 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn("sourceHtml = editorConfig.initialData", EDITOR)
         self.assertIn("normalized === normalizedBaseline ? sourceHtml : normalized", EDITOR)
 
+    def test_source_fidelity_detection_uses_detached_inert_documents(self):
+        source_check = EDITOR.split("function needsRawSource", 1)[1].split(
+            "async function create", 1
+        )[0]
+        self.assertEqual(source_check.count('parseFromString('), 2)
+        self.assertIn('parseFromString(html, "text/html")', source_check)
+        self.assertIn('parseFromString(normalized, "text/html")', source_check)
+        self.assertNotIn("innerHTML", source_check)
+        self.assertNotIn("document.body.append", source_check)
+
     def test_accessible_toolbar_wrapping_and_width(self):
         self.assertEqual(EDITOR.count("shouldNotGroupWhenFull: true"), 2)
         self.assertNotIn("shouldNotGroupWhenFull: false", EDITOR)
