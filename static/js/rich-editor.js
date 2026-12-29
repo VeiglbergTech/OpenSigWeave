@@ -549,7 +549,7 @@
     // attach this inspection tree to the live page.
     function needsRawSource(html, normalized, processor) {
         if (html === normalized) return false;
-        if (/<!--|<\s*\w+:|<!doctype/i.test(html)) return true;
+        if (/<!--|<\s*\w+:|<!doctype|<\s*(?:html|head|body|meta)(?:\s|>)/i.test(html)) return true;
         let fragment;
         let output;
         try {

@@ -110,7 +110,7 @@ async function checkSourceFidelity(page) {
     assert.equal(await page.evaluate(() => window.__oswCodeqlPwned), undefined);
     assert.equal(await page.locator("#source-test").count(), 1,
       "parsed hostile markup must never be attached to the active document");
-    const initialAttack = "<script>window.__oswCodeqlPwned='initial'</script><p>Initial probe</p>";
+    const initialAttack = "<html><head><script>window.__oswCodeqlPwned='initial'</script></head><body><p>Initial probe</p></body></html>";
     await page.evaluate(async html => {
       const wrapper = document.createElement("section");
       wrapper.id = "source-initial-test";
