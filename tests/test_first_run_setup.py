@@ -494,7 +494,7 @@ class BrowserBootstrapTests(unittest.TestCase):
         self.assertTrue(session_cookie)
         with patch.object(main, "SessionLocal", self.Session):
             for _ in range(2):
-                with self.client.websocket_connect("/ws/portal", headers={
+                with self.client.websocket_connect("wss://app.example.org/ws/portal", headers={
                         "Origin": "https://app.example.org",
                         "Host": "app.example.org",
                         "Cookie": f"{session_cookie_name}={session_cookie}"}) as socket:

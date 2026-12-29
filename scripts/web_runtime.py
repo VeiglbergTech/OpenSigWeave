@@ -183,7 +183,6 @@ def main():
     args = parser.parse_args()
     hosts = _hosts()
     mode = os.environ.get("APP_WEB_MODE", "proxy")
-    forwarded = os.environ.get("TRUSTED_PROXY_CIDRS", "").strip() or "127.0.0.1"
     if args.certificate_status:
         if mode != "native":
             raise RuntimeError("Native HTTPS not enabled")
@@ -194,8 +193,8 @@ def main():
         raise RuntimeError("Invalid UVICORN_WORKERS")
     import uvicorn
     if mode == "proxy":
-        uvicorn.run("main:app", host="0.0.0.0", port=8085, workers=int(workers),  # nosec B104 - internal container listener, host publish bound by Compose
-                    ws="wsproto", proxy_headers=True, forwarded_allow_ips=forwarded)
+        uvicorn.run("main:create_runtime_app", host="0.0.0.0", port=8085, workers=int(workers),  # nosec B104 - internal container listener, host publish bound by Compose
+                    ws="wsproto", factory=True, proxy_headers=False)
         return
     if mode != "native":
         raise RuntimeError("Unknown APP_WEB_MODE")
@@ -210,8 +209,8 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        uvicorn.run("main:app", host="0.0.0.0", port=8443, workers=int(workers),  # nosec B104 - container-internal TLS listener, published host binding is explicit
-                    ws="wsproto", proxy_headers=True, forwarded_allow_ips=forwarded,
+        uvicorn.run("main:create_runtime_app", host="0.0.0.0", port=8443, workers=int(workers),  # nosec B104 - container-internal TLS listener, published host binding is explicit
+                    ws="wsproto", factory=True, proxy_headers=False,
                     ssl_certfile=str(CERT), ssl_keyfile=str(KEY))
     finally:
         server.shutdown()

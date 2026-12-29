@@ -6,6 +6,7 @@ const [key, report] = JSON.parse(fs.readFileSync(0, "utf8"));
 async function test() {
   const port = process.argv[2];
   const proxyPort = process.argv[3];
+  const caddyPort = process.argv[4];
   const base = "https://app.example.org:" + port;
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM,
     args:["--no-proxy-server", "--host-resolver-rules=MAP app.example.org 127.0.0.1"]});
@@ -164,7 +165,21 @@ async function test() {
       "the TLS-terminating reverse proxy must preserve the authenticated WSS upgrade");
     assert.ok(websocketFrames.slice(-4).some(frame => frame.type === "system-status"),
       "the proxied authenticated WSS connection must resynchronize system status");
-    console.log("Chromium direct HTTPS/WSS, proxied HTTPS/WSS, authenticated live status and independent refresh PASS");
+
+    const caddySocketStart = websocketUrls.length;
+    const caddyPage = await page.goto("https://app.example.org:" + caddyPort + "/admin/system");
+    assert.equal(caddyPage.status(),200,"Caddy HTTPS-upstream portal request must reach the authenticated app");
+    await page.getByText("Connected", {exact:true}).waitFor();
+    await page.locator("#osw-system-status-freshness").getByText("Current", {exact:true}).waitFor();
+    assert.equal(await page.evaluate(async () =>
+      (await fetch("/api/session/status", {credentials:"include"})).status), 204,
+      "the authenticated session must remain valid through Caddy");
+    assert.ok(websocketUrls.slice(caddySocketStart).some(url =>
+      url === "wss://app.example.org:" + caddyPort + "/ws/portal"),
+      "Caddy HTTPS-to-HTTPS upstream authority rewriting must preserve the authenticated WSS handshake");
+    assert.ok(websocketFrames.slice(-4).some(frame => frame.type === "system-status"),
+      "the Caddy-proxied authenticated WSS connection must resynchronize system status");
+    console.log("Chromium direct HTTPS/WSS, TLS proxy to HTTP and Caddy HTTPS/WSS, authenticated resync and independent refresh PASS");
   } finally { await browser.close(); }
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });
