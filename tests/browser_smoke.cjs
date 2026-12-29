@@ -472,8 +472,16 @@ async function main() {
     // Appearance is stored in this browser, not with any signature.
     checkpoint("appearance: light/dark and CKEditor dropdown contrast");
     const themeToggle = page.locator("#theme-toggle");
-    await themeToggle.click();
+    assert.equal(await themeToggle.textContent().then(text => text.trim()), "");
+    assert.equal(await themeToggle.getAttribute("title"), "Switch to light mode");
+    assert.equal(await themeToggle.locator('[data-theme-icon="light"]').isVisible(), true);
+    assert.equal(await themeToggle.locator('[data-theme-icon="dark"]').isVisible(), false);
+    await themeToggle.press("Enter");
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    assert.equal(await themeToggle.getAttribute("aria-label"), "Switch to dark mode");
+    assert.equal(await themeToggle.getAttribute("title"), "Switch to dark mode");
+    assert.equal(await themeToggle.locator('[data-theme-icon="dark"]').isVisible(), true);
+    assert.equal(await themeToggle.locator('[data-theme-icon="light"]').isVisible(), false);
     assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.theme.v1")), "light");
     await assertThemePalette("personal light");
     await captureTheme("personal-light");
@@ -1319,6 +1327,17 @@ async function main() {
     assert.equal(await signatureDialog.isVisible(), true, "signature dialog must remain open throughout font interactions");
     await signaturePanel.getByLabel("Name").fill("Browser Smoke Signature");
     const signatureCreateEditor = signaturePanel.locator("#signature-template-editor .ck-editor__editable");
+    const validationAlert = signatureDialog.locator("#signature-template-validation");
+    await signatureCreateEditor.fill("{{ first_name )) }}");
+    await validationAlert.getByText("Invalid placeholder syntax", { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await validationAlert.locator("code").textContent(), "{{ first_name }}");
+    assert.match(await validationAlert.innerText(), /OSW-SIG-011/);
+    assert.match(await validationAlert.innerText(), /Reference: [a-f0-9]{32}/);
+    assert.doesNotMatch(await validationAlert.innerText(), /html_content/);
+    await signatureCreateEditor.fill("{% if %}Example{% endif %}");
+    await validationAlert.getByText("Invalid template block", { exact: true }).waitFor({ state: "visible" });
+    await signatureCreateEditor.fill("{{ first_name }}");
+    await validationAlert.waitFor({ state: "hidden" });
     await signatureCreateEditor.fill("Browser smoke version 1");
     await signatureCreateEditor.press("Control+A");
     await fontFamilyControl.fill("Camb");
@@ -2190,6 +2209,8 @@ async function main() {
         stored: root.getPropertyValue("--osw-brand-chosen").trim(),
         buttonFill: getComputedStyle(button).backgroundColor,
         expectedButtonFill: root.getPropertyValue("--osw-action-accent").trim(),
+        toggleColor: getComputedStyle(document.getElementById("theme-toggle")).color,
+        expectedToggleColor: root.getPropertyValue("--osw-button-accent").trim(),
         linkColor: getComputedStyle(link).color,
         expectedLinkColor: root.getPropertyValue("--osw-link").trim(),
         headingColor: getComputedStyle(heading).color,
@@ -2204,6 +2225,8 @@ async function main() {
     assert.equal(appliedColors.stored, "#f97316", "branding must retain the user's chosen swatch");
     assert.equal(appliedColors.buttonFill, rgbFromHex(appliedColors.expectedButtonFill),
       "branding must visibly control primary button fill");
+    assert.equal(appliedColors.toggleColor, rgbFromHex(appliedColors.expectedToggleColor),
+      "branding must visibly control the theme button icon");
     assert.notEqual(appliedColors.buttonFill, rgbFromHex("#a63b1b"),
       "custom button branding must differ from the default action color");
     assert.equal(appliedColors.linkColor, rgbFromHex(appliedColors.expectedLinkColor),
@@ -2270,6 +2293,8 @@ async function main() {
       stored: localStorage.getItem("opensigweave.theme.v1")
     })), themeBeforeReset, "reset must preserve the selected theme and its storage");
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--osw-accent").trim()), "#ff7043");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--osw-action-accent").trim()), "#c25533",
+      "reset must restore the default button accent");
     assert.match(await page.locator('link[rel="icon"]').getAttribute("href"), /\/branding\/favicon\?v=/);
     await page.waitForFunction(() => {
       const logo = document.querySelector('nav img[data-osw-brand-logo]');

@@ -175,6 +175,25 @@ def _execute(script: str, *args: str) -> int:
                           env=env, check=False, **kwargs).returncode
 
 
+def _execute_managed(script: str, *args: str) -> int:
+    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
+    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
+    try:
+        result = _execute(script, *args)
+    finally:
+        if previous is None:
+            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
+        else:
+            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    if result == 0 and (ROOT / ".env").is_file():
+        try:
+            from scripts import deploy_common as host
+        except ModuleNotFoundError:
+            import deploy_common as host
+        host.note_manager_findings(host.parse_env(ROOT / ".env"))
+    return result
+
+
 def _args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="./osw.sh",
@@ -333,16 +352,8 @@ def _install_verified_beta() -> None:
     # Recovery state must be established before the installer creates any
     # credentials, Compose project, named volume or migrated schema.
     begin(JOURNAL, operation="install", target_channel="beta", target_commit=revision)
-    previous = os.environ.get("OSW_MANAGED_LIFECYCLE")
-    os.environ["OSW_MANAGED_LIFECYCLE"] = "1"
-    try:
-        result = _execute("install_manager.py", "--channel", "beta",
-                          "--disposable-rehearsal", "--native-https")
-    finally:
-        if previous is None:
-            os.environ.pop("OSW_MANAGED_LIFECYCLE", None)
-        else:
-            os.environ["OSW_MANAGED_LIFECYCLE"] = previous
+    result = _execute_managed("install_manager.py", "--channel", "beta",
+                              "--disposable-rehearsal", "--native-https")
     if result != 0:
         if _discard_failed_fresh_preflight_install(revision):
             raise LifecycleBlocked(
@@ -362,6 +373,7 @@ def _install_verified_beta() -> None:
     for start, finish in zip(order, order[1:]):
         advance(JOURNAL, expected_stage=start, next_stage=finish)
     finalize(JOURNAL, METADATA, inspected)
+    host.ok(f"OpenSigWeave Beta installation complete: version={inspected['version']} commit={revision}")
 
 
 def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
@@ -410,7 +422,7 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     # Provenance and lifecycle transaction identity are durable before the
     # audited updater may check out any source or touch persistent data.
     begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
-    result = _execute("update_manager.py", *options)
+    result = _execute_managed("update_manager.py", *options)
     if result != 0:
         raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
     inspected = inspect_legacy()
@@ -426,7 +438,7 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     for previous, following in zip(stages, stages[1:]):
         advance(JOURNAL, expected_stage=previous, next_stage=following)
     finalize(JOURNAL, METADATA, inspected)
-    print(f"Verified managed Beta update complete: {remote}")
+    host.ok(f"OpenSigWeave Beta update complete: version={inspected['version']} commit={remote}")
     return 0
 
 
@@ -569,7 +581,8 @@ def _repair_verified_beta(record: dict) -> int:
         for previous, following in zip(stages, stages[1:]):
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         finalize(JOURNAL, METADATA, inspected)
-        print("Verified exact-image Beta repair complete; database and source unchanged")
+        host.ok(f"OpenSigWeave Beta repair complete: version={inspected['version']} "
+                f"commit={inspected['git_commit']}; database and source unchanged")
         return 0
 
 
@@ -624,7 +637,8 @@ def _resume_verified_beta_repair(record: dict) -> int:
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         installed["last_successful_operation"] = "repair"
         finalize(JOURNAL, METADATA, installed)
-        print("Verified already healthy Beta repair and cleared recovery journal")
+        host.ok(f"OpenSigWeave Beta repair recovery complete: version={installed['version']} "
+                f"commit={installed['git_commit']}")
         return 0
 
 
@@ -687,7 +701,7 @@ def _resume_verified_beta_update(record: dict) -> int:
             advance(JOURNAL, expected_stage=previous, next_stage=following)
         actual["last_successful_operation"] = "update"
         finalize(JOURNAL, METADATA, actual)
-        print("Verified already healthy Beta update and cleared outer recovery journal")
+        host.ok(f"OpenSigWeave Beta update recovery complete: version={actual['version']} commit={target}")
         return 0
 
 
@@ -700,14 +714,14 @@ def _offer_cleanup_after_cutover(previous: dict, *, explicit: bool) -> None:
             from lifecycle_cleanup import offer_cleanup
         installed = read(METADATA)
         if installed is None:
-            print("[WARN] Old image retained: committed metadata missing", file=sys.stderr)
+            print("[WARN] OSW-CLN-004 · Previous image retained: committed metadata missing", file=sys.stderr)
             return
         offer_cleanup(
             previous, installed, metadata_path=METADATA, journal_path=JOURNAL,
             explicit=explicit,
         )
     except Exception:
-        print("[WARN] Old image retained: post-deployment cleanup could not be verified",
+        print("[WARN] OSW-CLN-004 · Previous image retained: post-deployment cleanup verification did not complete",
               file=sys.stderr)
 
 
@@ -739,7 +753,7 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
         recover_legacy_beta_pin(ROOT)
     if JOURNAL.exists() or JOURNAL.is_symlink():
         if _discard_failed_fresh_preflight_install():
-            print("Cleared verified side-effect-free failed Beta install preflight journal")
+            host.info("Cleared the journal of a failed Beta installation that made no persistent changes")
         else:
             # Resume never deploys or migrates: it only validates an already
             # healthy exact target before clearing a journal.
@@ -776,11 +790,10 @@ def _dispatch_locked(argv: list[str] | None = None) -> int:
         if (ROOT / ".env").exists() or (ROOT / ".env").is_symlink():
             requested = "beta" if args.beta else "stable"
             _adopt_verified_existing_installation(requested)
-            print(f"Verified existing {requested} installation; protected metadata recorded")
+            host.ok(f"Verified the existing {requested.capitalize()} installation and recorded its lifecycle metadata")
             return 0
         if args.beta:
             _install_verified_beta()
-            print("Verified managed Beta installation completed with persistent local image identity")
             return 0
         if args.disposable_rehearsal:
             raise LifecycleBlocked("Disposable rehearsal is only valid for Beta")

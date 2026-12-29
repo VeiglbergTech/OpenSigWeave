@@ -1,5 +1,6 @@
 """Static regressions for shared UI attribution, table geometry and status copy."""
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,21 @@ class GlobalUIConsistencyTests(unittest.TestCase):
         css = (ROOT / "static/css/portal.css").read_text(encoding="utf-8")
         self.assertIn("color: var(--osw-link)", css)
         self.assertIn("text-decoration: underline", css)
+
+    def test_button_fills_exist_and_never_hardcode_the_default_accent(self):
+        styles = "".join((ROOT / "static/css" / name).read_text(encoding="utf-8")
+                         for name in ("tailwind.css", "portal.css"))
+        # Light-only overrides do not style the default dark theme.
+        styles = re.sub(r'(?:html|:root)\[data-theme="light"\][^{}]*\{[^}]*\}', "", styles)
+        for path in [*(ROOT / "templates").glob("*.html"), ROOT / "static/js/portal.js"]:
+            source = path.read_text(encoding="utf-8")
+            with self.subTest(source=path.name):
+                self.assertNotRegex(source, r"\b(?:bg|text|border|ring)-orange-\d")
+            # Solid fills of buttons and notifications.
+            for name in set(re.findall(r"(?<![\w:-])bg-(?:blue|green|red|yellow)-[567]00(?![\w/])", source)):
+                rule = r"\." + name + r"(?![\w\\-])[^{}]*\{[^}]*background-color:"
+                with self.subTest(source=path.name, fill=name):
+                    self.assertTrue(re.search(rule, styles), f"{name} has no fill in the dark theme")
 
 
 if __name__ == "__main__":
