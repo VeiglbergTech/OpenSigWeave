@@ -545,41 +545,53 @@
         });
     }
 
-    // Inspect an inert fragment, never attach user markup to the live page.
-    function needsRawSource(html, normalized) {
+    // CKEditor's data processor parses HTML into a detached view tree. Never
+    // attach this inspection tree to the live page.
+    function needsRawSource(html, normalized, processor) {
         if (html === normalized) return false;
         if (/<!--|<\s*\w+:|<!doctype/i.test(html)) return true;
-        // DOMParser returns an inert detached document. Inspect only its body
-        // and never insert parsed user markup into the active page.
-        const parser = new DOMParser();
-        const fragment = parser.parseFromString(html, "text/html");
-        const output = parser.parseFromString(normalized, "text/html");
-        // Match counts, not just presence. Another image retaining its
-        // width or a second link retaining its URL must not mask a loss.
-        function inventory(content) {
+        let fragment;
+        let output;
+        try {
+            fragment = processor.toView(html);
+            output = processor.toView(normalized);
+        } catch (_error) {
+            return true;
+        }
+        function elements(root) {
+            const result = [];
+            function visit(node) {
+                if (!node.getChildren) return;
+                if (node.name) result.push(node);
+                for (const child of node.getChildren()) visit(child);
+            }
+            for (const child of root.getChildren()) visit(child);
+            return result;
+        }
+        const sourceElements = elements(fragment);
+        if (sourceElements.some(node => !allowedElements.includes(node.name))) return true;
+        function inventory(nodes) {
             const counts = new Map();
             function add(key) { counts.set(key, (counts.get(key) || 0) + 1); }
-            for (const node of content.querySelectorAll("*")) {
-                const tag = node.localName;
+            for (const node of nodes) {
+                const tag = node.name;
                 if (!["span", "div", "font"].includes(tag)) {
                     add(tag === "b" ? "strong" : tag === "i" ? "em" : tag);
                 }
-                for (const { name, value } of node.attributes) {
+                for (const [name, value] of node.getAttributes()) {
                     if (name === "style") {
-                        for (const property of node.style) add("style:" + property);
+                        const style = document.createElement("span").style;
+                        style.cssText = String(value);
+                        for (const property of style) add("style:" + property);
                     } else if (name === "class") {
-                        for (const token of node.classList) add("class:" + token);
+                        for (const token of String(value).split(/\s+/).filter(Boolean)) add("class:" + token);
                     } else add(name + "=" + value);
                 }
             }
             return counts;
         }
-        for (const node of fragment.querySelectorAll("*")) {
-            if (!["html", "head", "body"].includes(node.localName) &&
-                !allowedElements.includes(node.localName)) return true;
-        }
-        const retained = inventory(output);
-        for (const [key, count] of inventory(fragment)) {
+        const retained = inventory(elements(output));
+        for (const [key, count] of inventory(sourceElements)) {
             if ((retained.get(key) || 0) < count) return true;
         }
         return false;
@@ -723,7 +735,7 @@
             if (snapshots.size > 50) snapshots.delete(snapshots.keys().next().value);
         }
         function protectSource() {
-            const unsafe = needsRawSource(sourceHtml, normalizedBaseline);
+            const unsafe = needsRawSource(sourceHtml, normalizedBaseline, editor.data.processor);
             warning.hidden = !unsafe;
             if (unsafe === rawLocked) return;
             rawLocked = unsafe;
