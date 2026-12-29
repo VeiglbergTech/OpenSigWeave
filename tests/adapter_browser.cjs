@@ -5,6 +5,7 @@ const [key, report] = JSON.parse(fs.readFileSync(0, "utf8"));
 
 async function test() {
   const port = process.argv[2];
+  const proxyPort = process.argv[3];
   const base = "https://app.example.org:" + port;
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM,
     args:["--no-proxy-server", "--host-resolver-rules=MAP app.example.org 127.0.0.1"]});
@@ -12,6 +13,14 @@ async function test() {
     const page = await browser.newPage({ignoreHTTPSErrors:true, permissions:["clipboard-read","clipboard-write"]});
     page.setDefaultTimeout(9000);
     page.on("pageerror", e => console.error(e.message));
+    const websocketUrls = [];
+    const websocketFrames = [];
+    page.on("websocket", socket => {
+      websocketUrls.push(socket.url());
+      socket.on("framereceived", frame => {
+        try { websocketFrames.push(JSON.parse(frame.payload)); } catch (_) {}
+      });
+    });
     await page.route("**/vendor/alpine/**", route => route.fulfill({
       path:require.resolve("@alpinejs/csp/dist/cdn.min.js"), contentType:"application/javascript"}));
     await page.goto(base+"/login");
@@ -21,7 +30,13 @@ async function test() {
     await page.fill("#password","another correct horse battery");
     await page.click("button[type=submit]");
     await page.waitForURL("**/admin/system");
+    await page.getByText("Connected", {exact:true}).waitFor();
+    await page.locator("#osw-system-status-freshness").getByText("Current", {exact:true}).waitFor();
     assert.equal(await page.getByRole("heading",{name:"Stay signed in?"}).count(),0);
+    assert.ok(websocketUrls.some(url => url === "wss://app.example.org:" + port + "/ws/portal"),
+      "the authenticated HTTPS portal must use WSS on its own origin");
+    assert.ok(websocketFrames.some(frame => frame.type === "system-status"),
+      "the authenticated direct WSS connection must deliver a status snapshot");
     const cookies = await page.context().cookies();
     const nowSeconds = Date.now()/1000;
     assert.ok(cookies.some(cookie => cookie.httpOnly && cookie.expires > nowSeconds + 3500 &&
@@ -139,7 +154,17 @@ async function test() {
     assert.equal(await details.getAttribute("open"),null);
     await details.locator("summary").click();
     await details.getByText(settings.desired_config_revision,{exact:true}).first().waitFor();
-    console.log("Chromium HTTPS login, structured validation, masked copy, host evidence and two tabs PASS");
+
+    const firstProxySocket = websocketUrls.length;
+    await page.goto("https://app.example.org:" + proxyPort + "/admin/system");
+    await page.getByText("Connected", {exact:true}).waitFor();
+    await page.locator("#osw-system-status-freshness").getByText("Current", {exact:true}).waitFor();
+    assert.ok(websocketUrls.slice(firstProxySocket).some(url =>
+      url === "wss://app.example.org:" + proxyPort + "/ws/portal"),
+      "the TLS-terminating reverse proxy must preserve the authenticated WSS upgrade");
+    assert.ok(websocketFrames.slice(-4).some(frame => frame.type === "system-status"),
+      "the proxied authenticated WSS connection must resynchronize system status");
+    console.log("Chromium direct HTTPS/WSS, proxied HTTPS/WSS, authenticated live status and independent refresh PASS");
   } finally { await browser.close(); }
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });

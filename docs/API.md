@@ -45,13 +45,35 @@ The interactive portal uses deep-linkable paths instead of query-string state:
 - `GET /admin/{tab}` opens a particular section: `system`, `identity-providers`, `domains`, `signatures`, `signature-groups`, `rules`, `branding`, `backups` or `import-export`. Unknown names return 404; non-admin users receive 403. Old `imports`/`exports` aliases redirect to `import-export`; old `scheduling` redirects to `rules`.
 - Browser Back/Forward works without a page reload; direct access and reload preserve the selected section.
 
-Authenticated browser sessions use `WS /ws/portal`, with the same signed session cookie and a required same-origin `Origin` header. Normal users receive only the connection handshake; administrator-only diagnostics and change events are role-gated. Machine management API keys are **not** accepted over WebSocket. The browser sends `subscribe-status`/`unsubscribe-status`, `refresh-status`, and `subscribe-backups`/`unsubscribe-backups` JSON messages. Server events include `ready`, `system-status`, `system-status-error`, and `resource-changed`.
+Authenticated browser sessions use `WS /ws/portal`, with the same signed session cookie and a required same-origin `Origin` header. Normal users do not receive diagnostic payloads; administrator-only diagnostics and change events are role-gated. Machine management API keys are **not** accepted over WebSocket. The browser sends `subscribe-status`/`unsubscribe-status`, `refresh-status`, and `subscribe-backups`/`unsubscribe-backups` JSON messages. Server events include `ready`, `system-status`, `system-status-error`, `heartbeat`, and `resource-changed`. While subscribed to status, a heartbeat every 20 seconds confirms that an unchanged status snapshot was checked; heartbeats do not carry or change policy evidence.
 
 **Refresh Status** makes a one-time authenticated request to `/api/admin/system-status` and works while the WebSocket is disconnected. For the Mailcow policy row, the portal compares the desired policy revision and the reported revision from the same status snapshot. Synchronized requires a fresh host report, matching revisions and a successful sync timestamp. The row also distinguishes pending, out-of-sync, failed, stale and unavailable evidence. SMTP acceptance and final DKIM require separate mailflow tests.
 
-System diagnostics are sent as an initial snapshot, after relevant writes and monitor updates, or after a manual refresh. While subscribed, the backend samples dependencies every 20 seconds to detect external changes; it sends a frame only when meaningful status changes (excluding `checked_at`). Backups follow the same change-only stream for run-state transitions. **There is no browser-side status or backup polling and no periodic page reload.** Existing REST APIs remain available for CRUD and machine clients.
+System diagnostics are sent as an initial snapshot, after relevant writes and monitor updates, or after a manual refresh. While subscribed, the backend samples dependencies every 20 seconds to detect external changes; it sends a status frame only when meaningful status changes (excluding `checked_at`), and sends a lightweight heartbeat when the status is unchanged. Backups follow the same change-only stream for run-state transitions. The portal marks displayed status data stale after 60 seconds without a status snapshot or confirming heartbeat; transport state is shown separately from policy synchronization evidence. **There is no browser-side status or backup polling and no periodic page reload.** Existing REST APIs remain available for CRUD and machine clients. **Refresh Status** remains a one-time authenticated HTTP read, independent of WebSocket availability.
 
-The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime. A reverse proxy must support WebSocket upgrades; Caddy’s normal `reverse_proxy` does so automatically.
+The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime.
+
+Reverse proxies must pass the authenticated browser WebSocket through without changing its security context. Use HTTPS for the portal and WSS for `/ws/portal`; preserve the public `Host`, the browser `Origin`, and the session `Cookie`; pass HTTP/1.1 `Upgrade` and `Connection` headers; and keep the upstream read timeout above the 20-second heartbeat interval. The server requires the `Origin` host to match `Host` exactly, so do not rewrite either value or broaden an origin allowlist. Caddy’s normal `reverse_proxy` handles WebSocket upgrades and forwards cookies and origin headers. For Nginx, define this `map` in the `http` block and set these headers in the portal’s existing `location` block:
+
+The browser integration suite verifies authenticated status delivery over both direct HTTPS/WSS and a TLS-terminating reverse proxy that preserves the public `Host`, `Origin`, `Cookie`, and WebSocket upgrade. It also checks that the status data and transport indicator appear independently from policy synchronization evidence.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+location / {
+    proxy_pass http://opensigweave;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 75s;
+}
+```
+
+Nginx forwards `Origin` and `Cookie` by default; do not strip or rewrite those headers in other proxy rules. Keep the existing secure-cookie and portal authorization settings.
 
 ## Authentication and authorization
 

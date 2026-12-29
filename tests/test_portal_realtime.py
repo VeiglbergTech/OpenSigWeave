@@ -1,7 +1,10 @@
 """Realtime event bus, WebSocket scope and no-browser-poll regression tests."""
 import asyncio
+import os
 import threading
+import time
 import unittest
+from unittest.mock import patch
 
 from core.portal_realtime import PortalRealtimeHub
 
@@ -44,6 +47,122 @@ class PortalRealtimeTests(unittest.TestCase):
             self.assertTrue(subscription.empty())
             hub.unsubscribe(subscription)
         asyncio.run(exercise())
+
+    def test_unchanged_status_stream_sends_a_keepalive_heartbeat(self):
+        # Importing main needs the same non-secret placeholders as the other
+        # application tests. Keep this route-level test independent of the
+        # synchronous TestClient WebSocket transport.
+        os.environ.setdefault("SECRET_KEY", "test-secret-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("ENGINE_API_KEY", "test-engine-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("APP_ALLOWED_HOSTS", "app.example.org")
+        os.environ.setdefault("LOCAL_ADMIN_EMAIL", "admin@example.org")
+        if not os.environ.get("LOCAL_ADMIN_PASSWORD_HASH"):
+            from auth_config import hash_local_admin_password
+            os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("test-password-only-local")
+
+        import main
+        from starlette.websockets import WebSocketDisconnect
+
+        class FakeWebSocket:
+            headers = {"origin": "https://app.example.org", "host": "app.example.org"}
+
+            def __init__(self):
+                self.frames = []
+                self.status_sent_at = None
+                self.heartbeat_sent_at = None
+                self.disconnect = asyncio.Event()
+                self.subscribed = False
+
+            async def accept(self):
+                pass
+
+            async def send_json(self, frame):
+                self.frames.append(frame)
+                if frame.get("type") == "system-status":
+                    self.status_sent_at = time.monotonic()
+                if frame.get("type") == "heartbeat":
+                    self.heartbeat_sent_at = time.monotonic()
+                    self.disconnect.set()
+                await asyncio.sleep(0)
+
+            async def receive_json(self):
+                if not self.subscribed:
+                    self.subscribed = True
+                    return {"type": "subscribe-status"}
+                try:
+                    await asyncio.wait_for(self.disconnect.wait(), timeout=0.1)
+                except asyncio.TimeoutError:
+                    raise WebSocketDisconnect(code=1000)
+                raise WebSocketDisconnect(code=1000)
+
+            async def close(self, code=1000):
+                self.close_code = code
+
+        async def exercise():
+            hub = PortalRealtimeHub()
+            websocket = FakeWebSocket()
+            user = {"email": "admin@example.org", "groups": ["signature-admins"], "auth_source": "local"}
+            status = {"status": "healthy", "checked_at": "2026-12-29T00:00:00+00:00"}
+
+            async def inline_to_thread(function, *args, **kwargs):
+                return function(*args, **kwargs)
+
+            with patch.object(main, "portal_realtime_hub", hub), \
+                 patch.object(main, "PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS", 0.05), \
+                 patch.object(main.asyncio, "to_thread", inline_to_thread), \
+                 patch.object(main, "_portal_websocket_same_origin", return_value=True), \
+                 patch.object(main, "require_portal_user", return_value=user), \
+                 patch.object(main, "roles_from_session", return_value={main.AccessRole.ADMINISTRATOR}), \
+                 patch.object(main, "has_permission", return_value=True), \
+                 patch.object(main, "session_identity_is_active", return_value=True), \
+                 patch.object(main, "_portal_status_for_stream", return_value=status):
+                await main.portal_realtime_socket(websocket)
+            return websocket
+
+        websocket = asyncio.run(exercise())
+        frames = websocket.frames
+        self.assertIn("system-status", [frame["type"] for frame in frames])
+        self.assertIn("heartbeat", [frame["type"] for frame in frames])
+        heartbeat = next(frame for frame in frames if frame["type"] == "heartbeat")
+        self.assertEqual(heartbeat["status_checked_at"], "2026-12-29T00:00:00+00:00")
+        self.assertEqual(main.PORTAL_REALTIME_SAMPLE_INTERVAL_SECONDS, 20)
+        self.assertGreaterEqual(websocket.heartbeat_sent_at - websocket.status_sent_at, 0.04)
+
+    def test_websocket_authentication_failure_closes_before_accept(self):
+        os.environ.setdefault("SECRET_KEY", "test-secret-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("ENGINE_API_KEY", "test-engine-key-with-more-than-thirty-two-characters")
+        os.environ.setdefault("APP_ALLOWED_HOSTS", "app.example.org")
+        os.environ.setdefault("LOCAL_ADMIN_EMAIL", "admin@example.org")
+        if not os.environ.get("LOCAL_ADMIN_PASSWORD_HASH"):
+            from auth_config import hash_local_admin_password
+            os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("test-password-only-local")
+
+        import main
+        from fastapi import HTTPException
+
+        class FakeWebSocket:
+            headers = {"origin": "https://app.example.org", "host": "app.example.org"}
+
+            def __init__(self):
+                self.accepted = False
+                self.close_code = None
+
+            async def accept(self):
+                self.accepted = True
+
+            async def close(self, code=1000):
+                self.close_code = code
+
+        async def exercise():
+            websocket = FakeWebSocket()
+            with patch.object(main, "_portal_websocket_same_origin", return_value=True), \
+                 patch.object(main, "require_portal_user", side_effect=HTTPException(status_code=401)):
+                await main.portal_realtime_socket(websocket)
+            return websocket
+
+        websocket = asyncio.run(exercise())
+        self.assertFalse(websocket.accepted)
+        self.assertEqual(websocket.close_code, 1008)
 
 
 if __name__ == "__main__":

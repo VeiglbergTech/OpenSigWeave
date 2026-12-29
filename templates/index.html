@@ -1306,6 +1306,22 @@
                     </template>
                   </tbody>
                 </table>
+                <h4 class="font-semibold">Application diagnostics</h4>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                  <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
+                    <h3 class="font-semibold">Application</h3>
+                    <p>State: <span id="osw-system-status-state" x-text="state">Not checked</span></p>
+                    <p>Checked: <span x-text="checkedAt">Not checked</span></p>
+                    <p>Live via WebSocket: <span x-text="connection">Connecting</span></p>
+                    <p>Status data: <span id="osw-system-status-freshness" class="osw-adapter-indicator" :data-tone="statusFreshnessTone" x-text="statusFreshness">Not checked</span></p>
+                  </div>
+                  <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
+                    <h3 class="font-semibold">Dependencies</h3>
+                    <p>PostgreSQL: <span x-text="database">Not checked</span></p>
+                    <p>Signature storage: <span x-text="storage">Not checked</span></p>
+                    <p>Image storage: <span x-text="assets">Not checked</span></p>
+                  </div>
+                </div>
                 <details id="osw-mail-advanced-diagnostics" class="space-y-3">
                   <summary class="cursor-pointer font-semibold">Advanced Diagnostics</summary>
                   <p class="text-sm">Status reflects Engine requests and authenticated host evidence, not independent SMTP delivery, signature insertion or DKIM proof. Stale or missing reports do not establish an outage.</p>
@@ -1317,21 +1333,6 @@
                   {% if can_manage_system %}
                   <button x-show="monitoringEnabled" type="button" @click="checkAdapterNow()" :disabled="adapterChecking || adapterSettingsBusy" class="osw-button osw-button--secondary">Check advanced modules</button>
                   {% endif %}
-                  <h4 class="font-semibold">Application diagnostics</h4>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-                <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
-                    <h3 class="font-semibold">Application</h3>
-                    <p>State: <span x-text="state">Not checked</span></p>
-                    <p>Checked: <span x-text="checkedAt">Not checked</span></p>
-                    <p>Live via WebSocket: <span x-text="connection">Connecting</span></p>
-                </div>
-                <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
-                    <h3 class="font-semibold">Dependencies</h3>
-                    <p>PostgreSQL: <span x-text="database">Not checked</span></p>
-                    <p>Signature storage: <span x-text="storage">Not checked</span></p>
-                    <p>Image storage: <span x-text="assets">Not checked</span></p>
-                </div>
-            </div>
                   <div class="space-y-1 text-sm">
                     <p>Identity providers: <span x-text="identityEvidence"></span></p>
                     <p>Backup verification: <span x-text="backupEvidence"></span></p>

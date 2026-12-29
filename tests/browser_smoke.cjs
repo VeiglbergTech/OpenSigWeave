@@ -368,6 +368,15 @@ async function main() {
 
   await page.addInitScript(() => {
     window.__cspViolations = [];
+    window.__oswPortalSockets = [];
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const instance = Reflect.construct(target, args);
+        if (String(args[0]).endsWith("/ws/portal")) window.__oswPortalSockets.push(instance);
+        return instance;
+      },
+    });
     window.addEventListener("securitypolicyviolation", event => {
       window.__cspViolations.push({
         directive: event.violatedDirective,
@@ -684,6 +693,7 @@ async function main() {
     await page.locator("#osw-mail-status-table").getByRole("row", { name: "Engine Online", exact: true }).waitFor();
     assert.ok(liveFrames.some(frame => frame.type === "system-status"),
       "the system status must be delivered over an authenticated WebSocket");
+    await page.locator("#osw-system-status-freshness").getByText("Current", { exact: true }).waitFor();
     assert.equal(statusHttpReads, 0,
       "the browser must not poll the system-status REST endpoint");
     assert.equal(new URL(page.url()).pathname, "/admin/system");
@@ -900,13 +910,13 @@ async function main() {
     const diagnostics = systemPanel.locator("#osw-mail-advanced-diagnostics");
     assert.equal(await diagnostics.getAttribute("open"), null, "advanced diagnostics must start collapsed");
     await diagnostics.locator("summary").click();
-    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
+    await systemPanel.locator("#osw-system-status-state").getByText("Healthy", { exact: true }).waitFor();
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
       systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
     ]);
     await systemPanel.getByRole("button", { name: "Refresh Status" }).waitFor();
-    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
+    await systemPanel.locator("#osw-system-status-state").getByText("Healthy", { exact: true }).waitFor();
     // Verify that live updates still display safe diagnostics after the
     // explicit HTTP request has settled.
     const errorState = await page.evaluate(() => {
@@ -930,13 +940,27 @@ async function main() {
     assert.equal(structuredState, "Error: OSW-WS-001 · Ref: " + "a".repeat(32));
     assert.doesNotMatch(structuredState, /Secret backend exception/);
     assert.equal(errorState.state, "Unavailable");
+    await page.evaluate(() => {
+      const manager = window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]'));
+      manager.statusConfirmedAt = Date.now() - 61000;
+      manager.statusClock = Date.now();
+    });
+    await page.locator("#osw-system-status-freshness").getByText("Stale", { exact: true }).waitFor();
+    await page.evaluate(() => window.__oswPortalSockets.at(-1).close(3000, "manual refresh while disconnected"));
+    await systemPanel.getByText("Reconnecting", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      const manager = window.Alpine.$data(document.querySelector('[x-data="systemStatusManager"]'));
+      manager.statusConfirmedAt = Date.now() - 61000;
+      manager.statusClock = Date.now();
+    });
+    await page.locator("#osw-system-status-freshness").getByText("Stale", { exact: true }).waitFor();
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
       systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
     ]);
     await systemPanel.getByText("Healthy", { exact: true }).waitFor();
-    assert.equal(await systemPanel.getByText("Connected", { exact: true }).count(), 1,
-      "system status must use a connected WebSocket");
+    await page.locator("#osw-system-status-freshness").getByText("Current", { exact: true }).waitFor();
+    await systemPanel.getByText("Connected", { exact: true }).waitFor();
     assert.equal(statusHttpReads, 2, "only the two explicit refresh actions should read status over HTTP");
 
     await page.getByRole("button", { name: "Import / Export", exact: true }).click();
