@@ -47,6 +47,8 @@ The interactive portal uses deep-linkable paths instead of query-string state:
 
 Authenticated browser sessions use `WS /ws/portal`, with the same signed session cookie and a required same-origin `Origin` header. Normal users receive only the connection handshake; administrator-only diagnostics and change events are role-gated. Machine management API keys are **not** accepted over WebSocket. The browser sends `subscribe-status`/`unsubscribe-status`, `refresh-status`, and `subscribe-backups`/`unsubscribe-backups` JSON messages. Server events include `ready`, `system-status`, `system-status-error`, and `resource-changed`.
 
+**Refresh Status** makes a one-time authenticated request to `/api/admin/system-status` and works while the WebSocket is disconnected. For the Mailcow policy row, the portal compares the desired policy revision and the reported revision from the same status snapshot. Synchronized requires a fresh host report, matching revisions and a successful sync timestamp. The row also distinguishes pending, out-of-sync, failed, stale and unavailable evidence. SMTP acceptance and final DKIM require separate mailflow tests.
+
 System diagnostics are sent as an initial snapshot, after relevant writes and monitor updates, or after a manual refresh. While subscribed, the backend samples dependencies every 20 seconds to detect external changes; it sends a frame only when meaningful status changes (excluding `checked_at`). Backups follow the same change-only stream for run-state transitions. **There is no browser-side status or backup polling and no periodic page reload.** Existing REST APIs remain available for CRUD and machine clients.
 
 The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime. A reverse proxy must support WebSocket upgrades; Caddy’s normal `reverse_proxy` does so automatically.
@@ -55,11 +57,11 @@ The current notification bus is in-process; with `UVICORN_WORKERS=1` (the defaul
 
 - `GET /login`: renders the local administrator form, LDAP email/password login and buttons for configured managed OIDC providers.
 - `POST /login`: authenticates the local administrator or the LDAP provider assigned to the submitted email domain; for a managed OIDC domain it starts that provider's Authorization Code flow. Requires the one-time login CSRF token.
-- `GET /login/oidc/{provider_id}`: starts managed OIDC login for the selected provider.
-- `GET /auth/{provider_id}`: managed OIDC callback. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
+- `GET /login/oidc/{slug}`: starts managed OIDC login for the provider with this web slug.
+- `GET /auth/{slug}`: managed OIDC callback, resolved by web slug only. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
 - `POST /logout`: clears the session; managed OIDC sessions use the provider's HTTPS end-session endpoint when available, otherwise the user returns to `/login`.
 
-Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{provider_id}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
+Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{slug}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
 
 For Authentik, the default `profile` scope mapping provides group membership. The custom `opensigweave` scope mapping must provide `email_verified` as a JSON boolean and an `attributes` object. Authentik 2025.10 and newer no longer assert email verification by default; see the README for the required mapping and user attribute configuration.
 
@@ -72,6 +74,8 @@ These are **internal portal group labels** (and the existing LDAP-role conventio
 
 All of these endpoints require an authenticated administrator with a current server-validated session, or the separately configured management-machine credential where that API authentication is supported. Browser writes require `X-CSRF-Token`.
 
+- `GET|POST /api/admin/identity-providers` and `PUT|DELETE /api/admin/identity-providers/{id}` manage providers. On creation `id` is the requested slug; `configuration_section` (`web` or `provisioning`) selects the purpose in which it must be unique (otherwise HTTP 409, `OSW-IDP-013`). Responses contain the internal `id`, used in paths and references, and the public `slug`. See [Identity management](IDENTITY_MANAGEMENT.md#provider-ids-are-unique-per-purpose).
+- `GET /api/admin/oidc-redirect-default` returns `redirect_uri_template` with a `{slug}` placeholder, or an empty string without a valid public Engine URL. Requires provider-configuration permission.
 - `GET /api/admin/oidc-role-mappings?provider_id=<id>` lists provider-scoped mappings; the provider filter is optional.
 - `GET /api/admin/oidc-role-mappings/roles` lists assignable internal roles.
 - `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.

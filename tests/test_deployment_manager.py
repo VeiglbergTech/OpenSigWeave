@@ -1,7 +1,7 @@
 """Deployment safety and optional-backup regression tests; no host Docker needed."""
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import json
@@ -573,8 +573,84 @@ class DisposableBetaOnboardingTests(unittest.TestCase):
             create.assert_not_called()
 
 
+class InvocationFindingTests(unittest.TestCase):
+    """Checks always run; only their repeated identical output is suppressed."""
+
+    def setUp(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(common._REPORTED_FINDINGS_ENV, None)
+
+    def test_local_admin_warning_is_reported_once_and_again_after_a_change(self):
+        disabled = sample_env()
+        enabled = {**disabled, "LOCAL_ADMIN_EMAIL": "admin@example.com", "LOCAL_ADMIN_PASSWORD_HASH": "hash"}
+        with patch.object(common, "warn") as warn, \
+             patch("auth_config.is_valid_password_hash", return_value=True):
+            for _ in range(5):
+                common.validate_config(disabled)
+            warn.assert_called_once()
+            common.validate_config(enabled)
+            common.validate_config(disabled)
+            self.assertEqual(warn.call_count, 2)
+        with self.assertRaises(common.DeploymentError):
+            common.validate_config({**disabled, "SECRET_KEY": ""})
+
+    def test_health_checks_run_every_time_and_recovery_is_reported(self):
+        with patch.object(common, "_verify_health") as verify, patch.object(common, "ok") as ok:
+            for _ in range(3):
+                common.healthcheck(sample_env())
+            self.assertEqual(verify.call_count, 3)
+            ok.assert_called_once()
+            verify.side_effect = common.DeploymentError("Container not healthy", 6)
+            with self.assertRaises(common.DeploymentError):
+                common.healthcheck(sample_env())
+            verify.side_effect = None
+            common.healthcheck(sample_env())
+            self.assertEqual(ok.call_count, 2)
+            common.healthcheck({**sample_env(), "APP_WEB_MODE": "native"})
+            self.assertEqual(ok.call_count, 3)
+
+    def test_child_manager_does_not_repeat_the_parent_warning(self):
+        script = ("import deploy_common as c, json, sys; "
+                  "c.validate_config(json.loads(sys.argv[1]))")
+        def child():
+            return subprocess.run(
+                [sys.executable, "-c", script, json.dumps(sample_env())], capture_output=True, text=True,
+                check=True, env={**os.environ, "PYTHONPATH": f"{ROOT / 'scripts'}:{ROOT}:{ROOT / 'src'}"},
+            ).stdout
+        self.assertIn("Local administrator login is disabled", child())
+        with patch.object(common, "warn"):
+            common.validate_config(sample_env())
+        self.assertEqual(child(), "")
+        self.assertNotIn(sample_env()["SECRET_KEY"], os.environ[common._REPORTED_FINDINGS_ENV])
+
+
 class BetaRebuildContractTests(unittest.TestCase):
     def test_beta_rebuild_is_not_skipped_on_matching_git_commit(self):
+        output = self.rebuild(critical=[], managed=True)
+        self.assertNotIn("Update successful", output)
+        self.assertNotIn("Mailcow integration files changed", output)
+
+    def test_adapter_follow_up_is_a_separate_next_step(self):
+        output = self.rebuild(critical=["adapters/mailcow/osw-adapter.sh"], managed=False)
+        self.assertEqual(output.count("Update successful: channel=beta"), 1)
+        self.assertEqual(output.count("Mailcow integration files changed"), 1)
+        self.assertIn("run its verified command on the Mailcow host", output)
+        self.assertNotIn("adapter updated", output.lower())
+        self.assertNotIn("Mailcow integration files changed",
+                         self.rebuild(critical=["migrations/versions/x.py"], managed=False))
+
+    def rebuild(self, *, critical, managed):
+        with patch.dict(os.environ, {"OSW_MANAGED_LIFECYCLE": "1" if managed else "0"}), \
+             redirect_stdout(StringIO()) as output:
+            sha = self.apply_beta_rebuild(critical)
+        self.assertIn(f"Building OpenSigWeave Beta {update.BETA_ENGINE_TAG} from verified commit {sha}",
+                      output.getvalue())
+        self.assertNotIn("unreleased", output.getvalue().lower())
+        return output.getvalue()
+
+    def apply_beta_rebuild(self, critical):
         # The checkout may match beta while the running container is still alpha.
         sha = "a" * 40
 
@@ -591,7 +667,7 @@ class BetaRebuildContractTests(unittest.TestCase):
              patch.object(update, "beta_image_current", return_value=False), \
              patch.object(update, "docker", return_value=sha), \
              patch.object(update, "git", side_effect=fake_git), \
-             patch.object(update, "validate_target", return_value=[]), \
+             patch.object(update, "validate_target", return_value=critical), \
              patch.object(update, "show_plan"), \
              patch.object(update, "select_backup_for_update", return_value={"status": "not_configured"}), \
              patch.object(update, "write_update_journal"), \
@@ -615,6 +691,7 @@ class BetaRebuildContractTests(unittest.TestCase):
         self.assertTrue(any(call.args[:3] == ("build", "--pull", "opensigweave")
                             for call in compose.call_args_list),
                         "Matching beta Git SHA must still build the local image")
+        return sha
 
 
 class BetaImageAndMigrationTests(unittest.TestCase):
@@ -749,6 +826,15 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_verified_backup_output_escapes_control_characters(self):
+        archive = {"status": "verified", "rule_name": "Daily\nArchive", "location_name": "Primary",
+                   "file_key": "verified.age"}
+        with patch.object(update, "_backup_command", return_value=archive), patch.object(update, "ok") as ok:
+            self.assertEqual(update.create_backup(), archive)
+        ok.assert_called_once_with(
+            'Encrypted pre-update backup verified: rule="Daily\\nArchive", location="Primary", archive="verified.age"',
+        )
+
     def test_check_read_only_and_never_backups(self):
         with patch.object(update, "current_channel", return_value="dev"), \
              patch.object(update, "current_sha", return_value="a" * 40), \

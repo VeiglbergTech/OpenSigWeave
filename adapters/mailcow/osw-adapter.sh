@@ -16,6 +16,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+from datetime import datetime
 import os
 from pathlib import Path
 import re
@@ -41,6 +42,7 @@ VERSION = re.compile(r"20[0-9]{2}\.(0[1-9]|1[0-2])(?:\.[1-9][0-9]*)?(?:-beta(?:[
 SUFFIX = "/api/v1/engine/signatures/"
 MAX_FILE = 1024 * 1024
 MAX_JSON = 64 * 1024
+MAX_HEARTBEAT = 4096
 OWNER = 0
 MAILCOW_ROOT = None
 COMPOSE_OPERATION = "preflight"
@@ -495,7 +497,7 @@ def _legacy_artifact_failure(paths, *, phase, reason, action):
 def _verified_docker_rspamd_plugin_mountpoint(life, path):
     """Prove the one empty Mailcow source file is hidden by the managed bind."""
     expected_path = life.root / "data/conf/rspamd/plugins.d/opensigweave.lua"
-    if path != expected_path or os.path.lexists(life.journal):
+    if path != expected_path:
         return False
     try:
         # Docker may create this host-side placeholder while preparing the
@@ -1026,7 +1028,7 @@ LEGACY_MODULE_TARGETS = {
     FILES[3]: "/etc/rspamd/lua/opensigweave_mime.lua",
     FILES[4]: "/etc/rspamd/lua/opensigweave_runtime.lua",
 }
-# Mailcow 4.2.3's entrypoint creates cjson.so in the image's writable layer.
+# Mailcow's entrypoint creates cjson.so in the image's writable layer.
 # A Compose run container gets a fresh layer, so recreate only this link before
 # configtest; never rerun Mailcow initialization against host bind mounts.
 TEMP_RSPAMD_CONFIGTEST_SCRIPT = r'''set -eu
@@ -1291,6 +1293,7 @@ class Lifecycle:
         self._last_effective_compose = None
         self._warned_rspamd_version = False
         self.runtime_cache = self.store / "policy/runtime"
+        self.runtime_heartbeat = self.runtime_cache / "heartbeat.json"
         self.paths = {"script": root / "osw-adapter.sh", "reference": root / "data/conf/rspamd/rspamd.conf.local",
                       "override": root / "docker-compose.override.yml", "ignore": self.store / ".gitignore",
                       "credentials": self.store / "adapter.conf", "state": self.store / "state.json",
@@ -1545,15 +1548,80 @@ class Lifecycle:
         self.check_runtime()
         result = []
         for path in self.runtime_cache.iterdir():
-            require(re.fullmatch(r"policy\.json(?:\.[a-f0-9]{32}\.tmp)?", path.name),
+            require(re.fullmatch(r"(?:policy\.json|heartbeat\.json)(?:\.[a-f0-9]{32}\.tmp)?", path.name),
                     "Unexpected runtime cache file; no deletion permitted")
             info = path.lstat()
             require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) ==
                     (host_worker_uid(self.worker), host_worker_gid(self.worker))
-                    and info.st_nlink == 1 and not info.st_mode & 0o022 and info.st_size <= MAX_JSON,
+                    and info.st_nlink == 1 and not info.st_mode & 0o022
+                    and info.st_size <= (MAX_HEARTBEAT if path.name.startswith("heartbeat.json") else MAX_JSON),
                     "Unsafe runtime cache file")
             result.append(path)
         return result
+
+    def clear_runtime_heartbeat(self):
+        # A marker is valid only for the current container start. Removing the
+        # previous one before recreation prevents a stale accepted heartbeat
+        # from qualifying a new Rspamd process.
+        for path in self.runtime_files():
+            if path.name == "heartbeat.json":
+                path.unlink()
+                fd = os.open(self.runtime_cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+
+    def verify_runtime_heartbeat(self, started_at):
+        if not os.path.lexists(self.runtime_heartbeat):
+            return False
+        self.check_runtime()
+        self.runtime_files()
+        entry = self.runtime_heartbeat.lstat()
+        with os.fdopen(os.open(self.runtime_heartbeat, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require((entry.st_dev, entry.st_ino) == (info.st_dev, info.st_ino)
+                    and stat.S_ISREG(info.st_mode)
+                    and (info.st_uid, info.st_gid) ==
+                    (host_worker_uid(self.worker), host_worker_gid(self.worker))
+                    and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600
+                    and info.st_size <= MAX_HEARTBEAT,
+                    "Unsafe managed Rspamd controller heartbeat receipt")
+            raw = stream.read(MAX_HEARTBEAT + 1)
+            final = self.runtime_heartbeat.lstat()
+            require(len(raw) == info.st_size
+                    and (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns, final.st_ctime_ns) ==
+                    (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+                    "Managed Rspamd controller heartbeat receipt changed during read")
+        record = strict_json(raw)
+        require(isinstance(record, dict) and set(record) == {
+            "schema", "event", "installation_id", "source_commit", "content_sha256",
+            "applied_config_revision", "observed_at",
+        }, "Invalid managed Rspamd controller heartbeat receipt")
+        state = strict_json(regular(self.paths["state"], MAX_JSON, private=True))
+        manifest, settings = self.load("active")
+        expected = {
+            "schema": 1,
+            "event": "heartbeat",
+            "installation_id": state["installation_id"],
+            "source_commit": manifest["source_commit"],
+            "content_sha256": manifest["content_sha256"],
+            "applied_config_revision": settings["config_revision"],
+        }
+        require(all(record.get(name) == value for name, value in expected.items())
+                and type(record.get("observed_at")) is int and record["observed_at"] > 0,
+                "Managed Rspamd controller heartbeat receipt does not match the active generation")
+        try:
+            parsed_started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+            require(parsed_started_at.tzinfo is not None and parsed_started_at.utcoffset() is not None,
+                    "Managed Rspamd controller runtime startup timezone is unavailable")
+            started_ms = int(parsed_started_at.timestamp() * 1000)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            raise Refused("Managed Rspamd controller runtime startup is unavailable") from None
+        now_ms = int(time.time() * 1000)
+        require(started_ms > 0 and started_ms - 1000 <= record["observed_at"] <= now_ms + 300_000,
+                "Managed Rspamd controller heartbeat receipt is stale")
+        return True
 
     def clear_runtime(self):
         # Called only after the runtime mounts have been removed or before
@@ -1639,13 +1707,15 @@ class Lifecycle:
         self._last_effective_compose = value
         return value["name"]
 
-    def activate(self, active):
+    def activate(self, active, *, require_controller_heartbeat=True):
         project = self.config(active)
         compose_at(self.root, "temporary_rspamd_configtest", "run", "--rm", "--no-deps",
                    "--entrypoint", "/bin/sh", "rspamd-mailcow", "-ec", TEMP_RSPAMD_CONFIGTEST_SCRIPT)
+        if active:
+            self.clear_runtime_heartbeat()
         compose_at(self.root, "rspamd_recreate", "up", "-d", "--no-deps", "--force-recreate", "rspamd-mailcow")
         compose_at(self.root, "post_activation_rspamd_configtest", "exec", "-T", "rspamd-mailcow", "rspamadm", "configtest")
-        self.verify_live(project, active)
+        self.verify_live(project, active, require_controller_heartbeat=require_controller_heartbeat)
         if active:
             identity = str(self.worker["worker_uid"]) + ":" + str(self.worker["worker_gid"])
             compose_at(self.root, "runtime_policy_access_probe", "exec", "-T", "--user", identity, "rspamd-mailcow", "sh", "-c",
@@ -1670,7 +1740,8 @@ class Lifecycle:
         require("opensigweave" in enabled and "opensigweave" not in failed,
                 "OpenSigWeave Rspamd runtime capabilities are unavailable")
 
-    def verify_live(self, project, active, *, require_active_runtime=True):
+    def verify_live(self, project, active, *, require_active_runtime=True,
+                    require_controller_heartbeat=True):
         ids = compose_at(self.root, "live_rspamd_container_query", "ps", "-q", "rspamd-mailcow").decode().split()
         require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected Rspamd container identity")
         result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]], capture_output=True, timeout=30, check=True,
@@ -1709,19 +1780,12 @@ class Lifecycle:
             require(mount.get("Type") == "bind" and mount.get("Source") == v["source"]
                     and mount.get("RW") == (not v["read_only"]), "Active Rspamd adapter mount differs")
         self.qualify_rspamd_runtime(active, require_active_runtime=require_active_runtime)
-        if active and require_active_runtime:
+        if active and require_active_runtime and require_controller_heartbeat:
             started_at = row.get("State", {}).get("StartedAt")
             require(isinstance(started_at, str) and started_at,
                     "Managed Rspamd controller runtime startup is unavailable")
             deadline = time.monotonic() + 15
-            while True:
-                result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "logs",
-                                         "--since", started_at, "--tail", "256", ids[0]],
-                                        capture_output=True, timeout=5, check=True,
-                                        env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
-                output = result.stdout + result.stderr
-                if b"OpenSigWeave: managed controller heartbeat accepted" in output:
-                    break
+            while not self.verify_runtime_heartbeat(started_at):
                 require(time.monotonic() < deadline,
                         "Managed Rspamd controller runtime heartbeat is unavailable")
                 time.sleep(0.25)
@@ -1784,7 +1848,10 @@ class Lifecycle:
                 # recreating Rspamd; never activate an unsigned intermediate.
                 raise
             try:
-                self.recover()
+                # Recovery restores the verified previous generation as a
+                # safe state even when its controller cannot contact Engine.
+                # Candidate activation still has to pass full qualification.
+                self.recover(require_controller_heartbeat=False)
             except BaseException as rollback_error:
                 original_failure = _migration_failure_record(original_error)
                 raise Refused(_combine_migration_failures(
@@ -1799,7 +1866,8 @@ class Lifecycle:
         if migration is None:
             atomic(self.journal, None)
 
-    def recover(self, *, activate_runtime=True, migration_record=None):
+    def recover(self, *, activate_runtime=True, migration_record=None,
+                require_controller_heartbeat=False):
         import base64
         record = strict_json(regular(self.journal, LIMIT_JOURNAL, private=True))
         require(record.get("schema") == 1 and isinstance(record.get("rows"), dict)
@@ -1899,7 +1967,8 @@ class Lifecycle:
             self.normalize_active_override()
             self.prepare_module_directory()
         if record["recreate"] and activate_runtime:
-            self.activate(record["old_active"])
+            self.activate(record["old_active"],
+                          require_controller_heartbeat=require_controller_heartbeat)
         atomic(self.journal, None)
 
     def load(self, generation, *, verify_files=True):
@@ -3721,7 +3790,7 @@ def main(script, argv):
         # commands never recreate a service as a side effect.
         if os.path.lexists(life.journal):
             require(args.action not in ("status", "verify"), "Interrupted transaction; run rollback to recover")
-            recovery_legacy = legacy_artifacts(root, life.store, managed=True)
+            recovery_legacy = lifecycle_legacy_artifacts(life, managed=True)
             if recovery_legacy:
                 raise _legacy_artifact_failure(
                     recovery_legacy, phase="recovery", reason="mixed_legacy_state",

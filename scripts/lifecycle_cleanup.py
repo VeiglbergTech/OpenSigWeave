@@ -5,6 +5,7 @@ The Docker daemon is the final authority: never force removal or prune.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,19 @@ OVERRIDES = (
 
 class CleanupRefused(ValueError):
     """Old image cannot be deleted with verified, same-channel provenance."""
+
+
+class ImageRemovalFailed(CleanupRefused):
+    """Docker could not complete the non-forced image removal."""
+
+
+@contextmanager
+def _refusal(reason: str):
+    """Replace a host command failure with a fixed reason, never its output."""
+    try:
+        yield
+    except host.DeploymentError:
+        raise CleanupRefused(reason) from None
 
 
 def eligibility(previous: dict, installed: dict) -> str | None:
@@ -118,9 +132,11 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
             raise CleanupRefused("Installed source revision no longer matches Git checkout")
         # Ensure the previous Git object is still available for an exact
         # manual rebuild. This alone does not establish schema compatibility.
-        host.git("cat-file", "-e", previous["git_commit"] + "^{commit}")
+        with _refusal("Previous source commit is unavailable for a manual rebuild"):
+            host.git("cat-file", "-e", previous["git_commit"] + "^{commit}")
         environment = host.parse_env(host.ROOT / ".env")
-        host.healthcheck(environment)
+        with _refusal("Running deployment did not pass its health checks"):
+            host.healthcheck(environment)
         current_container = host.compose("ps", "-q", "opensigweave").strip()
         if not CONTAINER_ID.fullmatch(current_container):
             raise CleanupRefused("Cannot identify healthy running application container")
@@ -130,7 +146,8 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
         if active_id != installed["image_id"]:
             raise CleanupRefused("Active container does not use the committed image identity")
         old_id = previous["image_id"]
-        actual_id = host.docker("image", "inspect", "--format", "{{.Id}}", old_id).strip()
+        with _refusal("Previous image is missing or Docker could not inspect it"):
+            actual_id = host.docker("image", "inspect", "--format", "{{.Id}}", old_id).strip()
         if actual_id != old_id:
             raise CleanupRefused("Previous immutable image identity could not be verified")
         revision = host.docker(
@@ -158,7 +175,10 @@ def _safe_remove(previous: dict, installed: dict, metadata_path: Path, journal_p
         # Recheck just before a targeted deletion. Docker image rm without
         # --force will also reject a concurrent container reference.
         _assert_unreferenced(old_id)
-        host.docker("image", "rm", old_id)
+        try:
+            host.docker("image", "rm", old_id)
+        except host.DeploymentError:
+            raise ImageRemovalFailed("Docker rejected the non-forced removal of the previous image") from None
 
 
 def offer_cleanup(
@@ -178,28 +198,36 @@ def offer_cleanup(
     """
     reason = eligibility(previous, installed)
     if reason:
-        print("[INFO] Old image retained: " + reason)
+        host.info("OSW-CLN-001 · Previous image retained: " + reason)
         return "retained"
     if not explicit:
         if interactive is None:
             interactive = sys.stdin.isatty()
         if not interactive:
-            print("[INFO] Old image retained (non-interactive; no cleanup authorization)")
+            host.info("Previous image retained. No cleanup was authorized in this non-interactive session.")
             return "retained"
+        host.warn("Removing this image removes the local quick-recovery option for the previous Beta revision.")
         try:
-            if prompt("Want to delete old images? [y/N] ").strip().lower() != "y":
-                print("[INFO] Old image retained")
+            if prompt("Remove the previous OpenSigWeave Beta application image if it is unused? [y/N] ").strip().lower() != "y":
+                host.info("Previous image retained.")
                 return "retained"
         except (EOFError, KeyboardInterrupt):
-            print("[INFO] Old image retained")
+            host.info("Previous image retained.")
             return "retained"
-    print("[WARN] Removing an old image may eliminate a local quick-recovery option")
+    else:
+        host.warn("Removing this image removes the local quick-recovery option for the previous Beta revision.")
     try:
         _safe_remove(previous, installed, metadata_path, journal_path)
+    except ImageRemovalFailed as error:
+        host.warn(f"OSW-CLN-003 · Previous image retained: {error}")
+        return "retained"
+    except CleanupRefused as error:
+        host.warn(f"OSW-CLN-002 · Previous image retained: {error}")
+        return "retained"
     except Exception:
         # Never leak Docker stderr or secrets, and never undo a successful
         # deployment because an optional cleanup couldn't be performed.
-        print("[WARN] Old image retained: ownership, recovery safety or Docker removal could not be verified")
+        host.warn("OSW-CLN-004 · Previous image retained: cleanup verification did not complete")
         return "retained"
-    print("[OK] Removed exactly one unused, verified previous OpenSigWeave image")
+    host.ok("Removed the unused, verified previous OpenSigWeave Beta application image")
     return "removed"

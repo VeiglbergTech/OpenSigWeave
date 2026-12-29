@@ -22,6 +22,7 @@ const approved = {
   management:{available:Object.fromEntries(actions.map(a=>[a,true])),reason:""}
 };
 let data = structuredClone(approved), changedTarget = false;
+let systemSnapshot = null;
 const copyFixture = "fixture exact token-free command";
 const registrationToken = "oswreg_test-only-registration-token";
 const context = {
@@ -34,8 +35,13 @@ const context = {
   },
   clearTimeout(id) { timers.delete(id); },
   notify: (message, type) => notices.push({message, type}),
+  document: {body: {dataset: {canManageSystem: "false"}}},
   fetch: async (url, opts) => {
     calls.push({url,...opts});
+    if (url === "/api/admin/system-status") {
+      assert.equal(opts.cache, "no-store");
+      return {ok: true, json: async () => structuredClone(systemSnapshot)};
+    }
     if (/\/api\/admin\/mail-adapter-credentials\/[^/]+\/replace$/.test(url)) {
       assert.equal(opts.method,"POST");
       assert.equal(opts.cache,"no-store");
@@ -158,7 +164,8 @@ vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS")
   ui.hostReport = {status:"reported",fresh_until:Math.floor(Date.now()/1000)+90,
     installation_state:"installed",integrity:"verified",configuration_status:"synchronized",
     compatibility:"host_reported_preflight_passed",update_status:"content_matches",
-    policy_version:"d".repeat(64),sync_result:"success",last_contact_at:1700000000};
+    policy_version:"d".repeat(64),sync_result:"success",last_contact_at:1700000000,
+    last_successful_sync_at:1700000000};
   ui.policyDesiredVersion = "d".repeat(64);
   const states = () => Object.fromEntries(ui.compactStatusRows.map(r=>[r.label,r.status]));
   assert.equal(states().Adapter,"Online");
@@ -172,6 +179,30 @@ vm.runInContext(source.slice(source.indexOf("// BEGIN SHARED ERROR DIAGNOSTICS")
   ui.hostReport.status = "stale";
   assert.equal(states().Adapter,"Unknown");
   assert.equal(states().Integrity,"Unknown");
+  assert.equal(states()["Policy synchronization"],"Stale");
+  systemSnapshot = {
+    checked_at: new Date().toISOString(), status:"healthy",
+    policy_sync:{desired_version:"d".repeat(64)},
+    adapter_host_report:{...ui.hostReport,status:"reported",policy_version:"c".repeat(64)},
+  };
+  assert.equal(await ui.refresh(),true,"Manual refresh must work without a WebSocket");
+  assert.equal(states()["Policy synchronization"],"Out of sync");
+  systemSnapshot.adapter_host_report = {...systemSnapshot.adapter_host_report,
+    policy_version:"d".repeat(64),sync_result:"unknown",last_successful_sync_at:null};
+  assert.equal(await ui.refresh(),true);
+  assert.equal(states()["Policy synchronization"],"Pending");
+  systemSnapshot.adapter_host_report.sync_result = "failed";
+  assert.equal(await ui.refresh(),true);
+  assert.equal(states()["Policy synchronization"],"Failed");
+  systemSnapshot.adapter_host_report.sync_result = "success";
+  systemSnapshot.adapter_host_report.last_successful_sync_at = Math.floor(Date.now()/1000);
+  assert.equal(await ui.refresh(),true);
+  assert.equal(states()["Policy synchronization"],"Synchronized");
+  ui.applyStatus({...systemSnapshot, checked_at:"2000-01-01T00:00:00Z", adapter_host_report:{}});
+  assert.equal(states()["Policy synchronization"],"Synchronized", "An older live event must not replace the refreshed evidence");
+  systemSnapshot.adapter_host_report = {};
+  assert.equal(await ui.refresh(),true);
+  assert.equal(states()["Policy synchronization"],"Unavailable");
   ui.mailServer = "stalwart";
   assert.equal("bootstrap" in ui.adapterFormPayload(),false);
   assert.equal(await ui.saveAdapterSettings(),true);

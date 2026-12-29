@@ -41,6 +41,7 @@ READ_ROUTES = {
     "/api/admin/mail-adapter-setup": Capability.ADMIN_READ,
     "/api/admin/backups/history": Capability.BACKUP,
     "/api/admin/identity-providers": Capability.PROVIDER_CONFIG,
+    "/api/admin/oidc-redirect-default": Capability.PROVIDER_CONFIG,
     "/domains/": Capability.ADMIN_READ,
     "/api/my-signature": Capability.PERSONAL_READ,
 }

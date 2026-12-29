@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Reproduce Mailcow 4.2.3's Rspamd initialization and read-only Lua mount behavior.
+"""Exercise the exact current Mailcow Rspamd image and managed runtime mounts.
 
-This test uses a synthetic Lua probe and the official immutable multi-arch
-Mailcow Rspamd image. It first demonstrates the nested-file bind failure under
-a read-only /etc/rspamd/lua parent, then verifies directory mounts, cjson setup,
-and the exact adapter configtest script. No host Mailcow files, credentials, or
+This test verifies the exact 4.3.2-1 image, Rspamd capability/config checks,
+the accepted-heartbeat receipt logic, and Mailcow's silent console log
+configuration. It also reproduces the nested-file bind failure under a
+read-only /etc/rspamd/lua parent. No host Mailcow files, credentials, or
 persistent volumes are mounted.
 """
 from __future__ import annotations
@@ -23,8 +23,8 @@ import types
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = (
-    "ghcr.io/mailcow/rspamd:4.2.3-1"
-    "@sha256:f3297589f88eb6c268ba43c1a075b0f90c7593b929349b81fb3fe97531e7794e"
+    "ghcr.io/mailcow/rspamd:4.3.2-1"
+    "@sha256:1cb42d655b05d37111a2789d2839db58dc931126e77360588b7ad8c167eb0c69"
 )
 PROBE = b'local cjson = require "cjson"\nassert(type(cjson.encode) == "function")\n'
 
@@ -37,13 +37,20 @@ def adapter_module():
     return module
 
 
+def docker_env() -> dict[str, str]:
+    env = {"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"}
+    if os.environ.get("DOCKER_CONFIG"):
+        env["DOCKER_CONFIG"] = os.environ["DOCKER_CONFIG"]
+    return env
+
+
 def run_compose(root: Path, project: str, *args: str) -> subprocess.CompletedProcess:
     command = [
         "docker", "--host", "unix:///var/run/docker.sock", "compose",
         "--project-directory", str(root), "-p", project, *args,
     ]
     return subprocess.run(
-        command, cwd=root, env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"},
+        command, cwd=root, env=docker_env(),
         stdin=subprocess.DEVNULL, capture_output=True, timeout=180, check=False,
     )
 
@@ -51,17 +58,23 @@ def run_compose(root: Path, project: str, *args: str) -> subprocess.CompletedPro
 def main() -> None:
     version = subprocess.run(
         ["docker", "--host", "unix:///var/run/docker.sock", "compose", "version", "--short"],
-        env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"},
+        env=docker_env(),
         stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True,
     ).stdout.decode("ascii", errors="replace").strip().removeprefix("v")
     if version != "5.8.1":
         raise SystemExit("Rspamd configtest smoke requires Docker Compose 5.8.1")
 
-    with tempfile.TemporaryDirectory(prefix="osw-rspamd-init-", dir="/var/lib") as name:
+    with tempfile.TemporaryDirectory(prefix="osw-rspamd-init-", dir=ROOT.parent) as name:
         root = Path(name)
         project = "osw-rspamd-init-" + root.name.rsplit("-", 1)[-1]
         (root / "rspamd.local.lua").write_bytes(PROBE)
         (root / "rspamd.local.lua").chmod(0o644)
+        (root / "logging.inc").write_text(
+            'level = "silent";\ntype = "console";\nsystemd = false;\n', encoding="ascii"
+        )
+        (root / "logging.inc").chmod(0o644)
+        shutil.copyfile(ROOT / "tests/rspamd_runtime_test.lua", root / "rspamd_runtime_test.lua")
+        (root / "rspamd_runtime_test.lua").chmod(0o644)
         module_root = ROOT / "adapters/mailcow/rspamd"
         module_names = (
             "opensigweave.lua", "opensigweave_cid.lua", "opensigweave_domain_policy.lua",
@@ -123,6 +136,8 @@ def main() -> None:
         common_mounts = [
             ("./rspamd.conf.local", "/etc/rspamd/rspamd.conf.local", True),
             ("./rspamd.local.lua", "/etc/rspamd/rspamd.local.lua", True),
+            ("./logging.inc", "/etc/rspamd/override.d/logging.inc", True),
+            ("./rspamd_runtime_test.lua", "/tmp/rspamd_runtime_test.lua", True),
         ]
 
         def write_compose(mounts):
@@ -142,14 +157,40 @@ def main() -> None:
         fixed_mounts = [parent_mount, *(as_mount(volume) for volume in managed_volumes), *common_mounts]
         legacy_nested_mounts = [parent_mount, *(as_mount(volume) for volume in legacy_volumes), *common_mounts]
         write_compose(fixed_mounts)
+        cjson_init_script = adapter.TEMP_RSPAMD_CONFIGTEST_SCRIPT.split(
+            "printf 'OSW_RSPAMD_CONFIGTEST_STARTED\\n' >&2", 1
+        )[0] + 'exec "$@"\n'
+
+        def run_rspamd_with_cjson(*command):
+            return run_compose(
+                root, project, "run", "--rm", "--no-deps", "--entrypoint", "/bin/sh",
+                "rspamd-mailcow", "-ec", cjson_init_script, "rspamd-command", *command,
+            )
 
         try:
             rspamd_version = run_compose(
-                root, project, "run", "--rm", "--no-deps", "--entrypoint", "rspamadm",
+                root, project, "run", "--rm", "--no-deps", "--entrypoint", "rspamd",
                 "rspamd-mailcow", "--version",
             )
-            if rspamd_version.returncode != 0 or b"4.2.3" not in rspamd_version.stdout + rspamd_version.stderr:
-                raise SystemExit("Pinned Rspamd image did not report version 4.2.3")
+            if rspamd_version.returncode != 0 or b"4.3.2-dev" not in rspamd_version.stdout + rspamd_version.stderr:
+                raise SystemExit("Pinned Mailcow Rspamd 4.3.2-1 image did not report 4.3.2-dev")
+
+            # Inspect the image's logging configuration without loading the
+            # adapter module probe: this standalone fixture intentionally lacks
+            # the entrypoint-created cjson link used by the later configtest.
+            write_compose([
+                mount for mount in fixed_mounts
+                if mount[1] not in {"/etc/rspamd/rspamd.conf.local", "/etc/rspamd/rspamd.local.lua"}
+            ])
+            logging = run_compose(
+                root, project, "run", "--rm", "--no-deps", "--entrypoint", "rspamadm",
+                "rspamd-mailcow", "configdump", "logging",
+            )
+            logging_output = logging.stdout + logging.stderr
+            if (logging.returncode != 0 or b'type = "console"' not in logging_output
+                    or b'level = "silent"' not in logging_output):
+                detail = logging_output.decode("utf-8", errors="replace")[:1024]
+                raise SystemExit("Mailcow's silent Rspamd logger fixture did not resolve as expected: " + detail)
 
             # Reproduce the live failure: individual helper-file binds target
             # missing paths inside Mailcow's read-only parent Lua bind. runc
@@ -190,10 +231,26 @@ def main() -> None:
             )
             if b"syntax OK" not in fixed_output:
                 raise SystemExit("Initialized temporary Rspamd configtest did not pass")
+
+            module_probe = run_rspamd_with_cjson("rspamadm", "configdump", "-m")
+            module_output = module_probe.stdout + module_probe.stderr
+            modules = adapter.rspamd_modules_from_output(module_output.decode("ascii", errors="replace"))
+            if (module_probe.returncode != 0 or modules is None or "opensigweave" not in modules[0]
+                    or "opensigweave" in modules[1]):
+                detail = module_output.decode("utf-8", errors="replace")[:4096]
+                raise SystemExit("Exact Mailcow image did not register the managed OpenSigWeave module: " + detail)
+
+            runtime = run_rspamd_with_cjson(
+                "rspamadm", "lua", "/tmp/rspamd_runtime_test.lua",
+                "/etc/osw-adapter/lua/opensigweave_runtime.lua",
+            )
+            if runtime.returncode != 0 or b"accepted heartbeat receipt" not in runtime.stdout + runtime.stderr:
+                detail = (runtime.stdout + runtime.stderr).decode("utf-8", errors="replace")[:4096]
+                raise SystemExit("Rspamd 4.3.2 Lua runtime did not publish its accepted heartbeat receipt: " + detail)
         finally:
             run_compose(root, project, "down", "--remove-orphans")
 
-    print("Rspamd 4.2.3 / Docker Compose 5.8.1 temporary configtest smoke passed")
+    print("Rspamd 4.3.2-1 / Docker Compose 5.8.1 runtime and configtest smoke passed")
 
 
 if __name__ == "__main__":
