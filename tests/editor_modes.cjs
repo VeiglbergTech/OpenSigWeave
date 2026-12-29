@@ -90,7 +90,46 @@ async function checkSourceFidelity(page) {
     await raw.click();
     assert.equal(await data(), "<p>Safe again</p>");
     assert.equal(await host.locator(".ck-editor__editable").getAttribute("contenteditable"), "true");
-    await source.click();
+    const attacks = [
+      "<script>window.__oswCodeqlPwned = 'script'</script><p>Script probe</p>",
+      '<img onerror="window.__oswCodeqlPwned = \'event\'">',
+      "<svg onload=\"window.__oswCodeqlPwned='svg'\"><circle></circle></svg>",
+      '<iframe srcdoc="&lt;script&gt;parent.__oswCodeqlPwned=\'srcdoc\'&lt;/script&gt;"></iframe>'
+    ];
+    for (const payload of attacks) {
+      await host.evaluate((el, html) => el.adapter.setData(html), payload);
+      assert.equal(await data(), payload);
+      await host.locator(".ck-editor__editable[contenteditable=\"false\"]").waitFor({ timeout: 1500 }).catch(async () => {
+        throw new Error("hostile markup was not locked: " + JSON.stringify({ payload, editable: await host.locator(".ck-editor__editable").getAttribute("contenteditable"), warning: await host.locator("[role=alert]").allTextContents() }));
+      });
+      await raw.click();
+      assert.equal(await field.inputValue(), payload);
+      await raw.click();
+      assert.equal(await data(), payload);
+    }
+    assert.equal(await page.evaluate(() => window.__oswCodeqlPwned), undefined);
+    assert.equal(await page.locator("#source-test").count(), 1,
+      "parsed hostile markup must never be attached to the active document");
+    const initialAttack = "<script>window.__oswCodeqlPwned='initial'</script><p>Initial probe</p>";
+    await page.evaluate(async html => {
+      const wrapper = document.createElement("section");
+      wrapper.id = "source-initial-test";
+      const target = document.createElement("div");
+      wrapper.append(target);
+      document.body.append(wrapper);
+      wrapper.adapter = await window.OpenSigWeaveEditor.create(target, { initialData: html });
+    }, initialAttack);
+    const initialHost = page.locator("#source-initial-test");
+    try {
+      assert.equal(await initialHost.evaluate(el => el.adapter.getData()), initialAttack);
+      assert.equal(await initialHost.locator(".ck-editor__editable").getAttribute("contenteditable"), "false");
+      await initialHost.getByRole("button", { name: "Raw HTML", exact: true }).click();
+      assert.equal(await initialHost.locator(".ck-source-editing-area textarea").inputValue(), initialAttack);
+    } finally {
+      await initialHost.evaluate(async el => { await el.adapter.destroy(); el.remove(); });
+    }
+    assert.equal(await page.evaluate(() => window.__oswCodeqlPwned), undefined);
+    await raw.click();
     await host.evaluate(el => el.adapter.setData("<p>Next version</p>"));
     assert.equal(await data(), "<p>Next version</p>");
     assert.equal(await field.count(), 0);

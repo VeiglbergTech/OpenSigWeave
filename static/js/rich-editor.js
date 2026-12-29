@@ -549,10 +549,11 @@
     function needsRawSource(html, normalized) {
         if (html === normalized) return false;
         if (/<!--|<\s*\w+:|<!doctype/i.test(html)) return true;
-        const fragment = document.createElement("template");
-        fragment.innerHTML = html;
-        const output = document.createElement("template");
-        output.innerHTML = normalized;
+        // DOMParser returns an inert detached document. Inspect only its body
+        // and never insert parsed user markup into the active page.
+        const parser = new DOMParser();
+        const fragment = parser.parseFromString(html, "text/html");
+        const output = parser.parseFromString(normalized, "text/html");
         // Match counts, not just presence. Another image retaining its
         // width or a second link retaining its URL must not mask a loss.
         function inventory(content) {
@@ -573,11 +574,12 @@
             }
             return counts;
         }
-        for (const node of fragment.content.querySelectorAll("*")) {
-            if (!allowedElements.includes(node.localName)) return true;
+        for (const node of fragment.querySelectorAll("*")) {
+            if (!["html", "head", "body"].includes(node.localName) &&
+                !allowedElements.includes(node.localName)) return true;
         }
-        const retained = inventory(output.content);
-        for (const [key, count] of inventory(fragment.content)) {
+        const retained = inventory(output);
+        for (const [key, count] of inventory(fragment)) {
             if ((retained.get(key) || 0) < count) return true;
         }
         return false;
