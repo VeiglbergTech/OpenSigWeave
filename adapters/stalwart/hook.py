@@ -117,7 +117,7 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
     headers = message.get("headers")
     _validate_headers(headers)
 
-    # Remove OpenSigWeave control headers even when no signature is selected.
+    # Collect OpenSigWeave control headers for removal when rewriting the body.
     seen_control_headers: dict[str, int] = {}
     control_header_deletions: list[dict[str, Any]] = []
     for header in headers:
@@ -125,14 +125,14 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
                 and isinstance(header[0], str)
                 and header[0].casefold() in _CONTROL_HEADERS):
             normalized_name = header[0].casefold()
-            index = seen_control_headers.get(normalized_name, 0)
-            seen_control_headers[normalized_name] = index + 1
+            index = seen_control_headers.get(normalized_name, 0) + 1
+            seen_control_headers[normalized_name] = index
             control_header_deletions.append({
                 "type": "deleteHeader",
                 "name": header[0],
                 "index": index,
             })
-    # Stalwart applies header modifications sequentially. Delete duplicate
+    # Stalwart applies one-based header occurrences sequentially. Delete duplicate
     # occurrences from highest to lowest index so earlier deletions do not
     # shift the remaining target occurrences.
     control_header_deletions.sort(key=lambda item: (item["name"].casefold(), -item["index"]))
@@ -195,8 +195,13 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
     if is_reply and not bool(signature_data.get("inject_on_replies", False)):
         return {"action": "accept", **({"modifications": modifications} if modifications else {})}
 
-    original_mime_headers = {name: [str(value) for value in parsed.get_all(name, [])]
-                             for name in ("Content-Type", "Content-Transfer-Encoding", "MIME-Version")}
+    # CID wrapping can move any Content-* metadata to the inner MIME root.
+    # Mirror all such top-level deltas, not just Content-Type and encoding.
+    original_mime_headers = {
+        name.casefold(): [str(value) for value in parsed.get_all(name, [])]
+        for name in parsed.keys()
+        if name.casefold().startswith("content-") or name.casefold() == "mime-version"
+    }
     changed = False
     for part in safe_parts:
         if part.is_multipart():
@@ -221,7 +226,15 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
         transfer_encoding = transfer_encoding.strip().casefold()
         cte = transfer_encoding if transfer_encoding in {"7bit", "8bit", "quoted-printable", "base64"} else "quoted-printable"
         try:
+            # set_content clears Content-* headers, including the Content-ID
+            # referenced by multipart/related start and existing cid: links.
+            # Preserve identity and inline disposition; other metadata may
+            # describe the original bytes and must not be blindly restored.
+            preserved = [(name, value) for name, value in part.raw_items()
+                         if name.casefold() in {"content-id", "content-disposition"}]
             part.set_content(body, subtype=content_type.split("/", 1)[1], charset=charset, cte=cte)
+            for name, value in preserved:
+                part[name] = value
         except (LookupError, UnicodeError, TypeError, ValueError):
             # Never serialize a partially mutated multipart/alternative.
             return {"action": "accept", **({"modifications": modifications} if modifications else {})}
@@ -250,14 +263,29 @@ def build_stalwart_hook_response(payload: dict[str, Any], signature_data: dict[s
 
     # The DATA hook receives headers separately from the body. set_content()
     # may update top-level MIME metadata, so mirror those deltas explicitly.
-    for name, old_values in original_mime_headers.items():
-        new_values = [str(value) for value in parsed.get_all(name, [])]
+    final_mime_headers = {
+        name.casefold(): [str(value) for value in parsed.get_all(name, [])]
+        for name in parsed.keys()
+        if name.casefold().startswith("content-") or name.casefold() == "mime-version"
+    }
+    # Header matching is case-insensitive, but retain the established wire
+    # spelling for MIME headers consumed by existing integrations and tests.
+    wire_names = {name.casefold(): name for name, _ in headers}
+    wire_names.update({name.casefold(): name for name in parsed.keys()})
+    wire_names.update({name.casefold(): name for name in (
+        "Content-Type", "Content-Transfer-Encoding", "MIME-Version",
+        "Content-ID", "Content-Disposition",
+    )})
+    for name in dict.fromkeys((*original_mime_headers, *final_mime_headers)):
+        old_values = original_mime_headers.get(name, [])
+        new_values = final_mime_headers.get(name, [])
         if old_values == new_values:
             continue
+        wire_name = wire_names[name]
         for _ in old_values:
-            modifications.append({"type": "deleteHeader", "name": name, "index": 0})
+            modifications.append({"type": "deleteHeader", "name": wire_name, "index": 1})
         for value in new_values:
-            modifications.append({"type": "addHeader", "name": name, "value": value})
+            modifications.append({"type": "addHeader", "name": wire_name, "value": value})
 
     modifications.extend([
         {"type": "replaceContents", "value": final_contents},
