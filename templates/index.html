@@ -1310,7 +1310,7 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                   <div class="bg-gray-800 border border-gray-700 rounded-lg p-5 space-y-2">
                     <h3 class="font-semibold">Application</h3>
-                    <p>State: <span x-text="state">Not checked</span></p>
+                    <p>State: <span id="osw-system-status-state" x-text="state">Not checked</span></p>
                     <p>Checked: <span x-text="checkedAt">Not checked</span></p>
                     <p>Live via WebSocket: <span x-text="connection">Connecting</span></p>
                     <p>Status data: <span id="osw-system-status-freshness" class="osw-adapter-indicator" :data-tone="statusFreshnessTone" x-text="statusFreshness">Not checked</span></p>

@@ -910,13 +910,13 @@ async function main() {
     const diagnostics = systemPanel.locator("#osw-mail-advanced-diagnostics");
     assert.equal(await diagnostics.getAttribute("open"), null, "advanced diagnostics must start collapsed");
     await diagnostics.locator("summary").click();
-    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
+    await systemPanel.locator("#osw-system-status-state").getByText("Healthy", { exact: true }).waitFor();
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/admin/system-status") && response.ok()),
       systemPanel.getByRole("button", { name: "Refresh Status" }).click(),
     ]);
     await systemPanel.getByRole("button", { name: "Refresh Status" }).waitFor();
-    await diagnostics.getByText("Healthy", { exact: true }).waitFor();
+    await systemPanel.locator("#osw-system-status-state").getByText("Healthy", { exact: true }).waitFor();
     // Verify that live updates still display safe diagnostics after the
     // explicit HTTP request has settled.
     const errorState = await page.evaluate(() => {
