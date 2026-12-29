@@ -30,9 +30,14 @@ middleware. The former domain-master editor is retired.
 **Source fidelity:** `getData()` returns the exact source provided at initialization
 or `setData()` until a real CKEditor model edit changes its normalized content.
 Programmatic loading does not invoke `onChange` or replace the raw textarea.
-After edits, CKEditor's serialization is the new editable source. Raw HTML mode
-remains the required path for unsupported comments, VML, and exotic Outlook
-markup. Rendering and mail output still pass through the server sanitizer,
+After visual edits, CKEditor's serialization becomes the editable source.
+**Source** uses the self-hosted GPL SourceEditing plugin. The adapter displays
+the exact HTML in its textarea, publishes input to validation and save while
+source mode is open, and keeps the plugin's formatted baseline for no-op
+switches. When conversion drops markup such as Outlook comments or VML,
+the visual view locks. **Raw HTML** opens the same source surface for recovery.
+Historical versions remain read-only in both views. If the bundle fails,
+the HTML-only editor and retry action remain available. Rendering and mail output still pass through the server sanitizer,
 which intentionally strips unsupported Outlook/VML content. The design does
 not promise byte-for-byte HTML preservation *after* editing visually, nor that
 raw Outlook VML survives sanitization into delivered email.
@@ -44,7 +49,7 @@ The shared `OpenSigWeaveEditor` adapter is used by:
 - The administrator's signature template editor.
 - Administrator user-override editors. The retired domain master-template editor is no longer available in the portal.
 
-The toolbar includes headings, font family/size/color, bold/italic/underline, links, lists, alignment, tables, block quotes and horizontal rules. The GPL-compatible CKEditor image-resize plugin provides drag handles and image toolbar width presets plus custom sizing. General HTML Support is configured for the email-oriented elements and attributes used by signatures. The source HTML textarea remains available as an advanced fallback; backend sanitization remains authoritative.
+The toolbar includes headings, font family/size/color, bold/italic/underline, links, lists, alignment, tables, block quotes and horizontal rules. The GPL-compatible CKEditor image-resize plugin provides drag handles and image toolbar width presets plus custom sizing. General HTML Support is configured for the email-oriented elements and attributes used by signatures. The backend sanitizer remains authoritative.
 
 Signature image handling:
 - All authorized editors support PNG, JPEG and WebP through file drag & drop, clipboard image paste and the CKEditor upload-image control. Existing GIF upload compatibility remains supported.

@@ -28,11 +28,11 @@ main, section { min-width: 0; }
 .ck.ck-editor__editable_inline {
     padding: 1rem 1.25rem !important;
 }
-.ck-content table {
+.osw-rich-editor .ck-content table {
     border-collapse: collapse;
 }
-.ck-content table td,
-.ck-content table th {
+.osw-rich-editor .ck-content table td,
+.osw-rich-editor .ck-content table th {
     border: 1px solid #9ca3af;
     min-width: 2em;
     padding: .25em;
@@ -484,21 +484,44 @@ html[data-theme="light"] .osw-modal-dismiss:is(:hover, :focus-visible) { color: 
 html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
   box-shadow: 0 20px 60px rgba(19, 31, 48, .15);
 }
-/* CKEditor chrome follows light tokens; the email editing canvas itself is
-   intentionally kept white in both modes (see shared rule below). */
-html[data-theme="light"] .ck {
+/* CKEditor appearance is scoped to the instance and its detached UI. */
+:is(.ck, .osw-font-listbox)[data-editor-theme="dark"] {
+    color-scheme: dark;
+    --osw-focus: var(--osw-ui-accent);
+    --osw-button-accent: var(--osw-ui-accent);
+    --osw-panel: #202024;
+    --osw-panel-raised: #29292f;
+    --osw-input: #121215;
+    --osw-border: #3b3b43;
+    --osw-text: #f4f4f5;
+    --osw-muted: #a1a1aa;
+    --osw-ui-accent: var(--osw-editor-dark-accent, #e77843);
+}
+:is(.ck, .osw-font-listbox)[data-editor-theme="light"] {
+    color-scheme: light;
+    --osw-focus: var(--osw-ui-accent);
+    --osw-button-accent: var(--osw-ui-accent);
+    --osw-panel: #fff;
+    --osw-panel-raised: #e9eef5;
+    --osw-input: #fff;
+    --osw-border: #cbd5e1;
+    --osw-text: #1e293b;
+    --osw-muted: #516174;
+    --osw-ui-accent: var(--osw-editor-light-accent, #9c3d21);
+}
+.ck[data-editor-theme] .ck {
   --ck-color-focus-border: var(--osw-ui-accent);
-  --ck-color-button-default-disabled-background: var(--osw-charcoal);
+  --ck-color-button-default-disabled-background: var(--osw-panel);
   --ck-color-toolbar-background: var(--osw-panel);
   --ck-color-toolbar-border: var(--osw-border);
   --ck-color-list-background: var(--osw-panel);
 }
-html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-balloon-panel) {
+.ck[data-editor-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-balloon-panel) {
   box-shadow: 0 2px 10px rgba(15, 23, 42, .035);
 }
 
 /* CKEditor 5: all menus/dialogs are themed; avoid overwriting font-color swatches. */
-.ck {
+.ck[data-editor-theme], .ck[data-editor-theme] .ck {
   --ck-color-base-background: var(--osw-panel);
   --ck-color-base-foreground: var(--osw-panel-raised);
   --ck-color-base-border: var(--osw-border);
@@ -514,34 +537,42 @@ html[data-theme="light"] :is(.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-ball
   --ck-color-input-text: var(--osw-text);
   --ck-color-input-border: var(--osw-border);
 }
-.ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-balloon-panel,
-.ck.ck-list, .ck.ck-color-selector, .ck.ck-color-grid {
+:where([data-editor-theme]) :is(
+    .ck.ck-toolbar, .ck.ck-dropdown__panel, .ck.ck-balloon-panel,
+    .ck.ck-list, .ck.ck-color-selector, .ck.ck-color-grid
+) {
   background-color: var(--osw-panel) !important;
   color: var(--osw-text) !important;
   border-color: var(--osw-border) !important;
 }
-.ck.ck-toolbar .ck-button, .ck.ck-toolbar .ck-dropdown__button,
-.ck.ck-dropdown__panel .ck-button, .ck.ck-dropdown__panel .ck-button__label,
-.ck.ck-balloon-panel .ck-button,
-.ck.ck-labeled-field-view .ck-label, .ck.ck-dropdown__panel .ck-label {
+:where([data-editor-theme]) :is(
+    .ck.ck-toolbar .ck-button, .ck.ck-toolbar .ck-dropdown__button,
+    .ck.ck-dropdown__panel .ck-button, .ck.ck-dropdown__panel .ck-button__label,
+    .ck.ck-balloon-panel .ck-button,
+    .ck.ck-labeled-field-view .ck-label, .ck.ck-dropdown__panel .ck-label
+) {
   color: var(--osw-text) !important;
 }
-.ck.ck-toolbar .ck-button:hover, .ck.ck-toolbar .ck-button.ck-on,
-.ck.ck-dropdown__panel .ck-button:hover, .ck.ck-dropdown__panel .ck-button.ck-on,
-.ck.ck-balloon-panel .ck-button:hover {
+:where([data-editor-theme]) :is(
+    .ck.ck-toolbar .ck-button:hover, .ck.ck-toolbar .ck-button.ck-on,
+    .ck.ck-dropdown__panel .ck-button:hover, .ck.ck-dropdown__panel .ck-button.ck-on,
+    .ck.ck-balloon-panel .ck-button:hover
+) {
   color: var(--osw-text) !important;
   background-color: var(--osw-panel-raised) !important;
 }
-.ck.ck-dropdown__panel .ck-input, .ck.ck-dropdown__panel .ck-input-text,
-.ck.ck-balloon-panel .ck-input, .ck.ck-balloon-panel .ck-input-text {
+:where([data-editor-theme]) :is(
+    .ck.ck-dropdown__panel .ck-input, .ck.ck-dropdown__panel .ck-input-text,
+    .ck.ck-balloon-panel .ck-input, .ck.ck-balloon-panel .ck-input-text
+) {
   color: var(--osw-text) !important;
   background: var(--osw-input) !important;
   border-color: var(--osw-border) !important;
 }
-/* Preserve the real (white) email canvas in either UI appearance. */
-.ck.ck-editor__main > .ck-editor__editable,
-.ck.ck-editor__editable_inline { background: #fff !important; color: #111827 !important; }
-.ck.ck-editor__main > .ck-editor__editable a { color: #1d4ed8; }
+/* Light canvas default. Dark overrides live in email-canvas.css. */
+:where([data-editor-theme]) .ck.ck-editor__main > .ck-editor__editable,
+:where([data-editor-theme]) .ck.ck-editor__editable_inline { background: #fff !important; color: #111827 !important; }
+:where([data-editor-theme]) .ck.ck-editor__main > .ck-editor__editable a { color: #1d4ed8; }
 
 /* Native multi-row CKEditor toolbar: keep all actions visible at narrow widths.
    The editor is configured with shouldNotGroupWhenFull so controls wrap instead
@@ -1034,15 +1065,13 @@ input[type="checkbox"].osw-checkbox:disabled {
 
 /* Unified portal primitives — brand color only applies to primary button fills. */
 :root { --osw-control-radius: .375rem; }
-body a[href]:not(.bg-blue-600):not(.bg-blue-700),
-body .ck-content a[href] {
+body a[href]:not(.bg-blue-600):not(.bg-blue-700):not(.ck-content *) {
     color: var(--osw-link) !important;
     text-decoration: underline !important;
     text-decoration-thickness: 1.5px !important;
     text-underline-offset: .18em;
 }
-body a[href]:not(.bg-blue-600):not(.bg-blue-700):hover,
-body .ck-content a[href]:hover {
+body a[href]:not(.bg-blue-600):not(.bg-blue-700):not(.ck-content *):hover {
     color: var(--osw-readable-accent) !important;
     text-decoration-thickness: 2px !important;
 }
@@ -1135,6 +1164,8 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
 /* The editor's HTML-template section has its own 1rem inline padding.
    Mirror that inset so the editable and preview content wrap at almost
    exactly the same width when both dialogs use the wide layout. */
+.osw-modal-width-email-preview .osw-modal-header { flex-wrap: wrap; gap: .5rem; }
+.osw-modal-width-email-preview .osw-modal-header h3 { flex: 1 1 10rem; }
 .osw-modal-width-email-preview .osw-email-preview-scrollport {
     width: calc(100% - 2rem);
     margin-inline: auto;
@@ -2125,3 +2156,21 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
 .osw-adapter-diagnostic-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 16rem),1fr)); gap: .75rem; }
 .osw-adapter-diagnostic-grid dt { font-weight: 500; }
 .osw-adapter-diagnostic-grid dd { margin: .2rem 0 0; }
+
+.ck[data-editor-theme] .ck-source-editing-area textarea {
+    min-height: 12rem;
+    background: var(--osw-input) !important;
+    color: var(--osw-text) !important;
+    caret-color: currentColor;
+    border-color: var(--osw-border);
+}
+.ck[data-editor-theme] .ck-source-editing-area {
+    min-height: 12rem;
+    max-height: 46dvh;
+    overflow: auto;
+}
+.ck[data-editor-theme] .ck-source-editing-area textarea:focus,
+#preview-theme:focus-visible {
+    outline: 2px solid var(--osw-ui-accent);
+    outline-offset: -2px;
+}

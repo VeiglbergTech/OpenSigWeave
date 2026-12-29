@@ -84,11 +84,11 @@
                     </div>
                     
                     <div class="relative bg-gray-900 p-4">
-                        <div id="user-rich-editor-lock" class="hidden absolute inset-4 z-20 bg-gray-900/95 backdrop-blur flex flex-col items-center justify-center text-center rounded shadow-lg border border-gray-700">
+                        <div id="user-rich-editor-lock" class="hidden text-sm">
                             <svg class="w-10 h-10 text-yellow-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
                             <h3 class="text-lg font-bold text-white">Advanced Layout Detected</h3>
                             <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains Outlook-specific markup that cannot be safely edited visually.</p>
-                            <p class="text-xs text-gray-500 mt-4">Use the Advanced HTML editor below to make changes.</p>
+                            <p class="text-xs text-gray-500 mt-4">Use Raw HTML in the toolbar or the HTML recovery field.</p>
                         </div>
                         <div id="user-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
                         {% if can_edit %}
@@ -97,9 +97,8 @@
                         {% endif %}
                     </div>
                     
-                    <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700">
+                    <div class="bg-gray-800 border-t border-gray-700">
                         <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
-                            <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                             <div class="flex gap-2">
                                 <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
@@ -107,7 +106,7 @@
                                 <button @click="previewUserSignature()" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Preview Signature</button>
                             </div>
                         </div>
-                        <div x-show="showHtml" x-cloak class="px-4 pb-4"><textarea id="raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
+                        <div class="px-4 pb-4"><textarea hidden id="raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
 <div id="outlook-markup-warning" class="hidden mt-2 rounded border border-amber-700 bg-amber-950/40 p-3 text-sm text-amber-200" role="alert">Outlook-specific conditional comments or VML were detected. The original HTML is preserved, but these elements are removed from previews and outgoing signatures.</div></div>
                     </div>
                 </div>
@@ -517,12 +516,12 @@
                                 <p x-show="isViewingHistoricalVersion" class="mt-1 text-xs text-amber-300">Previewing <strong x-text="selectedVersion ? 'v' + selectedVersion.version_number : ''"></strong> (current: <strong x-text="currentVersion ? 'v' + currentVersion.version_number : ''"></strong>).</p>
                                 <p class="mt-2 text-xs text-gray-500">Historical versions are read-only. Restore a version to make it current.</p>
                             </div>
+                            <p id="signature-outlook-markup-warning" class="hidden text-sm" role="alert">Outlook conditional comments and VML are preserved in source but removed from previews and outgoing signatures.</p>
                             <div id="signature-template-editor" class="signature-editor mt-2"><div data-editor-target></div></div>
                             <button type="button" @click="openImageImportDialog()" :disabled="isViewingHistoricalVersion" class="osw-signature-mobile-import mt-2 bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-3 py-2 rounded text-sm font-medium">Import Image from URL</button>
                             <p class="mt-2 text-xs text-gray-500">Paste or drop PNG, JPEG, WebP or GIF images (6 MiB by default; up to 12 MiB if enabled in Branding).</p>
-                            <div x-data="htmlEditorToggle" class="mt-3">
-                                <button type="button" @click="showHtml = !showHtml" class="text-sm text-gray-400 hover:text-white">Advanced: Edit Raw HTML</button>
-                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" x-show="showHtml" x-cloak rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
+                            <div class="mt-3">
+                                <textarea id="signature-html-source" x-ref="signatureHtmlTemplate" x-model="form.html_content" @input="scheduleTemplateValidation(form.html_content)" :disabled="isViewingHistoricalVersion" hidden rows="9" maxlength="65536" class="mt-2 w-full bg-gray-950 border border-gray-600 rounded px-3 py-2 text-green-300 font-mono text-xs" placeholder="Enter signature HTML"></textarea>
                             </div>
                             <div id="signature-template-validation" x-show="templateValidationError" x-cloak role="alert" class="mt-3 rounded border border-red-700 bg-red-950/70 px-3 py-3 text-red-200">
                                 <p class="font-semibold text-sm" x-text="templateValidationError ? templateValidationError.title : ''"></p>
@@ -1533,7 +1532,7 @@
                                 </div>
                             </div>
                             <div class="relative p-4 bg-gray-900" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
-                                <div id="admin-rich-editor-lock" class="hidden absolute inset-4 z-20 bg-gray-900/95 backdrop-blur flex flex-col items-center justify-center text-center rounded shadow-lg border border-gray-700">
+                                <div id="admin-rich-editor-lock" class="hidden text-sm">
                                     <svg class="w-10 h-10 text-yellow-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
                                     <h3 class="text-lg font-bold text-white">Advanced Layout Detected</h3>
                                     <p class="text-sm text-gray-300 mt-1 max-w-sm">This signature contains Outlook-specific markup that cannot be safely edited visually.</p>
@@ -1541,9 +1540,8 @@
                                 <div id="admin-rich-editor" class="osw-editor-host"><div data-editor-target></div></div>
                                 <button type="button" class="osw-editor-import-fallback mt-2 text-sm" @click="$dispatch('osw-open-override-image-import', {target: 'admin'})">Import image from URL</button>
                             </div>
-                            <div x-data="htmlEditorToggle" class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
+                            <div class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
-                                    <button @click="showHtml = !showHtml" class="text-sm font-medium text-gray-400 hover:text-white flex items-center gap-2 transition-colors"><svg class="w-4 h-4 transition-transform duration-200" :class="showHtml ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>Advanced: Edit Raw HTML</button>
                                     <div class="flex gap-2">
                                         <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
@@ -1551,7 +1549,7 @@
                                         <button @click="previewAdminSignature(editingUserEmail)" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Live Preview</button>
                                     </div>
                                 </div>
-                                <div x-show="showHtml" x-cloak class="px-4 pb-4"><textarea id="admin-raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
+                                <div class="px-4 pb-4"><textarea hidden id="admin-raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
 <div id="admin-outlook-markup-warning" class="hidden mt-2 rounded border border-amber-700 bg-amber-950/40 p-3 text-sm text-amber-200" role="alert">Outlook-specific conditional comments or VML were detected. The original HTML is preserved, but these elements are removed from previews and outgoing signatures.</div></div>
                             </div>
                         </div>
@@ -1696,12 +1694,18 @@
     </div>
 
     <div x-data="previewModal" 
-         @open-preview.window="open($event)" @osw-email-zoom-change.window="refreshZoom()" x-show="show" x-cloak class="osw-modal-root osw-modal-root--preview">
+         @open-preview.window="open($event)" @opensigweave-theme-change.window="refreshZoom()" @osw-email-zoom-change.window="refreshZoom()" x-show="show" x-cloak class="osw-modal-root osw-modal-root--preview">
         <div class="osw-modal-placement">
             
             <div role="dialog" aria-modal="true" aria-label="Live signature preview" class="osw-modal-shell osw-modal-width-email-preview">
                 <div class="osw-modal-header">
                     <h3 class="text-lg font-bold text-white">Live Signature Preview</h3>
+                    <select aria-label="Preview theme" id="preview-theme" @change="refreshZoom()" class="rounded text-sm">
+                        <option value="">☀ / ☾ Portal</option>
+                        <option value="light">☀ Light</option>
+                        <option value="dark">☾ Dark simulation</option>
+                    </select>
+                    <span id="preview-simulation" class="text-xs" hidden>Dark mode simulation</span>
                     <button type="button" data-osw-dialog-close aria-label="Close dialog" class="osw-modal-dismiss"><svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
                 </div>
                 <div class="osw-modal-body"><div class="osw-email-preview-scrollport" role="region" aria-label="Signature preview canvas" tabindex="0"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame bg-white border-0"></iframe></div></div><div class="osw-modal-footer">

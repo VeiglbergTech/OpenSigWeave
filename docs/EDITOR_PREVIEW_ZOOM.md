@@ -5,6 +5,12 @@ the isolated preview dialog. Both surfaces use the same screen-only
 `static/css/email-canvas.css` to align default fonts, padding, colors and
 visual size. The canvas is no longer fixed at 720 CSS pixels.
 
+Each editor and the preview follow the portal until you choose Light or
+Dark in that toolbar or preview header. Select Follow portal (Portal in the
+preview) to resume automatic changes. Overrides last for the mounted view.
+Dark preview simulates a dark background and default text. Authored colors
+are retained, and mail clients may apply their own transformations.
+
 ## Why 100% calibration is necessary
 
 Desktop browser zoom scales every CSS pixel, including explicit `px` or
@@ -38,7 +44,7 @@ dimensions and server rendering.
 
 ## Acceptance checks
 
-- At wide desktop widths, the white editor fills the HTML-template panel and
+- At wide desktop widths, the editor canvas fills the HTML-template panel and
   the preview uses the same content width. The floating editor and preview
   dialogs use a viewport-relative width (`96vw`) without a hard `rem` cap.
   The editor dialog uses a viewport-relative height (`94dvh`) with safe

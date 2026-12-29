@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const fs = require("node:fs");
+const { checkEditorModes, checkSourceFidelity } = require("./editor_modes.cjs");
 
 const baseURL = "http://localhost:8085";
 const email = process.env.BROWSER_TEST_EMAIL;
@@ -584,6 +585,7 @@ async function main() {
     await assertThemePalette("personal dark");
     await captureTheme("personal-dark");
 
+    await checkEditorModes(page, "user-rich-editor", "raw-html-editor");
     await personalEditor.fill("CSP editor smoke");
     await personalEditor.press("Control+A");
     // Use CKEditor's keyboard shortcut instead of a localized toolbar label.
@@ -660,6 +662,7 @@ async function main() {
       untouched: true, reset: true, silentLoad: true, edited: true
     }, "source-preserving adapter must distinguish reloads from real CKEditor edits");
 
+    await checkSourceFidelity(page);
     checkpoint("personal editor: complete");
     const personal = await page.request.get(baseURL + "/api/my-signature", { timeout: 15000 });
     assert.equal(personal.status(), 200, "mapped User role can load personal signature");
@@ -1362,6 +1365,14 @@ async function main() {
     await validationAlert.getByText("Invalid template block", { exact: true }).waitFor({ state: "visible" });
     await signatureCreateEditor.fill("{{ first_name }}");
     await validationAlert.waitFor({ state: "hidden" });
+    const createSource = signatureDialog.getByRole("button", { name: "Source", exact: true });
+    await createSource.click();
+    const createSourceField = signatureDialog.locator(".ck-source-editing-area textarea");
+    await createSourceField.fill("<p>{{ first_name )) }}</p>");
+    await validationAlert.getByText("Invalid placeholder syntax", { exact: true }).waitFor();
+    await createSourceField.fill("<p>{{ first_name }}</p>");
+    await validationAlert.waitFor({ state: "hidden" });
+    await createSource.click();
     await signatureCreateEditor.fill("Browser smoke version 1");
     await signatureCreateEditor.press("Control+A");
     await fontFamilyControl.fill("Camb");
@@ -1421,6 +1432,13 @@ async function main() {
       "font family input must reflect the selected formatting");
     assert.match(await fontSizeControl.inputValue(), /17\.5/i,
       "plain size input must reflect the selected custom decimal value");
+    await checkEditorModes(page, "signature-template-editor", "signature-html-source");
+    const catalogEditor = page.locator("#signature-template-editor");
+    const sourceButton = catalogEditor.getByRole("button", { name: "Source", exact: true });
+    await sourceButton.click();
+    const exactDraft = completedFontFormatting.replace("Browser smoke version 1", "Browser smoke version 1 &amp; source");
+    assert.notEqual(exactDraft, completedFontFormatting);
+    await catalogEditor.locator(".ck-source-editing-area textarea").fill(exactDraft);
     await signaturePanel.getByRole("button", { name: "Save Signature", exact: true }).click();
 
     const signatureRow = signaturePanel.locator("tbody tr").filter({ hasText: "Browser Smoke Signature" });
@@ -1469,6 +1487,8 @@ async function main() {
     assert.match(await signatureEditEditor.innerHTML(), /Browser smoke version 1/,
       "editing an existing signature must load the latest stored HTML version");
     const reloadedHtml = await signaturePanel.locator("#signature-html-source").inputValue();
+    assert.equal(reloadedHtml, exactDraft, "saving in source mode must preserve exact spelling");
+    assert.equal(await catalogEditor.locator(".ck-source-editing-area").count(), 0);
     assert.match(reloadedHtml, /font-family:\s*Cambria/i,
       "the stored font family must survive closing and reopening the signature editor");
     assert.match(reloadedHtml, /font-size:\s*17\.5pt/i,
@@ -1511,10 +1531,31 @@ async function main() {
     const signaturePreviewModal = page.locator('[x-data="previewModal"]');
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("open-preview", {
-        detail: { html: "<p>Browser smoke preview overlay</p>" + document.querySelector("#signature-html-source").value, rendered: true }
+        detail: { html: '<p>Browser smoke preview overlay</p><span style="color:#123456;background:#fedcba">Authored</span>' + document.querySelector("#signature-html-source").value, rendered: true }
       }));
     });
     await signaturePreviewModal.waitFor({ state: "visible" });
+    const frame = page.locator("#signature-preview-frame");
+    const previewTheme = page.locator("#preview-theme");
+    const editorTheme = await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme");
+    for (const mode of ["dark", "light"]) {
+      await previewTheme.selectOption(mode);
+      await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
+        .srcdoc.includes('data-preview-theme="' + value + '"'), mode);
+      const canvas = page.frameLocator("#signature-preview-frame").locator('html[data-preview-theme="' + mode + '"] body');
+      assert.equal(await canvas.evaluate(el => getComputedStyle(el).backgroundColor),
+        mode === "dark" ? "rgb(23, 23, 25)" : "rgb(255, 255, 255)");
+      assert.deepEqual(await canvas.getByText("Authored", { exact: true }).evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+      }), ["rgb(18, 52, 86)", "rgb(254, 220, 186)"]);
+      assert.equal(await frame.getAttribute("sandbox"), "");
+      assert.equal(await frame.evaluate(el => el.contentDocument), null);
+      assert.equal(await page.locator("#preview-simulation").isVisible(), mode === "dark");
+      assert.equal(await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme"), editorTheme);
+      assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml);
+    }
+    await previewTheme.selectOption("");
     const previewLayering = await page.evaluate(() => {
       const preview = document.querySelector('[x-data="previewModal"]');
       const editor = document.querySelector('[x-data="signatureManager"] [x-show="editing"][role="dialog"]');
@@ -1919,6 +1960,7 @@ async function main() {
       "previewing an old version must lock the editor against accidental edits");
     assert.equal(await signatureDialog.locator("#signature-html-source").isDisabled(), true,
       "historical source HTML must also be locked");
+    await checkEditorModes(page, "signature-template-editor", "signature-html-source", true);
     const historicalStatus = signatureDialog.getByText("Previewing", { exact: false });
     await historicalStatus.waitFor();
     assert.match(await historicalStatus.innerText(), /v1\s*\(current:\s*v3\)/i,
@@ -3081,6 +3123,7 @@ async function main() {
     await adminFontFamily.press("Escape");
     assert.equal(await adminFontList.isVisible(), false,
       "Escape must close the font menu without closing domain settings");
+    await checkEditorModes(page, "admin-rich-editor", "admin-raw-html-editor");
     await adminEditor.fill("Administrator user override");
     await adminEditor.press("Control+A");
     await adminEditor.press("Control+B");

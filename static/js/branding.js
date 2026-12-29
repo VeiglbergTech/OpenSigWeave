@@ -34,6 +34,9 @@ document.addEventListener("DOMContentLoaded", () => {
         const action = shadeFor(rgb, [255, 255, 255], 0);
         root.style.setProperty("--osw-action-accent", toHex(action));
         root.style.setProperty("--osw-action-hover", toHex(action.map(channel => channel * 0.84)));
+        // An editor can use either raised panel regardless of portal mode.
+        root.style.setProperty("--osw-editor-dark-accent", toHex(shadeFor(rgb, [41, 41, 47], 255)));
+        root.style.setProperty("--osw-editor-light-accent", toHex(shadeFor(rgb, [233, 238, 245], 0)));
         const surface = styles.getPropertyValue("--osw-surface-raised").trim();
         if (colorPattern.test(surface)) {
             const towards = root.dataset.theme === "light" ? 0 : 255;
