@@ -59,6 +59,10 @@ class Refused(Exception):
     pass
 
 
+class BackupApprovalRequired(Refused):
+    pass
+
+
 def _compose_debug_redact(value):
     """Bound and redact a local-only Compose/Rspamd diagnostic string."""
     if isinstance(value, bytes):
@@ -527,9 +531,9 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
         # the generation, both reference binds and the masked plugin first.
         if (COMPOSE_OPERATION == "update" and not os.path.lexists(life.journal)
                 and life.read("reference") == STOCK_REFERENCE):
-            require(not life.paths["reference"].lstat().st_mode & 0o022,
-                    "Unsafe Mailcow reference permissions for recovery")
-            life.restore_reference = True
+            metadata = life.reference_metadata()
+            require(life.stock_reference_metadata in (None, metadata), "Mailcow reference metadata changed")
+            life.stock_reference_metadata = metadata
         life.verify(state, credentials)
         effective = life._last_effective_compose
         require(isinstance(effective, dict) and isinstance(effective.get("name"), str),
@@ -560,7 +564,7 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
                 and type(live_mount.get("RW")) is bool
                 and live_mount["RW"] == (not compose_mount.get("read_only", False)),
                 "Unexpected live Rspamd plugin parent bind")
-        if life.restore_reference:
+        if life.stock_reference_metadata:
             local = "/etc/rspamd/rspamd.conf.local"
             source = str(life.paths["reference"])
             configured = [m for m in service["volumes"] if m.get("target") == local]
@@ -575,6 +579,8 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
             require(digest == [sha(STOCK_REFERENCE).encode(), local.encode()],
                     "Live Rspamd reference differs from Mailcow stock file")
         return True
+    except BackupApprovalRequired:
+        raise
     except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
 
@@ -1370,7 +1376,8 @@ class Lifecycle:
         self.journal = self.store / "transaction.json"
         self.worker = None
         self._last_effective_compose = None
-        self.restore_reference = False
+        self.stock_reference_metadata = None
+        self.trust_mailcow_restic = False
         self._warned_rspamd_version = False
         self.runtime_cache = self.store / "policy/runtime"
         self.runtime_heartbeat = self.runtime_cache / "heartbeat.json"
@@ -1711,9 +1718,20 @@ class Lifecycle:
         if os.path.lexists(self.runtime_cache):
             self.runtime_cache.rmdir()
 
+    def reference_metadata(self):
+        path = self.paths["reference"]
+        info = path.lstat()
+        mode = stat.S_IMODE(info.st_mode)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and mode in (0o644, 0o664)
+                and (info.st_uid == OWNER or (info.st_uid, info.st_gid) ==
+                     (host_worker_uid(self.worker), host_worker_gid(self.worker))),
+                "Unsafe Mailcow reference metadata")
+        return {"uid": info.st_uid, "gid": info.st_gid, "mode": mode,
+                "acl": _legacy_acl_metadata(path, "file")["access_acl"]}
+
     def reference(self, active):
         data = self.read("reference") or b""
-        if active and self.restore_reference:
+        if active and self.stock_reference_metadata:
             require(data == STOCK_REFERENCE, "Rspamd reference changed during preflight")
             return data
         require(data.count(REF) == (1 if active else 0), "Changed or missing managed Rspamd reference")
@@ -1768,6 +1786,10 @@ class Lifecycle:
                     require(isinstance(target, str) and target.startswith("/") and ".." not in Path(target).parts, "Invalid bind target")
                     source_path = Path(source).resolve()
                     if service_name == "restic-mailcow" and source == str(self.root) and target == "/mailcow/install":
+                        if not self.trust_mailcow_restic:
+                            raise BackupApprovalRequired(
+                                "Mailcow Restic can read protected adapter data; explicit administrator approval "
+                                "required before using --trust-mailcow-restic")
                         verify_mailcow_backup(self.root, value["name"], spec, mount)
                         continue
                     require(not (source_path == self.store or source_path in self.store.parents or self.store in source_path.parents),
@@ -1893,12 +1915,16 @@ class Lifecycle:
         rows = {}
         for name, data in changes.items():
             before = self.read(name)
-            if name == "reference" and self.restore_reference:
+            if name == "reference" and self.stock_reference_metadata:
                 require(before == STOCK_REFERENCE and data == STOCK_REFERENCE + REF,
                         "Rspamd reference changed before transaction")
             mode = stat.S_IMODE(self.paths[name].stat().st_mode) if before is not None else self.mode(name)
             if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
                 row = {"before": encoded(before), "after": encoded(data), "mode": mode}
+                if name == "reference" and self.stock_reference_metadata:
+                    require(self.reference_metadata() == self.stock_reference_metadata,
+                            "Mailcow reference metadata changed before transaction")
+                    row["reference_metadata"] = self.stock_reference_metadata
                 if name == "override" and before is not None:
                     # Preserve host metadata if this transaction removes the
                     # override before an interrupted rollback has to recreate it.
@@ -1923,6 +1949,9 @@ class Lifecycle:
                 if name == "override" and "override_metadata" in row:
                     require(_override_metadata(self.paths[name]) == row["override_metadata"],
                             "Mailcow Compose override metadata changed during transaction")
+                if name == "reference" and "reference_metadata" in row:
+                    require(self.reference_metadata() == row["reference_metadata"],
+                            "Mailcow reference metadata changed during transaction")
                 self.put(name, changes[name], row["mode"] if name in ("reference", "override") else None,
                          override_metadata=row.get("override_metadata") if name == "override" else None)
             if new_active:
@@ -1965,6 +1994,7 @@ class Lifecycle:
         for name, row in record["rows"].items():
             require(name in self.paths and isinstance(row, dict)
                     and (set(row) == {"before", "after", "mode"}
+                         or (name == "reference" and set(row) == {"before", "after", "mode", "reference_metadata"})
                          or (name == "override" and set(row) == {"before", "after", "mode", "override_metadata"})),
                     "Unknown or invalid recovery target")
             old = None if row["before"] is None else base64.b64decode(row["before"], validate=True)
@@ -2000,7 +2030,15 @@ class Lifecycle:
                         expected_acl=override_metadata.get("access_acl") if isinstance(override_metadata, dict) else "verified_acl",
                         actual_acl=_permission_acl_value(path, "system.posix_acl_access") if info is not None else None,
                         detail="Compose override ownership or ACL differs from the transaction record"))
-            if name == "reference" and migration_record is not None:
+            if name == "reference" and "reference_metadata" in row:
+                # The stock reset may retain Mailcow's worker-owned 0664
+                # file. Never generalize that mode to other journal rows.
+                require(migration_record is None and record["old_active"] and record["new_active"]
+                        and record["recreate"] and old == STOCK_REFERENCE and new == STOCK_REFERENCE + REF
+                        and mode_valid and actual_mode == row["mode"]
+                        and self.reference_metadata() == row["reference_metadata"],
+                        "Mailcow reference ownership, mode or ACL differs from the transaction record")
+            elif name == "reference" and migration_record is not None:
                 expected_mode = migration_record.get("reference_mode")
                 worker = migration_record.get("worker")
                 mapped_uid = host_worker_uid(worker) if isinstance(worker, dict) else None
@@ -2032,9 +2070,8 @@ class Lifecycle:
                         expected_gid=expected_gid, actual_gid=actual_gid,
                         expected_acl=expected_acl, actual_acl=actual_acl,
                         detail="Migration reference mode, mapped owner, or ACL differs from verified legacy metadata"))
-            # Mailcow's canonical Compose override is the sole host-file
-            # exception: its established 0664 mode is accepted exactly, while
-            # world-write and group-write on every other target remain denied.
+            # Outside the verified reference cases above, only the canonical
+            # Compose override may retain Mailcow's established 0664 mode.
             elif (not mode_valid
                   or (row["mode"] & 0o022 and not (name == "override" and row["mode"] == 0o664))
                   or actual_mode_unsafe):
@@ -3768,6 +3805,8 @@ def parse(argv):
     parser.add_argument("--engine-version")
     parser.add_argument("--script-sha256")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--trust-mailcow-restic", action="store_true",
+                        help="Authorize the verified Mailcow Restic backup to read protected data for this operation")
     parser.add_argument("--debug-compose", action="store_true",
                         help="Print bounded, redacted Compose and Rspamd stderr diagnostics after a failure")
     args = parser.parse_args(argv)
@@ -3804,6 +3843,7 @@ def main(script, argv):
     trusted_directory(root)
     trusted_directory(root / "data/conf")
     life = Lifecycle(root)
+    life.trust_mailcow_restic = args.trust_mailcow_restic
     with contextlib.ExitStack() as stack:
         lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         stack.callback(os.close, lock)
@@ -4052,7 +4092,7 @@ def main(script, argv):
         if same:
             files = life.files("active")
             target = manifest
-            if args.action == "update" and active and not life.restore_reference:
+            if args.action == "update" and active and not life.stock_reference_metadata:
                 # A no-op update still proves the installed controller, and
                 # must not turn a deferred preflight into an implicit bypass.
                 life.verify_live(life.config(True), True)
@@ -4085,7 +4125,7 @@ def main(script, argv):
         # Restoring the include changes the effective runtime even for an
         # identical software generation. Activation must qualify it in full.
         recreate = (repairing or not active or not same or desired != settings
-                    or installed != state or life.restore_reference)
+                    or installed != state or life.stock_reference_metadata is not None)
         life.transaction(changes, active, True, recreate)
         report_action(args.action, installed, target, desired, credentials, policy, "success")
         print("Adapter repaired; SMTP unverified" if repairing else "Adapter configuration applied; SMTP unverified")

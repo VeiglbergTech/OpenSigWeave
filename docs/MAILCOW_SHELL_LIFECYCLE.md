@@ -68,6 +68,89 @@ no-echo terminal cannot be opened. `--registration-token-stdin` and
 Exit code 4 means an operation was refused or failed; no success is claimed.
 Argument syntax errors use the parser's exit code 2.
 
+### Beta acceptance for a reset Mailcow reference (#165)
+
+On the affected schema-2 installation the preflight refusal came from
+`Lifecycle.reference`. The host and container both had Mailcow's exact
+20-byte `# rspamd.conf.local` file with a final newline, so the count of
+managed includes was zero. The placeholder verifier treated the failed
+integrity check as an unverified legacy path. The file reset's origin is
+unknown. Mailcow's separate Restic root bind also conflicts with the
+private-storage guard.
+
+Only `update` can restore that exact stock reference on an otherwise
+verified active installation with the verified plugin placeholder. The
+host and running container must agree on the reference bind and contents.
+The transaction records the reference owner, group, mode and access ACL.
+The adapter recreates and fully qualifies Rspamd even for unchanged
+software. Other reference edits, invalid generations and unverified
+mounts still block recovery. Preserve the journal on any rollback refusal.
+
+**Stop without explicit administrator approval for Restic.** Read-only
+access to the whole project can expose credentials, policy and backups.
+The flag `--trust-mailcow-restic` records the operator's decision for one
+invocation only. It never grants a mount or changes backup settings. It
+requires the existing running Mailcow Restic service and the reviewed
+`ghcr.io/mailcow/restic:nightly-09112026` image, its stock command and
+the single read-only project bind at `/mailcow/install` in both Compose
+and Docker. Different images and layouts require separate review. This
+exception does not apply to a legacy migration.
+
+1. Wait for verified dev CI and automatic Beta promotion. Confirm that
+   the Engine's eligible Beta manifest includes this change. Schedule a
+   maintenance window and verify a restorable protected backup. Record
+   the approved source commit and script hash. Keep the original placeholder.
+2. On the Mailcow host capture the following baseline locally. Do not
+   publish configuration, ACL identities, credentials or message contents.
+
+   ```bash
+   cd /opt/mailcow-dockerized
+   p=data/conf/rspamd/plugins.d/opensigweave.lua
+   r=data/conf/rspamd/rspamd.conf.local
+   sudo stat -c '%i %u:%g %a %s %h %Y %Z' "$p" "$r"
+   sudo getfacl -ncp "$p" "$r" | sha256sum
+   sudo sha256sum osw-adapter.sh "$r"
+   sudo docker compose config --quiet
+   ```
+
+3. Copy a fresh **Update** block from the verified Beta Engine. After
+   administrator approval only, append `--trust-mailcow-restic` to the
+   adapter's `update --root /opt/mailcow-dockerized` arguments before the
+   semicolon. Preserve the pinned URL, hash, size and shell checks. Stop
+   on any error. The previously installed updater cannot repair this case.
+4. Run each command below only after the previous one succeeds. Repeat
+   the baseline. Require unchanged placeholder inode and metadata, unchanged
+   ACL digest and reference ownership/mode, exactly one include, the expected
+   active content and rollback generation, and no transaction journal.
+
+   ```bash
+   sudo ./osw-adapter.sh verify --trust-mailcow-restic
+   sudo ./osw-adapter.sh update --trust-mailcow-restic
+   sudo ./osw-adapter.sh sync --trust-mailcow-restic
+   sudo ./osw-adapter.sh verify --trust-mailcow-restic
+   sudo test ! -e data/conf/osw-adapter/transaction.json
+   sudo grep -Fxc '.include(try=false) "/etc/osw-adapter/opensigweave.conf"' "$r"
+   sudo docker compose exec -T rspamd-mailcow rspamadm configtest
+   sudo docker compose exec -T rspamd-mailcow rspamadm configdump -m
+   ```
+
+5. Confirm the module is enabled, the controller heartbeat is fresh and
+   the Engine acknowledges the expected policy version after three configured
+   intervals. From the approved checkout use authorized disposable accounts
+   and a controlled external recipient. The probe prompts for the password.
+
+   ```bash
+   python3 scripts/probe_mailcow_submission.py --host "$SMTP_HOST" --port 587 \
+     --tls starttls --sender "$TEST_SENDER" --username "$TEST_LOGIN" \
+     --recipient "$TEST_RECIPIENT" --expect accepted --confirm-isolated-test
+   ```
+
+6. Require SMTP 250, delivery, exactly one expected signature and
+   recipient-side `Authentication-Results` with `dkim=pass` for the expected
+   signing domain. Repeat with HTML and inline images. Record UTC time,
+   revisions, test ID, sanitized pass/fail results and policy/health evidence.
+   Keep #165 open and Stable blocked until the affected host passes.
+
 ## Local ownership and transactions
 
 All durable state except necessary references and the root management
