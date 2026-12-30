@@ -1169,7 +1169,7 @@ async function main() {
     const importedHtml = await page.locator("#signature-html-source").inputValue();
     assert.equal(importedHtml, adversarialHtmlImport,
       "uploaded HTML must remain exact source text for lossless SourceEditing review");
-    await signatureDialog.getByRole("button", { name: "Source", exact: true }).click();
+    await signatureDialog.getByRole("button", { name: "Raw HTML", exact: true }).click();
     assert.equal(await signatureDialog.locator(".ck-source-editing-area textarea").inputValue(), adversarialHtmlImport,
       "SourceEditing must expose adversarial uploads as inert, exact text");
     await catalogHtmlImport.setInputFiles({
