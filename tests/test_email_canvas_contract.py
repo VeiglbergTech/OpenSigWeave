@@ -75,10 +75,10 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn('cycleThemePreference()', preview)
         self.assertEqual(template.count('id="preview-theme-cycle"'), 1)
         self.assertIn(':aria-label="themeControlLabel"', template)
-        self.assertIn(':title="themeControlLabel"', template)
+        preview_control = template.split('id="preview-theme-cycle"', 1)[1].split('</button>', 1)[0]
+        self.assertNotIn("title=", preview_control)
+        self.assertIn('class="osw-preview-theme-glyph" :data-theme-icon="themePreference"', template)
         self.assertIn('@click="cycleThemePreference()"', template)
-        for mode in ("system", "light", "dark"):
-            self.assertIn(f'x-show="themePreference === \'{mode}\'"', template)
         self.assertNotIn('<select aria-label="Preview theme"', template)
         self.assertNotIn('id="preview-save"', template)
         self.assertIn("this.themePreference", preview)

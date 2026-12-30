@@ -52,6 +52,15 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn('osw-editor-theme-cycle osw-editor-theme-cycle--', EDITOR)
         self.assertNotIn("isToggleable: true", EDITOR)
         self.assertIn(".ck-button.osw-editor-theme-cycle", CSS)
+        self.assertIn(".ck-button.osw-editor-theme-cycle::before", CSS)
+        self.assertIn("width: 1.125rem", CSS)
+        self.assertIn("height: 1.125rem", CSS)
+        self.assertIn("background-color: currentColor", CSS)
+        for icon in ("contrast", "sun", "moon"):
+            local_mask = f'url("../vendor/tabler-icons/{icon}.svg")'
+            self.assertIn(f"\n    mask-image: {local_mask};", CSS)
+            self.assertIn(f"\n    -webkit-mask-image: {local_mask};", CSS)
+        self.assertNotIn("tabler-icons.com", CSS)
         self.assertIn(".osw-rich-editor .ck-toolbar__spacer", CSS)
         self.assertIn("flex: 1 1 1.5rem", CSS)
         rule = CSS.split(".osw-rich-editor .ck-toolbar__items {", 1)[1].split("}", 1)[0]
@@ -124,14 +133,31 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         for label in ("Follow OSW theme", "Light mode", "Dark mode"):
             self.assertIn(f'"{label}"', EDITOR)
             self.assertIn(f'"{label}"', PORTAL)
-        self.assertIn('withText: false, tooltip: true', EDITOR)
+        self.assertIn('withText: false, tooltip: false', EDITOR)
         self.assertIn('id="preview-theme-cycle"', HTML)
         self.assertIn(':aria-label="themeControlLabel"', HTML)
-        self.assertIn(':title="themeControlLabel"', HTML)
+        preview_control = HTML.split('id="preview-theme-cycle"', 1)[1].split('</button>', 1)[0]
+        self.assertNotIn("title=", preview_control)
         self.assertIn('@click="cycleThemePreference()"', HTML)
         self.assertEqual(HTML.count('id="preview-theme-cycle"'), 1)
-        self.assertNotIn('data-preview-theme-mode=', HTML)
+        self.assertIn('class="osw-preview-theme-glyph" :data-theme-icon="themePreference"', HTML)
+        self.assertNotIn('title="Theme:', HTML)
         self.assertNotIn('<select aria-label="Preview theme"', HTML)
+
+    def test_tabler_theme_icons_are_locally_vendored_with_the_upstream_license(self):
+        vendor = ROOT / "static/vendor/tabler-icons"
+        assets = {path.name for path in vendor.glob("*.svg")}
+        self.assertEqual(assets, {"contrast.svg", "sun.svg", "moon.svg"})
+        for name in assets:
+            svg = (vendor / name).read_text(encoding="utf-8")
+            self.assertIn('viewBox="0 0 24 24"', svg)
+            self.assertIn('stroke="currentColor"', svg)
+            self.assertIn('stroke-width="1.8"', svg)
+            self.assertNotIn("https://", svg)
+        license_text = (vendor / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", license_text)
+        self.assertIn("Copyright (c) 2020-2026 Paweł Kuna", license_text)
+        self.assertIn("Tabler Icons v3.64.0", (ROOT / "static/vendor/THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

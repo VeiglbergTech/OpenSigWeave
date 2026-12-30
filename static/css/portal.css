@@ -597,9 +597,37 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
     justify-content: center;
     padding: .45rem;
 }
-.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-cycle svg {
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-cycle::before {
+    content: "";
+}
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-cycle::before,
+.osw-preview-theme-glyph {
+    display: block;
     width: 1.125rem;
     height: 1.125rem;
+    flex: 0 0 1.125rem;
+    background-color: currentColor;
+    mask-position: center;
+    mask-repeat: no-repeat;
+    mask-size: contain;
+    -webkit-mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    -webkit-mask-size: contain;
+}
+.osw-editor-theme-cycle--system::before,
+.osw-preview-theme-glyph[data-theme-icon="system"] {
+    mask-image: url("../vendor/tabler-icons/contrast.svg");
+    -webkit-mask-image: url("../vendor/tabler-icons/contrast.svg");
+}
+.osw-editor-theme-cycle--light::before,
+.osw-preview-theme-glyph[data-theme-icon="light"] {
+    mask-image: url("../vendor/tabler-icons/sun.svg");
+    -webkit-mask-image: url("../vendor/tabler-icons/sun.svg");
+}
+.osw-editor-theme-cycle--dark::before,
+.osw-preview-theme-glyph[data-theme-icon="dark"] {
+    mask-image: url("../vendor/tabler-icons/moon.svg");
+    -webkit-mask-image: url("../vendor/tabler-icons/moon.svg");
 }
 .osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-cycle:focus-visible {
     outline: 2px solid var(--osw-focus);
@@ -625,7 +653,6 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
     background: var(--osw-panel-raised);
     cursor: pointer;
 }
-.osw-preview-theme-control svg { width: 1.125rem; height: 1.125rem; }
 .osw-preview-theme-control:hover {
     border-color: var(--osw-ui-accent);
     box-shadow: inset 0 0 0 1px var(--osw-ui-accent);

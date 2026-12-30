@@ -8,6 +8,7 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
   const themeButton = host.locator(".ck-button.osw-editor-theme-cycle");
   const modeNames = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
   const nextMode = { system: "light", light: "dark", dark: "system" };
+  const iconForMode = { system: "contrast", light: "sun", dark: "moon" };
   const modeLabel = mode => `Theme: ${modeNames[mode]}. Activate for ${modeNames[nextMode[mode]]}.`;
   const toggle = host.getByRole("button", { name: historical ? "Raw HTML" : "Source", exact: true });
   const field = host.locator(".ck-source-editing-area textarea");
@@ -38,13 +39,24 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
   const inspectTheme = async expectedMode => {
     const label = modeLabel(expectedMode);
     assert.equal(await themeButton.innerText(), "", "theme cycle must render only its icon");
-    assert.equal((await themeButton.locator(".ck-button__label").textContent()).trim(), label,
+    assert.equal(await themeButton.getAttribute("aria-label"), label,
       "theme cycle must expose its current state and next state to screen readers");
-    assert.equal(await themeButton.getAttribute("data-cke-tooltip-text"), label,
-      "theme cycle tooltip must describe the current and next state");
+    assert.equal(await themeButton.getAttribute("data-cke-tooltip-text"), null,
+      "theme cycle must not show a CKEditor tooltip");
+    assert.equal(await themeButton.getAttribute("title"), null,
+      "theme cycle must not expose a native tooltip");
     assert.equal(await themeButton.evaluate((button, value) =>
       button.classList.contains("osw-editor-theme-cycle--" + value), expectedMode), true,
       "theme cycle must expose the current icon state");
+    const iconStyle = await themeButton.evaluate(button => {
+      const style = getComputedStyle(button, "::before");
+      return { maskImage: style.maskImage || style.webkitMaskImage, width: style.width,
+        height: style.height, color: style.backgroundColor };
+    });
+    assert.ok(iconStyle.maskImage.includes(iconForMode[expectedMode] + ".svg"),
+      "theme cycle must use the matching locally hosted Tabler icon");
+    assert.deepEqual([iconStyle.width, iconStyle.height], ["18px", "18px"]);
+    assert.notEqual(iconStyle.color, "rgba(0, 0, 0, 0)");
     assert.equal(await themeButton.getAttribute("aria-pressed"), null,
       "a three-state control must not announce a binary pressed state");
     const effectiveTheme = expectedMode === "system" ? portal : expectedMode;
@@ -54,7 +66,6 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
     assert.equal(await field.evaluate(el => getComputedStyle(el).backgroundColor),
       effectiveTheme === "dark" ? "rgb(18, 18, 21)" : "rgb(255, 255, 255)");
   };
-  assert.equal(await themeButton.locator("svg").count(), 1);
   await inspectTheme(mode);
   for (let attempt = 0; mode !== "system" && attempt < 2; attempt++) {
     await themeButton.press("Enter");
