@@ -622,9 +622,9 @@ async function main() {
         });
         const peer = document.querySelector("#user-rich-editor .ck-editor");
         const own = [...document.querySelectorAll(".ck-editor")].find(candidate => candidate !== peer);
-        const lightTheme = own?.querySelector(".ck-button.osw-editor-theme-light");
-        if (!peer || !own || !lightTheme) throw new Error("Both shared editor surfaces must mount their theme controls.");
-        lightTheme.click();
+        const themeCycle = own?.querySelector(".ck-button.osw-editor-theme-cycle");
+        if (!peer || !own || !themeCycle) throw new Error("Both shared editor surfaces must mount their theme control.");
+        themeCycle.click();
         return {
           html: instance.getData(),
           peerTheme: peer?.dataset.editorTheme,
@@ -1597,33 +1597,49 @@ async function main() {
     await signaturePreviewModal.waitFor({ state: "visible" });
     const frame = page.locator("#signature-preview-frame");
     const previewTheme = page.locator("#preview-theme-controls");
+    const previewThemeButton = page.locator("#preview-theme-cycle");
     const editorTheme = await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme");
     assert.equal(await previewTheme.innerText(), "", "preview theme controls must show icons without text");
+    assert.equal(await previewTheme.getByRole("button").count(), 1,
+      "preview must have one three-state theme button");
     assert.equal(await signaturePreviewModal.getByRole("button", { name: /save/i }).count(), 0,
       "preview appearance must persist without an explicit Save button");
-    for (const [mode, label] of [
-      ["dark", "Dark preview theme simulation"], ["light", "Light preview theme"], ["system", "Follow OSW theme"]
-    ]) {
-      const control = previewTheme.getByRole("button", { name: label, exact: true });
-      assert.equal(await control.innerText(), "", label + " must render only its icon");
-      assert.equal(await control.getAttribute("title"), label);
-      await control.click();
+    const modeNames = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
+    const nextMode = { system: "light", light: "dark", dark: "system" };
+    const modeLabel = mode => `Theme: ${modeNames[mode]}. Activate for ${modeNames[nextMode[mode]]}.`;
+    const inspectPreviewTheme = async (mode, persisted = true) => {
+      const label = modeLabel(mode);
+      assert.equal(await previewThemeButton.innerText(), "", "preview theme cycle must render only its icon");
+      assert.equal(await previewThemeButton.getAttribute("aria-label"), label);
+      assert.equal(await previewThemeButton.getAttribute("title"), label,
+        "preview tooltip must describe the current state and next state");
+      assert.equal(await previewThemeButton.getAttribute("aria-pressed"), null,
+        "a three-state control must not announce a binary pressed state");
+      assert.equal(await previewThemeButton.locator("svg:visible").count(), 1,
+        "preview theme cycle must display only one icon");
+      assert.equal(await previewThemeButton.locator("svg:visible").getAttribute("data-theme-icon"), mode);
       const effectiveTheme = mode === "system"
         ? await page.locator("html").getAttribute("data-theme") : mode;
       await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
         .srcdoc.includes('data-preview-theme="' + value + '"'), effectiveTheme);
-      assert.equal(await control.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator("#preview-simulation").isVisible(), effectiveTheme === "dark");
       const storedTheme = await page.evaluate(() => localStorage.getItem("opensigweave.preview-theme.v1"));
-      assert.equal(storedTheme, mode, "theme changes must persist immediately in browser-local preferences");
+      if (persisted) assert.equal(storedTheme, mode, "preview theme cycle must persist immediately");
+      else assert.ok(storedTheme === null || storedTheme === "system", "Follow OSW theme must be the default");
       assert.equal(await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme"), editorTheme,
         "preview theme changes must not affect the independent editor theme");
       assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml,
         "preview appearance changes must not modify signature HTML");
+    };
+    await inspectPreviewTheme("system", false);
+    for (const [activation, mode] of [["Enter", "light"], ["Space", "dark"], ["click", "system"]]) {
+      if (activation === "click") await previewThemeButton.click();
+      else await previewThemeButton.press(activation);
+      await inspectPreviewTheme(mode);
     }
-    for (const mode of ["dark", "light"]) {
-      await previewTheme.getByRole("button", {
-        name: mode === "dark" ? "Dark preview theme simulation" : "Light preview theme", exact: true
-      }).click();
+    for (const [mode, clicks] of [["dark", 2], ["light", 2]]) {
+      for (let click = 0; click < clicks; click++) await previewThemeButton.click();
+      await inspectPreviewTheme(mode);
       await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
         .srcdoc.includes('data-preview-theme="' + value + '"'), mode);
       const canvas = page.frameLocator("#signature-preview-frame").locator('html[data-preview-theme="' + mode + '"] body');
@@ -1639,7 +1655,7 @@ async function main() {
       assert.equal(await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme"), editorTheme);
       assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml);
     }
-    await previewTheme.getByRole("button", { name: "Dark preview theme simulation", exact: true }).click();
+    await previewThemeButton.click();
     const restoredAppearanceContext = await browser.newContext({
       storageState: await page.context().storageState()
     });
@@ -1657,7 +1673,8 @@ async function main() {
       await restoredPreview.waitFor({ state: "visible" });
       await restoredAppearancePage.waitForFunction(() => document.querySelector("#signature-preview-frame")
         .srcdoc.includes('data-preview-theme="dark"')
-        && document.querySelector("#preview-theme-dark")?.getAttribute("aria-pressed") === "true");
+        && document.querySelector("#preview-theme-cycle")?.getAttribute("aria-label")
+          === "Theme: Dark mode. Activate for Follow OSW theme.");
       const restoredPreferences = await restoredAppearancePage.evaluate(() => ({
         theme: localStorage.getItem("opensigweave.preview-theme.v1"),
         zoomReference: Number(localStorage.getItem("opensigweave.email-canvas-reference-dpr.v1")),
@@ -1673,7 +1690,7 @@ async function main() {
     } finally {
       await restoredAppearanceContext.close();
     }
-    await previewTheme.getByRole("button", { name: "Follow OSW theme", exact: true }).click();
+    await previewThemeButton.click();
     const previewLayering = await page.evaluate(() => {
       const preview = document.querySelector('[x-data="previewModal"]');
       const editor = document.querySelector('[x-data="signatureManager"] [x-show="editing"][role="dialog"]');
@@ -3711,12 +3728,10 @@ async function main() {
         sourceAfterDivider: [...items.querySelectorAll(".ck-button")]
           .find(button => button.querySelector(".ck-button__label")?.textContent.trim() === "Source")
           ?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
-        themeButtonsAtRight: (() => {
-          const buttons = [...items.querySelectorAll(
-            ".ck-button.osw-editor-theme-follow, .ck-button.osw-editor-theme-light, .ck-button.osw-editor-theme-dark"
-          )];
-          return buttons.length === 3 && buttons[2] === items.lastElementChild
-            && buttons[2].getBoundingClientRect().right >= items.getBoundingClientRect().right - 20;
+        themeButtonAtRight: (() => {
+          const button = items.querySelector(".ck-button.osw-editor-theme-cycle");
+          return !!button && button === items.lastElementChild
+            && button.getBoundingClientRect().right >= items.getBoundingClientRect().right - 20;
         })(),
         fieldBounds: fields.map(field => {
           const rect = field.getBoundingClientRect();
@@ -3730,8 +3745,8 @@ async function main() {
       "personal CKEditor toolbar must wrap instead of clipping controls");
     assert.equal(responsiveEditor.sourceAfterDivider, true,
       "SourceEditing must remain after a divider on responsive toolbars");
-    assert.equal(responsiveEditor.themeButtonsAtRight, true,
-      "icon-only theme controls must remain at the right edge on responsive toolbars");
+    assert.equal(responsiveEditor.themeButtonAtRight, true,
+      "the icon-only theme cycle must remain at the right edge on responsive toolbars");
     assert.equal(responsiveEditor.fieldBounds.length, 2,
       "both shared font controls must be present in narrow user editor");
     assert.ok(responsiveEditor.fieldBounds.every(rect => rect.left >= -2

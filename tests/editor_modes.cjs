@@ -5,53 +5,71 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
   const host = page.locator("#" + hostId);
   const raw = page.locator("#" + rawId);
   const original = await raw.inputValue();
-  const themes = [
-    [host.getByRole("button", { name: "Follow OSW theme", exact: true }), "Follow OSW theme", "system"],
-    [host.getByRole("button", { name: "Light editor theme", exact: true }), "Light editor theme", "light"],
-    [host.getByRole("button", { name: "Dark editor theme", exact: true }), "Dark editor theme", "dark"]
-  ];
+  const themeButton = host.locator(".ck-button.osw-editor-theme-cycle");
+  const modeNames = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
+  const nextMode = { system: "light", light: "dark", dark: "system" };
+  const modeLabel = mode => `Theme: ${modeNames[mode]}. Activate for ${modeNames[nextMode[mode]]}.`;
   const toggle = host.getByRole("button", { name: historical ? "Raw HTML" : "Source", exact: true });
   const field = host.locator(".ck-source-editing-area textarea");
   const root = host.locator(".ck-editor[data-editor-theme]");
   const portal = await page.locator("html").getAttribute("data-theme");
-  assert.equal(await root.getAttribute("data-editor-theme"), portal);
-  for (const [button, label] of themes) {
-    assert.equal(await button.innerText(), "", label + " must render only its icon");
-    assert.equal((await button.locator(".ck-button__label").textContent()).trim(), label,
-      label + " must keep an accessible label for its icon-only control");
-  }
+  assert.equal(await themeButton.count(), 1, "each editor must have one theme cycle button");
   const toolbarLayout = await host.evaluate(el => {
     const toolbar = el.querySelector(".ck-toolbar__items");
     const source = [...(toolbar?.querySelectorAll(".ck-button") || [])]
       .find(button => button.querySelector(".ck-button__label")?.textContent.trim() === "Source");
     const spacer = toolbar?.querySelector(".ck-toolbar__spacer");
-    const themeButtons = [...(toolbar?.querySelectorAll(
-      ".ck-button.osw-editor-theme-follow, .ck-button.osw-editor-theme-light, .ck-button.osw-editor-theme-dark"
-    ) || [])];
+    const themeButton = toolbar?.querySelector(".ck-button.osw-editor-theme-cycle");
     return {
       sourceDivider: source?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
-      spacerBeforeThemes: !!spacer && themeButtons.every(button => spacer.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING),
-      themesLast: themeButtons.length === 3 && themeButtons[2] === toolbar.lastElementChild
+      spacerBeforeTheme: !!spacer && !!themeButton
+        && !!(spacer.compareDocumentPosition(themeButton) & Node.DOCUMENT_POSITION_FOLLOWING),
+      themeLast: !!themeButton && themeButton === toolbar.lastElementChild
     };
   });
   assert.equal(toolbarLayout.sourceDivider, true, "SourceEditing must start after a standard toolbar divider");
-  assert.equal(toolbarLayout.spacerBeforeThemes, true, "theme icons must follow the flexible toolbar spacer");
-  assert.equal(toolbarLayout.themesLast, true, "theme controls must sit at the far-right end of the toolbar");
+  assert.equal(toolbarLayout.spacerBeforeTheme, true, "theme cycle must follow the flexible toolbar spacer");
+  assert.equal(toolbarLayout.themeLast, true, "theme cycle must sit at the far-right end of the toolbar");
   await toggle.press("Enter");
   await field.waitFor();
   assert.equal(await field.inputValue(), original);
   assert.equal(await field.isEditable(), !historical);
-  for (const [button, _label, mode] of [themes[1], themes[2], themes[0]]) {
-    await button.press("Enter");
-    const effectiveTheme = mode === "system" ? portal : mode;
+  let mode = await page.evaluate(() => localStorage.getItem("opensigweave.signature-editor-theme.v1")) || "system";
+  const inspectTheme = async expectedMode => {
+    const label = modeLabel(expectedMode);
+    assert.equal(await themeButton.innerText(), "", "theme cycle must render only its icon");
+    assert.equal((await themeButton.locator(".ck-button__label").textContent()).trim(), label,
+      "theme cycle must expose its current state and next state to screen readers");
+    assert.equal(await themeButton.getAttribute("data-cke-tooltip-text"), label,
+      "theme cycle tooltip must describe the current and next state");
+    assert.equal(await themeButton.locator("svg").getAttribute("data-theme-icon"), expectedMode,
+      "theme cycle must display the icon for its current state");
+    assert.equal(await themeButton.getAttribute("aria-pressed"), null,
+      "a three-state control must not announce a binary pressed state");
+    const effectiveTheme = expectedMode === "system" ? portal : expectedMode;
     assert.equal(await root.getAttribute("data-editor-theme"), effectiveTheme);
-    assert.equal(await button.getAttribute("aria-pressed"), "true");
-    assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.signature-editor-theme.v1")), mode,
-      "editor theme choices must persist immediately");
     assert.equal(await page.locator("html").getAttribute("data-theme"), portal);
     assert.equal(await field.inputValue(), original);
     assert.equal(await field.evaluate(el => getComputedStyle(el).backgroundColor),
       effectiveTheme === "dark" ? "rgb(18, 18, 21)" : "rgb(255, 255, 255)");
+  };
+  assert.equal(await themeButton.locator("svg").count(), 1);
+  await inspectTheme(mode);
+  for (let attempt = 0; mode !== "system" && attempt < 2; attempt++) {
+    await themeButton.press("Enter");
+    mode = nextMode[mode];
+    assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.signature-editor-theme.v1")), mode,
+      "each keyboard activation must persist immediately");
+  }
+  assert.equal(mode, "system", "theme cycle must return to the default before exercising the full cycle");
+  await inspectTheme("system");
+  for (const [activation, next] of [["Enter", "light"], ["Space", "dark"], ["click", "system"]]) {
+    if (activation === "click") await themeButton.click();
+    else await themeButton.press(activation);
+    mode = next;
+    assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.signature-editor-theme.v1")), mode,
+      "editor theme cycle must persist immediately");
+    await inspectTheme(mode);
   }
   if (!historical) {
     const draft = original + "<p>{{unknown_field}}</p><!--[if mso]><v:rect/><![endif]-->";

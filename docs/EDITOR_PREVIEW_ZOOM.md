@@ -5,12 +5,14 @@ the isolated preview dialog. Both surfaces use the same screen-only
 `static/css/email-canvas.css` to align default fonts, padding, colors and
 visual size. The canvas is no longer fixed at 720 CSS pixels.
 
-Each editor and the preview has three icon-only theme controls: Sun selects
-Light, Moon selects Dark, and Sun/Moon follows the OSW theme. Follow OSW is the
-default. Accessible labels and tooltips name the controls. Editor and preview
-preferences are stored independently in browser localStorage and restored on
-the next page load. Changes apply immediately; there is no appearance Save
-action and these preferences never modify signature HTML.
+Each editor and the preview has one icon-only theme button. Each click cycles
+Sun/Moon (Follow OSW theme, the default), Sun (Light mode), Moon (Dark mode),
+then back to Follow OSW theme. Only the current state's icon is displayed. The
+accessible label and tooltip describe the current and next states. Editor and
+preview preferences are stored independently in browser localStorage and
+restored on the next page load. Changes apply and persist immediately; there
+is no appearance Save action and these preferences never modify signature
+HTML.
 
 Dark preview simulates a dark background and default text. Authored colors are
 retained, and mail clients may apply their own transformations. Preview width
