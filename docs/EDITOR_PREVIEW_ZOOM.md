@@ -5,11 +5,17 @@ the isolated preview dialog. Both surfaces use the same screen-only
 `static/css/email-canvas.css` to align default fonts, padding, colors and
 visual size. The canvas is no longer fixed at 720 CSS pixels.
 
-Each editor and the preview follow the portal until you choose Light or
-Dark in that toolbar or preview header. Select Follow portal (Portal in the
-preview) to resume automatic changes. Overrides last for the mounted view.
-Dark preview simulates a dark background and default text. Authored colors
-are retained, and mail clients may apply their own transformations.
+Each editor and the preview has three icon-only theme controls: Sun selects
+Light, Moon selects Dark, and Sun/Moon follows the OSW theme. Follow OSW is the
+default. Accessible labels and tooltips name the controls. Editor and preview
+preferences are stored independently in browser localStorage and restored on
+the next page load. Changes apply immediately; there is no appearance Save
+action and these preferences never modify signature HTML.
+
+Dark preview simulates a dark background and default text. Authored colors are
+retained, and mail clients may apply their own transformations. Preview width
+continues to follow the current responsive dialog; it has no separate viewport
+mode.
 
 ## Why 100% calibration is necessary
 
@@ -19,12 +25,13 @@ zoom, but also contains operating-system display scaling. The application
 cannot reliably read the **browser's 100% zoom level** independently.
 
 At **100% browser zoom**, click **Set 100% size reference** once in the
-signature editor or preview. OpenSigWeave saves the reference DPR in browser
-localStorage and applies a reciprocal CSS `zoom` **only to rendered signature
-content** in both surfaces. Menus, dialogs and buttons continue to follow
-normal browser zoom, and the canvas still uses all available container width.
-The reference is browser-local, not an account/server setting; recalibrate
-after moving to a monitor with different display scaling.
+signature editor or preview. OpenSigWeave immediately saves the reference DPR
+in browser localStorage and applies a reciprocal CSS `zoom` **only to rendered
+signature content** in both surfaces. The stored reference is restored on the
+next page load. Menus, dialogs and buttons continue to follow normal browser
+zoom, and the canvas still uses all available container width. The reference
+is browser-local, not an account/server setting; recalibrate after moving to a
+monitor with different display scaling.
 
 Without calibration the initial zoom in that browser session is treated as
 neutral; pixel-accurate sizing relative to the browser's real 100% zoom is

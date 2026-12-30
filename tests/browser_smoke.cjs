@@ -586,6 +586,12 @@ async function main() {
     await captureTheme("personal-dark");
 
     await checkEditorModes(page, "user-rich-editor", "raw-html-editor");
+    const personalHtmlImport = page.locator('input[data-osw-html-import-input="personal"]');
+    assert.equal(await personalHtmlImport.getAttribute("accept"), ".html,.htm,text/html");
+    await personalHtmlImport.setInputFiles({
+      name: "personal-signature.htm", mimeType: "text/html", buffer: Buffer.from("<p>Personal file import</p>")
+    });
+    await page.waitForFunction(() => document.querySelector("#raw-html-editor")?.value === "<p>Personal file import</p>");
     await personalEditor.fill("CSP editor smoke");
     await personalEditor.press("Control+A");
     // Use CKEditor's keyboard shortcut instead of a localized toolbar label.
@@ -614,22 +620,34 @@ async function main() {
             '<code>code</code><pre>preformatted</pre>' +
             '</font></center></td></tr></tbody></table>'
         });
-        return instance.getData();
+        const peer = document.querySelector("#user-rich-editor .ck-editor");
+        const lightTheme = host.querySelector('.ck-button[aria-label="Light editor theme"]');
+        lightTheme.click();
+        return {
+          html: instance.getData(),
+          peerTheme: peer?.dataset.editorTheme,
+          ownTheme: host.querySelector(".ck-editor")?.dataset.editorTheme,
+          storedTheme: localStorage.getItem("opensigweave.signature-editor-theme.v1")
+        };
       } finally {
         if (instance) await instance.destroy();
         host.remove();
       }
     });
     for (const markup of ["<table", "<tbody", "<td", "<center", "<small", "<sub", "<sup", "<code", "<pre"]) {
-      assert.ok(richMarkupRoundTrip.includes(markup),
-        "rich editor must retain supported email markup: " + markup + "; output=" + richMarkupRoundTrip);
+      assert.ok(richMarkupRoundTrip.html.includes(markup),
+        "rich editor must retain supported email markup: " + markup + "; output=" + richMarkupRoundTrip.html);
     }
-    assert.ok(/<font\b|font-family\s*:/.test(richMarkupRoundTrip),
+    assert.ok(/<font\b|font-family\s*:/.test(richMarkupRoundTrip.html),
       "legacy font face must survive as a font tag or equivalent inline style");
-    assert.match(richMarkupRoundTrip, /width="600"/,
+    assert.match(richMarkupRoundTrip.html, /width="600"/,
       "rich editor must retain supported table dimensions");
-    assert.match(richMarkupRoundTrip, /valign="top"/,
+    assert.match(richMarkupRoundTrip.html, /valign="top"/,
       "rich editor must retain supported table-cell alignment");
+    assert.equal(richMarkupRoundTrip.peerTheme, "light",
+      "editor theme choices must synchronize across all mounted editor surfaces");
+    assert.equal(richMarkupRoundTrip.ownTheme, "light");
+    assert.equal(richMarkupRoundTrip.storedTheme, "light");
 
     // Opening or reloading raw HTML must not emit changes or discard VML/comments.
     const editorSourceProbe = await page.evaluate(async () => {
@@ -1133,6 +1151,42 @@ async function main() {
     // uses every available dialog pixel rather than a fixed 720px column.
     await page.waitForFunction(() =>
       Boolean(document.getElementById("signature-template-editor")?.__openSigWeaveEditor));
+    const catalogHtmlImport = page.locator('input[data-osw-html-import-input="catalog"]');
+    assert.equal(await catalogHtmlImport.getAttribute("accept"), ".html,.htm,text/html",
+      "HTML import must be restricted to .html and .htm file selection");
+    await catalogHtmlImport.setInputFiles({
+      name: "signature-import.html", mimeType: "text/html",
+      buffer: Buffer.from("<!doctype html><html><head><script>window.__oswHtmlImportPwned=true</script></head><body><p>Imported file markup</p><img src=x onerror=\"window.__oswHtmlImportPwned=true\"><script>window.__oswHtmlImportPwned=true</script></body></html>")
+    });
+    await page.waitForFunction(() => document.querySelector("#signature-html-source")?.value.includes("onerror="));
+    assert.equal(await page.evaluate(() => window.__oswHtmlImportPwned), undefined,
+      "scripts and inline event handlers in uploaded HTML must not execute during inert import");
+    const importedHtml = await page.locator("#signature-html-source").inputValue();
+    assert.match(importedHtml, /<p>Imported file markup<\/p>/,
+      "inert import must retain the original body markup for lossless source review");
+    assert.doesNotMatch(importedHtml, /<script\b/i,
+      "script nodes must be removed from uploaded source before editor import");
+    await catalogHtmlImport.setInputFiles({
+      name: "signature-import.txt", mimeType: "text/plain", buffer: Buffer.from("<p>Not HTML</p>")
+    });
+    await page.getByText("Choose an .html or .htm file.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#signature-html-source").inputValue(), importedHtml,
+      "an unsupported file extension must not replace the signature");
+    await catalogHtmlImport.setInputFiles({
+      name: "signature-import-too-large.htm", mimeType: "text/html", buffer: Buffer.alloc(65537, "x")
+    });
+    await page.getByText("HTML files must be 64 KiB or smaller.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#signature-html-source").inputValue(), importedHtml,
+      "oversized HTML files must not replace the signature");
+    await catalogHtmlImport.setInputFiles({
+      name: "signature-import.htm", mimeType: "text/html", buffer: Buffer.from("<p>Browser smoke version 1</p>")
+    });
+    await page.waitForFunction(() => document.querySelector("#signature-html-source")?.value === "<p>Browser smoke version 1</p>");
+    const importSourceButton = signatureDialog.getByRole("button", { name: "Source", exact: true });
+    await importSourceButton.click();
+    assert.equal(await signatureDialog.locator(".ck-source-editing-area textarea").inputValue(),
+      "<p>Browser smoke version 1</p>", "uploaded HTML must open in the integrated SourceEditing surface");
+    await importSourceButton.click();
     const emailProbe = '<p><span style="font-family:Arial;font-size:18px;line-height:24px">'
       + 'OpenSigWeave reference size</span></p>';
     const previousSignatureHtml = await page.evaluate(() =>
@@ -1536,10 +1590,34 @@ async function main() {
     });
     await signaturePreviewModal.waitFor({ state: "visible" });
     const frame = page.locator("#signature-preview-frame");
-    const previewTheme = page.locator("#preview-theme");
+    const previewTheme = page.locator("#preview-theme-controls");
     const editorTheme = await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme");
+    assert.equal(await previewTheme.innerText(), "", "preview theme controls must show icons without text");
+    assert.equal(await signaturePreviewModal.getByRole("button", { name: /save/i }).count(), 0,
+      "preview appearance must persist without an explicit Save button");
+    for (const [mode, label] of [
+      ["dark", "Dark preview theme simulation"], ["light", "Light preview theme"], ["system", "Follow OSW theme"]
+    ]) {
+      const control = previewTheme.getByRole("button", { name: label, exact: true });
+      assert.equal(await control.innerText(), "", label + " must render only its icon");
+      assert.equal(await control.getAttribute("title"), label);
+      await control.click();
+      const effectiveTheme = mode === "system"
+        ? await page.locator("html").getAttribute("data-theme") : mode;
+      await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
+        .srcdoc.includes('data-preview-theme="' + value + '"'), effectiveTheme);
+      assert.equal(await control.getAttribute("aria-pressed"), "true");
+      const storedTheme = await page.evaluate(() => localStorage.getItem("opensigweave.preview-theme.v1"));
+      assert.equal(storedTheme, mode, "theme changes must persist immediately in browser-local preferences");
+      assert.equal(await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme"), editorTheme,
+        "preview theme changes must not affect the independent editor theme");
+      assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml,
+        "preview appearance changes must not modify signature HTML");
+    }
     for (const mode of ["dark", "light"]) {
-      await previewTheme.selectOption(mode);
+      await previewTheme.getByRole("button", {
+        name: mode === "dark" ? "Dark preview theme simulation" : "Light preview theme", exact: true
+      }).click();
       await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
         .srcdoc.includes('data-preview-theme="' + value + '"'), mode);
       const canvas = page.frameLocator("#signature-preview-frame").locator('html[data-preview-theme="' + mode + '"] body');
@@ -1555,7 +1633,34 @@ async function main() {
       assert.equal(await catalogEditor.locator(".ck-editor").getAttribute("data-editor-theme"), editorTheme);
       assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml);
     }
-    await previewTheme.selectOption("");
+    await previewTheme.getByRole("button", { name: "Dark preview theme simulation", exact: true }).click();
+    const restoredAppearancePage = await page.context().newPage();
+    try {
+      await restoredAppearancePage.goto(baseURL + "/admin/signatures");
+      await restoredAppearancePage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", {
+        detail: { html: "<p>Restored appearance</p>", rendered: true }
+      })));
+      const restoredPreview = restoredAppearancePage.locator('[x-data="previewModal"]');
+      await restoredPreview.waitFor({ state: "visible" });
+      await restoredAppearancePage.waitForFunction(() => document.querySelector("#signature-preview-frame")
+        .srcdoc.includes('data-preview-theme="dark"')
+        && document.querySelector("#preview-theme-dark")?.getAttribute("aria-pressed") === "true");
+      const restoredPreferences = await restoredAppearancePage.evaluate(() => ({
+        theme: localStorage.getItem("opensigweave.preview-theme.v1"),
+        zoomReference: Number(localStorage.getItem("opensigweave.email-canvas-reference-dpr.v1")),
+        dpr: window.devicePixelRatio,
+        factor: window.OpenSigWeaveEmailZoom.factor(),
+        srcdoc: document.querySelector("#signature-preview-frame").srcdoc
+      }));
+      assert.equal(restoredPreferences.theme, "dark", "preview theme must restore on a fresh page");
+      assert.equal(restoredPreferences.zoomReference, restoredPreferences.dpr,
+        "preview zoom calibration must restore on a fresh page");
+      assert.ok(Math.abs(restoredPreferences.factor - 1) < 0.001);
+      assert.match(restoredPreferences.srcdoc, /--osw-email-content-zoom:\s*1/);
+    } finally {
+      await restoredAppearancePage.close();
+    }
+    await previewTheme.getByRole("button", { name: "Follow OSW theme", exact: true }).click();
     const previewLayering = await page.evaluate(() => {
       const preview = document.querySelector('[x-data="previewModal"]');
       const editor = document.querySelector('[x-data="signatureManager"] [x-show="editing"][role="dialog"]');
@@ -3124,6 +3229,12 @@ async function main() {
     assert.equal(await adminFontList.isVisible(), false,
       "Escape must close the font menu without closing domain settings");
     await checkEditorModes(page, "admin-rich-editor", "admin-raw-html-editor");
+    const adminHtmlImport = page.locator('input[data-osw-html-import-input="admin"]');
+    assert.equal(await adminHtmlImport.getAttribute("accept"), ".html,.htm,text/html");
+    await adminHtmlImport.setInputFiles({
+      name: "admin-override.html", mimeType: "text/html", buffer: Buffer.from("<p>Administrator file import</p>")
+    });
+    await page.waitForFunction(() => document.querySelector("#admin-raw-html-editor")?.value === "<p>Administrator file import</p>");
     await adminEditor.fill("Administrator user override");
     await adminEditor.press("Control+A");
     await adminEditor.press("Control+B");
@@ -3526,10 +3637,10 @@ async function main() {
         });
         await inspect(domainSelector, "domain-users");
         await close(domainSelector);
-        await visualPage.evaluate(() => window.dispatchEvent(new CustomEvent("open-sanitizer", { detail: "admin" })));
-        const importSelector = '[x-data="sanitizerModal"] [role="dialog"]';
-        await inspect(importSelector, "html-import");
-        await close(importSelector);
+        assert.equal(await visualPage.locator('[x-data="sanitizerModal"]').count(), 0,
+          "HTML import must not open a paste dialog");
+        assert.equal(await visualPage.locator('input[data-osw-html-import-input="admin"]').getAttribute("accept"),
+          ".html,.htm,text/html", "administrator HTML import must use the shared file picker");
         await visualPage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", { detail: { html: "<p>Preview</p>", rendered: true } })));
         const previewSelector = '[x-data="previewModal"] [role="dialog"]';
         await inspect(previewSelector, "preview");
@@ -3584,6 +3695,15 @@ async function main() {
         documentWidth: document.documentElement.scrollWidth,
         toolbarWrap: getComputedStyle(items).flexWrap,
         hostWidth: host.getBoundingClientRect().width,
+        sourceAfterDivider: items.querySelector('.ck-button[aria-label="Source"]')
+          ?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
+        themeButtonsAtRight: (() => {
+          const buttons = [...items.querySelectorAll(
+            '.ck-button[aria-label="Follow OSW theme"], .ck-button[aria-label="Light editor theme"], .ck-button[aria-label="Dark editor theme"]'
+          )];
+          return buttons.length === 3 && buttons[2] === items.lastElementChild
+            && buttons[2].getBoundingClientRect().right >= items.getBoundingClientRect().right - 20;
+        })(),
         fieldBounds: fields.map(field => {
           const rect = field.getBoundingClientRect();
           return { left: rect.left, right: rect.right };
@@ -3594,6 +3714,10 @@ async function main() {
       "personal editor must not cause horizontal page scrolling: " + JSON.stringify(responsiveEditor));
     assert.equal(responsiveEditor.toolbarWrap, "wrap",
       "personal CKEditor toolbar must wrap instead of clipping controls");
+    assert.equal(responsiveEditor.sourceAfterDivider, true,
+      "SourceEditing must remain after a divider on responsive toolbars");
+    assert.equal(responsiveEditor.themeButtonsAtRight, true,
+      "icon-only theme controls must remain at the right edge on responsive toolbars");
     assert.equal(responsiveEditor.fieldBounds.length, 2,
       "both shared font controls must be present in narrow user editor");
     assert.ok(responsiveEditor.fieldBounds.every(rect => rect.left >= -2

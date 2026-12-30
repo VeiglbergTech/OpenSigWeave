@@ -56,7 +56,7 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertNotIn("height: min(94dvh, 68rem)", portal_css)
         self.assertIn("max-height: 48dvh;", portal_css)
 
-    def test_browser_zoom_calibration_is_explicit_and_persistent(self):
+    def test_browser_zoom_and_preview_theme_preferences_are_persistent(self):
         template = (ROOT / "templates/index.html").read_text(encoding="utf-8")
         zoom = (ROOT / "static/js/email-zoom.js").read_text(encoding="utf-8")
         preview = (ROOT / "static/js/portal.js").read_text(encoding="utf-8")
@@ -69,7 +69,17 @@ class EmailCanvasContractTests(unittest.TestCase):
         self.assertIn("osw-email-zoom-change", zoom)
         self.assertIn('style="--osw-email-content-zoom:', preview)
         self.assertIn("@osw-email-zoom-change.window=", template)
-        self.assertNotIn("window.localStorage.setItem", preview)
+        self.assertIn('opensigweave.preview-theme.v1', preview)
+        self.assertIn('window.localStorage.setItem(PREVIEW_THEME_STORAGE_KEY', preview)
+        self.assertIn('themePreference: savedPreviewTheme()', preview)
+        self.assertIn('setThemePreference(preference)', preview)
+        self.assertIn('data-preview-theme-mode="system"', template)
+        self.assertIn('data-preview-theme-mode="light"', template)
+        self.assertIn('data-preview-theme-mode="dark"', template)
+        self.assertNotIn('<select aria-label="Preview theme"', template)
+        self.assertNotIn('id="preview-save"', template)
+        self.assertIn("this.themePreference", preview)
+        self.assertIn("window.OpenSigWeaveEmailZoom?.factor()", preview)
 
     def test_resize_and_calibration_have_browser_regression(self):
         browser = (ROOT / "tests/browser_smoke.cjs").read_text(encoding="utf-8")

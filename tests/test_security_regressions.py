@@ -94,8 +94,9 @@ class SecurityRegressionTests(unittest.TestCase):
 
     def test_html_import_uses_dom_nodes_instead_of_regex_tag_filter(self):
         portal = (ROOT / "static" / "js" / "portal.js").read_text(encoding="utf-8")
-        self.assertIn("doc.querySelectorAll('script')", portal)
-        self.assertNotIn("cleanHtml.replace(", portal)
+        self.assertIn('new DOMParser().parseFromString(source, "text/html")', portal)
+        self.assertIn('inertDocument.querySelectorAll("script").forEach(node => node.remove())', portal)
+        self.assertNotIn("source.replace(", portal)
 
     def test_admin_logs_do_not_interpolate_untrusted_provider_ids(self):
         self.assertNotIn("provider %s (%s)", self.source)
@@ -324,8 +325,10 @@ class SecurityRegressionTests(unittest.TestCase):
             with self.subTest(expression=expression[:100]):
                 self.assertNotRegex(expression, r"=>|;|\bif\s*\(|\?\.")
         self.assertNotIn("x-bind:srcdoc", template)
-        for component in ("toastManager", "sanitizerModal", "previewModal", "addDomainModal", "confirmModal"):
+        for component in ("toastManager", "previewModal", "addDomainModal", "confirmModal"):
             self.assertIn(f"function {component}()", portal_js)
+        self.assertNotIn("function sanitizerModal()", portal_js)
+        self.assertNotIn("open-sanitizer", template)
         self.assertIn("get matchingSignatures()", portal_js)
         self.assertIn('Alpine.data("ruleManager", ruleManager)', portal_js)
         self.assertIn('Alpine.data("previewModal", previewModal)', portal_js)

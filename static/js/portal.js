@@ -696,25 +696,68 @@ const portalTabData = (() => {
             if (window.location.pathname === "/user") void ensurePersonalEditor();
         });
 
-        window.addEventListener('sanitize-html', (e) => {
-            const { html, target } = e.detail;
-            if (!html) return;
-
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(html, 'text/html');
-            // Work on parsed nodes, never attempt to recognize HTML tags with a regex.
-            doc.querySelectorAll('script').forEach((node) => node.remove());
-            const cleanHtml = doc.body.innerHTML.trim();
-
-            if (target === 'personal') {
-                document.getElementById('raw-html-editor').value = cleanHtml;
-                if (userRichEditor) userRichEditor.setData(cleanHtml);
-            } else if (target === 'admin') {
-                document.getElementById('admin-raw-html-editor').value = cleanHtml;
-                if (adminRichEditor) adminRichEditor.setData(cleanHtml);
+        const htmlImportTargets = {
+            personal: { rawId: "raw-html-editor" },
+            catalog: { rawId: "signature-html-source" },
+            admin: { rawId: "admin-raw-html-editor" }
+        };
+        const MAX_SIGNATURE_HTML_BYTES = 65536;
+        document.addEventListener("click", event => {
+            const button = event.target instanceof Element
+                ? event.target.closest("[data-osw-html-import]") : null;
+            if (!button || button.disabled) return;
+            const target = button.dataset.oswHtmlImport;
+            const input = [...document.querySelectorAll("input[data-osw-html-import-input]")]
+                .find(candidate => candidate.dataset.oswHtmlImportInput === target);
+            if (input) input.click();
+        });
+        document.addEventListener("change", async event => {
+            const input = event.target instanceof HTMLInputElement
+                && event.target.matches("input[data-osw-html-import-input]") ? event.target : null;
+            const file = input?.files?.[0];
+            if (!input || !file) return;
+            const target = input.dataset.oswHtmlImportInput;
+            input.value = "";
+            if (!/\.html?$/i.test(file.name)) {
+                notify("Choose an .html or .htm file.", "error");
+                return;
             }
+            if (file.size > MAX_SIGNATURE_HTML_BYTES) {
+                notify("HTML files must be 64 KiB or smaller.", "error");
+                return;
+            }
+            try {
+                const source = await file.text();
+                // Keep the former import behavior in an inert document: remove
+                // script elements, then pass the body markup through CKEditor.
+                // This is a convenience safeguard; server sanitization remains
+                // authoritative for saved, previewed, exported and delivered HTML.
+                const inertDocument = new DOMParser().parseFromString(source, "text/html");
+                inertDocument.querySelectorAll("script").forEach(node => node.remove());
+                const html = inertDocument.body.innerHTML.trim();
+                window.dispatchEvent(new CustomEvent("osw-import-html-file", {
+                    detail: { target, html }
+                }));
+            } catch (_error) {
+                notify("Could not read the HTML file.", "error");
+            }
+        });
+        window.addEventListener("osw-import-html-file", event => {
+            const { target, html } = event.detail || {};
+            const definition = htmlImportTargets[target];
+            const raw = definition && document.getElementById(definition.rawId);
+            if (!raw) {
+                notify("Open an editable signature before importing an HTML file.", "error");
+                return;
+            }
+            if (target === "catalog" && raw.disabled) {
+                notify("Historical signature versions are read-only.", "error");
+                return;
+            }
+            raw.value = html;
+            raw.dispatchEvent(new Event("input", { bubbles: true }));
             checkAllLocks();
-            notify("HTML imported. Review the source before saving.");
+            notify("HTML file imported. Review it in Source Editing before saving.");
         });
 
         async function saveUserSignature() {
@@ -2896,31 +2939,19 @@ function toastManager() {
     };
 }
 
-function sanitizerModal() {
-    return {
-        show: false,
-        rawInput: '',
-        targetEditor: '',
-        open(event) {
-            this.show = true;
-            this.targetEditor = event.detail;
-            this.rawInput = '';
-            window.setTimeout(() => this.$refs.sanitizerInput.focus(), 100);
-        },
-        apply() {
-            window.dispatchEvent(new CustomEvent('sanitize-html', {
-                detail: { html: this.rawInput, target: this.targetEditor }
-            }));
-            this.show = false;
-        }
-    };
-}
-
 // One authoritative CSS file serves the editor and the sandboxed iframe.
 // The iframe has an opaque origin: loading the stylesheet from inside it
 // would violate our CORP same-origin policy. Fetch it on the parent origin,
 // then embed only that trusted static CSS into srcdoc. Never disable sandbox
 // or relax Content-Security-Policy / Cross-Origin-Resource-Policy headers.
+const PREVIEW_THEME_STORAGE_KEY = "opensigweave.preview-theme.v1";
+function normalizedPreviewTheme(value) {
+    return ["system", "light", "dark"].includes(value) ? value : "system";
+}
+function savedPreviewTheme() {
+    try { return normalizedPreviewTheme(window.localStorage.getItem(PREVIEW_THEME_STORAGE_KEY)); }
+    catch (_error) { return "system"; }
+}
 let signatureCanvasStylesPromise = null;
 function signatureCanvasStyles() {
     if (!signatureCanvasStylesPromise) {
@@ -2938,15 +2969,17 @@ function signatureCanvasStyles() {
     return signatureCanvasStylesPromise;
 }
 // The stored HTML and SMTP output never include these screen-only styles.
-async function setSignaturePreviewHtml(frame, html, isCurrent) {
+async function setSignaturePreviewHtml(frame, html, isCurrent, themePreference) {
     const styles = await signatureCanvasStyles();
     if (!isCurrent()) return;
     // The sandboxed srcdoc has no same-origin access to the parent document.
     // Pass only a validated numeric ratio; never add scripts or widen sandbox.
     const factor = window.OpenSigWeaveEmailZoom?.factor() || 1;
-    const preference = document.getElementById("preview-theme").value;
-    const dark = (preference || document.documentElement.dataset.theme) === "dark";
-    document.getElementById("preview-simulation").hidden = !dark;
+    const preference = normalizedPreviewTheme(themePreference);
+    const dark = preference === "dark"
+        || (preference === "system" && document.documentElement.dataset.theme === "dark");
+    const simulation = document.getElementById("preview-simulation");
+    if (simulation) simulation.hidden = !dark;
     const prefix = '<!doctype html><html data-preview-theme="' + (dark ? "dark" : "light") + '"><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width, initial-scale=1">'
         + '<meta name="color-scheme" content="light">'
@@ -2961,13 +2994,36 @@ function previewModal() {
         show: false,
         requestToken: 0,
         lastHtml: null,
+        themePreference: savedPreviewTheme(),
+        init() {
+            this.updateThemeButtons();
+            window.addEventListener("storage", event => {
+                if (event.key !== PREVIEW_THEME_STORAGE_KEY) return;
+                this.themePreference = normalizedPreviewTheme(event.newValue);
+                this.updateThemeButtons();
+                this.refreshZoom();
+            });
+        },
+        updateThemeButtons() {
+            document.querySelectorAll("[data-preview-theme-mode]").forEach(button => {
+                const selected = button.dataset.previewThemeMode === this.themePreference;
+                button.setAttribute("aria-pressed", String(selected));
+            });
+        },
+        setThemePreference(preference) {
+            this.themePreference = normalizedPreviewTheme(preference);
+            try { window.localStorage.setItem(PREVIEW_THEME_STORAGE_KEY, this.themePreference); }
+            catch (_error) { /* Apply the choice for this page even when storage is disabled. */ }
+            this.updateThemeButtons();
+            this.refreshZoom();
+        },
         refreshZoom() {
             if (!this.show || this.lastHtml === null) return;
             const token = this.requestToken;
             const frame = document.getElementById('signature-preview-frame');
             if (!frame) return;
             void setSignaturePreviewHtml(frame, this.lastHtml,
-                () => token === this.requestToken && this.show)
+                () => token === this.requestToken && this.show, this.themePreference)
                 .catch(error => notify("Could not update signature preview size: " + oswCaughtError(error), "error"));
         },
         async open(event) {
@@ -2981,7 +3037,7 @@ function previewModal() {
                 try {
                     this.lastHtml = String(detail.html || "");
                     await setSignaturePreviewHtml(frame, this.lastHtml,
-                        () => token === this.requestToken && this.show);
+                        () => token === this.requestToken && this.show, this.themePreference);
                 } catch (error) {
                     notify("Could not render signature preview: " + oswCaughtError(error), "error");
                 }
@@ -3007,7 +3063,7 @@ function previewModal() {
                 if (token !== this.requestToken || !this.show) return;
                 this.lastHtml = String(data.html || "");
                 await setSignaturePreviewHtml(frame, this.lastHtml,
-                    () => token === this.requestToken && this.show);
+                    () => token === this.requestToken && this.show, this.themePreference);
             } catch (error) {
                 notify("Could not render signature preview: " + oswCaughtError(error), "error");
             }
@@ -4258,7 +4314,6 @@ document.addEventListener("alpine:init", () => {
     Alpine.data("backupManager", backupManager);
     Alpine.data("systemStatusManager", systemStatusManager);
     Alpine.data("toastManager", toastManager);
-    Alpine.data("sanitizerModal", sanitizerModal);
     Alpine.data("overrideImageImporter", overrideImageImporter);
     Alpine.data("previewModal", previewModal);
     Alpine.data("addDomainModal", addDomainModal);

@@ -100,10 +100,11 @@
                     <div class="bg-gray-800 border-t border-gray-700">
                         <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                             <div class="flex gap-2">
-                                <button @click="$dispatch('open-sanitizer', 'personal')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
+                                <button type="button" data-osw-html-import="personal" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2" {% if not can_edit %}disabled{% endif %}>
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML file
                                 </button>
                                 <button @click="previewUserSignature()" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Preview Signature</button>
+                                <input type="file" data-osw-html-import-input="personal" accept=".html,.htm,text/html" hidden>
                             </div>
                         </div>
                         <div class="px-4 pb-4"><textarea hidden id="raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
@@ -498,7 +499,11 @@
                         <section class="bg-gray-900 p-4 rounded-lg border border-gray-700">
                             <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
                                 <h4 class="text-sm font-semibold text-gray-300 uppercase tracking-wider">HTML Template &amp; Versions</h4>
-                                <button type="button" data-osw-email-zoom-calibrate class="osw-email-zoom-calibrate rounded border border-gray-600 bg-gray-800 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-700" title="Set the browser zoom to 100%, then click once to keep the signature size stable while zooming.">Set 100% size reference</button>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" data-osw-html-import="catalog" class="rounded border border-gray-600 bg-gray-800 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-700" :disabled="isViewingHistoricalVersion || editorLoading">Import HTML file</button>
+                                    <input type="file" data-osw-html-import-input="catalog" accept=".html,.htm,text/html" hidden>
+                                    <button type="button" data-osw-email-zoom-calibrate class="osw-email-zoom-calibrate rounded border border-gray-600 bg-gray-800 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-700" title="Set the browser zoom to 100%, then click once to keep the signature size stable while zooming.">Set 100% size reference</button>
+                                </div>
                             </div>
                         <div class="block text-sm text-gray-300">
                             <div x-show="form.id" x-cloak class="mt-2 rounded border border-gray-700 bg-gray-900/60 p-3">
@@ -1543,10 +1548,11 @@
                             <div class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                                     <div class="flex gap-2">
-                                        <button @click="$dispatch('open-sanitizer', 'admin')" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML
+                                        <button type="button" data-osw-html-import="admin" :disabled="editingUserDisabled || adminEditorLoading" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML file
                                         </button>
                                         <button @click="previewAdminSignature(editingUserEmail)" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Live Preview</button>
+                                        <input type="file" data-osw-html-import-input="admin" accept=".html,.htm,text/html" hidden>
                                     </div>
                                 </div>
                                 <div class="px-4 pb-4"><textarea hidden id="admin-raw-html-editor" class="w-full h-48 bg-gray-950 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:border-blue-500"></textarea>
@@ -1644,29 +1650,6 @@
         </div>
     </div>
 
-    <div x-data="sanitizerModal" 
-         @open-sanitizer.window="open($event)" 
-         x-show="show" x-cloak class="osw-modal-root">
-        <div class="osw-modal-placement">
-            
-            <div role="dialog" aria-modal="true" aria-label="Import HTML signature" class="osw-modal-shell osw-modal-width-medium">
-                <div class="osw-modal-header"><h3 class="text-xl font-bold">Import HTML</h3>
-                    <button type="button" data-osw-dialog-close class="osw-modal-dismiss" aria-label="Close dialog">&times;</button>
-                </div>
-                <div class="osw-modal-body">
-                    <textarea x-ref="sanitizerInput" x-model="rawInput" placeholder="Paste your <!DOCTYPE HTML>... code here" class="w-full h-64 bg-gray-950 border border-gray-600 rounded-lg p-3 text-green-400 font-mono text-sm focus:outline-none focus:border-blue-500"></textarea>
-                </div>
-                <div class="osw-modal-footer">
-                    <button @click="apply()" class="ml-3 px-6 py-2 bg-blue-600 text-white rounded hover:bg-blue-500 text-sm font-medium transition shadow flex items-center gap-2">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
-                        Import HTML
-                    </button>
-                    <button data-osw-dialog-close class="px-4 py-2 bg-gray-700 text-gray-200 rounded hover:bg-gray-600 border border-gray-600 text-sm font-medium transition">Cancel</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <div x-data="overrideImageImporter" @osw-open-override-image-import.window="open($event)"
          x-show="show" x-cloak class="osw-modal-root osw-modal-root--image-import">
         <div class="osw-modal-placement">
@@ -1700,15 +1683,20 @@
             <div role="dialog" aria-modal="true" aria-label="Live signature preview" class="osw-modal-shell osw-modal-width-email-preview">
                 <div class="osw-modal-header">
                     <h3 class="text-lg font-bold text-white">Live Signature Preview</h3>
-                    <select aria-label="Preview theme" id="preview-theme" @change="refreshZoom()" class="rounded text-sm">
-                        <option value="">☀ / ☾ Portal</option>
-                        <option value="light">☀ Light</option>
-                        <option value="dark">☾ Dark simulation</option>
-                    </select>
-                    <span id="preview-simulation" class="text-xs" hidden>Dark mode simulation</span>
+                    <div id="preview-theme-controls" class="osw-preview-theme-controls" role="group" aria-label="Preview theme">
+                        <button type="button" id="preview-theme-follow" class="osw-preview-theme-control" data-preview-theme-mode="system" aria-label="Follow OSW theme" title="Follow OSW theme" aria-pressed="true" @click="setThemePreference('system')">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4"/><path d="M12 7a5 5 0 1 0 0 10V7Z"/><path d="M16.5 7.5a5 5 0 1 0 0 9"/></svg>
+                        </button>
+                        <button type="button" id="preview-theme-light" class="osw-preview-theme-control" data-preview-theme-mode="light" aria-label="Light preview theme" title="Light preview theme" aria-pressed="false" @click="setThemePreference('light')">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+                        </button>
+                        <button type="button" id="preview-theme-dark" class="osw-preview-theme-control" data-preview-theme-mode="dark" aria-label="Dark preview theme simulation" title="Dark preview theme simulation" aria-pressed="false" @click="setThemePreference('dark')">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 15.3A8.3 8.3 0 0 1 8.7 3.8 8.4 8.4 0 1 0 20.2 15.3Z"/></svg>
+                        </button>
+                    </div>
                     <button type="button" data-osw-dialog-close aria-label="Close dialog" class="osw-modal-dismiss"><svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
                 </div>
-                <div class="osw-modal-body"><div class="osw-email-preview-scrollport" role="region" aria-label="Signature preview canvas" tabindex="0"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame bg-white border-0"></iframe></div></div><div class="osw-modal-footer">
+                <div class="osw-modal-body"><span id="preview-simulation" class="osw-preview-simulation text-xs" role="status" aria-live="polite" hidden>Dark mode simulation</span><div class="osw-email-preview-scrollport" role="region" aria-label="Signature preview canvas" tabindex="0"><iframe id="signature-preview-frame" title="Signature preview" sandbox="" class="osw-signature-preview-frame bg-white border-0"></iframe></div></div><div class="osw-modal-footer">
                   <button type="button" data-osw-email-zoom-calibrate class="rounded border border-gray-600 bg-gray-800 px-3 py-2 text-xs text-gray-200 hover:bg-gray-700" title="Set browser zoom to 100%, then click to calibrate the signature size.">Set 100% size reference</button>
                   <button type="button" data-osw-dialog-close class="px-4 py-2 bg-gray-700 rounded text-sm">Close</button>
                 </div>
