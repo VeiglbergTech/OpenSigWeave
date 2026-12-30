@@ -1640,7 +1640,9 @@ async function main() {
       assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml);
     }
     await previewTheme.getByRole("button", { name: "Dark preview theme simulation", exact: true }).click();
-    const restoredAppearanceContext = await browser.newContext();
+    const restoredAppearanceContext = await browser.newContext({
+      storageState: await page.context().storageState()
+    });
     const restoredAppearancePage = await restoredAppearanceContext.newPage();
     try {
       await restoredAppearancePage.goto(baseURL + "/admin/signatures");
