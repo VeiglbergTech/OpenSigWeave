@@ -1548,7 +1548,7 @@
                             <div class="bg-gray-800 border-t border-gray-700" :class="editingUserDisabled ? 'opacity-50 pointer-events-none' : ''">
                                 <div class="flex flex-wrap justify-between items-center gap-3 px-4 py-3">
                                     <div class="flex gap-2">
-                                        <button type="button" data-osw-html-import="admin" :disabled="editingUserDisabled || adminEditorLoading" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
+                                        <button type="button" data-osw-html-import="admin" :disabled="editingUserDisabled" class="bg-blue-600 hover:bg-blue-700 border border-transparent text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">
                                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>Import HTML file
                                         </button>
                                         <button @click="previewAdminSignature(editingUserEmail)" class="bg-gray-700 hover:bg-gray-600 border border-gray-600 text-white px-4 py-1.5 rounded shadow-sm text-sm transition flex items-center gap-2">Live Preview</button>
