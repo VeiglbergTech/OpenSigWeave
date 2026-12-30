@@ -1615,6 +1615,7 @@ async function main() {
         "preview tooltip must describe the current state and next state");
       assert.equal(await previewThemeButton.getAttribute("aria-pressed"), null,
         "a three-state control must not announce a binary pressed state");
+      await previewThemeButton.locator(`svg[data-theme-icon="${mode}"]`).waitFor({ state: "visible" });
       assert.equal(await previewThemeButton.locator("svg:visible").count(), 1,
         "preview theme cycle must display only one icon");
       assert.equal(await previewThemeButton.locator("svg:visible").getAttribute("data-theme-icon"), mode);
