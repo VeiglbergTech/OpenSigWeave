@@ -17,14 +17,16 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
   assert.equal(await root.getAttribute("data-editor-theme"), portal);
   for (const [button, label] of themes) {
     assert.equal(await button.innerText(), "", label + " must render only its icon");
-    assert.equal(await button.getAttribute("aria-label"), label);
+    assert.equal((await button.locator(".ck-button__label").textContent()).trim(), label,
+      label + " must keep an accessible label for its icon-only control");
   }
   const toolbarLayout = await host.evaluate(el => {
     const toolbar = el.querySelector(".ck-toolbar__items");
-    const source = toolbar?.querySelector('.ck-button[aria-label="Source"]');
+    const source = [...(toolbar?.querySelectorAll(".ck-button") || [])]
+      .find(button => button.querySelector(".ck-button__label")?.textContent.trim() === "Source");
     const spacer = toolbar?.querySelector(".ck-toolbar__spacer");
     const themeButtons = [...(toolbar?.querySelectorAll(
-      '.ck-button[aria-label="Follow OSW theme"], .ck-button[aria-label="Light editor theme"], .ck-button[aria-label="Dark editor theme"]'
+      ".ck-button.osw-editor-theme-follow, .ck-button.osw-editor-theme-light, .ck-button.osw-editor-theme-dark"
     ) || [])];
     return {
       sourceDivider: source?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
