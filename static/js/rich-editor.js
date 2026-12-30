@@ -541,8 +541,10 @@
         for (const mode of themeModes) {
             factory.add(mode.component, locale => {
                 const button = new window.CKEDITOR.ButtonView(locale);
-                button.set({ label: mode.label, withText: false, tooltip: true, icon: themeIcons[mode.key] });
-                button.extendTemplate({ attributes: { class: [mode.className] } });
+                button.set({
+                    label: mode.label, withText: false, tooltip: true, isToggleable: true,
+                    icon: themeIcons[mode.key], class: mode.className
+                });
                 button.on("execute", () => storePreference(mode.key));
                 themeButtons.set(mode.key, button);
                 return button;
