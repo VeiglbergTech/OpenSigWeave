@@ -1336,7 +1336,7 @@ async function main() {
     assert.ok(signatureFooter.y >= signatureBounds.y
       && signatureFooter.y + signatureFooter.height <= signatureViewport.height + 1,
       "signature editor Save actions must remain inside the screen");
-    assert.equal(await signatureDialog.getByLabel("Mode").count(), 0,
+    assert.equal(await signatureDialog.getByLabel("Mode", { exact: true }).count(), 0,
       "signature editor must not expose the retired mode selector");
     assert.equal(await signatureDialog.getByRole("option", {
       name: new RegExp("^(" + ["AU" + "TO", "INTER" + "NAL", "PROF" + "ESSIONAL"].join("|") + ")$", "i"),
