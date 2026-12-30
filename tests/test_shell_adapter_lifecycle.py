@@ -347,7 +347,7 @@ class ShellLifecycleTests(unittest.TestCase):
     def _docker_mountpoint_patches(self, *, compose_parent=True, live_parent=True,
                                    compose_source=None, live_source=None,
                                    compose_read_only=True, live_rw=None, duplicate_compose=False,
-                                   runtime_state=None):
+                                   runtime_state=None, backup=None):
         runtime_state = runtime_state if runtime_state is not None else {"qualified": True}
         plugin_dir = self.root / "data/conf/rspamd/plugins.d"
         parent_target = "/etc/rspamd/plugins.d"
@@ -372,6 +372,18 @@ class ShellLifecycleTests(unittest.TestCase):
                                      "com.docker.compose.service": "rspamd-mailcow"}},
                "HostConfig": {"Privileged": False}, "Mounts": live_mounts}
 
+        if backup:
+            # Mailcow c9084e02 has 14 Rspamd binds. The backup is a separate service.
+            for name in ("custom", "override.d", "local.d", "lua", "rspamd.conf.local",
+                         "rspamd.conf.override", "hooks"):
+                source = self.root / ("data/hooks/rspamd" if name == "hooks" else "data/conf/rspamd/" + name)
+                target = "/hooks" if name == "hooks" else "/etc/rspamd/" + name
+                compose_mounts.append({"type": "bind", "source": str(source), "target": target,
+                                       "read_only": name == "lua"})
+                live_mounts.append({"Type": "bind", "Source": str(source), "Destination": target,
+                                    "RW": name != "lua"})
+            effective["services"]["restic-mailcow"] = backup[0]
+
         def write_accepted_heartbeat():
             state = self.life.state()
             manifest, settings = self.life.load("active")
@@ -386,8 +398,13 @@ class ShellLifecycleTests(unittest.TestCase):
         def compose_at(root, operation, *args):
             if args and args[0] == "config":
                 return self.s.canonical(effective)
+            if backup and args == ("ps", "-q", "restic-mailcow"):
+                return b"abcdef012345\n"
             if args and args[0] == "ps":
                 return b"0123456789ab\n"
+            if args[-2:] == ("sha256sum", "/etc/rspamd/rspamd.conf.local"):
+                digest = runtime_state.get("reference_sha", self.s.sha(self.life.read("reference")))
+                return (digest + "  /etc/rspamd/rspamd.conf.local\n").encode()
             if args[-2:] == ("rspamadm", "configtest"):
                 return b"config ok\n"
             if args[-2:] == ("configdump", "-m"):
@@ -398,6 +415,8 @@ class ShellLifecycleTests(unittest.TestCase):
             return b""
 
         def inspect(command, **kwargs):
+            if backup and command[-1] == "abcdef012345":
+                return subprocess.CompletedProcess(command, 0, self.s.canonical([backup[1]]), b"")
             if command[3] == "logs":
                 heartbeat = (b"OpenSigWeave: managed controller heartbeat accepted\n"
                              if runtime_state["qualified"] else b"")
@@ -530,6 +549,147 @@ class ShellLifecycleTests(unittest.TestCase):
         self.assertTrue(self.life.state()["active"])
         self.assertEqual(self._host_metadata(placeholder), before_placeholder)
         self.assertEqual(self._host_metadata(placeholder.parent), before_directory)
+
+    def _mailcow_backup(self):
+        image = "ghcr.io/mailcow/restic:nightly-09112026"
+        mount = {"type": "bind", "source": str(self.root), "target": "/mailcow/install", "read_only": True}
+        spec = {"image": image, "volumes": [mount], "cap_drop": ["ALL"],
+                "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"],
+                "security_opt": ["label=disable", "no-new-privileges:true"]}
+        live = {"State": {"Running": True}, "HostConfig": {"Privileged": False},
+                "Image": "sha256:16db931d7597fbc46afe824941f282657d2d6d74d62faf82eca3b95c3e3bc78c",
+                "Config": {"Image": image, "Entrypoint": ["/sbin/tini", "--"],
+                           "Cmd": ["/usr/bin/python3", "-u", "/usr/local/bin/restic_runner.py"],
+                           "Labels": {"com.docker.compose.project": "mailcow",
+                                      "com.docker.compose.service": "restic-mailcow"}},
+                "Mounts": [{"Type": "bind", "Source": str(self.root), "Destination": "/mailcow/install",
+                            "RW": False}]}
+        return spec, live
+
+    def test_update_with_mailcow_restic_and_masked_plugin_acl(self):
+        self.worker["rspamd_version"] = "4.3.2-dev"
+        active = "5a6d5b189870367594e970a7490cc56e8824ebc9"
+        self.manifest = self.make_manifest(active)
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        entries = ((1, 6, -1), (2, 7, os.getuid()), (4, 5, -1), (16, 4, -1), (32, 4, -1))
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+        os.setxattr(placeholder, "system.posix_acl_access", acl)
+        before = self._host_metadata(placeholder)
+        self.assertEqual(stat.S_IMODE(placeholder.stat().st_mode), 0o644)
+        self.assertEqual(self.life.state()["schema"], 2)
+        self.manifest = self.make_manifest("930ddc0b65325174db59ca203e9ef3b7248eb82a")
+        compose, inspect = self._docker_mountpoint_patches(compose_read_only=False, backup=self._mailcow_backup())
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+            self.run_action("update")
+            self.assertEqual(self.life.load("active")[0]["source_commit"], active)
+            self.assets[self.s.FILES[1]] = b"updated fixture"
+            self.manifest = self.make_manifest("b" * 40)
+            self.run_action("update")
+            self.run_action("update")
+            self.run_action("sync")
+            self.run_action("repair")
+            self.run_action("verify")
+            self.run_action("rollback")
+            self.assertEqual(self.life.load("active")[0]["source_commit"], active)
+        self.assertEqual(self._host_metadata(placeholder), before)
+
+    def test_stock_reference_reset_requalifies_same_content_and_rolls_back_failure(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        reference = self.life.paths["reference"]
+        stock = b"# rspamd.conf.local\n"
+        reference.write_bytes(stock)
+        compose, inspect = self._docker_mountpoint_patches(compose_read_only=False, backup=self._mailcow_backup())
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+            with self.assertRaises(self.s.Refused):
+                self.run_action("verify")
+            self.activate.side_effect = [self.s.Refused("candidate failed"), None]
+            with self.assertRaisesRegex(self.s.Refused, "candidate failed"):
+                self.run_action("update")
+            self.assertEqual(reference.read_bytes(), stock)
+            self.assertFalse(self.life.journal.exists())
+            self.activate.reset_mock(side_effect=True)
+            self.run_action("update")
+            self.activate.assert_called_once_with(True)
+            self.assertEqual(reference.read_bytes(), stock + self.s.REF)
+            self.run_action("verify")
+            self.run_action("update")
+            self.activate.assert_called_once_with(True)
+            self.assertEqual(placeholder.read_bytes(), b"")
+
+    def test_stock_reference_requires_identical_live_file_and_verified_generation(self):
+        self._install_with_docker_plugin_mountpoint()
+        reference = self.life.paths["reference"]
+        reference.write_bytes(b"# rspamd.conf.local\n")
+        runtime = {"qualified": True, "reference_sha": "0" * 64}
+        compose, inspect = self._docker_mountpoint_patches(backup=self._mailcow_backup(), runtime_state=runtime)
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+            self.fetch.reset_mock()
+            with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+                self.run_action("update")
+            runtime.pop("reference_sha")
+            self.life.paths["active/" + self.s.FILES[0]].write_bytes(b"tampered")
+            with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+                self.run_action("update")
+            self.fetch.assert_not_called()
+            self.assertEqual(reference.read_bytes(), b"# rspamd.conf.local\n")
+            self.assertFalse(self.life.journal.exists())
+
+    def test_unverified_plugin_and_changed_reference_block_updates(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        reference = self.life.paths["reference"]
+        original = reference.read_bytes()
+        compose, inspect = self._docker_mountpoint_patches(compose_read_only=False)
+        with patch.object(self.s.Lifecycle, "config", self.real_config), \
+             patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+            self.fetch.reset_mock()
+            for data in (b"# foreign replacement\n", original + self.s.REF, original[:-10]):
+                reference.write_bytes(data)
+                with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+                    self.run_action("update")
+                self.assertEqual(reference.read_bytes(), data)
+            reference.write_bytes(original)
+            os.link(placeholder, self.root / "other")
+            with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+                self.run_action("update")
+            (self.root / "other").unlink()
+            self.life.paths["state"].write_bytes(self.s.canonical(dict(self.life.state(), schema=1)))
+            with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
+                self.run_action("update")
+            self.fetch.assert_not_called()
+            self.assertFalse(self.life.journal.exists())
+
+    def test_backup_cannot_authorize_foreign_or_unverified_mounts(self):
+        placeholder = self._install_with_docker_plugin_mountpoint()
+        for change in (
+            lambda spec, live: spec.update(image="foreign"),
+            lambda spec, live: spec.update(privileged=True),
+            lambda spec, live: spec.update(command=["other"]),
+            lambda spec, live: spec["volumes"][0].update(read_only=False),
+            lambda spec, live: spec["volumes"][0].update(source=str(self.life.store)),
+            lambda spec, live: spec["volumes"][0].update(target="/other"),
+            lambda spec, live: spec["volumes"].append(dict(spec["volumes"][0])),
+            lambda spec, live: live.update(Image="sha256:" + "f" * 64),
+            lambda spec, live: live["Config"]["Labels"].update({"com.docker.compose.project": "other"}),
+            lambda spec, live: live["Mounts"].clear(),
+            lambda spec, live: live["Mounts"][0].update(RW=True),
+            lambda spec, live: live["Mounts"][0].update(Source=str(self.life.store)),
+            lambda spec, live: live["Mounts"].append(dict(live["Mounts"][0])),
+        ):
+            backup = self._mailcow_backup()
+            change(*backup)
+            compose, inspect = self._docker_mountpoint_patches(backup=backup)
+            with self.subTest(line=change.__code__.co_firstlineno), \
+                 patch.object(self.s.Lifecycle, "config", self.real_config), \
+                 patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+                self.fetch.reset_mock()
+                with self.assertRaises(self.s.Refused):
+                    self.run_action("update")
+                self.fetch.assert_not_called()
+                self.assertFalse(self.life.journal.exists())
+                self.assertEqual(placeholder.read_bytes(), b"")
 
     def test_docker_plugin_mountpoint_rejects_unsafe_file_metadata(self):
         placeholder = self._install_with_docker_plugin_mountpoint()
