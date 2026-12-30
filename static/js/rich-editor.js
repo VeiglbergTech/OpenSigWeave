@@ -527,9 +527,13 @@
                 const menu = document.getElementById(input.getAttribute("aria-controls"));
                 if (menu) menu.dataset.editorTheme = effectiveTheme;
             }
-            if (themeButton) themeButton.set({
-                label: themeLabel(preference), class: themeClass(preference)
-            });
+            if (themeButton) {
+                const label = themeLabel(preference);
+                themeButton.set({ label, class: themeClass(preference) });
+                // ButtonView's hidden label is not exposed as an accessible name
+                // when text is off, so keep its explicit ARIA name in sync.
+                if (themeButton.element) themeButton.element.setAttribute("aria-label", label);
+            }
         }
         factory.add("editorThemeCycle", locale => {
             const button = new window.CKEDITOR.ButtonView(locale);

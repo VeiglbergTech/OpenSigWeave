@@ -134,6 +134,7 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
             self.assertIn(f'"{label}"', EDITOR)
             self.assertIn(f'"{label}"', PORTAL)
         self.assertIn('withText: false, tooltip: false', EDITOR)
+        self.assertIn('themeButton.element.setAttribute("aria-label", label)', EDITOR)
         self.assertIn('id="preview-theme-cycle"', HTML)
         self.assertIn(':aria-label="themeControlLabel"', HTML)
         preview_control = HTML.split('id="preview-theme-cycle"', 1)[1].split('</button>', 1)[0]
