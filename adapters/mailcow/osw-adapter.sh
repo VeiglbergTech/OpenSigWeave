@@ -522,6 +522,14 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
         require(state is not None and state["active"],
                 "Docker-created Rspamd plugin mountpoint lacks active managed state")
         credentials = life.credentials()
+        # A Mailcow refresh can reset the tracked file to its exact upstream
+        # bytes. Only a managed update may stage the include again. Verify
+        # the generation, both reference binds and the masked plugin first.
+        if (COMPOSE_OPERATION == "update" and not os.path.lexists(life.journal)
+                and life.read("reference") == STOCK_REFERENCE):
+            require(not life.paths["reference"].lstat().st_mode & 0o022,
+                    "Unsafe Mailcow reference permissions for recovery")
+            life.restore_reference = True
         life.verify(state, credentials)
         effective = life._last_effective_compose
         require(isinstance(effective, dict) and isinstance(effective.get("name"), str),
@@ -552,6 +560,20 @@ def _verified_docker_rspamd_plugin_mountpoint(life, path):
                 and type(live_mount.get("RW")) is bool
                 and live_mount["RW"] == (not compose_mount.get("read_only", False)),
                 "Unexpected live Rspamd plugin parent bind")
+        if life.restore_reference:
+            local = "/etc/rspamd/rspamd.conf.local"
+            source = str(life.paths["reference"])
+            configured = [m for m in service["volumes"] if m.get("target") == local]
+            running = [m for m in live["Mounts"] if m.get("Destination") == local]
+            require(len(configured) == len(running) == 1
+                    and configured[0].get("type") == running[0].get("Type") == "bind"
+                    and configured[0].get("source") == running[0].get("Source") == source
+                    and configured[0].get("read_only", False) is False and running[0].get("RW") is True,
+                    "Unexpected Mailcow Rspamd reference bind")
+            digest = compose_at(life.root, "live_rspamd_reference", "exec", "-T",
+                                "rspamd-mailcow", "sha256sum", local).split()
+            require(digest == [sha(STOCK_REFERENCE).encode(), local.encode()],
+                    "Live Rspamd reference differs from Mailcow stock file")
         return True
     except (Refused, OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
@@ -1017,6 +1039,7 @@ def clear_empty_migration_quarantine(migration):
 
 # The managed file inventory is fixed, including recovery paths. Journals never
 # supply filesystem paths. Credentials are not restored from rollback generations.
+STOCK_REFERENCE = b"# rspamd.conf.local\n"
 REF = b'\n# BEGIN OpenSigWeave shell adapter\n.include(try=false) "/etc/osw-adapter/opensigweave.conf"\n# END OpenSigWeave shell adapter\n'
 MODULE_TARGETS = {
     FILES[0]: "/etc/rspamd/plugins.d/opensigweave.lua",
@@ -1284,6 +1307,62 @@ def ucl(settings, key, manifest, state):
             + "}\n").encode()
 
 
+def verify_mailcow_backup(root, project, spec, mount):
+    """Recognize only Mailcow's existing read-only backup of the whole installation."""
+    image = "ghcr.io/mailcow/restic:nightly-09112026"
+    target = "/mailcow/install"
+    require(spec.get("image") == image and not spec.get("privileged")
+            and spec.get("entrypoint") is None and spec.get("command") is None
+            and spec.get("cap_drop") == ["ALL"]
+            and spec.get("cap_add") == ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"]
+            and spec.get("security_opt") == ["label=disable", "no-new-privileges:true"]
+            and mount.get("source") == str(root) and mount.get("target") == target
+            and mount.get("read_only") is True,
+            "Unexpected Mailcow backup configuration")
+    ids = compose_at(root, "live_restic_container_query", "ps", "-q", "restic-mailcow").decode().split()
+    require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected backup container identity")
+    result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]],
+                            capture_output=True, timeout=30, check=True,
+                            env={"PATH": os.environ["PATH"], "HOME": "/root", "LANG": "C"})
+    rows = strict_json(result.stdout)
+    require(isinstance(rows, list) and len(rows) == 1, "Invalid backup container inventory")
+    row = rows[0]
+    config = row["Config"]
+    labels = config["Labels"]
+    # OCI index and image config digests for the reviewed amd64 and arm64 manifests.
+    require(row["State"]["Running"] is True and row["HostConfig"]["Privileged"] is False
+            and labels["com.docker.compose.project"] == project
+            and labels["com.docker.compose.service"] == "restic-mailcow"
+            and config["Image"] == image and row["Image"] in (
+                "sha256:16db931d7597fbc46afe824941f282657d2d6d74d62faf82eca3b95c3e3bc78c",
+                "sha256:114f2aa2a5be79a4c708d33b60f05f15d830044b12f22f2bd076274d521a648c",
+                "sha256:128118e8d1411af0eb23810edfe6d4599cd90d1eb773fcc8f5462c5ddba6e532")
+            and config["Entrypoint"] == ["/sbin/tini", "--"]
+            and config["Cmd"] == ["/usr/bin/python3", "-u", "/usr/local/bin/restic_runner.py"],
+            "Unexpected live Mailcow backup service")
+    for mounts, destination, kind, source, access, expected in (
+            (spec["volumes"], "target", "type", "source", "read_only", True),
+            (row["Mounts"], "Destination", "Type", "Source", "RW", False)):
+        seen = 0
+        for item in mounts:
+            path = Path(item[destination])
+            if path == Path(target):
+                require(item[destination] == target and item[kind] == "bind"
+                        and item[source] == str(root) and item[access] is expected,
+                        "Mailcow backup bind differs")
+                seen += 1
+            else:
+                require(path.is_absolute() and ".." not in path.parts
+                        and path not in Path(target).parents and Path(target) not in path.parents,
+                        "Overlapping Mailcow backup mount")
+                if item[kind] == "bind":
+                    require(item[destination] == "/repository" and Path(item[source]).is_absolute()
+                            and not Path(item[source]).resolve().is_relative_to(root)
+                            and not root.is_relative_to(Path(item[source]).resolve()),
+                            "Unexpected Mailcow backup bind")
+        require(seen == 1, "Missing or duplicate Mailcow backup bind")
+
+
 class Lifecycle:
     def __init__(self, root):
         self.root = root
@@ -1291,6 +1370,7 @@ class Lifecycle:
         self.journal = self.store / "transaction.json"
         self.worker = None
         self._last_effective_compose = None
+        self.restore_reference = False
         self._warned_rspamd_version = False
         self.runtime_cache = self.store / "policy/runtime"
         self.runtime_heartbeat = self.runtime_cache / "heartbeat.json"
@@ -1633,6 +1713,9 @@ class Lifecycle:
 
     def reference(self, active):
         data = self.read("reference") or b""
+        if active and self.restore_reference:
+            require(data == STOCK_REFERENCE, "Rspamd reference changed during preflight")
+            return data
         require(data.count(REF) == (1 if active else 0), "Changed or missing managed Rspamd reference")
         rest = data.replace(REF, b"", 1) if active else data
         require(b"opensigweave" not in rest.lower(), "Unmanaged OpenSigWeave Rspamd configuration; review required")
@@ -1684,6 +1767,9 @@ class Lifecycle:
                     require(isinstance(source, str) and source.startswith("/") and ".." not in Path(source).parts, "Unresolved bind source")
                     require(isinstance(target, str) and target.startswith("/") and ".." not in Path(target).parts, "Invalid bind target")
                     source_path = Path(source).resolve()
+                    if service_name == "restic-mailcow" and source == str(self.root) and target == "/mailcow/install":
+                        verify_mailcow_backup(self.root, value["name"], spec, mount)
+                        continue
                     require(not (source_path == self.store or source_path in self.store.parents or self.store in source_path.parents),
                             "Foreign bind exposes adapter storage")
                     if service_name == "rspamd-mailcow":
@@ -1807,6 +1893,9 @@ class Lifecycle:
         rows = {}
         for name, data in changes.items():
             before = self.read(name)
+            if name == "reference" and self.restore_reference:
+                require(before == STOCK_REFERENCE and data == STOCK_REFERENCE + REF,
+                        "Rspamd reference changed before transaction")
             mode = stat.S_IMODE(self.paths[name].stat().st_mode) if before is not None else self.mode(name)
             if before != data or (data is not None and name not in ("reference", "override") and mode != self.mode(name)):
                 row = {"before": encoded(before), "after": encoded(data), "mode": mode}
@@ -3963,7 +4052,7 @@ def main(script, argv):
         if same:
             files = life.files("active")
             target = manifest
-            if args.action == "update" and active:
+            if args.action == "update" and active and not life.restore_reference:
                 # A no-op update still proves the installed controller, and
                 # must not turn a deferred preflight into an implicit bypass.
                 life.verify_live(life.config(True), True)
@@ -3993,7 +4082,11 @@ def main(script, argv):
         changes.update({"ignore": IGNORE, "credentials": canonical(credentials), "state": canonical(installed),
                         "script": files[SCRIPT], "ucl": ucl(desired, key, target, installed), "override": override,
                         "reference": life.reference(active) + REF, "policy": canonical(policy)})
-        life.transaction(changes, active, True, repairing or not active or not same or desired != settings or installed != state)
+        # Restoring the include changes the effective runtime even for an
+        # identical software generation. Activation must qualify it in full.
+        recreate = (repairing or not active or not same or desired != settings
+                    or installed != state or life.restore_reference)
+        life.transaction(changes, active, True, recreate)
         report_action(args.action, installed, target, desired, credentials, policy, "success")
         print("Adapter repaired; SMTP unverified" if repairing else "Adapter configuration applied; SMTP unverified")
         return 0
