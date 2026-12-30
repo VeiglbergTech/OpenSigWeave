@@ -581,40 +581,79 @@ class ShellLifecycleTests(unittest.TestCase):
         compose, inspect = self._docker_mountpoint_patches(compose_read_only=False, backup=self._mailcow_backup())
         with patch.object(self.s.Lifecycle, "config", self.real_config), \
              patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
-            self.run_action("update")
+            with self.assertRaisesRegex(self.s.Refused, "Restic.*administrator"):
+                self.run_action("update")
+            self.run_action("update", "--trust-mailcow-restic")
             self.assertEqual(self.life.load("active")[0]["source_commit"], active)
             self.assets[self.s.FILES[1]] = b"updated fixture"
             self.manifest = self.make_manifest("b" * 40)
-            self.run_action("update")
-            self.run_action("update")
-            self.run_action("sync")
-            self.run_action("repair")
-            self.run_action("verify")
-            self.run_action("rollback")
+            self.run_action("update", "--trust-mailcow-restic")
+            self.run_action("update", "--trust-mailcow-restic")
+            self.run_action("sync", "--trust-mailcow-restic")
+            self.run_action("repair", "--trust-mailcow-restic")
+            self.run_action("verify", "--trust-mailcow-restic")
+            self.run_action("rollback", "--trust-mailcow-restic")
             self.assertEqual(self.life.load("active")[0]["source_commit"], active)
         self.assertEqual(self._host_metadata(placeholder), before)
 
     def test_stock_reference_reset_requalifies_same_content_and_rolls_back_failure(self):
+        # Run with real 101:102 under root. Unprivileged runners map those
+        # container IDs to their own host UID and GID.
+        uid, gid = (101, 102) if os.getuid() == 0 else (os.getuid(), os.getgid())
+        self.worker.update(worker_uid=101, worker_gid=102, host_worker_uid=uid, host_worker_gid=gid)
         placeholder = self._install_with_docker_plugin_mountpoint()
         reference = self.life.paths["reference"]
         stock = b"# rspamd.conf.local\n"
         reference.write_bytes(stock)
+        os.chown(reference, uid, gid)
+        entries = ((1, 6, -1), (2, 7, 1000), (4, 5, -1), (16, 6, -1), (32, 4, -1))
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+        os.setxattr(reference, "system.posix_acl_access", acl)
+
+        def assert_metadata():
+            info = reference.lstat()
+            self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink),
+                             (uid, gid, 0o664, 1))
+            self.assertEqual(os.getxattr(reference, "system.posix_acl_access"), acl)
+
+        assert_metadata()
         compose, inspect = self._docker_mountpoint_patches(compose_read_only=False, backup=self._mailcow_backup())
         with patch.object(self.s.Lifecycle, "config", self.real_config), \
              patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
             with self.assertRaises(self.s.Refused):
-                self.run_action("verify")
+                self.run_action("verify", "--trust-mailcow-restic")
             self.activate.side_effect = [self.s.Refused("candidate failed"), None]
             with self.assertRaisesRegex(self.s.Refused, "candidate failed"):
-                self.run_action("update")
+                self.run_action("update", "--trust-mailcow-restic")
             self.assertEqual(reference.read_bytes(), stock)
+            assert_metadata()
             self.assertFalse(self.life.journal.exists())
+            # Interrupt after writing the include. A changed ACL with the
+            # same mask and mode must prevent rollback and retain the journal.
+            self.activate.side_effect = self.s.Refused("interrupted")
+            with patch.object(self.s.Lifecycle, "recover", side_effect=self.s.Refused("retain journal")), \
+                 self.assertRaises(self.s.Refused):
+                self.run_action("update", "--trust-mailcow-restic")
+            journal = self.life.journal.read_bytes()
+            changed = acl.replace(struct.pack("<HHi", 2, 7, 1000), struct.pack("<HHi", 2, 4, 1000))
+            os.setxattr(reference, "system.posix_acl_access", changed)
             self.activate.reset_mock(side_effect=True)
-            self.run_action("update")
+            with self.assertRaisesRegex(self.s.Refused, "ACL differs"):
+                self.run_action("rollback", "--trust-mailcow-restic")
+            self.assertEqual(self.life.journal.read_bytes(), journal)
+            self.assertEqual(os.getxattr(reference, "system.posix_acl_access"), changed)
+            os.setxattr(reference, "system.posix_acl_access", acl)
+            self.run_action("rollback", "--trust-mailcow-restic")
+            self.assertFalse(self.life.journal.exists())
+            self.assertEqual(reference.read_bytes(), stock)
+            assert_metadata()
+            self.activate.reset_mock()
+            self.run_action("update", "--trust-mailcow-restic")
             self.activate.assert_called_once_with(True)
             self.assertEqual(reference.read_bytes(), stock + self.s.REF)
-            self.run_action("verify")
-            self.run_action("update")
+            assert_metadata()
+            self.run_action("verify", "--trust-mailcow-restic")
+            self.run_action("update", "--trust-mailcow-restic")
             self.activate.assert_called_once_with(True)
             self.assertEqual(placeholder.read_bytes(), b"")
 
@@ -628,11 +667,11 @@ class ShellLifecycleTests(unittest.TestCase):
              patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
             self.fetch.reset_mock()
             with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
-                self.run_action("update")
+                self.run_action("update", "--trust-mailcow-restic")
             runtime.pop("reference_sha")
             self.life.paths["active/" + self.s.FILES[0]].write_bytes(b"tampered")
             with self.assertRaisesRegex(self.s.Refused, "OSW-ADP-033"):
-                self.run_action("update")
+                self.run_action("update", "--trust-mailcow-restic")
             self.fetch.assert_not_called()
             self.assertEqual(reference.read_bytes(), b"# rspamd.conf.local\n")
             self.assertFalse(self.life.journal.exists())
@@ -686,7 +725,7 @@ class ShellLifecycleTests(unittest.TestCase):
                  patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
                 self.fetch.reset_mock()
                 with self.assertRaises(self.s.Refused):
-                    self.run_action("update")
+                    self.run_action("update", "--trust-mailcow-restic")
                 self.fetch.assert_not_called()
                 self.assertFalse(self.life.journal.exists())
                 self.assertEqual(placeholder.read_bytes(), b"")
