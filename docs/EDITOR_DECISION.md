@@ -51,13 +51,16 @@ markup to the live page. The 64 KiB limit matches signature storage, and the
 backend sanitizer and validation remain authoritative for saved, previewed,
 exported and delivered HTML.
 
-Each editor has one icon-only theme button. It cycles Sun/Moon (Follow OSW
-theme, the default), Sun (Light mode), Moon (Dark mode), and back to Follow
-OSW theme. Only the current state's icon is displayed. The accessible label
-and tooltip describe the current state and the next state. The editor
-preference is stored in browser localStorage and shared by all three editing
-surfaces; the preview keeps its own independent preference. Changes apply and
-persist immediately. These settings never enter signature HTML.
+Each editor has one icon-only theme button using locally vendored Tabler
+outline icons: contrast (Follow OSW theme, the default), sun (Light mode), and
+moon (Dark mode). It cycles through those states and back to Follow OSW theme,
+displaying only the current state's icon. The accessible label describes the
+current state and the next state; theme controls have no visible tooltip or
+native `title`. The editor preference is stored in browser localStorage and
+shared by all three editing surfaces; the preview keeps its own independent
+preference. Changes apply and persist immediately. These settings never enter
+signature HTML. The three SVG assets and their upstream MIT license and
+copyright notice are recorded in `static/vendor/THIRD_PARTY_NOTICES.md`.
 
 The application pins CKEditor 5 to **49.3.2**. The Dockerfile builds the browser bundle in a Node 22 Alpine stage with esbuild and copies the generated JavaScript, CSS and license into the application image. CKEditor is served locally from `/static/vendor/ckeditor5/49.3.2/`; there is no runtime dependency on a CKEditor CDN or cloud service.
 

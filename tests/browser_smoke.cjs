@@ -1606,19 +1606,31 @@ async function main() {
       "preview appearance must persist without an explicit Save button");
     const modeNames = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
     const nextMode = { system: "light", light: "dark", dark: "system" };
+    const iconForMode = { system: "contrast", light: "sun", dark: "moon" };
     const modeLabel = mode => `Theme: ${modeNames[mode]}. Activate for ${modeNames[nextMode[mode]]}.`;
     const inspectPreviewTheme = async (mode, persisted = true) => {
       const label = modeLabel(mode);
       assert.equal(await previewThemeButton.innerText(), "", "preview theme cycle must render only its icon");
       assert.equal(await previewThemeButton.getAttribute("aria-label"), label);
-      assert.equal(await previewThemeButton.getAttribute("title"), label,
-        "preview tooltip must describe the current state and next state");
+      assert.equal(await previewThemeButton.getAttribute("title"), null,
+        "preview theme cycle must not expose a native tooltip");
       assert.equal(await previewThemeButton.getAttribute("aria-pressed"), null,
         "a three-state control must not announce a binary pressed state");
-      await previewThemeButton.locator(`svg[data-theme-icon="${mode}"]`).waitFor({ state: "visible" });
-      assert.equal(await previewThemeButton.locator("svg:visible").count(), 1,
+      await previewThemeButton.locator(`.osw-preview-theme-glyph[data-theme-icon="${mode}"]`)
+        .waitFor({ state: "visible" });
+      assert.equal(await previewThemeButton.locator(".osw-preview-theme-glyph:visible").count(), 1,
         "preview theme cycle must display only one icon");
-      assert.equal(await previewThemeButton.locator("svg:visible").getAttribute("data-theme-icon"), mode);
+      assert.equal(await previewThemeButton.locator(".osw-preview-theme-glyph:visible")
+        .getAttribute("data-theme-icon"), mode);
+      const iconStyle = await previewThemeButton.locator(".osw-preview-theme-glyph").evaluate(glyph => {
+        const style = getComputedStyle(glyph);
+        return { maskImage: style.maskImage || style.webkitMaskImage, width: style.width,
+          height: style.height, color: style.backgroundColor };
+      });
+      assert.ok(iconStyle.maskImage.includes(iconForMode[mode] + ".svg"),
+        "preview theme cycle must use the matching locally hosted Tabler icon");
+      assert.deepEqual([iconStyle.width, iconStyle.height], ["18px", "18px"]);
+      assert.notEqual(iconStyle.color, "rgba(0, 0, 0, 0)");
       const effectiveTheme = mode === "system"
         ? await page.locator("html").getAttribute("data-theme") : mode;
       await page.waitForFunction(value => document.querySelector("#signature-preview-frame")
