@@ -1156,18 +1156,22 @@ async function main() {
     const catalogHtmlImport = page.locator('input[data-osw-html-import-input="catalog"]');
     assert.equal(await catalogHtmlImport.getAttribute("accept"), ".html,.htm,text/html",
       "HTML import must be restricted to .html and .htm file selection");
+    const adversarialHtmlImport = "<!doctype html><html><head><script>window.__oswHtmlImportPwned=true</script></head>"
+      + '<body><p>Imported file markup</p><img src=x onerror="window.__oswHtmlImportPwned=true">'
+      + "<script>window.__oswHtmlImportPwned=true</script></body></html>";
     await catalogHtmlImport.setInputFiles({
       name: "signature-import.html", mimeType: "text/html",
-      buffer: Buffer.from("<!doctype html><html><head><script>window.__oswHtmlImportPwned=true</script></head><body><p>Imported file markup</p><img src=x onerror=\"window.__oswHtmlImportPwned=true\"><script>window.__oswHtmlImportPwned=true</script></body></html>")
+      buffer: Buffer.from(adversarialHtmlImport)
     });
     await page.waitForFunction(() => document.querySelector("#signature-html-source")?.value.includes("onerror="));
     assert.equal(await page.evaluate(() => window.__oswHtmlImportPwned), undefined,
-      "scripts and inline event handlers in uploaded HTML must not execute during inert import");
+      "scripts and inline event handlers in uploaded source text must not execute during import");
     const importedHtml = await page.locator("#signature-html-source").inputValue();
-    assert.match(importedHtml, /<p>Imported file markup<\/p>/,
-      "inert import must retain the original body markup for lossless source review");
-    assert.doesNotMatch(importedHtml, /<script\b/i,
-      "script nodes must be removed from uploaded source before editor import");
+    assert.equal(importedHtml, adversarialHtmlImport,
+      "uploaded HTML must remain exact source text for lossless SourceEditing review");
+    await signatureDialog.getByRole("button", { name: "Source", exact: true }).click();
+    assert.equal(await signatureDialog.locator(".ck-source-editing-area textarea").inputValue(), adversarialHtmlImport,
+      "SourceEditing must expose adversarial uploads as inert, exact text");
     await catalogHtmlImport.setInputFiles({
       name: "signature-import.txt", mimeType: "text/plain", buffer: Buffer.from("<p>Not HTML</p>")
     });

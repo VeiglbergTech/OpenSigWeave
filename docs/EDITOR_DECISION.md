@@ -44,10 +44,12 @@ raw Outlook VML survives sanitization into delivered email.
 
 HTML import is a file upload for `.html` and `.htm` files in the personal,
 catalog and administrator override editors. The former paste dialog is gone;
-code edits happen in CKEditor SourceEditing. Import removes script elements in
-an inert parsed document before loading the body into the shared editor. The
-64 KiB limit matches signature storage, and the backend sanitizer and validation
-remain authoritative for saved, previewed, exported and delivered HTML.
+code edits happen in CKEditor SourceEditing. Uploads enter the shared editor as
+source text, so unsupported markup remains available for exact source review;
+CKEditor's data processor handles visual conversion without attaching imported
+markup to the live page. The 64 KiB limit matches signature storage, and the
+backend sanitizer and validation remain authoritative for saved, previewed,
+exported and delivered HTML.
 
 Each editor has three icon-only appearance buttons: Sun selects Light, Moon
 selects Dark, and Sun/Moon follows the OSW theme. Their accessible labels and

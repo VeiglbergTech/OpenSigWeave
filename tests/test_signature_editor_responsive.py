@@ -76,8 +76,8 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
             self.assertIn(f'data-osw-html-import-input="{target}" accept=".html,.htm,text/html"', HTML)
         self.assertIn('file.text()', PORTAL)
         self.assertIn(r"/\.html?$/i.test(file.name)", PORTAL)
-        self.assertIn("new DOMParser().parseFromString(source, \"text/html\")", PORTAL)
-        self.assertIn('querySelectorAll("script").forEach(node => node.remove())', PORTAL)
+        self.assertIn('detail: { target, html: source }', PORTAL)
+        self.assertNotIn("new DOMParser()", PORTAL)
         self.assertIn('raw.dispatchEvent(new Event("input", { bubbles: true }))', PORTAL)
         self.assertIn('notify("HTML file imported. Review it in Source Editing before saving.")', PORTAL)
 

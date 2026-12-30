@@ -92,10 +92,12 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('"default-src \'none\'; script-src \'self\'; script-src-attr \'none\'; "', self.source)
         self.assertIn('"form-action \'self\'; base-uri \'none\'; "', self.source)
 
-    def test_html_import_uses_dom_nodes_instead_of_regex_tag_filter(self):
+    def test_html_import_preserves_source_text_for_inert_editor_processing(self):
         portal = (ROOT / "static" / "js" / "portal.js").read_text(encoding="utf-8")
-        self.assertIn('new DOMParser().parseFromString(source, "text/html")', portal)
-        self.assertIn('inertDocument.querySelectorAll("script").forEach(node => node.remove())', portal)
+        self.assertIn('detail: { target, html: source }', portal)
+        self.assertIn("SourceEditing can", portal)
+        self.assertIn("backend sanitizer is", portal)
+        self.assertNotIn("new DOMParser()", portal)
         self.assertNotIn("source.replace(", portal)
 
     def test_admin_logs_do_not_interpolate_untrusted_provider_ids(self):
