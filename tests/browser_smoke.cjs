@@ -1636,7 +1636,8 @@ async function main() {
       assert.equal(await page.locator("#signature-html-source").inputValue(), reloadedHtml);
     }
     await previewTheme.getByRole("button", { name: "Dark preview theme simulation", exact: true }).click();
-    const restoredAppearancePage = await page.context().newPage();
+    const restoredAppearanceContext = await browser.newContext();
+    const restoredAppearancePage = await restoredAppearanceContext.newPage();
     try {
       await restoredAppearancePage.goto(baseURL + "/admin/signatures");
       await restoredAppearancePage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", {
@@ -1660,7 +1661,7 @@ async function main() {
       assert.ok(Math.abs(restoredPreferences.factor - 1) < 0.001);
       assert.match(restoredPreferences.srcdoc, /--osw-email-content-zoom:\s*1/);
     } finally {
-      await restoredAppearancePage.close();
+      await restoredAppearanceContext.close();
     }
     await previewTheme.getByRole("button", { name: "Follow OSW theme", exact: true }).click();
     const previewLayering = await page.evaluate(() => {
