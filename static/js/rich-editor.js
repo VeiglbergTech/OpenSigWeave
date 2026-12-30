@@ -502,9 +502,9 @@
             dark: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 15.3A8.3 8.3 0 0 1 8.7 3.8 8.4 8.4 0 1 0 20.2 15.3Z"/></svg>'
         };
         const themeModes = [
-            { key: "system", component: "editorThemeFollow", label: "Follow OSW theme" },
-            { key: "light", component: "editorThemeLight", label: "Light editor theme" },
-            { key: "dark", component: "editorThemeDark", label: "Dark editor theme" }
+            { key: "system", component: "editorThemeFollow", label: "Follow OSW theme", className: "osw-editor-theme-follow" },
+            { key: "light", component: "editorThemeLight", label: "Light editor theme", className: "osw-editor-theme-light" },
+            { key: "dark", component: "editorThemeDark", label: "Dark editor theme", className: "osw-editor-theme-dark" }
         ];
         let preference = "system";
         try {
@@ -542,6 +542,7 @@
             factory.add(mode.component, locale => {
                 const button = new window.CKEDITOR.ButtonView(locale);
                 button.set({ label: mode.label, withText: false, tooltip: true, icon: themeIcons[mode.key] });
+                button.extendTemplate({ attributes: { class: [mode.className] } });
                 button.on("execute", () => storePreference(mode.key));
                 themeButtons.set(mode.key, button);
                 return button;

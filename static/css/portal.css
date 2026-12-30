@@ -588,9 +588,9 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
     align-self: stretch;
     pointer-events: none;
 }
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"],
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"],
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"] {
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-follow,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-light,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-dark {
     box-sizing: border-box;
     flex: 0 0 2.25rem;
     width: 2.25rem;
@@ -599,15 +599,15 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
     justify-content: center;
     padding: .45rem;
 }
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"] svg,
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"] svg,
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"] svg {
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-follow svg,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-light svg,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-dark svg {
     width: 1.125rem;
     height: 1.125rem;
 }
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"]:focus-visible,
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"]:focus-visible,
-.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"]:focus-visible {
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-follow:focus-visible,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-light:focus-visible,
+.osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-dark:focus-visible {
     outline: 2px solid var(--osw-focus);
     outline-offset: 2px;
 }
@@ -1979,7 +1979,7 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
         flex-basis: 0;
         min-width: 0;
     }
-    .osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"] {
+    .osw-rich-editor .ck-toolbar__items > .ck-button.osw-editor-theme-follow {
         margin-left: auto;
     }
 }

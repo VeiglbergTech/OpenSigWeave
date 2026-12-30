@@ -621,7 +621,7 @@ async function main() {
             '</font></center></td></tr></tbody></table>'
         });
         const peer = document.querySelector("#user-rich-editor .ck-editor");
-        const lightTheme = host.querySelector('.ck-button[aria-label="Light editor theme"]');
+        const lightTheme = host.querySelector(".ck-button.osw-editor-theme-light");
         lightTheme.click();
         return {
           html: instance.getData(),
@@ -3695,11 +3695,12 @@ async function main() {
         documentWidth: document.documentElement.scrollWidth,
         toolbarWrap: getComputedStyle(items).flexWrap,
         hostWidth: host.getBoundingClientRect().width,
-        sourceAfterDivider: items.querySelector('.ck-button[aria-label="Source"]')
+        sourceAfterDivider: [...items.querySelectorAll(".ck-button")]
+          .find(button => button.querySelector(".ck-button__label")?.textContent.trim() === "Source")
           ?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
         themeButtonsAtRight: (() => {
           const buttons = [...items.querySelectorAll(
-            '.ck-button[aria-label="Follow OSW theme"], .ck-button[aria-label="Light editor theme"], .ck-button[aria-label="Dark editor theme"]'
+            ".ck-button.osw-editor-theme-follow, .ck-button.osw-editor-theme-light, .ck-button.osw-editor-theme-dark"
           )];
           return buttons.length === 3 && buttons[2] === items.lastElementChild
             && buttons[2].getBoundingClientRect().right >= items.getBoundingClientRect().right - 20;

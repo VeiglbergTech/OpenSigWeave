@@ -45,6 +45,10 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn('"editorThemeFollow", "editorThemeLight", "editorThemeDark"', EDITOR)
         self.assertIn('tag: "span"', EDITOR)
         self.assertIn('class: ["ck-toolbar__spacer"]', EDITOR)
+        self.assertIn('class: [mode.className]', EDITOR)
+        self.assertIn(".ck-button.osw-editor-theme-follow", CSS)
+        self.assertIn(".ck-button.osw-editor-theme-light", CSS)
+        self.assertIn(".ck-button.osw-editor-theme-dark", CSS)
         self.assertIn(".osw-rich-editor .ck-toolbar__spacer", CSS)
         self.assertIn("flex: 1 1 1.5rem", CSS)
         rule = CSS.split(".osw-rich-editor .ck-toolbar__items {", 1)[1].split("}", 1)[0]
