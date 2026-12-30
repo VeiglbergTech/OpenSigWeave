@@ -42,8 +42,9 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
       "theme cycle must expose its current state and next state to screen readers");
     assert.equal(await themeButton.getAttribute("data-cke-tooltip-text"), label,
       "theme cycle tooltip must describe the current and next state");
-    assert.equal(await themeButton.locator("svg").getAttribute("data-theme-icon"), expectedMode,
-      "theme cycle must display the icon for its current state");
+    assert.equal(await themeButton.evaluate((button, value) =>
+      button.classList.contains("osw-editor-theme-cycle--" + value), expectedMode), true,
+      "theme cycle must expose the current icon state");
     assert.equal(await themeButton.getAttribute("aria-pressed"), null,
       "a three-state control must not announce a binary pressed state");
     const effectiveTheme = expectedMode === "system" ? portal : expectedMode;

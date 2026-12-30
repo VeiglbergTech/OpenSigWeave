@@ -497,13 +497,14 @@
         const factory = editor.ui.componentFactory;
         const themePreferenceKey = "opensigweave.signature-editor-theme.v1";
         const themeIcons = {
-            system: '<svg data-theme-icon="system" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4"/><path d="M12 7a5 5 0 1 0 0 10V7Z"/><path d="M16.5 7.5a5 5 0 1 0 0 9"/></svg>',
-            light: '<svg data-theme-icon="light" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>',
-            dark: '<svg data-theme-icon="dark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 15.3A8.3 8.3 0 0 1 8.7 3.8 8.4 8.4 0 1 0 20.2 15.3Z"/></svg>'
+            system: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4"/><path d="M12 7a5 5 0 1 0 0 10V7Z"/><path d="M16.5 7.5a5 5 0 1 0 0 9"/></svg>',
+            light: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>',
+            dark: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 15.3A8.3 8.3 0 0 1 8.7 3.8 8.4 8.4 0 1 0 20.2 15.3Z"/></svg>'
         };
         const themeNames = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
         const nextTheme = { system: "light", light: "dark", dark: "system" };
         const themeLabel = value => "Theme: " + themeNames[value] + ". Activate for " + themeNames[nextTheme[value]] + ".";
+        const themeClass = value => "osw-editor-theme-cycle osw-editor-theme-cycle--" + value;
         let preference = "system";
         let themeButton = null;
         try {
@@ -531,13 +532,15 @@
                 const menu = document.getElementById(input.getAttribute("aria-controls"));
                 if (menu) menu.dataset.editorTheme = effectiveTheme;
             }
-            if (themeButton) themeButton.set({ label: themeLabel(preference), icon: themeIcons[preference] });
+            if (themeButton) themeButton.set({
+                label: themeLabel(preference), icon: themeIcons[preference], class: themeClass(preference)
+            });
         }
         factory.add("editorThemeCycle", locale => {
             const button = new window.CKEDITOR.ButtonView(locale);
             button.set({
                 label: themeLabel(preference), withText: false, tooltip: true,
-                icon: themeIcons[preference], class: "osw-editor-theme-cycle"
+                icon: themeIcons[preference], class: themeClass(preference)
             });
             button.on("execute", () => storePreference(nextTheme[preference]));
             themeButton = button;
