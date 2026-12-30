@@ -728,15 +728,12 @@ const portalTabData = (() => {
             }
             try {
                 const source = await file.text();
-                // Keep the former import behavior in an inert document: remove
-                // script elements, then pass the body markup through CKEditor.
-                // This is a convenience safeguard; server sanitization remains
+                // Keep the uploaded bytes as source text. CKEditor's data
+                // processor inspects it in a detached tree; SourceEditing can
+                // retain unsupported markup exactly. The backend sanitizer is
                 // authoritative for saved, previewed, exported and delivered HTML.
-                const inertDocument = new DOMParser().parseFromString(source, "text/html");
-                inertDocument.querySelectorAll("script").forEach(node => node.remove());
-                const html = inertDocument.body.innerHTML.trim();
                 window.dispatchEvent(new CustomEvent("osw-import-html-file", {
-                    detail: { target, html }
+                    detail: { target, html: source }
                 }));
             } catch (_error) {
                 notify("Could not read the HTML file.", "error");
