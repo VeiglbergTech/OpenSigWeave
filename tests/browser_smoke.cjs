@@ -1644,6 +1644,10 @@ async function main() {
     const restoredAppearancePage = await restoredAppearanceContext.newPage();
     try {
       await restoredAppearancePage.goto(baseURL + "/admin/signatures");
+      await restoredAppearancePage.waitForFunction(() => {
+        const preview = document.querySelector('[x-data="previewModal"]');
+        return typeof window.Alpine?.$data(preview)?.open === "function";
+      });
       await restoredAppearancePage.evaluate(() => window.dispatchEvent(new CustomEvent("open-preview", {
         detail: { html: "<p>Restored appearance</p>", rendered: true }
       })));
