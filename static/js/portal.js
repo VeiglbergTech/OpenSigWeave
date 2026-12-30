@@ -2942,8 +2942,15 @@ function toastManager() {
 // then embed only that trusted static CSS into srcdoc. Never disable sandbox
 // or relax Content-Security-Policy / Cross-Origin-Resource-Policy headers.
 const PREVIEW_THEME_STORAGE_KEY = "opensigweave.preview-theme.v1";
+const PREVIEW_THEME_NAMES = { system: "Follow OSW theme", light: "Light mode", dark: "Dark mode" };
+const PREVIEW_THEME_NEXT = { system: "light", light: "dark", dark: "system" };
 function normalizedPreviewTheme(value) {
     return ["system", "light", "dark"].includes(value) ? value : "system";
+}
+function previewThemeControlLabel(value) {
+    const preference = normalizedPreviewTheme(value);
+    return "Theme: " + PREVIEW_THEME_NAMES[preference] + ". Activate for "
+        + PREVIEW_THEME_NAMES[PREVIEW_THEME_NEXT[preference]] + ".";
 }
 function savedPreviewTheme() {
     try { return normalizedPreviewTheme(window.localStorage.getItem(PREVIEW_THEME_STORAGE_KEY)); }
@@ -2992,26 +2999,23 @@ function previewModal() {
         requestToken: 0,
         lastHtml: null,
         themePreference: savedPreviewTheme(),
+        get themeControlLabel() {
+            return previewThemeControlLabel(this.themePreference);
+        },
         init() {
-            this.updateThemeButtons();
             window.addEventListener("storage", event => {
                 if (event.key !== PREVIEW_THEME_STORAGE_KEY) return;
                 this.themePreference = normalizedPreviewTheme(event.newValue);
-                this.updateThemeButtons();
                 this.refreshZoom();
             });
         },
-        updateThemeButtons() {
-            document.querySelectorAll("[data-preview-theme-mode]").forEach(button => {
-                const selected = button.dataset.previewThemeMode === this.themePreference;
-                button.setAttribute("aria-pressed", String(selected));
-            });
+        cycleThemePreference() {
+            this.setThemePreference(PREVIEW_THEME_NEXT[this.themePreference]);
         },
         setThemePreference(preference) {
             this.themePreference = normalizedPreviewTheme(preference);
             try { window.localStorage.setItem(PREVIEW_THEME_STORAGE_KEY, this.themePreference); }
             catch (_error) { /* Apply the choice for this page even when storage is disabled. */ }
-            this.updateThemeButtons();
             this.refreshZoom();
         },
         refreshZoom() {
