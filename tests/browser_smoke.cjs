@@ -621,12 +621,14 @@ async function main() {
             '</font></center></td></tr></tbody></table>'
         });
         const peer = document.querySelector("#user-rich-editor .ck-editor");
-        const lightTheme = host.querySelector(".ck-button.osw-editor-theme-light");
+        const own = [...document.querySelectorAll(".ck-editor")].find(candidate => candidate !== peer);
+        const lightTheme = own?.querySelector(".ck-button.osw-editor-theme-light");
+        if (!peer || !own || !lightTheme) throw new Error("Both shared editor surfaces must mount their theme controls.");
         lightTheme.click();
         return {
           html: instance.getData(),
           peerTheme: peer?.dataset.editorTheme,
-          ownTheme: host.querySelector(".ck-editor")?.dataset.editorTheme,
+          ownTheme: own.dataset.editorTheme,
           storedTheme: localStorage.getItem("opensigweave.signature-editor-theme.v1")
         };
       } finally {
