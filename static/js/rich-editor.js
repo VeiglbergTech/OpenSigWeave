@@ -495,41 +495,90 @@
 
     function signatureAppearancePlugin(editor) {
         const factory = editor.ui.componentFactory;
-        factory.add("editorTheme", locale => {
-            const { createDropdown, addListToDropdown, Collection, UIModel } = window.CKEDITOR;
-            const dropdown = createDropdown(locale);
-            const items = new Collection();
-            for (const [theme, label] of [["", "Follow portal"], ["light", "☀ Light"], ["dark", "☾ Dark"]]) {
-                items.add({ type: "button", model: new UIModel({ theme, label, withText: true }) });
+        const themePreferenceKey = "opensigweave.signature-editor-theme.v1";
+        const themeIcons = {
+            system: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4"/><path d="M12 7a5 5 0 1 0 0 10V7Z"/><path d="M16.5 7.5a5 5 0 1 0 0 9"/></svg>',
+            light: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>',
+            dark: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 15.3A8.3 8.3 0 0 1 8.7 3.8 8.4 8.4 0 1 0 20.2 15.3Z"/></svg>'
+        };
+        const themeModes = [
+            { key: "system", component: "editorThemeFollow", label: "Follow OSW theme" },
+            { key: "light", component: "editorThemeLight", label: "Light editor theme" },
+            { key: "dark", component: "editorThemeDark", label: "Dark editor theme" }
+        ];
+        let preference = "system";
+        try {
+            const stored = window.localStorage.getItem(themePreferenceKey);
+            if (["system", "light", "dark"].includes(stored)) preference = stored;
+        } catch (_error) { /* Editor appearance is optional browser-local state. */ }
+
+        function storePreference(value) {
+            preference = value;
+            try { window.localStorage.setItem(themePreferenceKey, preference); }
+            catch (_error) { /* Storage restrictions must not block editing. */ }
+            refresh();
+            window.dispatchEvent(new CustomEvent("opensigweave-editor-theme-preference-change", {
+                detail: { preference }
+            }));
+        }
+        function refresh() {
+            const effectiveTheme = preference === "system"
+                ? (document.documentElement.dataset.theme || "dark") : preference;
+            const root = editor.ui.view.element;
+            if (!root || !editor.ui.view.body.bodyCollectionContainer) return;
+            root.dataset.editorTheme = effectiveTheme;
+            editor.ui.view.body.bodyCollectionContainer.dataset.editorTheme = effectiveTheme;
+            for (const input of root.querySelectorAll(".osw-font-text-field[aria-controls]")) {
+                const menu = document.getElementById(input.getAttribute("aria-controls"));
+                if (menu) menu.dataset.editorTheme = effectiveTheme;
             }
-            addListToDropdown(dropdown, items, { ariaLabel: "Editor theme" });
-            let override = "";
-            function refresh() {
-                const theme = override || document.documentElement.dataset.theme || "dark";
-                const root = editor.ui.view.element;
-                root.dataset.editorTheme = theme;
-                editor.ui.view.body.bodyCollectionContainer.dataset.editorTheme = theme;
-                for (const input of root.querySelectorAll(".osw-font-text-field[aria-controls]")) {
-                    const menu = document.getElementById(input.getAttribute("aria-controls"));
-                    if (menu) menu.dataset.editorTheme = theme;
-                }
-                for (const item of items) item.model.isOn = item.model.theme === override;
-                dropdown.buttonView.set({
-                    withText: true,
-                    label: (theme === "dark" ? "☾" : "☀") + " Editor theme",
-                    tooltip: override || "Follow portal"
-                });
+            for (const mode of themeModes) {
+                const button = themeButtons.get(mode.key);
+                if (button) button.isOn = preference === mode.key;
             }
-            dropdown.on("execute", event => {
-                override = event.source.theme;
-                refresh();
+        }
+        const themeButtons = new Map();
+        for (const mode of themeModes) {
+            factory.add(mode.component, locale => {
+                const button = new window.CKEDITOR.ButtonView(locale);
+                button.set({ label: mode.label, withText: false, tooltip: true, icon: themeIcons[mode.key] });
+                button.on("execute", () => storePreference(mode.key));
+                themeButtons.set(mode.key, button);
+                return button;
             });
-            editor.once("ready", () => {
-                refresh();
-                window.addEventListener("opensigweave-theme-change", refresh);
+        }
+        factory.add("toolbarSpacer", locale => {
+            const spacer = new window.CKEDITOR.View(locale);
+            spacer.setTemplate({
+                tag: "span",
+                attributes: { class: ["ck-toolbar__spacer"], "aria-hidden": "true" }
             });
-            editor.once("destroy", () => window.removeEventListener("opensigweave-theme-change", refresh));
-            return dropdown;
+            return spacer;
+        });
+        const onStorage = event => {
+            if (event.key === themePreferenceKey) {
+                preference = ["system", "light", "dark"].includes(event.newValue)
+                    ? event.newValue : "system";
+                refresh();
+            }
+        };
+        const onPreferenceChange = event => {
+            const value = event.detail?.preference;
+            if (["system", "light", "dark"].includes(value)) {
+                preference = value;
+                refresh();
+            }
+        };
+        editor.once("ready", () => {
+            refresh();
+            window.addEventListener("opensigweave-theme-change", refresh);
+            window.addEventListener("opensigweave-editor-theme-preference-change", onPreferenceChange);
+            window.addEventListener("storage", onStorage);
+        });
+        editor.once("destroy", () => {
+            window.removeEventListener("opensigweave-theme-change", refresh);
+            window.removeEventListener("opensigweave-editor-theme-preference-change", onPreferenceChange);
+            window.removeEventListener("storage", onStorage);
         });
         // The native button is disabled by read-only locks. Allow inspection
         // of historical HTML and recovery of unsupported markup in the same UI.
@@ -611,13 +660,13 @@
         }
         const plugins = pluginNames.map(name => library[name]);
         const toolbar = [
-            "sourceEditing", "rawSource", "editorTheme", "|", "undo", "redo", "|",
-            "signatureFontFamily", "signatureFontSize", "fontColor", "fontBackgroundColor", "|",
+            "undo", "redo", "|", "signatureFontFamily", "signatureFontSize", "fontColor", "fontBackgroundColor", "|",
             "bold", "italic", "underline", "link", "|",
             "bulletedList", "numberedList", "|", "alignment", "insertTable"
         ];
         if (config.imageUpload) toolbar.push("uploadImage");
-        toolbar.push("|", "blockQuote", "horizontalLine");
+        toolbar.push("|", "blockQuote", "horizontalLine", "|", "sourceEditing", "rawSource", "toolbarSpacer",
+            "editorThemeFollow", "editorThemeLight", "editorThemeDark");
         const editorConfig = {
             licenseKey: "GPL",
             plugins: [...plugins, signatureAppearancePlugin],

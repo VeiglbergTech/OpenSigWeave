@@ -582,6 +582,72 @@ html[data-theme="light"] :is(.form-dialog, .osw-modal-shell) {
     max-width: 100%;
     min-width: 0;
 }
+.osw-rich-editor .ck-toolbar__spacer {
+    flex: 1 1 1.5rem;
+    min-width: 1rem;
+    align-self: stretch;
+    pointer-events: none;
+}
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"],
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"],
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"] {
+    box-sizing: border-box;
+    flex: 0 0 2.25rem;
+    width: 2.25rem;
+    min-width: 2.25rem;
+    height: 2.25rem;
+    justify-content: center;
+    padding: .45rem;
+}
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"] svg,
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"] svg,
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"] svg {
+    width: 1.125rem;
+    height: 1.125rem;
+}
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"]:focus-visible,
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Light editor theme"]:focus-visible,
+.osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Dark editor theme"]:focus-visible {
+    outline: 2px solid var(--osw-focus);
+    outline-offset: 2px;
+}
+.osw-preview-theme-controls {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: .25rem;
+}
+.osw-preview-theme-control {
+    display: inline-grid;
+    box-sizing: border-box;
+    width: 2.25rem;
+    min-width: 2.25rem;
+    height: 2.25rem;
+    place-items: center;
+    padding: .45rem;
+    border: 1px solid var(--osw-border);
+    border-radius: .375rem;
+    color: var(--osw-text);
+    background: var(--osw-panel-raised);
+    cursor: pointer;
+}
+.osw-preview-theme-control svg { width: 1.125rem; height: 1.125rem; }
+.osw-preview-theme-control:hover,
+.osw-preview-theme-control[aria-pressed="true"] {
+    border-color: var(--osw-ui-accent);
+    box-shadow: inset 0 0 0 1px var(--osw-ui-accent);
+}
+.osw-preview-theme-control:focus-visible {
+    outline: 2px solid var(--osw-focus);
+    outline-offset: 2px;
+}
+.osw-preview-simulation {
+    display: block;
+    width: calc(100% - 2rem);
+    margin: 0 auto .5rem;
+    color: var(--osw-text-muted);
+}
+.osw-preview-simulation[hidden] { display: none; }
 .osw-rich-editor .ck-editor { min-width: 0; max-width: 100%; }
 .osw-rich-editor .ck-editor__top { min-width: 0; }
 #signature-template-editor .osw-editor-import-url-button {
@@ -1170,6 +1236,7 @@ body a[href]:focus-visible { outline: 2px solid var(--osw-focus); outline-offset
     width: calc(100% - 2rem);
     margin-inline: auto;
 }
+.osw-modal-width-email-preview .osw-preview-theme-controls { margin-inline: .25rem; }
 .osw-signature-preview-frame {
     display: block;
     box-sizing: border-box;
@@ -1908,6 +1975,13 @@ html[data-theme="light"] .osw-idp-warning { color: #9a3412; }
     .osw-rich-editor .ck-toolbar__items {
         flex-wrap: wrap;
     }
+    .osw-rich-editor .ck-toolbar__spacer {
+        flex-basis: 0;
+        min-width: 0;
+    }
+    .osw-rich-editor .ck-toolbar__items > .ck-button[aria-label="Follow OSW theme"] {
+        margin-left: auto;
+    }
 }
 
 
@@ -2169,8 +2243,7 @@ html[data-theme="light"] [aria-labelledby="mail-adapter-config-title"] [aria-inv
     max-height: 46dvh;
     overflow: auto;
 }
-.ck[data-editor-theme] .ck-source-editing-area textarea:focus,
-#preview-theme:focus-visible {
+.ck[data-editor-theme] .ck-source-editing-area textarea:focus {
     outline: 2px solid var(--osw-ui-accent);
     outline-offset: -2px;
 }

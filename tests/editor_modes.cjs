@@ -5,24 +5,51 @@ async function checkEditorModes(page, hostId, rawId, historical = false) {
   const host = page.locator("#" + hostId);
   const raw = page.locator("#" + rawId);
   const original = await raw.inputValue();
-  const theme = host.getByRole("button", { name: /Editor theme/ });
+  const themes = [
+    [host.getByRole("button", { name: "Follow OSW theme", exact: true }), "Follow OSW theme", "system"],
+    [host.getByRole("button", { name: "Light editor theme", exact: true }), "Light editor theme", "light"],
+    [host.getByRole("button", { name: "Dark editor theme", exact: true }), "Dark editor theme", "dark"]
+  ];
   const toggle = host.getByRole("button", { name: historical ? "Raw HTML" : "Source", exact: true });
   const field = host.locator(".ck-source-editing-area textarea");
   const root = host.locator(".ck-editor[data-editor-theme]");
   const portal = await page.locator("html").getAttribute("data-theme");
   assert.equal(await root.getAttribute("data-editor-theme"), portal);
+  for (const [button, label] of themes) {
+    assert.equal(await button.innerText(), "", label + " must render only its icon");
+    assert.equal(await button.getAttribute("aria-label"), label);
+  }
+  const toolbarLayout = await host.evaluate(el => {
+    const toolbar = el.querySelector(".ck-toolbar__items");
+    const source = toolbar?.querySelector('.ck-button[aria-label="Source"]');
+    const spacer = toolbar?.querySelector(".ck-toolbar__spacer");
+    const themeButtons = [...(toolbar?.querySelectorAll(
+      '.ck-button[aria-label="Follow OSW theme"], .ck-button[aria-label="Light editor theme"], .ck-button[aria-label="Dark editor theme"]'
+    ) || [])];
+    return {
+      sourceDivider: source?.previousElementSibling?.classList.contains("ck-toolbar__separator"),
+      spacerBeforeThemes: !!spacer && themeButtons.every(button => spacer.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING),
+      themesLast: themeButtons.length === 3 && themeButtons[2] === toolbar.lastElementChild
+    };
+  });
+  assert.equal(toolbarLayout.sourceDivider, true, "SourceEditing must start after a standard toolbar divider");
+  assert.equal(toolbarLayout.spacerBeforeThemes, true, "theme icons must follow the flexible toolbar spacer");
+  assert.equal(toolbarLayout.themesLast, true, "theme controls must sit at the far-right end of the toolbar");
   await toggle.press("Enter");
   await field.waitFor();
   assert.equal(await field.inputValue(), original);
   assert.equal(await field.isEditable(), !historical);
-  for (const [label, mode] of [["☀ Light", "light"], ["☾ Dark", "dark"], ["Follow portal", portal]]) {
-    await theme.press("Enter");
-    await host.getByText(label, { exact: true }).click();
-    assert.equal(await root.getAttribute("data-editor-theme"), mode);
+  for (const [button, _label, mode] of [themes[1], themes[2], themes[0]]) {
+    await button.press("Enter");
+    const effectiveTheme = mode === "system" ? portal : mode;
+    assert.equal(await root.getAttribute("data-editor-theme"), effectiveTheme);
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.evaluate(() => localStorage.getItem("opensigweave.signature-editor-theme.v1")), mode,
+      "editor theme choices must persist immediately");
     assert.equal(await page.locator("html").getAttribute("data-theme"), portal);
     assert.equal(await field.inputValue(), original);
     assert.equal(await field.evaluate(el => getComputedStyle(el).backgroundColor),
-      mode === "dark" ? "rgb(18, 18, 21)" : "rgb(255, 255, 255)");
+      effectiveTheme === "dark" ? "rgb(18, 18, 21)" : "rgb(255, 255, 255)");
   }
   if (!historical) {
     const draft = original + "<p>{{unknown_field}}</p><!--[if mso]><v:rect/><![endif]-->";

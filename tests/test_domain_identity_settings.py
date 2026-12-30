@@ -19,7 +19,7 @@ class DomainIdentitySettingsTests(unittest.TestCase):
         self.assertNotIn("setProvider(", JS)
 
     def test_modal_exposes_separate_provider_roles(self):
-        modal = HTML.split('x-data="domainSettingsModal"')[1].split('x-data="sanitizerModal"')[0]
+        modal = HTML.split('x-data="domainSettingsModal"')[1].split('x-data="overrideImageImporter"')[0]
         self.assertIn("Identity &amp; Authentication", modal)
         self.assertIn('x-model="identityProviderId"', modal)
         self.assertIn('x-model="authenticationProviderId"', modal)
@@ -38,7 +38,7 @@ class DomainIdentitySettingsTests(unittest.TestCase):
         self.assertIn("providerLoading || providerError || saving", HTML)
 
     def test_domain_fallback_editor_has_all_optional_fields_and_round_trips(self):
-        modal = HTML.split('x-data="domainSettingsModal"')[1].split('x-data="sanitizerModal"')[0]
+        modal = HTML.split('x-data="domainSettingsModal"')[1].split('x-data="overrideImageImporter"')[0]
         controller = JS.split("function domainSettingsModal()")[1].split("window.addEventListener('submit-new-domain'")[0]
         self.assertIn("<details", modal)
         self.assertIn("Fallback Values", modal)

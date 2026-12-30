@@ -41,6 +41,12 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
     def test_accessible_toolbar_wrapping_and_width(self):
         self.assertEqual(EDITOR.count("shouldNotGroupWhenFull: true"), 2)
         self.assertNotIn("shouldNotGroupWhenFull: false", EDITOR)
+        self.assertIn('toolbar.push("|", "blockQuote", "horizontalLine", "|", "sourceEditing", "rawSource", "toolbarSpacer"', EDITOR)
+        self.assertIn('"editorThemeFollow", "editorThemeLight", "editorThemeDark"', EDITOR)
+        self.assertIn('tag: "span"', EDITOR)
+        self.assertIn('class: ["ck-toolbar__spacer"]', EDITOR)
+        self.assertIn(".osw-rich-editor .ck-toolbar__spacer", CSS)
+        self.assertIn("flex: 1 1 1.5rem", CSS)
         rule = CSS.split(".osw-rich-editor .ck-toolbar__items {", 1)[1].split("}", 1)[0]
         self.assertIn("flex-wrap: wrap", rule)
         self.assertNotIn("nowrap", rule)
@@ -55,6 +61,20 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn('class="osw-personal-editor-column space-y-6"', HTML)
         self.assertIn("max-width: calc(100vw - 1rem)", CSS)
         self.assertIn("overflow-x: auto", CSS)
+
+    def test_html_import_is_file_only_and_shared_across_editors(self):
+        self.assertNotIn('x-data="sanitizerModal"', HTML)
+        self.assertNotIn("open-sanitizer", HTML)
+        self.assertNotIn("function sanitizerModal()", PORTAL)
+        for target in ("personal", "catalog", "admin"):
+            self.assertIn(f'data-osw-html-import="{target}"', HTML)
+            self.assertIn(f'data-osw-html-import-input="{target}" accept=".html,.htm,text/html"', HTML)
+        self.assertIn('file.text()', PORTAL)
+        self.assertIn(r"/\.html?$/i.test(file.name)", PORTAL)
+        self.assertIn("new DOMParser().parseFromString(source, \"text/html\")", PORTAL)
+        self.assertIn('querySelectorAll("script").forEach(node => node.remove())', PORTAL)
+        self.assertIn('raw.dispatchEvent(new Event("input", { bubbles: true }))', PORTAL)
+        self.assertIn('notify("HTML file imported. Review it in Source Editing before saving.")', PORTAL)
 
     def test_import_image_from_url_has_distinct_link_icon(self):
         # The adjacent upload control is already a plain picture glyph.
@@ -94,6 +114,14 @@ class SignatureEditorResponsiveTests(unittest.TestCase):
         self.assertIn("menu.dataset.editorTheme", EDITOR)
         self.assertIn("--ck-color-base-background: var(--osw-panel)", CSS)
         self.assertIn("background: #fff !important; color: #111827 !important", CSS)
+        for label in ("Follow OSW theme", "Light editor theme", "Dark editor theme"):
+            self.assertIn(f'label: "{label}"', EDITOR)
+        for label in ("Follow OSW theme", "Light preview theme", "Dark preview theme simulation"):
+            self.assertIn(f'aria-label="{label}"', HTML)
+            self.assertIn(f'title="{label}"', HTML)
+        self.assertIn('withText: false, tooltip: true', EDITOR)
+        self.assertIn('role="group" aria-label="Preview theme"', HTML)
+        self.assertNotIn('<select aria-label="Preview theme"', HTML)
 
 
 if __name__ == "__main__":
