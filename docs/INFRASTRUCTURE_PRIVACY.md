@@ -111,8 +111,8 @@ The check therefore matches the complete normalized line (after trimming
 leading/trailing whitespace) and its specific file path, in both individual
 commit diffs and the cumulative diff. No file-wide, directory-wide, IP-range,
 commit-range or new-identifier exemptions are granted. A different line,
-changed address or different path still fails. `--text` never uses these
-Git-history-only exceptions.
+changed address or different path still fails. `--text` and `--staged`
+never use these Git-history-only exceptions.
 
 These fixed, already-public examples are not approval to add real deployment
 details to source files. Updating the fingerprints requires separate review
