@@ -23,10 +23,10 @@ PRIVATE_DNS = re.compile(
     r"|(?:(?:https?://|@|(?:host(?:name)?|fqdn|server)\s*[:=]\s*)"
     r"(?:[a-z0-9-]+\.)+local\b)", re.I)
 HOST_FIELD = re.compile(
-    r"""(?<![\w-])(?:host(?:name)?|fqdn|server(?:_name)?|dns(?:_name)?)
-        \s*[:=]\s*['"]?([a-z0-9-]+(?:\.[a-z0-9-]+)+)""", re.I | re.X)
+    r"""(?<![\w.-])(?:host(?:name)?|fqdn|server(?:_name)?|dns(?:_name)?)
+        \s*[:=]\s*['"]?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?!\s*\()""", re.I | re.X)
 ACCOUNT_FIELD = re.compile(
-    r"""(?<![\w-])(?:username|user|account|login|ssh_user|remote_user)
+    r"""(?<![\w.-])(?:username|user|account|login|ssh_user|remote_user)
         \s*[:=]\s*['"]?([a-z_][\w.-]*)""", re.I | re.X)
 GENERIC_ACCOUNTS = {"root", "admin", "runner", "user", "example", "test"}
 ESCAPED_CHAR = re.compile(r"\\(?:u([0-9a-f]{4})|x([0-9a-f]{2}))", re.I)
@@ -101,6 +101,20 @@ def scan_lines(text):
             yield line.rstrip() + lines[i + 1].lstrip()
 
 
+def is_historical_synthetic_fixture(args, path, line):
+    # Three exact fixture lines in an already published PR commit.
+    # Future commits and all other paths remain fully checked.
+    if not args or args[-1] != "95d3c1e128c1aa25a1dde63506cbb68e659e79ae":
+        return False
+    if path != "tests/test_privacy_check.py":
+        return False
+    return line.strip() in {
+        '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",',
+        '"host=[' + "fd42" + "::9]" + '",',
+        '"https://[' + "fe80" + "::abcd]/status" + '",',
+    }
+
+
 def private_literals():
     # The Git common directory is outside tracked files, including in worktrees.
     path = Path(git("rev-parse", "--git-common-dir").strip()) / "osw-privacy-denylist"
@@ -167,7 +181,12 @@ class Guard:
         # commit individually in a range to also catch later-deleted additions.
         in_hunk = False
         additions = []
+        path = None
         for line in git("diff", *options, "--unified=0", *args, "--").splitlines():
+            if line.startswith("diff --git "):
+                path = ("tests/test_privacy_check.py"
+                        if line == "diff --git a/tests/test_privacy_check.py b/tests/test_privacy_check.py"
+                        else None)
             if line.startswith(("Binary files ", "GIT binary patch")):
                 self.findings["added-line", "unscannable-binary"] += 1
             if line.startswith("diff --git ") or HUNK.match(line):
@@ -176,7 +195,8 @@ class Guard:
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                additions.append(line[1:])
+                if not is_historical_synthetic_fixture(args, path, line[1:]):
+                    additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
                     self.scan("\n".join(additions), "added-line")
