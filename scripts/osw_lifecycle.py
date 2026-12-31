@@ -247,7 +247,29 @@ def _verify_recorded_deployment(record: dict) -> None:
         raise LifecycleBlocked("Compose project identity changed; refusing lifecycle operations")
 
 
-def _discard_unchanged_preflight_update(record: dict, *, target_commit: str | None = None) -> bool:
+def _verified_forward_beta_target(host, recorded_target: str, current_target: str) -> bool:
+    """Prove a journaled target is an ancestor of the current official Beta head.
+
+    Fetch only the protected branch into Git's object store/FETCH_HEAD, then
+    re-read its exact remote head before using the commit graph. A missing,
+    moving, shallow or divergent history cannot authorize recovery.
+    """
+    if (not re.fullmatch(r"[a-f0-9]{40}", recorded_target)
+            or not re.fullmatch(r"[a-f0-9]{40}", current_target)):
+        return False
+    if recorded_target == current_target:
+        return True
+    try:
+        host.git("fetch", "--no-tags", "origin", "refs/heads/beta")
+        if host.remote_sha("beta") != current_target:
+            return False
+        return host.git("merge-base", recorded_target, current_target) == recorded_target
+    except Exception:
+        return False
+
+
+def _discard_unchanged_preflight_update(
+        record: dict, *, target_commit: str | None = None) -> str | None:
     """Clear only an update preflight proven not to have changed deployment state.
 
     The legacy updater's private journal is created before its first persistent
@@ -274,37 +296,61 @@ def _discard_unchanged_preflight_update(record: dict, *, target_commit: str | No
                     or (target_commit is not None and transaction["target_commit"] != target_commit)
                     or record.get("channel") != "beta"
                     or not record.get("compose_project")):
-                return False
+                return "journal_not_eligible"
             if any(os.environ.get(key) for key in (
+                    "OSW_IMAGE_REF", "OSW_LOCAL_IMAGE", "OSW_PULL_POLICY",
                     "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT")):
-                return False
+                return "host_override_present"
             if read(METADATA) != record:
-                return False
-            if host.bundle_mode() or host.current_channel() != "beta":
-                return False
-            host.pristine()
+                return "metadata_identity_changed"
+            try:
+                if host.bundle_mode() or host.current_channel() != "beta":
+                    return "beta_source_unverified"
+            except Exception:
+                return "beta_source_unverified"
+            try:
+                host.pristine()
+            except Exception:
+                return "source_not_pristine"
             if host.current_sha() != record["git_commit"]:
-                return False
-            if host.remote_sha("beta") != transaction["target_commit"]:
-                return False
+                return "installed_source_changed"
             # A present or untrusted legacy update journal proves that the
-            # child may have crossed its mutation boundary. Never guess here.
-            if read_update_journal() is not None:
-                return False
-            _verify_recorded_deployment(record)
-            if (read(METADATA) != record
-                    or read_update_journal() is not None
-                    or read_transaction(JOURNAL) != transaction):
-                return False
+            # child may have crossed its mutation boundary. Check it before
+            # fetching any additional Beta history.
+            try:
+                if read_update_journal() is not None:
+                    return "legacy_update_journal_present"
+            except Exception:
+                return "legacy_update_journal_unverified"
+            try:
+                current_target = host.remote_sha("beta")
+            except Exception:
+                return "beta_target_not_verified_forward"
+            if not _verified_forward_beta_target(
+                    host, transaction["target_commit"], current_target):
+                return "beta_target_not_verified_forward"
+            try:
+                _verify_recorded_deployment(record)
+            except Exception:
+                return "deployment_identity_unverified"
+            try:
+                if (read(METADATA) != record
+                        or read_update_journal() is not None
+                        or read_transaction(JOURNAL) != transaction):
+                    return "recovery_evidence_changed"
+                if host.remote_sha("beta") != current_target:
+                    return "beta_target_changed_during_recovery"
+            except Exception:
+                return "recovery_evidence_unavailable"
             JOURNAL.unlink()
             directory_fd = os.open(JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-            return True
+            return None
     except Exception:
-        return False
+        return "recovery_evidence_unavailable"
 
 
 def _adopt_verified_existing_installation(requested: str) -> None:
@@ -487,10 +533,14 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
     result = _execute_managed("update_manager.py", *options)
     if result != 0:
-        if _discard_unchanged_preflight_update(record, target_commit=remote):
+        recovery_condition = _discard_unchanged_preflight_update(record, target_commit=remote)
+        if recovery_condition is None:
             host.info("Beta update stopped before mutation; verified unchanged preflight state cleared")
             return result
-        raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
+        raise LifecycleBlocked(
+            "Beta updater did not complete; recovery journal retained "
+            f"(condition={recovery_condition})"
+        )
     inspected = inspect_legacy()
     if (inspected["channel"] != "beta"
             or inspected["git_commit"] != remote
@@ -733,11 +783,13 @@ def _resume_verified_beta_update(record: dict) -> int:
                 or not record.get("compose_project")):
             raise LifecycleBlocked("Recovery journal does not authorize Beta update completion")
         if transaction["stage"] == "preflight":
-            if _discard_unchanged_preflight_update(record):
+            recovery_condition = _discard_unchanged_preflight_update(record)
+            if recovery_condition is None:
                 host.info("Verified unchanged Beta preflight transaction cleared; no update was resumed")
                 return 0
             raise LifecycleBlocked(
-                "Interrupted Beta preflight is not provably unchanged; recovery journal retained"
+                "Interrupted Beta preflight is not provably unchanged; "
+                f"recovery journal retained (condition={recovery_condition})"
             )
         target = transaction["target_commit"]
         if not re.fullmatch(r"[a-f0-9]{40}", target):
