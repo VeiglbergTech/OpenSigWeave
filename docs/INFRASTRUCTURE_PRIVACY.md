@@ -43,7 +43,6 @@ browser uploads and cloud agents do not invoke local Git hooks. Agents
 must explicitly perform pre-publication checks for these paths.
 
 
-
 ### Local pre-push protection
 
 Check whether a custom hook path is already configured:
@@ -72,7 +71,7 @@ For the packaged setup the configured hooks directory should be
 privacy check; Git uses one hooks directory. A Git command can disable local
 hooks, so do not treat them as an unbypassable security boundary.
 
- The hook checks outgoing branch/ref names, every outgoing
+The hook checks outgoing branch/ref names, every outgoing
 commit message, added lines and changed paths. New branches are checked
 against the locally fetched remote development ref; if a comparison cannot
 be established, the hook refuses the push. GitHub API/browser writes and
@@ -93,40 +92,34 @@ CI settings exposed to untrusted PR code, or public diagnostics.
 
 ## CI enforcement and limits
 
-The existing Tests workflow runs the same scanner as a lightweight prerequisite
-for its required test jobs on pushes and pull requests (including PR title/body
-edits), before installing dependencies. It checks each introduced commit, including content removed
-by a later commit, and the net change. The scanner exits 1 on a recognized
-pattern, 2 when the scan cannot be completed, and 0 otherwise. Its output
-contains only fixed category names and counts; no matching values, paths,
-raw lines or PR text. No private denylist is passed to CI.
+The existing Tests workflow runs the scanner as a prerequisite for its required
+jobs on pushes and pull requests, including PR title/body edits. It inspects
+each introduced commit (including later-removed content), net changes,
+commit messages, changed paths and PR metadata. A recognized pattern exits
+with status 1; input errors or unsafe denylist files exit 2. Diagnostics show
+only fixed rule names and counts, never matching text, paths or private values.
+No private denylist is supplied to untrusted CI code.
 
-Generic rules flag inventory-style host labels, non-placeholder shell prompts,
-The guard additionally checks explicit hostname/FQDN fields, account/login
-fields, and decodes bounded percent, HTML and Unicode escapes and explicitly
-tagged short Base64 text. It checks adjacent wrapped lines and rejects
-unscannable binary diffs. These are heuristic detections; arbitrary private
-FQDNs in ordinary prose can still resemble public URLs.
+The scanner flags common private DNS suffixes, inventory-style hostnames,
+shell prompts, explicit hostname/FQDN and account fields, home-directory
+accounts, likely IPv4/IPv6 addresses and configured private literals. It also
+checks adjacent line wraps, selected URL-percent/HTML/Unicode escapes and
+explicitly marked short Base64 text. Unscannable binary Git diffs are blocked.
+Public upstream URLs and standards-based placeholders are not blanket-blocked.
 
-common internal DNS suffixes, non-generic home-directory account names, likely
-IP addresses and configured private literals. Public upstream URLs and synthetic
-examples are not blanket-blocked. Arbitrary real domains/account names and
-ambiguous public IPv4 strings cannot always be recognized without a private
-denylist. Review false positives against the actual data privately; never print
-the matched text in a public log. Use standards-based synthetic fixtures or a
-narrow, reviewed rule correction rather than disabling the check.
+It is a heuristic text filter, not an anonymization certificate. Arbitrary
+unmarked FQDNs, isolated user names, ordinary public IPv4 strings, arbitrary
+Base64 payloads, complex obfuscation, split identifiers across separate edits,
+encrypted files, screenshots and rendered artifacts require private review.
+An introduced binary diff is rejected, but its contents are not understood.
+The local denylist is optional and is never included in public CI.
 
-This is a defense-in-depth text check, not a proof of anonymization:
-Unmarked Base64, encrypted archives, arbitrary obfuscation, splits
-across unrelated changes, screenshots, rendered attachments and old GitHub
-comments remain outside guaranteed coverage. Review every externally
-published artifact separately; no scan implies a privacy certification.
- binary
-files, screenshots, encoded/obfuscated identifiers, rendered output, unrelated
-historical commits, existing issue/comment revisions and external caches are
-not covered. GitHub receives pushed commits and issue/PR submissions before
-any Actions run, so CI can stop integration but cannot undo disclosure. The
-local hook and pre-publication review are essential. If a disclosure occurs,
-redact visible content and separately investigate GitHub revision history,
-Git objects, artifacts, forks and caches; do not repeat the disclosed value
-in the remediation report.
+GitHub publishes pushed commits and issue/PR contents before GitHub Actions
+runs. CI can block integration and promotion; it cannot reverse publication.
+It does not inspect existing comments, comment edits, unrelated historical
+commits or external logs and caches. A failed scan must be corrected before
+the next publication attempt; do not disable the gate or publish raw evidence.
+
+If sensitive material was already posted, sanitize visible content and
+investigate revision history, retained Git objects, uploaded artifacts, forks
+and caches privately. Do not reproduce the identifier in a remediation report.
