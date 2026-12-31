@@ -1,4 +1,5 @@
 """Regression tests for the publication privacy guard; synthetic data only."""
+import base64
 import contextlib
 import io
 import json
@@ -67,6 +68,7 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
 
     def test_local_denylist_is_literal_case_insensitive_and_never_echoed(self):
         Path(".git/osw-privacy-denylist").write_text(self.account + "\n")
+        Path(".git/osw-privacy-denylist").chmod(0o600)
         self.assertEqual(self.run_guard(["--text"], self.account.upper())[0], 1)
         self.assertEqual(self.run_guard(["--text"], "unrelated")[0], 0)
 
@@ -128,6 +130,76 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         for job in ("unit", "browser_e2e", "release_backup", "native_https", "promotion-policy"):
             self.assertIn(f"  {job}:\n    needs: privacy", workflow)
         self.assertIn("types: [opened, synchronize, reopened, edited]", workflow)
+
+
+    def test_contextual_custom_fqdn_usernames_and_addresses(self):
+        domain = ".".join(("edge", "division", "customzone", "test"))
+        for candidate in (
+            "hostname=" + domain,
+            "fqdn: " + domain,
+            "server: " + domain,
+            "username=" + self.account,
+            "ssh_user=" + self.account,
+            "ip_address=8.8.4.4",
+            "host=[fd42::9]",
+            "https://[fe80::abcd]/status",
+        ):
+            with self.subTest(kind=candidate.split("=", 1)[0].split(":", 1)[0]):
+                self.assertEqual(self.run_guard(["--text"], candidate)[0], 1)
+        for example in ("host=example.com", "username=runner",
+                        "host=example.test", "ip_address=192.0.2.10"):
+            with self.subTest(allowed=example):
+                self.assertEqual(self.run_guard(["--text"], example)[0], 0)
+
+    def test_wrapped_and_encoded_evidence(self):
+        for candidate in (
+            "hostname:\n  " + self.fqdn,
+            "host=" + self.fqdn[:5] + "\n" + self.fqdn[5:],
+            "url=https://mail.\n" + self.fqdn.split(".", 1)[1],
+            self.fqdn.replace(".", "%2e"),
+            self.fqdn.replace(".", "&#46;"),
+            self.fqdn[0].replace("m", r"\u006d") + self.fqdn[1:],
+            "base64:" + base64.b64encode(self.fqdn.encode()).decode(),
+            "data:text/plain;base64," + base64.b64encode(self.address.encode()).decode(),
+        ):
+            with self.subTest(encoding=type(candidate).__name__):
+                self.assertEqual(self.run_guard(["--text"], candidate)[0], 1)
+
+    def test_denylist_requires_private_regular_file(self):
+        path = Path(".git/osw-privacy-denylist")
+        path.write_text(self.account)
+        path.chmod(0o644)
+        if os.name == "posix":
+            self.assertEqual(self.run_guard(["--text"], "safe")[0], 2)
+        path.chmod(0o600)
+        self.assertEqual(self.run_guard(["--text"], self.account)[0], 1)
+        path.unlink()
+        path.symlink_to(Path(self.temp.name) / "missing-target")
+        self.assertEqual(self.run_guard(["--text"], "safe")[0], 2)
+
+    def test_renamed_files_and_binary_content_are_not_silent(self):
+        Path("before.txt").write_text(self.inventory + "\n")
+        self.commit("Historic fixture")
+        Path("before.txt").rename("after.txt")
+        self.git("add", "-A")
+        self.assertEqual(self.run_guard(["--staged"])[0], 1)
+        self.git("reset", "--hard", "-q")
+        Path("attachment.bin").write_bytes(bytes((0, 1, 2, 255)))
+        self.git("add", "attachment.bin")
+        rc, output = self.run_guard(["--staged"])
+        self.assertEqual(rc, 1)
+        self.assertIn("unscannable-binary", output)
+
+    def test_merge_commit_includes_side_branch_history(self):
+        self.git("checkout", "-qb", "side-test", self.base)
+        Path("side.txt").write_text(self.inventory)
+        self.commit("Side change")
+        self.git("checkout", "-qb", "review-test", self.base)
+        Path("review.txt").write_text("safe")
+        self.commit("Review change")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge side", "side-test")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.run_guard(["--range", self.base, head])[0], 1)
 
     def test_invalid_range_fails_closed(self):
         self.assertEqual(self.run_guard(["--range", "missing", "HEAD"])[0], 2)
