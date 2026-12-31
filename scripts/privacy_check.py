@@ -57,7 +57,7 @@ def git(*args):
     # Captured stdout and stderr must never be copied into public diagnostics.
     return subprocess.check_output(
         ["git", *args], stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-    ).decode("utf-8", errors="replace")
+    ).decode("utf-8")
 
 
 def commit_id(ref):
@@ -260,7 +260,7 @@ def main(argv=None):
         else:
             guard.pre_push(args.pre_push)
         return guard.report()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+    except (OSError, ValueError, UnicodeError, KeyError, TypeError, subprocess.CalledProcessError):
         print("Privacy check could not establish the scan input; publication blocked.")
         return 2
 
