@@ -102,34 +102,26 @@ def scan_lines(text):
             yield line.rstrip() + lines[i + 1].lstrip()
 
 
-# Immutable SHA-256 fingerprints of known synthetic fixture lines already
-# published in three PR commits. No future content or unrelated path is exempt.
-HISTORICAL_FIXTURE_DIGESTS = {
-    "95d3c1e128c1aa25a1dde63506cbb68e659e79ae": (
-        "tests/test_privacy_check.py", {
-            "a77a0670a86aceb9131d1cc4228eb958e4593449d447c50aee0acf1a88630f18",
-            "39ad6e0edbf61c10bc312814938f3e990b9f25d18517b4ee3c76c09cae0d381a",
-            "70551730680eb12c28b7f31d3a65dd58e813c42b2bde21fd174cc5cfc841b7ac",
-        }),
-    "76e7020fd60dad725d884c0dfa6bdd3d7dd3e598": (
-        "scripts/privacy_check.py", {
-            "293da7107e31a452783850b77899689e17980a94deca05391c396ab2ba532fd7",
-            "db205722f2bddc4ec71f74b6c2aab46258328a1ae6814478e2d275567fbf7c6d",
-        }),
-    "7c06025981477b63a322b7e7f934beb9d571b2c8": (
-        "tests/test_privacy_check.py", {
-            "e098da8f128b987a52610431d48f44f8fcb8ae4ef421ab3b149f5a096f9a97b7",
-        }),
+# Exact known-benign synthetic lines only. Commit SHAs change on rebase and
+# cannot identify these fixtures; the complete line digest AND path must match.
+# Neither file is exempt from scanning other lines or from --text checks.
+SYNTHETIC_FIXTURE_DIGESTS = {
+    "tests/test_privacy_check.py": frozenset({
+        "a77a0670a86aceb9131d1cc4228eb958e4593449d447c50aee0acf1a88630f18",
+        "39ad6e0edbf61c10bc312814938f3e990b9f25d18517b4ee3c76c09cae0d381a",
+        "70551730680eb12c28b7f31d3a65dd58e813c42b2bde21fd174cc5cfc841b7ac",
+        "e098da8f128b987a52610431d48f44f8fcb8ae4ef421ab3b149f5a096f9a97b7",
+    }),
+    "scripts/privacy_check.py": frozenset({
+        "293da7107e31a452783850b77899689e17980a94deca05391c396ab2ba532fd7",
+        "db205722f2bddc4ec71f74b6c2aab46258328a1ae6814478e2d275567fbf7c6d",
+    }),
 }
 
 
-def is_historical_synthetic_fixture(args, path, line):
-    if not args:
-        return False
-    fixture = HISTORICAL_FIXTURE_DIGESTS.get(args[-1])
-    return bool(fixture and fixture[0] == path
-                and hashlib.sha256(line.strip().encode("utf-8")).hexdigest()
-                in fixture[1])
+def is_historical_synthetic_fixture(path, line):
+    return (hashlib.sha256(line.strip().encode("utf-8")).hexdigest()
+            in SYNTHETIC_FIXTURE_DIGESTS.get(path, ()))
 
 
 def private_literals():
@@ -212,7 +204,7 @@ class Guard:
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                if not is_historical_synthetic_fixture(args, path, line[1:]):
+                if not is_historical_synthetic_fixture(path, line[1:]):
                     additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
