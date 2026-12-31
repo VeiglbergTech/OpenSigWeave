@@ -74,3 +74,14 @@ the live source and GitHub rulesets; documentation may describe historical relea
 - Document what was moved, removed or left untouched and why, with CI results.
 - Release `beta` through its existing promotion path only; never perform a
   manual "catch-up" merge or ref update.
+
+### Infrastructure Privacy
+
+- Never publish private infrastructure identifiers, including internal hostnames, 
+  FQDNs, IP addresses, usernames, or environment-specific identifiers.
+- Sanitize issues, pull requests, comments, commit messages, documentation, 
+  test fixtures, logs, screenshots, and CI artifacts before publication.
+- Use neutral placeholders such as `test-host`, `example.com`, or
+  `affected Beta deployment`.
+- Perform a privacy review before publishing or pushing changes.
+  If uncertain, redact the information.
