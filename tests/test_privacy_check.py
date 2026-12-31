@@ -243,6 +243,11 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
             path, line.replace("9]", "8]")))
         # An approved Git-diff fixture never bypasses publication-text checks.
         self.assertEqual(self.run_guard(["--text"], line)[0], 1)
+        fixture_path = Path(path)
+        fixture_path.parent.mkdir()
+        fixture_path.write_text(line + "\n")
+        self.git("add", str(fixture_path))
+        self.assertEqual(self.run_guard(["--staged"])[0], 1)
 
     def test_real_git_rebase_and_post_merge_push_event(self):
         fixture_line = '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",'
