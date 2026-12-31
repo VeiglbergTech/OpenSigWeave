@@ -21,6 +21,29 @@ A passing result is not approval to publish: manually review the sanitized
 text, attachments, screenshots, logs and artifact contents before posting.
 Do not paste raw evidence into an issue or PR and rely on CI to clean it up.
 
+### Agent and API publication
+
+Agents must preflight the complete **final text payload** before every
+GitHub create or update call for issues, PRs, reviews, review replies,
+comments and release notes. The scan must be run in a private checkout with
+the local denylist when present. Keep the drafts outside the tracked tree
+and tool arguments. A successful scan of an earlier draft does not authorize
+later generated edits. On a scan error or detection, stop publication.
+
+Check staged changes and outgoing commits before git pushes or direct
+contents-API writes. For API uploads, inspect the proposed path and contents
+privately before the tool call. Sanitize generated logs and capture artifacts
+at their source, then review the actual files (including screenshots).
+The text scanner cannot certify binary or rendered content.
+
+CI sees new commits and edited PR metadata only after GitHub has received
+them. It cannot preflight issue submissions, issue comments, PR review
+comments, later comment edits, or external deployment logs. API writes,
+browser uploads and cloud agents do not invoke local Git hooks. Agents
+must explicitly perform pre-publication checks for these paths.
+
+
+
 ### Local pre-push protection
 
 Check whether a custom hook path is already configured:
@@ -37,7 +60,19 @@ git config --local core.hooksPath scripts/git-hooks
 ```
 
 If existing hooks are in use, integrate the privacy check into them instead
-of replacing them. The hook checks outgoing branch/ref names, every outgoing
+of replacing them.
+
+Confirm the hook is active and executable in each checkout:
+
+    test -x scripts/git-hooks/pre-push
+    git config --show-origin --get core.hooksPath
+
+For the packaged setup the configured hooks directory should be
+`scripts/git-hooks`. Existing hooks must explicitly chain the
+privacy check; Git uses one hooks directory. A Git command can disable local
+hooks, so do not treat them as an unbypassable security boundary.
+
+ The hook checks outgoing branch/ref names, every outgoing
 commit message, added lines and changed paths. New branches are checked
 against the locally fetched remote development ref; if a comparison cannot
 be established, the hook refuses the push. GitHub API/browser writes and
@@ -50,6 +85,9 @@ Enter deployment-specific identifiers, one literal per line, in the file
 `git rev-parse --git-common-dir`. Use a private editor and restrict access to
 the file (mode 0600 on Linux). The scanner reads this file automatically if
 present, including from linked worktrees. Matching is case-insensitive.
+The scanner refuses symlinks or group/world-readable private denylist
+files (on POSIX systems) instead of silently using an unsafe file.
+
 Never track this file, upload it, or copy its contents into command arguments,
 CI settings exposed to untrusted PR code, or public diagnostics.
 
@@ -64,6 +102,12 @@ contains only fixed category names and counts; no matching values, paths,
 raw lines or PR text. No private denylist is passed to CI.
 
 Generic rules flag inventory-style host labels, non-placeholder shell prompts,
+The guard additionally checks explicit hostname/FQDN fields, account/login
+fields, and decodes bounded percent, HTML and Unicode escapes and explicitly
+tagged short Base64 text. It checks adjacent wrapped lines and rejects
+unscannable binary diffs. These are heuristic detections; arbitrary private
+FQDNs in ordinary prose can still resemble public URLs.
+
 common internal DNS suffixes, non-generic home-directory account names, likely
 IP addresses and configured private literals. Public upstream URLs and synthetic
 examples are not blanket-blocked. Arbitrary real domains/account names and
@@ -72,7 +116,12 @@ denylist. Review false positives against the actual data privately; never print
 the matched text in a public log. Use standards-based synthetic fixtures or a
 narrow, reviewed rule correction rather than disabling the check.
 
-This is a defense-in-depth text check, not a proof of anonymization: binary
+This is a defense-in-depth text check, not a proof of anonymization:
+Unmarked Base64, encrypted archives, arbitrary obfuscation, splits
+across unrelated changes, screenshots, rendered attachments and old GitHub
+comments remain outside guaranteed coverage. Review every externally
+published artifact separately; no scan implies a privacy certification.
+ binary
 files, screenshots, encoded/obfuscated identifiers, rendered output, unrelated
 historical commits, existing issue/comment revisions and external caches are
 not covered. GitHub receives pushed commits and issue/PR submissions before
