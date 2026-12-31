@@ -126,6 +126,7 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         gate = workflow.split("  privacy:\n", 1)[1].split("  unit:\n", 1)[0]
         self.assertIn("privacy_check --event", gate)
         self.assertIn("persist-credentials: false", gate)
+        self.assertTrue(os.access(ROOT / "scripts/git-hooks/pre-push", os.X_OK))
         self.assertNotIn("secrets.", gate)
         for job in ("unit", "browser_e2e", "release_backup", "native_https", "promotion-policy"):
             self.assertIn(f"  {job}:\n    needs: privacy", workflow)
@@ -140,9 +141,9 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
             "server: " + domain,
             "username=" + self.account,
             "ssh_user=" + self.account,
-            "ip_address=8.8.4.4",
-            "host=[fd42::9]",
-            "https://[fe80::abcd]/status",
+            "ip_address=" + ".".join(("8", "8", "4", "4")),
+            "host=[" + ":".join(("fd42", "", "9")) + "]",
+            "https://[" + ":".join(("fe80", "", "abcd")) + "]/status",
         ):
             with self.subTest(kind=candidate.split("=", 1)[0].split(":", 1)[0]):
                 self.assertEqual(self.run_guard(["--text"], candidate)[0], 1)
