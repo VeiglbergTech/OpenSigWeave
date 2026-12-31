@@ -85,3 +85,10 @@ the live source and GitHub rulesets; documentation may describe historical relea
   `affected Beta deployment`.
 - Perform a privacy review before publishing or pushing changes.
   If uncertain, redact the information.
+
+- Before publishing any issue, PR, review or comment, pass the proposed text
+  through `python3 -m scripts.privacy_check --text` on standard input and
+  review it manually. Before pushing, check the outgoing commits and enable
+  the local pre-push hook where available. Never pass private identifiers as
+  command-line arguments or publish the local denylist. The CI check cannot
+  prevent the first publication; follow [the privacy runbook](docs/INFRASTRUCTURE_PRIVACY.md).

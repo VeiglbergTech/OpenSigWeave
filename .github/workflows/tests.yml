@@ -5,6 +5,7 @@ on:
     branches: ["dev", "beta", "main"]
   pull_request:
     branches: ["dev", "beta", "main"]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  privacy:
+    name: Publication privacy check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check publication privacy (redacted diagnostics)
+        run: python3 -m scripts.privacy_check --event
+
   unit:
+    needs: privacy
     name: Python and host regressions (${{ matrix.arch }})
     # Both native hosted architectures; Ubuntu apt is a HOST test dependency.
     runs-on: ${{ matrix.runner }}
@@ -228,6 +242,7 @@ jobs:
             PYTHONPATH="$PWD:$PWD/src" python3 tests/rspamd_temporary_configtest_smoke.py
 
   browser_e2e:
+    needs: privacy
     name: Browser and container integration (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -501,6 +516,7 @@ jobs:
           retention-days: 14
 
   release_backup:
+    needs: privacy
     name: Release installer and encrypted backup/restore (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -566,6 +582,7 @@ jobs:
           rm -f .env
 
   native_https:
+    needs: privacy
     name: Native HTTPS certificate, redirect and Docker smoke (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -642,6 +659,7 @@ jobs:
 
   # Run on main-targeted pull requests using the trusted main verifier.
   promotion-policy:
+    needs: privacy
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
       contents: read
