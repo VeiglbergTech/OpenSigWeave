@@ -383,6 +383,7 @@ class ShellLifecycleTests(unittest.TestCase):
                 live_mounts.append({"Type": "bind", "Source": str(source), "Destination": target,
                                     "RW": name != "lua"})
             effective["services"]["restic-mailcow"] = backup[0]
+            effective["volumes"] = backup[2]
 
         def write_accepted_heartbeat():
             state = self.life.state()
@@ -552,19 +553,36 @@ class ShellLifecycleTests(unittest.TestCase):
 
     def _mailcow_backup(self):
         image = "ghcr.io/mailcow/restic:nightly-09112026"
-        mount = {"type": "bind", "source": str(self.root), "target": "/mailcow/install", "read_only": True}
-        spec = {"image": image, "volumes": [mount], "cap_drop": ["ALL"],
+        rows = (("vmail-vol-1", "/var/vmail", True), ("vmail-index-vol-1", "/var/vmail_index", True),
+                ("crypt-vol-1", "/mail_crypt", True), ("redis-vol-1", "/redis", True),
+                ("rspamd-vol-1", "/rspamd", True), ("sogo-userdata-backup-vol-1", "/sogo_backup", True),
+                ("mysql-socket-vol-1", "/var/run/mysqld", True), ("restic-vol-1", "/cache", False),
+                ("restic-restore-vol-1", "/restore", False), ("restic-repo-vol-1", "/repository", False))
+        definitions = {source: {"name": "mailcow_" + source} for source, _, _ in rows}
+        volumes = [{"type": "volume", "source": source, "target": target, "read_only": read_only}
+                   for source, target, read_only in rows]
+        volumes.append({"type": "bind", "source": str(self.root), "target": "/mailcow/install",
+                        "read_only": True})
+        live_mounts = [{"Type": "volume", "Name": definitions[source]["name"], "Driver": "local",
+                        "Source": "/var/lib/docker/volumes/" + definitions[source]["name"] + "/_data",
+                        "Destination": target, "RW": not read_only}
+                       for source, target, read_only in rows]
+        live_mounts.append({"Type": "bind", "Source": str(self.root), "Destination": "/mailcow/install",
+                            "RW": False})
+        spec = {"image": image, "volumes": volumes, "cap_drop": ["ALL"],
                 "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID"],
                 "security_opt": ["label=disable", "no-new-privileges:true"]}
-        live = {"State": {"Running": True}, "HostConfig": {"Privileged": False},
+        live = {"State": {"Running": True}, "HostConfig": {"Privileged": False,
+                                                               "CapAdd": ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID"],
+                                                               "CapDrop": ["ALL"],
+                                                               "SecurityOpt": ["label=disable", "no-new-privileges:true"]},
                 "Image": "sha256:16db931d7597fbc46afe824941f282657d2d6d74d62faf82eca3b95c3e3bc78c",
                 "Config": {"Image": image, "Entrypoint": ["/sbin/tini", "--"],
                            "Cmd": ["/usr/bin/python3", "-u", "/usr/local/bin/restic_runner.py"],
                            "Labels": {"com.docker.compose.project": "mailcow",
                                       "com.docker.compose.service": "restic-mailcow"}},
-                "Mounts": [{"Type": "bind", "Source": str(self.root), "Destination": "/mailcow/install",
-                            "RW": False}]}
-        return spec, live
+                "Mounts": live_mounts}
+        return spec, live, definitions
 
     def test_update_with_mailcow_restic_and_masked_plugin_acl(self):
         self.worker["rspamd_version"] = "4.3.2-dev"
@@ -584,6 +602,8 @@ class ShellLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(self.s.Refused, "Restic.*administrator"):
                 self.run_action("update")
             self.run_action("update", "--trust-mailcow-restic")
+            with self.assertRaisesRegex(self.s.Refused, "Restic.*administrator"):
+                self.run_action("update")
             self.assertEqual(self.life.load("active")[0]["source_commit"], active)
             self.assets[self.s.FILES[1]] = b"updated fixture"
             self.manifest = self.make_manifest("b" * 40)
@@ -710,15 +730,43 @@ class ShellLifecycleTests(unittest.TestCase):
             lambda spec, live: spec["volumes"][0].update(source=str(self.life.store)),
             lambda spec, live: spec["volumes"][0].update(target="/other"),
             lambda spec, live: spec["volumes"].append(dict(spec["volumes"][0])),
+            lambda spec, live: spec["volumes"].append({"type": "volume", "source": "foreign-volume", "target": "/unreviewed"}),
+            lambda spec, live: live["HostConfig"].update(CapAdd=["SYS_ADMIN"]),
+            lambda spec, live: live["HostConfig"].update(CapDrop=[]),
+            lambda spec, live: live["HostConfig"].update(SecurityOpt=[]),
+            lambda spec, live: live["Mounts"][0].update(Name="foreign-volume"),
+            lambda spec, live: live["Mounts"][0].update(Driver="nfs"),
+            lambda spec, live: live["Mounts"][0].update(Source="/srv/unreviewed-volume"),
+            lambda spec, live: live["Mounts"].append({"Type": "volume", "Name": "foreign-volume",
+                                                       "Source": "/var/lib/docker/volumes/foreign/_data",
+                                                       "Destination": "/unreviewed", "RW": False}),
             lambda spec, live: live.update(Image="sha256:" + "f" * 64),
             lambda spec, live: live["Config"]["Labels"].update({"com.docker.compose.project": "other"}),
             lambda spec, live: live["Mounts"].clear(),
             lambda spec, live: live["Mounts"][0].update(RW=True),
-            lambda spec, live: live["Mounts"][0].update(Source=str(self.life.store)),
+            lambda spec, live: next(item for item in live["Mounts"] if item["Destination"] == "/mailcow/install").update(Source=str(self.life.store)),
             lambda spec, live: live["Mounts"].append(dict(live["Mounts"][0])),
         ):
             backup = self._mailcow_backup()
-            change(*backup)
+            change(backup[0], backup[1])
+            compose, inspect = self._docker_mountpoint_patches(backup=backup)
+            with self.subTest(line=change.__code__.co_firstlineno), \
+                 patch.object(self.s.Lifecycle, "config", self.real_config), \
+                 patch.object(self.s.Lifecycle, "verify_live", self.real_verify_live), compose, inspect:
+                self.fetch.reset_mock()
+                with self.assertRaises(self.s.Refused):
+                    self.run_action("update", "--trust-mailcow-restic")
+                self.fetch.assert_not_called()
+                self.assertFalse(self.life.journal.exists())
+                self.assertEqual(placeholder.read_bytes(), b"")
+
+        for change in (
+            lambda definitions: definitions["vmail-vol-1"].update(driver="nfs"),
+            lambda definitions: definitions["vmail-vol-1"].update(driver_opts={"device": "/unreviewed"}),
+            lambda definitions: definitions["vmail-vol-1"].update(external=True),
+        ):
+            backup = self._mailcow_backup()
+            change(backup[2])
             compose, inspect = self._docker_mountpoint_patches(backup=backup)
             with self.subTest(line=change.__code__.co_firstlineno), \
                  patch.object(self.s.Lifecycle, "config", self.real_config), \
