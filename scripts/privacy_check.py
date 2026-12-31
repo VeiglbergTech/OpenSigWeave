@@ -91,15 +91,44 @@ def text_views(text):
             continue
 
 
-def scan_lines(text):
+def approved_fixture_ip_spans(path, line, historical):
+    """Return only detected IP-token spans on an exact historical fixture line."""
+    if not historical or not is_historical_synthetic_fixture(path, line):
+        return ()
+    matches = tuple(
+        (match.start(), match.end())
+        for regex in (IPV4, IPV6)
+        for match in regex.finditer(line)
+        if detectable_ip(match, line)
+    )
+    return matches if len(matches) == 1 else ()
+
+
+def scan_contexts(text, path=None, historical=False):
+    """Yield source lines and wrapped contexts with scoped fixture IP spans."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
-        yield line
+        spans = approved_fixture_ip_spans(path, line, historical)
+        yield line, spans
         if i + 1 < len(lines) and (
             line.rstrip().endswith((".", "-", "/", ":", "="))
             or lines[i + 1].lstrip().startswith((".", "-"))
         ):
-            yield line.rstrip() + lines[i + 1].lstrip()
+            prefix = line.rstrip()
+            next_line = lines[i + 1]
+            next_start = len(next_line) - len(next_line.lstrip())
+            context_spans = [span for span in spans if span[1] <= len(prefix)]
+            context_spans.extend(
+                (len(prefix) + start - next_start, len(prefix) + end - next_start)
+                for start, end in approved_fixture_ip_spans(path, next_line, historical)
+                if start >= next_start
+            )
+            yield prefix + next_line.lstrip(), tuple(context_spans)
+
+
+def scan_lines(text):
+    for line, _ in scan_contexts(text):
+        yield line
 
 
 # Exact known-benign synthetic lines only. Commit SHAs change on rebase and
@@ -153,9 +182,9 @@ class Guard:
         self.denylist = denylist
         self.findings = Counter()
 
-    def scan(self, text, source):
+    def scan(self, text, source, *, historical=False, path=None):
         for view in text_views(text):
-            for line in scan_lines(view):
+            for line, approved_ip_spans in scan_contexts(view, path, historical):
                 rules = set()
                 if any(not generic_host(m.group()) and not ERROR_CODE.fullmatch(m.group())
                        for m in INVENTORY.finditer(line)):
@@ -172,8 +201,9 @@ class Guard:
                 if any(m.group(1).casefold() not in {"runner", "user", "example", "test"}
                        for m in HOME.finditer(line)):
                     rules.add("home-account")
-                if any(detectable_ip(m, line) for regex in (IPV4, IPV6)
-                       for m in regex.finditer(line)):
+                if any(detectable_ip(match, line)
+                       and (match.start(), match.end()) not in approved_ip_spans
+                       for regex in (IPV4, IPV6) for match in regex.finditer(line)):
                     rules.add("ip-address")
                 if any(value in line.casefold() for value in self.denylist):
                     rules.add("private-denylist")
@@ -190,6 +220,7 @@ class Guard:
         # commit individually in a range to also catch later-deleted additions.
         in_hunk = False
         additions = []
+        additions_path = None
         path = None
         for line in git("diff", *options, "--unified=0", *args, "--").splitlines():
             if line.startswith("diff --git "):
@@ -200,18 +231,22 @@ class Guard:
                 self.findings["added-line", "unscannable-binary"] += 1
             if line.startswith("diff --git ") or HUNK.match(line):
                 if additions:
-                    self.scan("\n".join(additions), "added-line")
+                    self.scan("\n".join(additions), "added-line",
+                              historical=historical, path=additions_path)
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                if not (historical and is_historical_synthetic_fixture(path, line[1:])):
-                    additions.append(line[1:])
+                if not additions:
+                    additions_path = path
+                additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
-                    self.scan("\n".join(additions), "added-line")
+                    self.scan("\n".join(additions), "added-line",
+                              historical=historical, path=additions_path)
                     additions = []
         if additions:
-            self.scan("\n".join(additions), "added-line")
+            self.scan("\n".join(additions), "added-line",
+                      historical=historical, path=additions_path)
 
     def commit_range(self, base, head):
         base, head = commit_id(base), commit_id(head)
