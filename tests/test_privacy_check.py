@@ -209,16 +209,57 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         ):
             self.assertEqual(self.run_guard(["--text"], expression)[0], 0)
 
-    def test_historical_fixture_exemption_does_not_apply_to_new_content(self):
+    def test_historical_fixture_exemption_is_exact_path_and_content(self):
         line = '"host=[' + "fd42" + (":" * 2) + "9]" + '",'
-        old_sha = "95d3c1e128c1aa25a1dde63506cbb68e659e79ae"
-        self.assertTrue(guard.is_historical_synthetic_fixture(
-            (self.base, old_sha), "tests/test_privacy_check.py", line))
+        path = "tests/test_privacy_check.py"
+        self.assertTrue(guard.is_historical_synthetic_fixture(path, line))
         self.assertFalse(guard.is_historical_synthetic_fixture(
-            (self.base, self.base), "tests/test_privacy_check.py", line))
+            "tests/other.py", line))
         self.assertFalse(guard.is_historical_synthetic_fixture(
-            (self.base, old_sha), "tests/other.py", line))
+            path, line.replace("9]", "8]")))
+        # An approved Git-diff fixture never bypasses publication-text checks.
         self.assertEqual(self.run_guard(["--text"], line)[0], 1)
+
+    def test_real_git_rebase_and_post_merge_push_event(self):
+        fixture_line = '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",'
+        fixture_path = Path("tests/test_privacy_check.py")
+        fixture_path.parent.mkdir()
+        self.git("checkout", "-qb", "fixture", self.base)
+        fixture_path.write_text(fixture_line + "\n")
+        original = self.commit("Introduce vetted synthetic fixture")
+
+        self.git("checkout", "-qb", "upstream", self.base)
+        Path("baseline.txt").write_text("safe baseline\n")
+        before = self.commit("Upstream baseline")
+        self.git("checkout", "-q", "fixture")
+        self.git("rebase", "-q", "upstream")
+        after = self.git("rev-parse", "HEAD").strip()
+        self.assertNotEqual(original, after)
+        # Both each replayed commit and the cumulative net diff must pass.
+        self.assertEqual(self.run_guard(["--range", before, after])[0], 0)
+
+        event_path = Path("event.json").resolve()
+        event = {"ref": "refs/heads/dev", "before": before, "after": after}
+        event_path.write_text(json.dumps(event))
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push",
+                                    "GITHUB_EVENT_PATH": str(event_path)}):
+            self.assertEqual(self.run_guard(["--event"])[0], 0)
+
+        # A nearby but unreviewed IP must still be rejected after the rebase.
+        unapproved = '"ip_address=' + ".".join(("8", "8", "4", "5")) + '",'
+        fixture_path.write_text(fixture_line + "\n" + unapproved + "\n")
+        changed = self.commit("Introduce different synthetic IP")
+        self.assertEqual(self.run_guard(["--range", after, changed])[0], 1)
+        event.update({"before": after, "after": changed})
+        event_path.write_text(json.dumps(event))
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push",
+                                    "GITHUB_EVENT_PATH": str(event_path)}):
+            self.assertEqual(self.run_guard(["--event"])[0], 1)
+
+        # The same known line must not be exempt outside its exact source path.
+        Path("unrelated.py").write_text(fixture_line + "\n")
+        changed_again = self.commit("Different file with the same line")
+        self.assertEqual(self.run_guard(["--range", changed, changed_again])[0], 1)
 
     def test_undecodable_git_output_fails_closed_without_echo(self):
         with patch.object(guard.subprocess, "check_output", return_value=b"\xff"):
