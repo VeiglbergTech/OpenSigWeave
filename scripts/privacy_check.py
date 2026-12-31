@@ -12,7 +12,7 @@ import sys
 INVENTORY = re.compile(r"\b[a-z][a-z0-9]{1,15}-[a-z][a-z0-9]{1,20}-\d{2,}\b", re.I)
 ERROR_CODE = re.compile(r"OSW-[A-Z]{2,6}-\d{3}", re.I)
 SHELL = re.compile(r"(?<![\w@])([\w.-]+)@([\w.-]+):[^\n]*?[#$](?:\s|$)")
-INTERNAL_DNS = re.compile(
+PRIVATE_DNS = re.compile(
     r"\b(?:[a-z0-9-]+\.)+(?:internal|lan|corp|home\.arpa)\b"
     r"|(?:(?:https?://|@|(?:host(?:name)?|fqdn|server)\s*[:=]\s*)"
     r"(?:[a-z0-9-]+\.)+local\b)", re.I)
@@ -84,7 +84,7 @@ class Guard:
                 rules.add("inventory-host")
             if any(not generic_host(m.group(2)) for m in SHELL.finditer(line)):
                 rules.add("shell-prompt")
-            if INTERNAL_DNS.search(line):
+            if PRIVATE_DNS.search(line):
                 rules.add("internal-dns")
             if any(m.group(1).casefold() not in {"runner", "user", "example", "test"}
                    for m in HOME.finditer(line)):
