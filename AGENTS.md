@@ -92,3 +92,13 @@ the live source and GitHub rulesets; documentation may describe historical relea
   the local pre-push hook where available. Never pass private identifiers as
   command-line arguments or publish the local denylist. The CI check cannot
   prevent the first publication; follow [the privacy runbook](docs/INFRASTRUCTURE_PRIVACY.md).
+- Agents MUST preflight the complete exact outgoing text, including issue edits,
+  PR titles/bodies, review replies, comments and release notes, before calling
+  any GitHub publication tool. Preflight every distinct edit or submission; a
+  previous successful scan does not authorize later generated text. Check attached
+  files, logs, screenshots and artifacts separately before uploading. Sanitized
+  summaries must never embed raw sensitive evidence.
+- A GitHub connector, browser upload or cloud agent does NOT run the local hook.
+  Use a private draft and the same scanner before API writes; review the final
+  payload and never use an API write to bypass a failed scan. CI happens after
+  GitHub receives the content and cannot prevent disclosure.
