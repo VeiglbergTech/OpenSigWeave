@@ -12,11 +12,12 @@ RUN npm install --prefix /tmp/ckeditor5 --no-save --no-package-lock \
     && node /build/build_frontend_assets.cjs \
     && test -s /assets/ckeditor5.js && test -s /assets/ckeditor5.css
 
-# Verified openSUSE Tumbleweed manifest index: sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a.
-# Platform manifests: linux/amd64 sha256:9cef4b7221f2858a39e1196ed1569870205c29822bd8fc75b7ef41128b399fb4;
-# linux/arm64/v8 sha256:13dd40cdab440131e2586deb07ce3e077b2ae2793c6fec38dd72c0bad0f70c51.
+# Verified openSUSE Tumbleweed manifest index (2026-12-31): sha256:7086bb4ab6d0db09acf9daf087fad1d866d85d91cf787a92de111d7ccd4d7e23.
+# Platform manifests: linux/amd64 sha256:d5e82b14323b097c6d2108f70d928d0492c190ef081d275eddd32cd6f4c62197;
+# linux/arm64/v8 sha256:7d5143b99d7927358afc49d82b598c7f2618865790dc85cb25b39c2b6b09fff1.
+# OCI source metadata: openSUSE:Factory and openSUSE:Factory:ARM opensuse-tumbleweed-image packages.
 # Changes to this index require rebuilding and revalidating BOTH architectures.
-FROM registry.opensuse.org/opensuse/tumbleweed@sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a AS osw-builder
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:7086bb4ab6d0db09acf9daf087fad1d866d85d91cf787a92de111d7ccd4d7e23 AS osw-builder
 
 ARG OSW_RELEASE_TAG=""
 ARG OSW_RELEASE_SHA=""
@@ -113,7 +114,7 @@ ENV OSW_RELEASE_TAG=${OSW_RELEASE_TAG} \
     PATH=/opt/osw-venv/bin:/usr/lib/postgresql17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /app
 LABEL org.opencontainers.image.base.name="registry.opensuse.org/opensuse/tumbleweed" \
-      org.opencontainers.image.base.digest="sha256:93a8cf2588d0ce056299f8d3524d6eccccf28eb85bbeb30546916e1f6046020a"
+      org.opencontainers.image.base.digest="sha256:7086bb4ab6d0db09acf9daf087fad1d866d85d91cf787a92de111d7ccd4d7e23"
 USER 10001:10001
 EXPOSE 8085 8443
 # Preserve the existing migration integrity preflight, Alembic order and Uvicorn.
