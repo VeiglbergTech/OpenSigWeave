@@ -249,6 +249,45 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         self.git("add", str(fixture_path))
         self.assertEqual(self.run_guard(["--staged"])[0], 1)
 
+    def test_historical_fixture_suppresses_only_its_ip_match(self):
+        line = '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",'
+        neighbor = '"ip_address=' + ".".join(("8", "8", "4", "5")) + '",'
+        path = "tests/test_privacy_check.py"
+        self.assertTrue(guard.is_historical_synthetic_fixture(path, line))
+        self.assertEqual(len(guard.approved_fixture_ip_spans(path, line, True)), 1)
+
+        scanner = guard.Guard(())
+        scanner.scan(line + "\n" + neighbor, "added-line",
+                     historical=True, path=path)
+        self.assertEqual(scanner.findings[("added-line", "ip-address")], 1)
+
+        fixture_ip = ".".join(("8", "8", "4", "4"))
+        scanner = guard.Guard((fixture_ip,))
+        scanner.scan(line, "added-line", historical=True, path=path)
+        self.assertEqual(scanner.findings[("added-line", "private-denylist")], 1)
+        self.assertNotIn(("added-line", "ip-address"), scanner.findings)
+
+    def test_denylist_still_scans_joined_and_decoded_historical_views(self):
+        line = '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",'
+        fixture_ip = ".".join(("8", "8", "4", "4"))
+        path = "tests/test_privacy_check.py"
+        self.assertTrue(guard.is_historical_synthetic_fixture(path, line))
+
+        suffix = "." + "inter" + "nal"
+        joined_entry = fixture_ip + '\",' + suffix
+        scanner = guard.Guard((joined_entry,))
+        scanner.scan(line + "\n" + suffix, "added-line",
+                     historical=True, path=path)
+        self.assertEqual(scanner.findings[("added-line", "private-denylist")], 1)
+        self.assertNotIn(("added-line", "ip-address"), scanner.findings)
+
+        encoded = base64.b64encode(fixture_ip.encode()).decode()
+        scanner = guard.Guard((fixture_ip,))
+        scanner.scan(line + "\ndata:text/plain;base64," + encoded, "added-line",
+                     historical=True, path=path)
+        self.assertGreaterEqual(scanner.findings[("added-line", "private-denylist")], 2)
+        self.assertNotIn(("added-line", "ip-address"), scanner.findings)
+
     def test_real_git_rebase_and_post_merge_push_event(self):
         fixture_line = '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",'
         fixture_path = Path("tests/test_privacy_check.py")
@@ -273,6 +312,29 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push",
                                     "GITHUB_EVENT_PATH": str(event_path)}):
             self.assertEqual(self.run_guard(["--event"])[0], 0)
+
+        self.git("update-ref", "refs/remotes/origin/dev", before)
+        pre_push = f"refs/heads/fixture {after} refs/heads/dev {before}\n"
+        self.assertEqual(self.run_guard(["--pre-push", "origin"], pre_push)[0], 0)
+
+        denylist = Path(".git/osw-privacy-denylist")
+        denylist.write_text(".".join(("8", "8", "4", "4")) + "\n")
+        denylist.chmod(0o600)
+        rc, output = self.run_guard(["--range", before, after])
+        self.assertEqual(rc, 1)
+        self.assertIn("private-denylist", output)
+        self.assertNotIn("ip-address", output)
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push",
+                                    "GITHUB_EVENT_PATH": str(event_path)}):
+            rc, output = self.run_guard(["--event"])
+        self.assertEqual(rc, 1)
+        self.assertIn("private-denylist", output)
+        self.assertNotIn("ip-address", output)
+        rc, output = self.run_guard(["--pre-push", "origin"], pre_push)
+        self.assertEqual(rc, 1)
+        self.assertIn("private-denylist", output)
+        self.assertNotIn("ip-address", output)
+        denylist.unlink()
 
         # A nearby but unreviewed IP must still be rejected after the rebase.
         unapproved = '"ip_address=' + ".".join(("8", "8", "4", "5")) + '",'
