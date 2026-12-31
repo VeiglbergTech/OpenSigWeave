@@ -144,6 +144,7 @@ class Guard:
         self.denylist = denylist
         self.findings = Counter()
         self.historical_fixture_count = 0
+        self.ip_scan_distribution = []
 
     def scan(self, text, source):
         for view in text_views(text):
@@ -209,7 +210,8 @@ class Guard:
 
     def commit_range(self, base, head):
         base, head = commit_id(base), commit_id(head)
-        for sha in git("rev-list", base + ".." + head).splitlines():
+        for ordinal, sha in enumerate(git("rev-list", base + ".." + head).splitlines()):
+            before = self.findings["added-line", "ip-address"]
             self.scan(git("show", "-s", "--format=%B", sha), "commit-message")
             parents = git("show", "-s", "--format=%P", sha).split()
             if not parents:
@@ -217,9 +219,16 @@ class Guard:
                 # unrelated history instead of silently missing its first commit.
                 raise ValueError("unrelated history")
             self.diff(parents[0], sha)
+            delta = self.findings["added-line", "ip-address"] - before
+            if delta:
+                self.ip_scan_distribution.append((ordinal, delta))
         # Also cover the actual net change, including merge resolutions.
         common = git("merge-base", base, head).strip()
+        before = self.findings["added-line", "ip-address"]
         self.diff(common, head)
+        delta = self.findings["added-line", "ip-address"] - before
+        if delta:
+            self.ip_scan_distribution.append(("net", delta))
 
     def event(self):
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -256,6 +265,7 @@ class Guard:
             return 0
         print("Privacy check blocked publication; review and sanitize the input.")
         print(f"  Historical synthetic fixture lines excluded: {self.historical_fixture_count}")
+        print(f"  IP scan commit ordinals/counts: {self.ip_scan_distribution}")
         for (source, rule), count in sorted(self.findings.items()):
             # Never include matched strings, paths, branch names or raw lines.
             print(f"  {source}: {rule} ({count} matching line(s))")
