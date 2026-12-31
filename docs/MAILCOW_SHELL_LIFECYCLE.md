@@ -86,20 +86,31 @@ The adapter recreates and fully qualifies Rspamd even for unchanged
 software. Other reference edits, invalid generations and unverified
 mounts still block recovery. Preserve the journal on any rollback refusal.
 
-**Stop without explicit administrator approval for Restic.** Read-only
-access to the whole project can expose credentials, policy and backups.
-The flag `--trust-mailcow-restic` records the operator's decision for one
-invocation only. It never grants a mount or changes backup settings. It
-requires the existing running Mailcow Restic service and the reviewed
-`ghcr.io/mailcow/restic:nightly-09112026` image, its stock command and
-the single read-only project bind at `/mailcow/install` in both Compose
-and Docker. Different images and layouts require separate review. This
-exception does not apply to a legacy migration.
+The administrator's approval is conditional. Before passing
+`--trust-mailcow-restic`, verify the repository is encrypted, repository
+and recovery-key access is restricted to the designated backup operators,
+and the approved backup can be restored. Keep repository credentials out
+of logs and shell history. These repository and key controls cannot be
+verified from Compose or Docker inspect, so they remain operator checks.
+
+The flag authorizes the recognized Restic container to read the project
+for one invocation. It does not change mounts or persist approval. The
+adapter checks the reviewed image identity and command, capability set,
+security options, the complete expected mount inventory, and matching
+Compose and live mounts. It checks each named volume's local driver and
+name, and rejects custom volume drivers or options. The project bind must
+be read-only. The checked layout is Mailcow commit `c9084e02` with image
+`ghcr.io/mailcow/restic:nightly-09112026` and the known OCI or platform
+image IDs. Image and layout changes fail closed. Review each new image,
+command, capability or mount set before adding support. This exception
+does not apply to legacy migration.
 
 1. Wait for verified dev CI and automatic Beta promotion. Confirm that
    the Engine's eligible Beta manifest includes this change. Schedule a
-   maintenance window and verify a restorable protected backup. Record
-   the approved source commit and script hash. Keep the original placeholder.
+   maintenance window and verify the encrypted backup and recovery key
+   through the site's approved procedure. Confirm repository and key access
+   is limited to designated backup operators. Record the approved source
+   commit and script hash. Keep the original placeholder.
 2. On the Mailcow host capture the following baseline locally. Do not
    publish configuration, ACL identities, credentials or message contents.
 
@@ -118,14 +129,16 @@ exception does not apply to a legacy migration.
    adapter's `update --root /opt/mailcow-dockerized` arguments before the
    semicolon. Preserve the pinned URL, hash, size and shell checks. Stop
    on any error. The previously installed updater cannot repair this case.
-4. Run each command below only after the previous one succeeds. Repeat
-   the baseline. Require unchanged placeholder inode and metadata, unchanged
-   ACL digest and reference ownership/mode, exactly one include, the expected
-   active content and rollback generation, and no transaction journal.
+4. Run update first. Verify cannot succeed against the stock reference
+   because the managed include is absent. After update succeeds, run the
+   remaining checks in order. Repeat the baseline. Require unchanged
+   placeholder inode and metadata, unchanged ACL digest and reference
+   ownership/mode/ACL, exactly one include, the expected active content and
+   rollback generation, and no transaction journal.
 
    ```bash
-   sudo ./osw-adapter.sh verify --trust-mailcow-restic
    sudo ./osw-adapter.sh update --trust-mailcow-restic
+   sudo ./osw-adapter.sh verify --trust-mailcow-restic
    sudo ./osw-adapter.sh sync --trust-mailcow-restic
    sudo ./osw-adapter.sh verify --trust-mailcow-restic
    sudo test ! -e data/conf/osw-adapter/transaction.json

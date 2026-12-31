@@ -1313,7 +1313,7 @@ def ucl(settings, key, manifest, state):
             + "}\n").encode()
 
 
-def verify_mailcow_backup(root, project, spec, mount):
+def verify_mailcow_backup(root, effective, spec, mount):
     """Recognize only Mailcow's existing read-only backup of the whole installation."""
     image = "ghcr.io/mailcow/restic:nightly-09112026"
     target = "/mailcow/install"
@@ -1325,6 +1325,10 @@ def verify_mailcow_backup(root, project, spec, mount):
             and mount.get("source") == str(root) and mount.get("target") == target
             and mount.get("read_only") is True,
             "Unexpected Mailcow backup configuration")
+    project = effective.get("name")
+    volume_definitions = effective.get("volumes")
+    require(isinstance(project, str) and isinstance(volume_definitions, dict),
+            "Invalid effective Mailcow backup project")
     ids = compose_at(root, "live_restic_container_query", "ps", "-q", "restic-mailcow").decode().split()
     require(len(ids) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", ids[0]), "Unexpected backup container identity")
     result = subprocess.run(["docker", "--host", "unix:///var/run/docker.sock", "inspect", ids[0]],
@@ -1336,7 +1340,12 @@ def verify_mailcow_backup(root, project, spec, mount):
     config = row["Config"]
     labels = config["Labels"]
     # OCI index and image config digests for the reviewed amd64 and arm64 manifests.
-    require(row["State"]["Running"] is True and row["HostConfig"]["Privileged"] is False
+    host = row["HostConfig"]
+    require(row["State"]["Running"] is True and host["Privileged"] is False
+            and set(host["CapAdd"] or ()) == {"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID"}
+            and len(host["CapAdd"] or ()) == 4 and host["CapDrop"] == ["ALL"]
+            and set(host["SecurityOpt"] or ()) == {"label=disable", "no-new-privileges:true"}
+            and len(host["SecurityOpt"] or ()) == 2
             and labels["com.docker.compose.project"] == project
             and labels["com.docker.compose.service"] == "restic-mailcow"
             and config["Image"] == image and row["Image"] in (
@@ -1346,27 +1355,68 @@ def verify_mailcow_backup(root, project, spec, mount):
             and config["Entrypoint"] == ["/sbin/tini", "--"]
             and config["Cmd"] == ["/usr/bin/python3", "-u", "/usr/local/bin/restic_runner.py"],
             "Unexpected live Mailcow backup service")
-    for mounts, destination, kind, source, access, expected in (
-            (spec["volumes"], "target", "type", "source", "read_only", True),
-            (row["Mounts"], "Destination", "Type", "Source", "RW", False)):
-        seen = 0
-        for item in mounts:
-            path = Path(item[destination])
-            if path == Path(target):
-                require(item[destination] == target and item[kind] == "bind"
-                        and item[source] == str(root) and item[access] is expected,
-                        "Mailcow backup bind differs")
-                seen += 1
+    expected_targets = {"/var/vmail", "/var/vmail_index", "/mail_crypt", "/redis", "/rspamd",
+                        "/sogo_backup", "/var/run/mysqld", target, "/cache", "/restore", "/repository"}
+    read_only_targets = expected_targets - {"/cache", "/restore", "/repository"}
+
+    def compose_inventory(rows):
+        require(isinstance(rows, list), "Missing Mailcow backup Compose mounts")
+        inventory = {}
+        for item in rows:
+            require(isinstance(item, dict), "Invalid Mailcow backup Compose mount")
+            destination = item.get("target")
+            require(isinstance(destination, str) and destination.startswith("/")
+                    and ".." not in Path(destination).parts and destination in expected_targets
+                    and destination not in inventory,
+                    "Unexpected or duplicate Mailcow backup Compose target")
+            kind, source = item.get("type"), item.get("source")
+            read_only = item.get("read_only", False)
+            require(type(read_only) is bool and read_only == (destination in read_only_targets)
+                    and isinstance(source, str), "Unexpected Mailcow backup Compose permissions")
+            if destination == target:
+                require(kind == "bind" and source == str(root), "Mailcow backup bind differs")
+            elif kind == "bind":
+                require(destination == "/repository" and Path(source).is_absolute()
+                        and not Path(source).resolve().is_relative_to(root)
+                        and not root.is_relative_to(Path(source).resolve()),
+                        "Unexpected Mailcow backup bind")
             else:
-                require(path.is_absolute() and ".." not in path.parts
-                        and path not in Path(target).parents and Path(target) not in path.parents,
-                        "Overlapping Mailcow backup mount")
-                if item[kind] == "bind":
-                    require(item[destination] == "/repository" and Path(item[source]).is_absolute()
-                            and not Path(item[source]).resolve().is_relative_to(root)
-                            and not root.is_relative_to(Path(item[source]).resolve()),
-                            "Unexpected Mailcow backup bind")
-        require(seen == 1, "Missing or duplicate Mailcow backup bind")
+                definition = volume_definitions.get(source)
+                require(kind == "volume" and isinstance(definition, dict)
+                        and isinstance(definition.get("name"), str)
+                        and not definition.get("external")
+                        and definition.get("driver", "local") == "local"
+                        and not definition.get("driver_opts"),
+                        "Unexpected Mailcow backup volume")
+            inventory[destination] = (kind, source, read_only)
+        require(set(inventory) == expected_targets, "Mailcow backup mount inventory differs")
+        return inventory
+
+    expected = compose_inventory(spec.get("volumes"))
+    live_rows = row.get("Mounts")
+    require(isinstance(live_rows, list), "Missing live Mailcow backup mounts")
+    live_inventory = {}
+    for item in live_rows:
+        require(isinstance(item, dict), "Invalid live Mailcow backup mount")
+        destination = item.get("Destination")
+        kind, source, read_write = item.get("Type"), item.get("Source"), item.get("RW")
+        require(isinstance(destination, str) and destination in expected_targets
+                and destination not in live_inventory and type(read_write) is bool
+                and read_write == (destination not in read_only_targets),
+                "Unexpected or duplicate live Mailcow backup mount")
+        expected_kind, expected_source, _ = expected[destination]
+        require(kind == expected_kind, "Live Mailcow backup mount type differs")
+        if kind == "bind":
+            require(source == expected_source, "Live Mailcow backup bind differs")
+        else:
+            definition = volume_definitions[expected_source]
+            source_path = Path(source) if isinstance(source, str) else Path()
+            require(item.get("Name") == definition["name"] and item.get("Driver") == "local"
+                    and source_path.is_absolute() and ".." not in source_path.parts
+                    and source_path.parts[-2:] == (definition["name"], "_data"),
+                    "Live Mailcow backup volume differs")
+        live_inventory[destination] = (kind, source, not read_write)
+    require(set(live_inventory) == expected_targets, "Live Mailcow backup mount inventory differs")
 
 
 class Lifecycle:
@@ -1790,7 +1840,7 @@ class Lifecycle:
                             raise BackupApprovalRequired(
                                 "Mailcow Restic can read protected adapter data; explicit administrator approval "
                                 "required before using --trust-mailcow-restic")
-                        verify_mailcow_backup(self.root, value["name"], spec, mount)
+                        verify_mailcow_backup(self.root, value, spec, mount)
                         continue
                     require(not (source_path == self.store or source_path in self.store.parents or self.store in source_path.parents),
                             "Foreign bind exposes adapter storage")
