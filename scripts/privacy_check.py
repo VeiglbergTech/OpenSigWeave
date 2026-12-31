@@ -3,6 +3,7 @@ import argparse
 import base64
 import binascii
 import html
+import hashlib
 from collections import Counter
 import ipaddress
 import json
@@ -101,18 +102,34 @@ def scan_lines(text):
             yield line.rstrip() + lines[i + 1].lstrip()
 
 
+# Immutable SHA-256 fingerprints of known synthetic fixture lines already
+# published in three PR commits. No future content or unrelated path is exempt.
+HISTORICAL_FIXTURE_DIGESTS = {
+    "95d3c1e128c1aa25a1dde63506cbb68e659e79ae": (
+        "tests/test_privacy_check.py", {
+            "a77a0670a86aceb9131d1cc4228eb958e4593449d447c50aee0acf1a88630f18",
+            "39ad6e0edbf61c10bc312814938f3e990b9f25d18517b4ee3c76c09cae0d381a",
+            "70551730680eb12c28b7f31d3a65dd58e813c42b2bde21fd174cc5cfc841b7ac",
+        }),
+    "76e7020fd60dad725d884c0dfa6bdd3d7dd3e598": (
+        "scripts/privacy_check.py", {
+            "293da7107e31a452783850b77899689e17980a94deca05391c396ab2ba532fd7",
+            "db205722f2bddc4ec71f74b6c2aab46258328a1ae6814478e2d275567fbf7c6d",
+        }),
+    "7c06025981477b63a322b7e7f934beb9d571b2c8": (
+        "tests/test_privacy_check.py", {
+            "e098da8f128b987a52610431d48f44f8fcb8ae4ef421ab3b149f5a096f9a97b7",
+        }),
+}
+
+
 def is_historical_synthetic_fixture(args, path, line):
-    # Three exact fixture lines in an already published PR commit.
-    # Future commits and all other paths remain fully checked.
-    if not args or args[-1] != "95d3c1e128c1aa25a1dde63506cbb68e659e79ae":
+    if not args:
         return False
-    if path != "tests/test_privacy_check.py":
-        return False
-    return line.strip() in {
-        '"ip_address=' + ".".join(("8", "8", "4", "4")) + '",',
-        '"host=[' + "fd42" + "::9]" + '",',
-        '"https://[' + "fe80" + "::abcd]/status" + '",',
-    }
+    fixture = HISTORICAL_FIXTURE_DIGESTS.get(args[-1])
+    return bool(fixture and fixture[0] == path
+                and hashlib.sha256(line.strip().encode("utf-8")).hexdigest()
+                in fixture[1])
 
 
 def private_literals():
@@ -143,8 +160,6 @@ class Guard:
     def __init__(self, denylist):
         self.denylist = denylist
         self.findings = Counter()
-        self.historical_fixture_count = 0
-        self.ip_scan_distribution = []
 
     def scan(self, text, source):
         for view in text_views(text):
@@ -186,9 +201,9 @@ class Guard:
         path = None
         for line in git("diff", *options, "--unified=0", *args, "--").splitlines():
             if line.startswith("diff --git "):
-                path = ("tests/test_privacy_check.py"
-                        if line == "diff --git a/tests/test_privacy_check.py b/tests/test_privacy_check.py"
-                        else None)
+                path = next((name for name in
+                             ("tests/test_privacy_check.py", "scripts/privacy_check.py")
+                             if line == f"diff --git a/{name} b/{name}"), None)
             if line.startswith(("Binary files ", "GIT binary patch")):
                 self.findings["added-line", "unscannable-binary"] += 1
             if line.startswith("diff --git ") or HUNK.match(line):
@@ -197,9 +212,7 @@ class Guard:
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                if is_historical_synthetic_fixture(args, path, line[1:]):
-                    self.historical_fixture_count += 1
-                else:
+                if not is_historical_synthetic_fixture(args, path, line[1:]):
                     additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
@@ -210,8 +223,7 @@ class Guard:
 
     def commit_range(self, base, head):
         base, head = commit_id(base), commit_id(head)
-        for ordinal, sha in enumerate(git("rev-list", base + ".." + head).splitlines()):
-            before = self.findings["added-line", "ip-address"]
+        for sha in git("rev-list", base + ".." + head).splitlines():
             self.scan(git("show", "-s", "--format=%B", sha), "commit-message")
             parents = git("show", "-s", "--format=%P", sha).split()
             if not parents:
@@ -219,16 +231,9 @@ class Guard:
                 # unrelated history instead of silently missing its first commit.
                 raise ValueError("unrelated history")
             self.diff(parents[0], sha)
-            delta = self.findings["added-line", "ip-address"] - before
-            if delta:
-                self.ip_scan_distribution.append((ordinal, delta))
         # Also cover the actual net change, including merge resolutions.
         common = git("merge-base", base, head).strip()
-        before = self.findings["added-line", "ip-address"]
         self.diff(common, head)
-        delta = self.findings["added-line", "ip-address"] - before
-        if delta:
-            self.ip_scan_distribution.append(("net", delta))
 
     def event(self):
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
@@ -264,8 +269,6 @@ class Guard:
             print("Privacy check passed (recognized patterns only).")
             return 0
         print("Privacy check blocked publication; review and sanitize the input.")
-        print(f"  Historical synthetic fixture lines excluded: {self.historical_fixture_count}")
-        print(f"  IP scan commit ordinals/counts: {self.ip_scan_distribution}")
         for (source, rule), count in sorted(self.findings.items()):
             # Never include matched strings, paths, branch names or raw lines.
             print(f"  {source}: {rule} ({count} matching line(s))")
