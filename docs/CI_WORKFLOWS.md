@@ -46,7 +46,10 @@ The performance target is **approximately five minutes for a dev push** and
 This is a measurement target, not a bypass or job timeout: slow runners or
 upstream outages can exceed it and must never trigger automatic promotion.
 
-The `tests.yml` workflow uses independent, concurrent jobs:
+The `tests.yml` workflow first runs a lightweight `privacy` gate on
+introduced Git content, commit messages, ref names and PR metadata; see
+[infrastructure privacy](INFRASTRUCTURE_PRIVACY.md). The existing required
+jobs cannot pass unless that gate succeeds. They then run concurrently:
 
 - `unit`: full Python discovery, Lua/MIME/CID regression fixtures, schema
   migrations, shell/JavaScript checks and identity tests.
