@@ -202,6 +202,30 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
         head = self.git("rev-parse", "HEAD").strip()
         self.assertEqual(self.run_guard(["--range", self.base, head])[0], 1)
 
+    def test_actual_rebased_dev_history_and_push_event(self):
+        # The original PR commit IDs changed on rebase into dev.
+        before = "6d3eb15eee5626330a99afda2b8a2ed447fa1448"
+        after = "d3173621fb79d4f2bf440bd9be86faf74fe57bde"
+        for sha in (before, after):
+            if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e",
+                               sha + "^{commit}"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode:
+                self.skipTest("The historical dev commits are not in this checkout")
+
+        event_path = Path("post_merge_event.json").resolve()
+        event_path.write_text(json.dumps({
+            "ref": "refs/heads/dev", "before": before, "after": after,
+        }))
+        workdir = Path.cwd()
+        try:
+            os.chdir(ROOT)
+            self.assertEqual(self.run_guard(["--range", before, after])[0], 0)
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push",
+                                        "GITHUB_EVENT_PATH": str(event_path)}):
+                self.assertEqual(self.run_guard(["--event"])[0], 0)
+        finally:
+            os.chdir(workdir)
+
     def test_code_expressions_are_not_host_or_account_fields(self):
         for expression in (
             'host = host.casefold().rstrip(".")',
