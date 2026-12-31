@@ -212,7 +212,10 @@ def _args(argv: list[str] | None = None) -> argparse.Namespace:
     read_mode.add_argument("--check", action="store_true")
     read_mode.add_argument("--dry-run", action="store_true")
     read_mode.add_argument("--prefetch", action="store_true")
-    read_mode.add_argument("--resume", action="store_true")
+    read_mode.add_argument(
+        "--resume", action="store_true",
+        help="Finish a verified update or clear a preflight transaction only when deployment state is unchanged",
+    )
     update.add_argument("--yes", action="store_true")
     update.add_argument("--approve-breaking", action="store_true")
     update.add_argument("--continue-without-backup", action="store_true")
@@ -242,6 +245,66 @@ def _verify_recorded_deployment(record: dict) -> None:
             )
     if record.get("compose_project") and installed.get("compose_project") != record["compose_project"]:
         raise LifecycleBlocked("Compose project identity changed; refusing lifecycle operations")
+
+
+def _discard_unchanged_preflight_update(record: dict, *, target_commit: str | None = None) -> bool:
+    """Clear only an update preflight proven not to have changed deployment state.
+
+    The legacy updater's private journal is created before its first persistent
+    mutation. Its absence is necessary but not sufficient: source, protected
+    lifecycle metadata, live image/schema/Compose identity and repository
+    cleanliness must also still match the last committed deployment.
+    """
+    try:
+        from scripts import deploy_common as host
+        from scripts.lifecycle_journal import read_transaction
+        from scripts.lifecycle_legacy import read_update_journal
+    except ModuleNotFoundError:
+        import deploy_common as host
+        from lifecycle_journal import read_transaction
+        from lifecycle_legacy import read_update_journal
+    try:
+        with host.exclusive_lock():
+            transaction = read_transaction(JOURNAL)
+            if (transaction is None
+                    or set(transaction) != {"format", "operation", "stage", "target_channel", "target_commit"}
+                    or transaction["operation"] != "update"
+                    or transaction["stage"] != "preflight"
+                    or transaction["target_channel"] != "beta"
+                    or (target_commit is not None and transaction["target_commit"] != target_commit)
+                    or record.get("channel") != "beta"
+                    or not record.get("compose_project")):
+                return False
+            if any(os.environ.get(key) for key in (
+                    "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT")):
+                return False
+            if read(METADATA) != record:
+                return False
+            if host.bundle_mode() or host.current_channel() != "beta":
+                return False
+            host.pristine()
+            if host.current_sha() != record["git_commit"]:
+                return False
+            if host.remote_sha("beta") != transaction["target_commit"]:
+                return False
+            # A present or untrusted legacy update journal proves that the
+            # child may have crossed its mutation boundary. Never guess here.
+            if read_update_journal() is not None:
+                return False
+            _verify_recorded_deployment(record)
+            if (read(METADATA) != record
+                    or read_update_journal() is not None
+                    or read_transaction(JOURNAL) != transaction):
+                return False
+            JOURNAL.unlink()
+            directory_fd = os.open(JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            return True
+    except Exception:
+        return False
 
 
 def _adopt_verified_existing_installation(requested: str) -> None:
@@ -424,6 +487,9 @@ def _update_verified_beta(record: dict, args: argparse.Namespace) -> int:
     begin(JOURNAL, operation="update", target_channel="beta", target_commit=remote)
     result = _execute_managed("update_manager.py", *options)
     if result != 0:
+        if _discard_unchanged_preflight_update(record, target_commit=remote):
+            host.info("Beta update stopped before mutation; verified unchanged preflight state cleared")
+            return result
         raise LifecycleBlocked("Beta updater did not complete; recovery journal retained")
     inspected = inspect_legacy()
     if (inspected["channel"] != "beta"
@@ -666,6 +732,13 @@ def _resume_verified_beta_update(record: dict) -> int:
                 or record["channel"] != "beta"
                 or not record.get("compose_project")):
             raise LifecycleBlocked("Recovery journal does not authorize Beta update completion")
+        if transaction["stage"] == "preflight":
+            if _discard_unchanged_preflight_update(record):
+                host.info("Verified unchanged Beta preflight transaction cleared; no update was resumed")
+                return 0
+            raise LifecycleBlocked(
+                "Interrupted Beta preflight is not provably unchanged; recovery journal retained"
+            )
         target = transaction["target_commit"]
         if not re.fullmatch(r"[a-f0-9]{40}", target):
             raise LifecycleBlocked("Untrusted Beta recovery target")

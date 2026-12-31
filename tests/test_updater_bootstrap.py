@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -213,6 +215,65 @@ class UpdaterBootstrapTests(unittest.TestCase):
         self.assertEqual(env["OSW_ROOT"], str(self.root.resolve()))
         self.assertEqual(env[boot.MARKER], TARGET)
         self.assertEqual(argv[-2:], ["update", "--beta"])
+
+    def test_bootstrap_exec_restart_preserves_interactive_terminal_input(self):
+        tool_root = self.root / "staged-toolchain"
+        (tool_root / "scripts").mkdir(parents=True)
+        entrypoint = tool_root / "scripts" / "osw_lifecycle.py"
+        entrypoint.write_text(
+            'print("BOOTSTRAPPED", flush=True)\n'
+            'print("ANSWER=" + input("Apply this update? [y/N]: "), flush=True)\n',
+            encoding="utf-8",
+        )
+        runner = self.root / "restart.py"
+        runner.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "from scripts import updater_bootstrap as boot\n"
+            f"root = Path({str(self.root)!r})\n"
+            f"tool_root = Path({str(tool_root)!r})\n"
+            f"target = {TARGET!r}\n"
+            "with patch.object(boot, '_load_active', return_value={'target': target}), \\\n"
+            "     patch.object(boot, '_verify_toolchain', return_value=tool_root):\n"
+            "    boot.restart_for_bootstrap(target, root, ['update', '--beta'])\n",
+            encoding="utf-8",
+        )
+        master, slave = pty.openpty()
+        environment = os.environ.copy()
+        environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+        process = subprocess.Popen(
+            [sys.executable, str(runner)], stdin=slave, stdout=slave, stderr=slave,
+            env=environment, close_fds=True,
+        )
+        os.close(slave)
+        output = bytearray()
+        sent = False
+        try:
+            deadline = __import__("time").monotonic() + 10
+            while __import__("time").monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 4096))
+                    except OSError:
+                        break
+                if b"Apply this update?" in output and not sent:
+                    os.write(master, b"y\n")
+                    sent = True
+                if process.poll() is not None:
+                    break
+            self.assertEqual(process.wait(timeout=2), 0, output.decode("utf-8", "replace"))
+        finally:
+            os.close(master)
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=2)
+        text = output.decode("utf-8", "replace")
+        self.assertTrue(sent, text)
+        self.assertIn("BOOTSTRAPPED", text)
+        self.assertIn("ANSWER=y", text)
 
     def test_legacy_bootstrap_cli_continues_into_requested_update(self):
         with patch.object(boot.host, "exclusive_lock", return_value=nullcontext()), \
