@@ -100,6 +100,30 @@ with status 1; input errors or unsafe denylist files exit 2. Diagnostics show
 only fixed rule names and counts, never matching text, paths or private values.
 No private denylist is supplied to untrusted CI code.
 
+### Rebased historical fixtures
+
+Only six previously reviewed, synthetic source lines in
+`tests/test_privacy_check.py` and `scripts/privacy_check.py` have exact
+SHA-256 line fingerprints scoped to their corresponding paths. GitHub's
+**Rebase and merge** changes commit SHAs, so those IDs cannot be used to
+recognize the same historical lines during a subsequent `dev` push.
+The check therefore matches the complete normalized line (after trimming
+leading/trailing whitespace) and its specific file path, in both individual
+commit diffs and the cumulative diff. No file-wide, directory-wide, IP-range,
+commit-range or new-identifier exemptions are granted. A different line,
+changed address or different path still fails. `--text` never uses these
+Git-history-only exceptions.
+
+These fixed, already-public examples are not approval to add real deployment
+details to source files. Updating the fingerprints requires separate review
+of the literal source in private and fresh adversarial regression tests.
+
+A recovery PR may contain `[no-beta-promotion]` in its final commit
+message. After a rebase merge, that marker prevents automatic Beta
+promotion for that `dev` push. Required exact-SHA push CI still must pass;
+any later release promotion requires a separately approved eligible commit
+and the existing unmodified promotion workflow.
+
 The scanner flags common private DNS suffixes, inventory-style hostnames,
 shell prompts, explicit hostname/FQDN and account fields, home-directory
 accounts, likely IPv4/IPv6 addresses and configured private literals. It also
