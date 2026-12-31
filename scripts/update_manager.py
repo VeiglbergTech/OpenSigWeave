@@ -56,7 +56,7 @@ def read_update_journal() -> dict | None:
         raise DeploymentError("Invalid update journal format", 8)
     if (record.get("channel") not in ("dev", "beta", "main")
             or record.get("stage") not in (
-                "source-switch", "migration", "migration-snapshot",
+                "backup-pending", "backup-verified", "source-switch", "migration", "migration-snapshot",
                 "migration-complete", "restart-verify"
             )
             or any(not isinstance(record.get(key), str) or not re.fullmatch(
@@ -95,7 +95,8 @@ def ensure_no_incomplete_update() -> None:
 def write_update_journal(*, channel: str, installed: str, target: str,
                          backup: dict, stage: str = "source-switch",
                          migration_integrity: dict | None = None,
-                         config_sha256: str | None = None) -> None:
+                         config_sha256: str | None = None,
+                         expected_stage: str | None = None) -> None:
     """Atomically persist backup provenance and the current update stage (0600)."""
     record = {
         "channel": channel, "installed": installed, "target": target,
@@ -108,9 +109,28 @@ def write_update_journal(*, channel: str, installed: str, target: str,
         if not re.fullmatch(r"[a-f0-9]{64}", config_sha256):
             raise DeploymentError("Invalid configuration fingerprint", 8)
         record["config_sha256"] = config_sha256
+    if stage not in {
+        "backup-pending", "backup-verified", "source-switch", "migration",
+        "migration-snapshot", "migration-complete", "restart-verify",
+    }:
+        raise DeploymentError("Invalid update journal stage", 8)
     if UPDATE_JOURNAL.is_symlink():
         raise DeploymentError("Unsafe update journal path", 8)
-    if stage == "source-switch":
+    transitions = {
+        "backup-pending": "backup-verified",
+        "backup-verified": "source-switch",
+    }
+    replacing = expected_stage is not None
+    if replacing:
+        current = read_update_journal()
+        if (transitions.get(expected_stage) != stage or current is None
+                or set(current) != {"channel", "installed", "target", "backup", "stage"}
+                or current.get("stage") != expected_stage
+                or current.get("channel") != channel
+                or current.get("installed") != installed
+                or current.get("target") != target):
+            raise DeploymentError("Update journal changed before stage commit", 8)
+    if stage in ("source-switch", "backup-pending") and not replacing:
         descriptor = os.open(
             UPDATE_JOURNAL, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
         )
@@ -126,7 +146,9 @@ def write_update_journal(*, channel: str, installed: str, target: str,
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        if stage != "source-switch":
+        if replacing and read_update_journal() != current:
+            raise DeploymentError("Update journal changed before stage commit", 8)
+        if stage not in ("source-switch", "backup-pending") or replacing:
             os.replace(destination, UPDATE_JOURNAL)
         # Directory sync matters when power fails after file creation/replace.
         directory = os.open(UPDATE_JOURNAL.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -135,7 +157,7 @@ def write_update_journal(*, channel: str, installed: str, target: str,
         finally:
             os.close(directory)
     finally:
-        if stage != "source-switch":
+        if stage not in ("source-switch", "backup-pending") or replacing:
             destination.unlink(missing_ok=True)
 
 
@@ -391,6 +413,16 @@ def recovery_guidance(backup: dict) -> str:
             "after a schema migration; investigate and recover manually.")
 
 
+def confirm_update() -> None:
+    """Require one exact affirmative answer; EOF and interrupts cancel safely."""
+    try:
+        answer = input("Apply this update? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer != "y":
+        raise DeploymentError("Update cancelled", 4)
+
+
 def pin_release_image_tag(tag: str) -> None:
     """Atomically persist the exact published image tag, never a moving alias."""
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
@@ -630,8 +662,8 @@ def apply_update(channel: str, remote: str, *, yes: bool,
             show_plan(channel, installed, fetched, critical)
         if critical:
             warn("Critical changes detected; migration and backup safeguards remain active")
-        if not yes and input("Apply this update? [y/N]: ").strip().lower() != "y":
-            raise DeploymentError("Update cancelled", 4)
+        if not yes:
+            confirm_update()
         if channel == "main":
             # Pin the exact published version BEFORE changing source or schema.
             if not release_tag:
@@ -640,13 +672,23 @@ def apply_update(channel: str, remote: str, *, yes: bool,
             os.environ["OSW_IMAGE_TAG"] = release_tag
             compose("pull", "opensigweave", timeout=1800)
             verify_release_image({**env, "OSW_IMAGE_TAG": release_tag}, fetched)
+        # Journal the backup boundary before a configured backup can create or
+        # replace an encrypted recovery artifact. If backup work is interrupted,
+        # lifecycle recovery must keep its blocker even when source and runtime
+        # still appear unchanged.
+        write_update_journal(channel=channel, installed=installed, target=fetched,
+                             backup={"status": "pending"}, stage="backup-pending")
         backup = select_backup_for_update(
             yes=yes, continue_without_backup=continue_without_backup,
         )
         if backup["status"] != "verified":
             info("No verified pre-update recovery point exists for this update.")
         write_update_journal(channel=channel, installed=installed, target=fetched,
-                             backup=backup, stage="source-switch")
+                             backup=backup, stage="backup-verified",
+                             expected_stage="backup-pending")
+        write_update_journal(channel=channel, installed=installed, target=fetched,
+                             backup=backup, stage="source-switch",
+                             expected_stage="backup-verified")
         info("Checking out the authorized channel and fast-forwarding its source")
         checkout_target_channel(channel, fetched)
         if git("merge-base", "HEAD", fetched) == installed:
@@ -779,8 +821,8 @@ def apply_bundle_update(remote: str, release_tag: str, *, yes: bool,
             ok("Installed release already matches the approved published commit")
             return
         show_bundle_plan(installed, remote, release_tag)
-        if not yes and input("Apply this update? [y/N]: ").strip().lower() != "y":
-            raise DeploymentError("Update cancelled", 4)
+        if not yes:
+            confirm_update()
 
         # Download into a protected temporary directory. Verify the SHA256
         # published by GitHub Releases and the approved main tag *before*
@@ -934,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--dry-run", action="store_true", help="Read-only preflight and local diff preview")
     mode.add_argument("--prefetch", action="store_true", help="Fetch Git commits without switching code or services")
     mode.add_argument("--resume", action="store_true",
-                      help="Resume ONLY after a previously verified schema migration")
+                      help="Resume ONLY a previously verified schema migration")
     parser.add_argument("--beta", action="store_true",
                         help="Update to latest beta branch commit and build the image locally")
     parser.add_argument("--stable", action="store_true",

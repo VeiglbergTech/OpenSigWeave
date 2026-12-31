@@ -149,7 +149,12 @@ def run(*args: str, timeout: int = 300, cwd: Path | None = None) -> str:
     try:
         completed = subprocess.run(
             list(args), cwd=cwd, capture_output=True, text=True, timeout=timeout,
-            check=False,
+            # Every call through this helper is a captured, noninteractive
+            # host probe. In particular, Compose exec's -T disables pseudo-TTY
+            # allocation but still attaches stdin by default. Leaving stdin
+            # inherited lets a preflight container command consume an answer
+            # typed for the updater's later confirmation prompt.
+            stdin=subprocess.DEVNULL, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DeploymentError(f"Cannot run {args[0]} (missing or timed out)", 3) from exc

@@ -1,11 +1,13 @@
 """Deployment safety and optional-backup regression tests; no host Docker needed."""
 from __future__ import annotations
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import json
 import os
+import pty
+import select
 import stat
 import subprocess
 import sys
@@ -826,6 +828,232 @@ class BetaLocalImageSelectionTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_preflight_helper_cannot_consume_typed_update_confirmation(self):
+        """The updater's tty answer must survive a stdin-reading Compose helper."""
+        target = "d" * 40
+        installed = "a" * 40
+        script = f'''\
+import sys
+sys.path.insert(0, {str(ROOT / "scripts")!r})
+import deploy_common as common
+import update_manager as update
+from contextlib import nullcontext
+from contextlib import ExitStack
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
+class StopAfterConfirmation(Exception): pass
+test_dir = tempfile.TemporaryDirectory(prefix="osw-confirm-test-")
+journal = Path(test_dir.name) / "update-state.json"
+def preflight():
+    print("PRECHECK", flush=True)
+    common.run(sys.executable, "-c", "import sys; sys.stdin.readline()")
+    return {{}}
+def git(*args):
+    if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
+        return {target!r}
+    return ""
+def stop_after_confirmation(**kwargs):
+    raise StopAfterConfirmation
+with ExitStack() as stack:
+    for action in (
+        patch.object(update, "exclusive_lock", return_value=nullcontext()),
+        patch.object(update, "UPDATE_JOURNAL", journal),
+        patch.object(update, "ensure_no_incomplete_update"),
+        patch.object(update, "preflight", side_effect=preflight),
+        patch.object(update, "current_sha", return_value={installed!r}),
+        patch.object(update, "current_channel", return_value="beta"),
+        patch.object(update, "beta_image_current", return_value=False),
+        patch.object(update, "git", side_effect=git),
+        patch.object(update, "validate_target", return_value=[]),
+        patch.object(update, "show_plan"),
+        patch.object(update, "select_backup_for_update", side_effect=stop_after_confirmation),
+    ):
+        stack.enter_context(action)
+    try:
+        update.apply_update("beta", {target!r}, yes=False,
+                            approve_breaking=False, skip_start=False)
+    except StopAfterConfirmation:
+        print("UPDATE_CONFIRMED", flush=True)
+    except update.DeploymentError:
+        print("UPDATE_CANCELLED", flush=True)
+    finally:
+        test_dir.cleanup()
+'''
+        pid, master = pty.fork()
+        if pid == 0:
+            environment = os.environ.copy()
+            environment["PYTHONPATH"] = f"{ROOT}:{ROOT / 'scripts'}:{ROOT / 'src'}"
+            os.execve(sys.executable, [sys.executable, "-c", script], environment)
+
+        output = bytearray()
+        sent_answer = False
+        sent_fallback = False
+        deadline = __import__("time").monotonic() + 10
+        prompt_seen_at = None
+        status = None
+        try:
+            while __import__("time").monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 4096))
+                    except OSError:
+                        try:
+                            waited, child_status = os.waitpid(pid, 0)
+                            if waited:
+                                status = child_status
+                        except ChildProcessError:
+                            pass
+                        break
+                if b"PRECHECK" in output and not sent_answer:
+                    # Mimic an administrator typing y as the final preflight
+                    # checks are still running, before input() is called.
+                    os.write(master, b"y\n")
+                    sent_answer = True
+                if b"Apply this update?" in output and prompt_seen_at is None:
+                    prompt_seen_at = __import__("time").monotonic()
+                if (prompt_seen_at is not None and not sent_fallback
+                        and b"UPDATE_CONFIRMED" not in output
+                        and b"UPDATE_CANCELLED" not in output
+                        and __import__("time").monotonic() - prompt_seen_at > 0.25):
+                    # On the buggy path the helper consumed y. Supply a
+                    # decline only to make the before-fix run terminate.
+                    os.write(master, b"n\n")
+                    sent_fallback = True
+                waited, child_status = os.waitpid(pid, os.WNOHANG)
+                if waited:
+                    status = child_status
+                    break
+            self.assertIsNotNone(status, "interactive updater harness did not exit: "
+                                 + output.decode("utf-8", "replace"))
+        finally:
+            os.close(master)
+            if status is None:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+        text = output.decode("utf-8", "replace")
+        self.assertTrue(sent_answer, text)
+        self.assertIn("UPDATE_CONFIRMED", text)
+        self.assertNotIn("UPDATE_CANCELLED", text)
+
+    def test_captured_host_helper_commands_do_not_inherit_stdin(self):
+        completed = subprocess.CompletedProcess(["docker"], 0, stdout="ok", stderr="")
+        with patch.object(common.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(common.run("docker", "compose", "exec", "-T", "postgres", "psql"), "ok")
+        self.assertIs(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
+    def test_declined_update_confirmation_never_starts_backup_or_mutation(self):
+        target = "d" * 40
+        installed = "a" * 40
+        def git(*args):
+            if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
+                return target
+            return ""
+        with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(update, "ensure_no_incomplete_update"), \
+             patch.object(update, "preflight", return_value=sample_env()), \
+             patch.object(update, "current_sha", return_value=installed), \
+             patch.object(update, "current_channel", return_value="beta"), \
+             patch.object(update, "beta_image_current", return_value=False), \
+             patch.object(update, "git", side_effect=git), \
+             patch.object(update, "validate_target", return_value=[]), \
+             patch.object(update, "show_plan"), \
+             patch("builtins.input", return_value="n"), \
+             patch.object(update, "select_backup_for_update") as backup, \
+             patch.object(update, "write_update_journal") as journal:
+            with self.assertRaisesRegex(common.DeploymentError, "Update cancelled"):
+                update.apply_update("beta", target, yes=False,
+                                    approve_breaking=False, skip_start=False)
+        backup.assert_not_called()
+        journal.assert_not_called()
+
+    def test_eof_update_confirmation_is_safe_cancellation(self):
+        target = "d" * 40
+        installed = "a" * 40
+        def git(*args):
+            if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
+                return target
+            return ""
+        with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+             patch.object(update, "ensure_no_incomplete_update"), \
+             patch.object(update, "preflight", return_value=sample_env()), \
+             patch.object(update, "current_sha", return_value=installed), \
+             patch.object(update, "current_channel", return_value="beta"), \
+             patch.object(update, "beta_image_current", return_value=False), \
+             patch.object(update, "git", side_effect=git), \
+             patch.object(update, "validate_target", return_value=[]), \
+             patch.object(update, "show_plan"), \
+             patch.object(update.sys, "stdin", Terminal(False)), \
+             patch("builtins.input", side_effect=EOFError), \
+             patch.object(update, "select_backup_for_update") as backup:
+            with self.assertRaisesRegex(common.DeploymentError, "Update cancelled"):
+                update.apply_update("beta", target, yes=False,
+                                    approve_breaking=False, skip_start=False)
+        backup.assert_not_called()
+
+    def test_backup_boundary_is_journaled_before_backup_work(self):
+        target = "d" * 40
+        installed = "a" * 40
+        class StopBeforeBackup(Exception): pass
+        def git(*args):
+            if args[:2] == ("rev-parse", "refs/remotes/origin/beta"):
+                return target
+            return ""
+        with tempfile.TemporaryDirectory() as work:
+            journal_path = Path(work) / ".git" / "opensigweave-update-state.json"
+            journal_path.parent.mkdir(mode=0o700)
+            def stop_in_backup(**kwargs):
+                record = update.read_update_journal()
+                self.assertEqual(record["stage"], "backup-pending")
+                self.assertEqual(record["backup"], {"status": "pending"})
+                raise StopBeforeBackup
+            with patch.object(update, "UPDATE_JOURNAL", journal_path), \
+                 patch.object(update, "exclusive_lock", return_value=nullcontext()), \
+                 patch.object(update, "ensure_no_incomplete_update"), \
+                 patch.object(update, "preflight", return_value=sample_env()), \
+                 patch.object(update, "current_sha", return_value=installed), \
+                 patch.object(update, "current_channel", return_value="beta"), \
+                 patch.object(update, "beta_image_current", return_value=False), \
+                 patch.object(update, "git", side_effect=git), \
+                 patch.object(update, "validate_target", return_value=[]), \
+                 patch.object(update, "show_plan"), \
+                 patch.object(update, "select_backup_for_update", side_effect=stop_in_backup):
+                with self.assertRaises(StopBeforeBackup):
+                    update.apply_update("beta", target, yes=True,
+                                        approve_breaking=False, skip_start=False)
+            self.assertEqual(stat.S_IMODE(journal_path.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(journal_path.read_text())["stage"], "backup-pending")
+
+    def test_backup_journal_uses_only_verified_stage_transitions(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "update-state.json"
+            with patch.object(update, "UPDATE_JOURNAL", path):
+                update.write_update_journal(
+                    channel="beta", installed="a" * 40, target="d" * 40,
+                    backup={"status": "pending"}, stage="backup-pending",
+                )
+                with self.assertRaisesRegex(common.DeploymentError, "changed before stage commit"):
+                    update.write_update_journal(
+                        channel="beta", installed="a" * 40, target="d" * 40,
+                        backup={"status": "not_configured"}, stage="source-switch",
+                        expected_stage="backup-pending",
+                    )
+                self.assertEqual(update.read_update_journal()["stage"], "backup-pending")
+                update.write_update_journal(
+                    channel="beta", installed="a" * 40, target="d" * 40,
+                    backup={"status": "not_configured"}, stage="backup-verified",
+                    expected_stage="backup-pending",
+                )
+                update.write_update_journal(
+                    channel="beta", installed="a" * 40, target="d" * 40,
+                    backup={"status": "not_configured"}, stage="source-switch",
+                    expected_stage="backup-verified",
+                )
+                self.assertEqual(update.read_update_journal()["stage"], "source-switch")
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def test_verified_backup_output_escapes_control_characters(self):
         archive = {"status": "verified", "rule_name": "Daily\nArchive", "location_name": "Primary",
                    "file_key": "verified.age"}
@@ -1000,10 +1228,12 @@ class UpdateTests(unittest.TestCase):
             update.apply_update("dev", "b" * 40, yes=True,
                                 approve_breaking=False, skip_start=False)
         self.assertEqual([c["stage"] for c in calls],
-                         ["source-switch", "migration", "migration-snapshot", "migration-complete"])
-        self.assertTrue(all(c["backup"]["status"] == "not_configured" for c in calls))
-        self.assertIn("migration_integrity", calls[2])
-        verified.assert_called_once_with(calls[2]["migration_integrity"])
+                         ["backup-pending", "backup-verified", "source-switch",
+                          "migration", "migration-snapshot", "migration-complete"])
+        self.assertEqual(calls[0]["backup"]["status"], "pending")
+        self.assertTrue(all(c["backup"]["status"] == "not_configured" for c in calls[1:]))
+        self.assertIn("migration_integrity", calls[4])
+        verified.assert_called_once_with(calls[4]["migration_integrity"])
 
     def test_failure_before_backup_never_changes_git_or_volumes(self):
         with patch.object(update, "exclusive_lock", return_value=nullcontext()), \
