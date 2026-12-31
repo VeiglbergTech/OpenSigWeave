@@ -24,7 +24,7 @@ PRIVATE_DNS = re.compile(
     r"(?:[a-z0-9-]+\.)+local\b)", re.I)
 HOST_FIELD = re.compile(
     r"""(?<![\w.-])(?:host(?:name)?|fqdn|server(?:_name)?|dns(?:_name)?)
-        \s*[:=]\s*['"]?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?!\s*\()""", re.I | re.X)
+        \s*[:=]\s*['"]?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?![\w.-]|\s*\()""", re.I | re.X)
 ACCOUNT_FIELD = re.compile(
     r"""(?<![\w.-])(?:username|user|account|login|ssh_user|remote_user)
         \s*[:=]\s*['"]?([a-z_][\w.-]*)""", re.I | re.X)
