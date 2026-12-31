@@ -210,7 +210,7 @@ OSW-ADP-033 rspamd.conf.local 127.0.0.1 0.0.0.0
             self.assertEqual(self.run_guard(["--text"], expression)[0], 0)
 
     def test_historical_fixture_exemption_does_not_apply_to_new_content(self):
-        line = '"host=[' + "fd42" + "::9]" + '",'
+        line = '"host=[' + "fd42" + (":" * 2) + "9]" + '",'
         old_sha = "95d3c1e128c1aa25a1dde63506cbb68e659e79ae"
         self.assertTrue(guard.is_historical_synthetic_fixture(
             (self.base, old_sha), "tests/test_privacy_check.py", line))
