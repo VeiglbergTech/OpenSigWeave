@@ -180,7 +180,7 @@ class Guard:
                 for rule in rules:
                     self.findings[source, rule] += 1
 
-    def diff(self, *args):
+    def diff(self, *args, historical=False):
         options = ("--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
                    "--diff-filter=AMT")
         names = git("diff", *options, "--name-only", "-z", *args, "--")
@@ -204,7 +204,7 @@ class Guard:
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                if not is_historical_synthetic_fixture(path, line[1:]):
+                if not (historical and is_historical_synthetic_fixture(path, line[1:])):
                     additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
@@ -222,10 +222,10 @@ class Guard:
                 # The protected repository always has a common root. Refuse an
                 # unrelated history instead of silently missing its first commit.
                 raise ValueError("unrelated history")
-            self.diff(parents[0], sha)
+            self.diff(parents[0], sha, historical=True)
         # Also cover the actual net change, including merge resolutions.
         common = git("merge-base", base, head).strip()
-        self.diff(common, head)
+        self.diff(common, head, historical=True)
 
     def event(self):
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
