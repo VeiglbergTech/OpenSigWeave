@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from contextlib import nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -773,6 +773,92 @@ class LifecycleCliTests(unittest.TestCase):
             self.assertFalse(journal.exists())
             self.assertEqual(m.read(metadata), record)
 
+    def test_interrupted_preflight_clears_after_verified_forward_beta_promotion(self):
+        from scripts.lifecycle_journal import begin
+        installed = "930ddc0b65325174db59ca203e9ef3b7248eb82a"
+        recorded_target = "0cc173d3f72927e7cdcab2a1ced18e4a5e12ba25"
+        promoted_beta = "4ef435f74200a6297ca5391725fa871d95fd9e0d"
+        record = {**fixture("beta"), "compose_project": "osw-existing",
+                  "git_commit": installed}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta",
+                  target_commit=recorded_target)
+            git_calls = []
+
+            def git(*args):
+                git_calls.append(args)
+                if args == ("fetch", "--no-tags", "origin", "refs/heads/beta"):
+                    return ""
+                if args == ("merge-base", recorded_target, promoted_beta):
+                    return recorded_target
+                self.fail(f"unexpected Git verification command: {args!r}")
+
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), \
+                 patch.object(cli, "METADATA", metadata), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.current_sha", return_value=installed), \
+                 patch("scripts.deploy_common.remote_sha",
+                       side_effect=[promoted_beta, promoted_beta, promoted_beta]), \
+                 patch("scripts.deploy_common.git", side_effect=git), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
+                 patch.object(cli, "_verify_recorded_deployment") as verify:
+                self.assertEqual(cli.main(["update", "--resume"]), 0)
+                verify.assert_called_once_with(record)
+            self.assertEqual(git_calls, [
+                ("fetch", "--no-tags", "origin", "refs/heads/beta"),
+                ("merge-base", recorded_target, promoted_beta),
+            ])
+            self.assertFalse(journal.exists())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_divergent_preflight_target_stays_blocked_with_sanitized_condition(self):
+        from scripts.lifecycle_journal import begin
+        installed = "930ddc0b65325174db59ca203e9ef3b7248eb82a"
+        recorded_target = "0cc173d3f72927e7cdcab2a1ced18e4a5e12ba25"
+        divergent_beta = "d" * 40
+        record = {**fixture("beta"), "compose_project": "osw-existing",
+                  "git_commit": installed}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta",
+                  target_commit=recorded_target)
+
+            def git(*args):
+                if args == ("fetch", "--no-tags", "origin", "refs/heads/beta"):
+                    return ""
+                if args == ("merge-base", recorded_target, divergent_beta):
+                    return "e" * 40
+                self.fail(f"unexpected Git verification command: {args!r}")
+
+            output = StringIO()
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), \
+                 patch.object(cli, "METADATA", metadata), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.current_sha", return_value=installed), \
+                 patch("scripts.deploy_common.remote_sha", side_effect=[divergent_beta, divergent_beta]), \
+                 patch("scripts.deploy_common.git", side_effect=git), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
+                 patch.object(cli, "_verify_recorded_deployment"), redirect_stderr(output):
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+            self.assertIn("condition=beta_target_not_verified_forward", output.getvalue())
+            self.assertNotIn(recorded_target, output.getvalue())
+            self.assertNotIn(divergent_beta, output.getvalue())
+            self.assertTrue(journal.is_file())
+            self.assertEqual(m.read(metadata), record)
+
     def test_interrupted_preflight_with_legacy_update_journal_stays_blocked(self):
         from scripts.lifecycle_journal import begin
         record = {**fixture("beta"), "compose_project": "osw-existing"}
@@ -813,10 +899,113 @@ class LifecycleCliTests(unittest.TestCase):
                  patch("scripts.deploy_common.current_channel", return_value="beta"), \
                  patch("scripts.deploy_common.current_sha", return_value=record["git_commit"]), \
                  patch("scripts.deploy_common.remote_sha", return_value="e" * 40), \
+                 patch("scripts.deploy_common.git", side_effect=lambda *args: "a" * 40), \
                  patch("scripts.deploy_common.pristine"), \
                  patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
                  patch.object(cli, "_verify_recorded_deployment"):
                 self.assertEqual(cli.main(["update", "--resume"]), 4)
+            self.assertTrue(journal.is_file())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_interrupted_preflight_keeps_journal_when_forward_history_is_unverified(self):
+        from scripts.lifecycle_journal import begin
+        installed = "930ddc0b65325174db59ca203e9ef3b7248eb82a"
+        recorded_target = "0cc173d3f72927e7cdcab2a1ced18e4a5e12ba25"
+        promoted_beta = "4ef435f74200a6297ca5391725fa871d95fd9e0d"
+        record = {**fixture("beta"), "compose_project": "osw-existing",
+                  "git_commit": installed}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta",
+                  target_commit=recorded_target)
+            output = StringIO()
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), \
+                 patch.object(cli, "METADATA", metadata), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.current_sha", return_value=installed), \
+                 patch("scripts.deploy_common.remote_sha", return_value=promoted_beta), \
+                 patch("scripts.deploy_common.git", side_effect=RuntimeError("private fetch detail")), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
+                 patch.object(cli, "_verify_recorded_deployment"), redirect_stderr(output):
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+            self.assertIn("condition=beta_target_not_verified_forward", output.getvalue())
+            self.assertNotIn("private fetch detail", output.getvalue())
+            self.assertTrue(journal.is_file())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_interrupted_preflight_reports_host_override_without_echoing_value(self):
+        from scripts.lifecycle_journal import begin
+        record = {**fixture("beta"), "compose_project": "osw-existing"}
+        override_value = "ghcr.io/private-registry/private-image:tag"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta", target_commit="d" * 40)
+            output = StringIO()
+            with patch.dict("os.environ", {"OSW_IMAGE_REF": override_value}, clear=True), \
+                 patch.object(cli, "JOURNAL", journal), patch.object(cli, "METADATA", metadata), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.current_sha", return_value=record["git_commit"]), \
+                 patch("scripts.deploy_common.remote_sha") as remote_sha, \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
+                 redirect_stderr(output):
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+            self.assertIn("condition=host_override_present", output.getvalue())
+            self.assertNotIn(override_value, output.getvalue())
+            remote_sha.assert_not_called()
+            self.assertTrue(journal.is_file())
+            self.assertEqual(m.read(metadata), record)
+
+    def test_interrupted_preflight_keeps_journal_if_beta_advances_during_checks(self):
+        from scripts.lifecycle_journal import begin
+        installed = "930ddc0b65325174db59ca203e9ef3b7248eb82a"
+        recorded_target = "0cc173d3f72927e7cdcab2a1ced18e4a5e12ba25"
+        promoted_beta = "4ef435f74200a6297ca5391725fa871d95fd9e0d"
+        later_beta = "f" * 40
+        record = {**fixture("beta"), "compose_project": "osw-existing",
+                  "git_commit": installed}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            journal = root / ".opensigweave" / "lifecycle-transaction.json"
+            metadata = root / ".opensigweave" / "lifecycle.json"
+            m.atomic_write(metadata, record)
+            begin(journal, operation="update", target_channel="beta",
+                  target_commit=recorded_target)
+
+            def git(*args):
+                if args == ("fetch", "--no-tags", "origin", "refs/heads/beta"):
+                    return ""
+                if args == ("merge-base", recorded_target, promoted_beta):
+                    return recorded_target
+                self.fail(f"unexpected Git verification command: {args!r}")
+
+            output = StringIO()
+            with patch.dict("os.environ", {}, clear=True), patch.object(cli, "JOURNAL", journal), \
+                 patch.object(cli, "METADATA", metadata), \
+                 patch("scripts.deploy_common.exclusive_lock", return_value=nullcontext()), \
+                 patch("scripts.deploy_common.bundle_mode", return_value=False), \
+                 patch("scripts.deploy_common.current_channel", return_value="beta"), \
+                 patch("scripts.deploy_common.current_sha", return_value=installed), \
+                 patch("scripts.deploy_common.remote_sha",
+                       side_effect=[promoted_beta, promoted_beta, later_beta]), \
+                 patch("scripts.deploy_common.git", side_effect=git), \
+                 patch("scripts.deploy_common.pristine"), \
+                 patch("scripts.lifecycle_legacy.read_update_journal", return_value=None), \
+                 patch.object(cli, "_verify_recorded_deployment"), redirect_stderr(output):
+                self.assertEqual(cli.main(["update", "--resume"]), 4)
+            self.assertIn("condition=beta_target_changed_during_recovery", output.getvalue())
+            self.assertNotIn(recorded_target, output.getvalue())
             self.assertTrue(journal.is_file())
             self.assertEqual(m.read(metadata), record)
 
