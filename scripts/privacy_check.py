@@ -143,6 +143,7 @@ class Guard:
     def __init__(self, denylist):
         self.denylist = denylist
         self.findings = Counter()
+        self.historical_fixture_count = 0
 
     def scan(self, text, source):
         for view in text_views(text):
@@ -195,7 +196,9 @@ class Guard:
                     additions = []
                 in_hunk = bool(HUNK.match(line))
             elif in_hunk and line.startswith("+"):
-                if not is_historical_synthetic_fixture(args, path, line[1:]):
+                if is_historical_synthetic_fixture(args, path, line[1:]):
+                    self.historical_fixture_count += 1
+                else:
                     additions.append(line[1:])
             elif in_hunk and not line.startswith("\\"):
                 if additions:
@@ -252,6 +255,7 @@ class Guard:
             print("Privacy check passed (recognized patterns only).")
             return 0
         print("Privacy check blocked publication; review and sanitize the input.")
+        print(f"  Historical synthetic fixture lines excluded: {self.historical_fixture_count}")
         for (source, rule), count in sorted(self.findings.items()):
             # Never include matched strings, paths, branch names or raw lines.
             print(f"  {source}: {rule} ({count} matching line(s))")
