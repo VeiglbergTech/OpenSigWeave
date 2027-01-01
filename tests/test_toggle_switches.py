@@ -12,26 +12,25 @@ MULTI = ('x-model="selected"', ':checked="form.domain_ids.includes(')
 
 
 class SharedToggleSwitchTests(unittest.TestCase):
-    def test_all_checkbox_inputs_share_one_switch_style(self):
-        self.assertGreaterEqual(len(INPUTS), 20, "new binary settings may add switches")
+    def test_boolean_switches_and_override_selection_checkboxes_are_distinct(self):
+        self.assertGreaterEqual(len(INPUTS), 20, "new settings may add switches")
+        selection_fields = [field for field in INPUTS if 'osw-override-checkbox' in field]
+        self.assertEqual(len(selection_fields), 2, "one select-all and one per-record checkbox template")
         for field in INPUTS:
             with self.subTest(field=field):
-                self.assertRegex(field, r'class="[^"]*\bosw-switch\b')
-                self.assertNotIn("sr-only", field)
-
-    def test_accessibility_roles_distinguish_binary_and_multi_selection(self):
-        binary = multi = 0
-        for field in INPUTS:
-            if any(marker in field for marker in MULTI):
-                multi += 1
-                self.assertIn("osw-switch--multi", field)
-                self.assertNotIn('role="switch"', field)
-            else:
-                binary += 1
-                self.assertIn('role="switch"', field)
-                self.assertNotIn("osw-switch--multi", field)
-        self.assertGreaterEqual(binary, 13)
-        self.assertGreaterEqual(multi, 7)
+                if 'osw-override-checkbox' in field:
+                    # Bulk selection is a checkbox, not a boolean setting.
+                    self.assertIn('class="osw-override-checkbox"', field)
+                    self.assertNotIn('role="switch"', field)
+                    self.assertNotIn('sr-only', field)
+                else:
+                    self.assertIn('class="osw-switch"', field)
+                    self.assertIn('role="switch"', field)
+                    self.assertNotIn("sr-only", field)
+                    self.assertNotIn("osw-checkbox--multi", field)
+        self.assertGreaterEqual(sum(any(marker in field for marker in MULTI) for field in INPUTS), 5)
+        self.assertIn('Select all', HTML)
+        self.assertIn('selectedOverrideIds.includes(item.id)', HTML)
 
     def test_legacy_tracks_are_removed_but_bindings_stay(self):
         self.assertNotIn('class="dot absolute', HTML)
@@ -42,8 +41,7 @@ class SharedToggleSwitchTests(unittest.TestCase):
                         'x-model="allowOverrides"', 'x-model="injectOnReplies"',
                         'x-model="trimWhitespace"', 'x-model="stripDeviceSignatures"',
                         'x-model="editingUserDisabled"', 'x-model="selected"',
-                        '@change="saveMember(group, member)"',
-                        '@change="toggleDomain(domain.id, $event.target.checked)"'):
+                        '@change="saveMember(group, member)"'):
             with self.subTest(binding=binding):
                 self.assertIn(binding, HTML)
 
@@ -55,7 +53,7 @@ class SharedToggleSwitchTests(unittest.TestCase):
                          'input[type="checkbox"].osw-switch:focus-visible',
                          '@media (prefers-reduced-motion: reduce)',
                          '@media (forced-colors: active)',
-                         'var(--osw-panel-raised)', 'var(--osw-action-accent)'):
+                         'var(--osw-switch-off)', 'var(--osw-toggle-outline)'):
             with self.subTest(selector=selector):
                 self.assertIn(selector, CSS)
 

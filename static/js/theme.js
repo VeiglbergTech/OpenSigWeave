@@ -18,8 +18,9 @@
         const button = document.getElementById("theme-toggle");
         if (button) {
             const target = theme === "dark" ? "light" : "dark";
-            button.textContent = target === "light" ? "Light mode" : "Dark mode";
-            button.setAttribute("aria-label", "Switch to " + target + " mode");
+            const label = "Switch to " + target + " mode";
+            button.setAttribute("aria-label", label);
+            button.title = label;
             button.setAttribute("aria-pressed", String(theme === "light"));
         }
         const selectedLogo = (theme === "dark" ? "/branding/logo-dark.png" : "/branding/logo.png")

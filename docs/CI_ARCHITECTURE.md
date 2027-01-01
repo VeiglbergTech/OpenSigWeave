@@ -1,34 +1,63 @@
-# OpenSigWeave GitHub CI
+# OpenSigWeave CI architecture and promotion guarantees
 
-The only active development/release branches are dev, beta and main. A one-time history archive branch (archive/beta-before-fast-forward-20261122) preserves the pre-migration beta merge history; it is not a release channel. Changes are committed to dev. Tests and Security scan must pass on the exact dev push SHA. The Postfix workflow is required for relevant source changes. A benchmark is informative, never a required promotion check.
+For the **current seven workflow files**, their job names, dispatch inputs,
+test coverage and runtime expectations, see [CI_WORKFLOWS.md](CI_WORKFLOWS.md).
+The older lists of standalone `promotion-policy.yml`, `benchmark.yml` and
+`web-benchmark.yml` workflows were superseded during consolidation.
 
-## Workflows
+## Source and release boundaries
 
-| Workflow | Purpose |
+The only development integration branch is `dev`. Source tests and security
+audits run on pushes and pull requests to `dev`, `beta` and `main`.
+A source check succeeds for **one exact commit SHA**, not for an earlier
+SHA, a related branch or the workflow's displayed name alone.
+
+`beta` advances only by verified automatic non-forced fast-forward;
+`.github/workflows/auto-promote-beta.yml` performs verified fast-forward
+promotion from `dev` to `beta`. It must not create commits, use force, merge,
+rebase, or promote an unrelated tree. `scripts/auto_promote_beta.py` checks
+the current `beta...dev` range, ancestry, and successful exact-SHA source
+push checks. When that cumulative range requires standalone Postfix Milter
+compatibility or backend benchmarks, the real (not merely skipped)
+conditional jobs must pass on the same SHA.
+
+A `[no-beta-promotion]` commit intentionally opts out of automatic
+promotion; it does not authorize an operator to update `beta` manually.
+The GitHub App token for promotion is scoped to the required repository
+permissions and must never be exposed to untrusted pull requests.
+
+`main` is updated only by a manually authorized `beta` pull request.
+The promotion-policy job resides in `tests.yml`, not in a separate
+workflow. Passing source CI does not authorize a release, a tag or image
+publication. See [BRANCH_STRATEGY.md](BRANCH_STRATEGY.md) and
+[RELEASE_PROCESS.md](RELEASE_PROCESS.md).
+
+## Current workflow inventory
+
+| File | Purpose |
 | --- | --- |
-| tests.yml | Python, JavaScript, shell, actionlint, migrations, Docker, browser and backup/restore regression |
-| security.yml | Dependency audit, Bandit, Gitleaks history scan, Trivy filesystem/image, CodeQL and exact-SHA open CodeQL finding gate |
-| postfix-milter-compat.yml | Conditional real Postfix and PyMilter integration |
-| promotion-policy.yml | Manual beta to main PR proof: beta ancestry in dev, exact beta commit dev CI, and matching PR preview tree |
-| auto-promote-beta.yml | Force-free fast-forward from verified dev SHA to beta, with zero merge/squash/rebase commits |
-| benchmark.yml | Filtered dev quick benchmark; manually requested stress run |
+| `tests.yml` | Full application, migrations, backup/restore, browser, release and protected-main promotion-policy tests |
+| `security.yml` | Dependency, static, CodeQL, secrets-history and container/file audits |
+| `postfix-milter-compat.yml` | Scoped standalone Postfix/Milter integration |
+| `backend-benchmark.yml` | Scoped disposable PostgreSQL backend benchmark |
+| `auto-promote-beta.yml` | Verified exact-SHA dev-to-beta fast-forward |
+| `diagnostics.yml` | Rspamd integrity and opt-in load/performance diagnostics |
+| `release.yml` | Explicitly gated container publishing and verified installer attachment |
 
-Beta is advanced by Git refs PATCH with force=false, only if its previous commit is an ancestor of the exact successfully tested dev commit. No PR merges, new commit objects or history rewrites occur during routine promotion. An installed GitHub App mints a short-lived, repository-scoped installation token for the fast-forward ref update. Unlike GITHUB_TOKEN updates, this triggers beta push CI. Exact-SHA dev push Tests + Security scan are still the mandatory promotion gate; beta CI does not replace them. Missing, stale or failed source CI blocks promotion. The manual beta-to-main PR gate proves that beta is a real commit in dev history and verifies exact beta SHA dev CI.
+## Verification, failure handling and limits
 
-## Required administrative setup
+- A workflow containing a skipped **required** heavyweight job is not
+  successful proof for a change that requires that job.
+- Check GitHub live Rulesets and required job names before changing
+  protection. Repository text cannot certify server-side protection.
+- Do not remove the exact-SHA security gate or downgrade CodeQL findings.
+- Full-history Gitleaks and documented migration compatibility are required.
+- The intended fast dev/beta turnaround is an optimization goal, never a
+  reason to skip required checks or loosen failure behavior.
+- Tests use disposable Docker/PostgreSQL where indicated. This does **not**
+  prove live Mailcow/SOGo MIME, sender authorization, SMTP or final DKIM.
+- Document non-runnable acceptance gates accurately; do not report them as
+  passed from synthetic fixtures or unit tests.
 
-1. Install the **GitHub App on VeiglbergTech/OpenSigWeave** (creating an App and its secrets alone is insufficient). App repository permissions: **Contents read/write**, **Actions read-only**; no Pull requests or Administration permission is needed. Store both Actions secrets `CI_PROMOTION_APP_ID` and `CI_PROMOTION_APP_PRIVATE_KEY` (complete PEM key). The workflow requires both and fails closed if token creation or installation is missing; it never moves main.
-2. Repository Settings -> Actions -> General: keep default GITHUB_TOKEN read-only (the workflow uses a separate short-lived App token for beta writes); check organization restrictions. No automatic beta pull request creation or approval is needed. Keep fork PR tokens read-only, without secrets, and approval for untrusted contributors.
-3. Repository Settings -> Rules -> Rulesets (or Branches): protect **main** with a PR from beta, required human review, and passing Tests, Security scan, and Promotion source and CI gate checks. Disallow direct pushes, bot bypasses, force pushes and deletion. Protect **beta** against force push and deletion; if restricting direct writes, allow the dedicated installed App to fast-forward beta as the only approved actor. A mandatory PR rule on beta without an explicit App bypass will block the direct fast-forward automation. Check real check names and do not require path-filtered jobs that can be skipped.
-4. Repository Security -> Advanced Security / Code scanning: verify whether default CodeQL setup duplicates Advanced Setup from security.yml. Keep Advanced Setup and its security-extended queries; only remove duplicate default setup after Advanced Setup has a working analysis. Do not treat a green CodeQL job as proof of zero security alerts.
-5. Repository Settings -> Environments: no deployment approval gates on ordinary CI; keep explicit manual approval for any production release/publishing environment.
-
-## Troubleshooting
-
-Inspect workflow event, branch, exact SHA, failed step, and merge preview tree. A 403 means missing permissions or a ruleset denial, not a reason to bypass security. Use the code scanning alerts page to individually review findings by rule, severity, file, line and exploitability; compare huge PRs against the base branch to separate old and new findings. Full benchmark artifacts are generated only for relevant changes or explicit manual runs.
-
-**Not managed by repository code:** branch rulesets, required checks, and other repository-side access restrictions are GitHub-side settings. On 2026-11-22, the API showed protected=false for dev, beta and main, with no active repository rulesets. Do not mistake the in-repository policy for enforcement against direct pushes.
-
-## CodeQL warning gate
-
-Security scan has a dev-push-only CodeQL findings gate. It requires fresh CodeQL analyses for the exact commit and checks open medium/high/critical security alerts on dev using GitHub's code-scanning API. Any unresolved alert or API/ingestion failure blocks automatic beta promotion. An administrator must investigate and fix or individually justify the findings; do not disable analysis to make the gate pass. The gate needs GITHUB_TOKEN security-events:read. When CodeQL Default Setup duplicates Advanced Setup, keep only one verified active scanning configuration.
+The [seven-workflow reference](CI_WORKFLOWS.md) documents how to run
+the available CI jobs without relying on removed workflow filenames.

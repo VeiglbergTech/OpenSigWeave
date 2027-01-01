@@ -28,7 +28,7 @@ os.environ["LOCAL_ADMIN_PASSWORD_HASH"] = hash_local_admin_password("correct hor
 
 import main
 from database import Base
-from models import IdentityCacheDB, IdentityProviderDB
+from models import IdentityCacheDB, IdentityProviderDB, OIDCGroupRoleMappingDB, IdPBrowserSessionPolicyDB
 
 
 class AuthenticationConfigurationTests(unittest.TestCase):
@@ -153,15 +153,33 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
         def first(self):
             return self.result
 
+        def all(self):
+            return self.result if isinstance(self.result, list) else [self.result]
+
     class FakeDatabase:
         def __init__(self, domain, provider):
             self.domain = domain
             self.provider = provider
 
         def query(self, model):
+            if model is OIDCGroupRoleMappingDB:
+                # The actual service now requires an explicit provider-scoped
+                # grant instead of trusting an LDAP/browser group name.
+                return ManagedLoginRoutingTests.FakeQuery([
+                    SimpleNamespace(provider_id=self.domain.authentication_provider_id,
+                                    group_value="signature-users", role="signature_user",
+                                    is_enabled=True)
+                ])
             return ManagedLoginRoutingTests.FakeQuery(self.domain)
 
         def get(self, model, provider_id):
+            # Only identity-provider lookup returns the configured test
+            # provider. A fresh deployment has no browser-created admin.
+            if model is main.LocalAdminDB:
+                return None
+            if model is IdPBrowserSessionPolicyDB:
+                return SimpleNamespace(duration_seconds=3600, offer_remember_me=False,
+                                       remember_duration_seconds=28800)
             return self.provider
 
     def _request(self, email, password=""):
@@ -242,7 +260,7 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_managed_oidc_callback_rechecks_domain_assignment_and_email(self):
         domain = SimpleNamespace(authentication_provider_id="auth-main", is_active=True)
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = self.FakeDatabase(domain, provider)
         request = SimpleNamespace(session={
             "pending_managed_login": {"email": "alice@example.org", "provider_id": "auth-main"}
@@ -255,7 +273,9 @@ class ManagedLoginRoutingTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
 
         self.assertEqual(response.status_code, 303)
@@ -347,8 +367,8 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_login_page_lists_only_enabled_and_fully_configured_oidc_providers(self):
         providers = [
-            SimpleNamespace(id="auth-main", display_name="Authentik Main"),
-            SimpleNamespace(id="auth-incomplete", display_name="Incomplete Provider"),
+            SimpleNamespace(id="auth-main", web_slug="auth-main", display_name="Authentik Main"),
+            SimpleNamespace(id="auth-incomplete", web_slug="auth-incomplete", display_name="Incomplete Provider"),
         ]
         db = self.ProviderDatabase(providers, None)
         complete = {
@@ -386,7 +406,7 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
         oauth_client.register.assert_called_once()
 
     async def test_login_page_lists_generic_oidc_providers(self):
-        providers = [SimpleNamespace(id="oidc-main", display_name="Company OIDC")]
+        providers = [SimpleNamespace(id="oidc-main", web_slug="oidc-main", display_name="Company OIDC")]
         db = self.ProviderDatabase(providers, None)
         config = {
             "OIDC_DISCOVERY_URL": "https://idp.example.org/.well-known/openid-configuration",
@@ -399,24 +419,26 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, [{"id": "oidc-main", "display_name": "Company OIDC"}])
 
     async def test_generic_oidc_login_button_starts_provider_flow(self):
-        provider = SimpleNamespace(is_enabled=True, provider_type="oidc")
+        provider = SimpleNamespace(id="oidc-main", is_enabled=True, provider_type="oidc")
         db = self.ProviderDatabase([], provider)
         request = SimpleNamespace(session={})
         client = SimpleNamespace(authorize_redirect=AsyncMock(return_value=main.RedirectResponse("/oidc", status_code=302)))
         config = {"OIDC_REDIRECT_URI": "https://signatures.example.org/auth/oidc-main"}
-        with patch.object(main, "managed_oidc_client", return_value=(client, config)):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, config)):
             response = await main.managed_oidc_login("oidc-main", request, db)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(request.session["pending_managed_login"], {"provider_id": "oidc-main"})
         client.authorize_redirect.assert_awaited_once()
 
     async def test_oidc_button_starts_provider_flow_without_email_preselection(self):
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = self.ProviderDatabase([], provider)
         request = SimpleNamespace(session={})
         client = SimpleNamespace(authorize_redirect=AsyncMock(return_value=main.RedirectResponse("/auth", status_code=302)))
         config = {"OIDC_REDIRECT_URI": "https://signatures.example.org/auth/auth-main"}
-        with patch.object(main, "managed_oidc_client", return_value=(client, config)):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, config)):
             response = await main.managed_oidc_login("auth-main", request, db)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(request.session["pending_managed_login"], {"provider_id": "auth-main"})
@@ -424,7 +446,7 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oidc_button_callback_routes_by_verified_email_domain(self):
         domain = SimpleNamespace(authentication_provider_id="auth-main", is_active=True)
-        provider = SimpleNamespace(is_enabled=True, provider_type="authentik")
+        provider = SimpleNamespace(id="auth-main", is_enabled=True, provider_type="authentik")
         db = ManagedLoginRoutingTests.FakeDatabase(domain, provider)
         request = SimpleNamespace(session={
             "pending_managed_login": {"provider_id": "auth-main"}
@@ -437,7 +459,9 @@ class ManagedOIDCLoginButtonTests(unittest.IsolatedAsyncioTestCase):
             "name": "Alice Example",
         }}
         client = SimpleNamespace(authorize_access_token=AsyncMock(return_value=token))
-        with patch.object(main, "managed_oidc_client", return_value=(client, {})):
+        with patch.object(main.provider_slugs, "web_provider", return_value=provider), \
+             patch.object(main, "managed_oidc_client", return_value=(client, {})), \
+             patch.object(main, "resolve_provider_roles", return_value=frozenset({main.AccessRole.SIGNATURE_USER})):
             response = await main.managed_oidc_callback("auth-main", request, db=db)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(request.session["user"]["email"], "alice@example.org")
@@ -461,7 +485,13 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
             identity_provider_id="oidc-main",
             authentication_provider_id="oidc-main",
         )
-        self.db.add_all([provider, domain])
+        self.db.add_all([provider, domain, OIDCGroupRoleMappingDB(
+            id="a" * 32, provider_id="oidc-main", group_value="engineering",
+            role="signature_user", is_enabled=True,
+        ), IdPBrowserSessionPolicyDB(
+            provider_id="oidc-main", duration_seconds=3600, offer_remember_me=False,
+            remember_duration_seconds=28800,
+        )])
         self.db.commit()
 
     def tearDown(self):
@@ -535,7 +565,9 @@ class GenericOIDCProfileCacheTests(unittest.IsolatedAsyncioTestCase):
 
 class SessionAuthorizationTests(unittest.TestCase):
     def _request(self, user=None):
-        return SimpleNamespace(session={} if user is None else {"user": user})
+        return SimpleNamespace(session={} if user is None else {"user": user},
+                               headers={}, url=SimpleNamespace(path="/api/admin/system-status"),
+                               method="GET")
 
     def test_session_user_rejects_missing_or_malformed_identity(self):
         with self.assertRaises(main.HTTPException) as missing:
@@ -558,15 +590,28 @@ class SessionAuthorizationTests(unittest.TestCase):
                     }))
                 self.assertEqual(denied.exception.status_code, 403)
 
-    def test_signature_users_and_admins_can_access_portal(self):
-        for group in ("signature-users", "signature-admins"):
-            with self.subTest(group=group):
-                user = {"email": "alice@example.org", "groups": [group]}
-                self.assertIs(main.require_signature_user(self._request(user)), user)
+    def test_personal_editor_requires_user_role_not_admin_or_unverified_group(self):
+        for user in (
+            {"email": "alice@example.org", "groups": ["signature-users"]},
+            {"email": "admin@example.org", "groups": ["signature-admins"],
+             "auth_source": "local"},
+        ):
+            with self.subTest(user=user):
+                with self.assertRaises(main.HTTPException) as denied:
+                    main.require_signature_user(self._request(user))
+                self.assertEqual(denied.exception.status_code, 403)
+        import time
+        now = int(time.time())
+        user = {"email": "alice@example.org", "groups": ["signature-users"],
+                "auth_source": "oidc", "auth_provider_id": "idp-one",
+                "oidc_groups": ["Engineering"], "idp_roles": ["signature_user"],
+                "issued_at": now, "auth_expires_at": now + 1800}
+        self.assertIs(main.require_signature_user(self._request(user)), user)
 
     def test_admin_check_requires_exact_admin_group_membership(self):
         self.assertTrue(main.is_admin_user(self._request({
-            "email": "admin@example.org", "groups": ["signature-admins"]
+            "email": "admin@example.org", "groups": ["signature-admins"],
+            "auth_source": "local"
         })))
         for groups in ([], ["signature-users"], ["signature-admins-extra"], "signature-admins", None):
             with self.subTest(groups=groups):

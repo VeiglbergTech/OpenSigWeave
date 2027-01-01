@@ -1,6 +1,15 @@
 # OpenSigWeave release channels, GHCR and installation
 
-**Status: prepared on `dev`; no main promotion, version tag or package publication has happened yet.**
+> **Documentation compatibility note (14 December 2026):** This guide includes historical alpha/main publishing instructions. The current `dev` workflow inventory is recorded in [CI_WORKFLOWS.md](CI_WORKFLOWS.md). In `dev`, the consolidated publisher is `.github/workflows/release.yml`, not `publish-ghcr.yml`. Verify the actual protected `main` workflow before releasing; source CI does not authorize publication.
+
+> **Release 2 Prompt 21:** [verified source/CI versus pending real acceptance and P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered test matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). An earlier prompt's CI or alpha observation is not a current final production sign-off; #14/#34/#36 stay open.
+
+
+**Status (28 November 2026):** the published `2026.11-alpha` prerelease has no
+minimal installer asset. No stable Release 2 installer or stable tag has been
+published or approved by this work.
+
+**Runtime migration draft (Issue #79) & security release train (Issue #82):** No new edition tags are introduced. A future stable/alpha/beta image retains `ghcr.io/veiglbergtech/opensigweave`, its version tags and channel aliases. `.github/workflows/release.yml` on `dev` now builds native AMD64 and ARM64 legs, validates exact pushed manifest and multi-architecture index digests, and updates the moving alias atomically. Security-only patch releases (`YYYY.MM-secN` / `YYYY.MM.N`) and disposable tagged rehearsals (`-rehearsalM`) branch from approved `main` without incorporating unrelated `beta` features; see [SECURITY_RELEASE_TRAIN.md](SECURITY_RELEASE_TRAIN.md). This remains unpromoted on `dev` and is not an accepted production release (#34, #36).
 
 ## Version tags (no extra Git branches)
 
@@ -12,12 +21,14 @@
 | `2026.11-beta` | `:2026.11-beta` | `:beta` |
 | `2026.11-beta1` | `:2026.11-beta1` | `:beta` |
 | `2026.11` | `:2026.11` | `:latest` |
+| `2026.11-sec1`, `2026.11.1` | `:2026.11-sec1`, `:2026.11.1` | `:latest` |
+| `2026.11-sec1-rehearsal1` | `:2026.11-sec1-rehearsal1` | `:rehearsal` |
 
 The image name is `ghcr.io/veiglbergtech/opensigweave`. A release adds an immutable
 version-named tag and **only one corresponding moving alias**. Alpha never changes
-`beta` or `latest`. `latest` represents stable releases only. The three moving tags
-are **container-image tags, not Git branches**. Git branches remain `dev`, `beta`,
-and `main`. New versions are explicitly created by the maintainer; no daily
+`beta` or `latest`, and disposable rehearsals update only `:rehearsal`. `latest` represents stable releases only. The moving tags
+are **container-image tags, not Git branches**. Permanent Git branches remain `dev`, `beta`,
+and `main` (short-lived `security/YYYY.MM-secN` PR branches are verified against approved `main` and `dev`). New versions are explicitly created by the maintainer; no daily
 version bump, main promotion, Git tag creation or Release publication is automatic.
 
 ## Release approval and publishing
@@ -28,12 +39,14 @@ version bump, main promotion, Git tag creation or Release publication is automat
    **explicit maintainer approval**. Publishing workflow never touches branches.
 3. Wait until **main push** Tests and Security scan succeed for that same SHA.
 4. The maintainer creates and pushes a tag like `2026.11-alpha` referencing
-   the current main HEAD. The [GHCR workflow](../.github/workflows/publish-ghcr.yml)
+   the current main HEAD. The [GHCR workflow](../.github/workflows/release.yml)
    starts automatically. It rechecks the current main SHA, both successful
    main push workflows and the exact tag format before any Docker build.
-5. The workflow uses only `[self-hosted, linux, x64]`, builds one Docker image,
-   attaches OCI source/revision/version labels, and pushes the version tag
-   plus the corresponding `alpha`, `beta` or `latest` tag.
+5. On `dev`, the workflow builds native `amd64` (`ubuntu-24.04`) and `arm64`
+   (`ubuntu-24.04-arm`) images. It attaches OCI source/revision/version labels,
+   scans both images, verifies the exact pushed digests and the multi-architecture
+   index, and only then updates the single matching `alpha`, `beta`, `latest` or
+   `rehearsal` alias. Historical releases used one `[self-hosted, linux, x64]` image.
 6. Review the image, set package visibility deliberately, smoke-test the
    released image and publish release notes. A GitHub Release entry can be
    created manually; the GHCR workflow does not create one.
@@ -73,7 +86,13 @@ does not create or retain GitHub credentials.
 
 ## Main installation and update: published image only
 
-Once the approved main image actually exists:
+The existing Git-based alpha/main installation path below remains supported.
+Once an explicitly approved **stable release** and verified installer asset
+exist, the preferred production path will be the [minimal Git-free stable
+installation](MINIMAL_RELEASE_INSTALL.md). Only stable releases receive an
+installer bundle; alpha/beta tags stay on the legacy source workflow.
+
+For the Git checkout installation:
 
 ```bash
 git clone --branch main https://github.com/VeiglbergTech/OpenSigWeave.git
@@ -129,3 +148,7 @@ label ensures release/deployed source alignment but does not certify
 third-party mail clients or prove independent fail-closed signing when
 both the Rspamd injector and its separate guard are missing. See
 [mail acceptance matrix](MAIL_USAGE_ACCEPTANCE_MATRIX.md).
+
+## Release-2 documentation verification (Prompt 21)
+
+On 2026-12-05 all three branch metadata endpoints reported `protected: true` and six repository rulesets were active. The exact-SHA prior-source CI and automated nonforced beta promotion succeeded, but #34 requires independent enforcement/bypass and historical exposed-key rotation acceptance. Native portal HTTPS is development-only until approved. Real Mailcow acceptance (#14), actual final immutable GHCR **registry manifest digest** Trivy HIGH/CRITICAL scan, unfixed CVEs, CycloneDX SBOM and provenance (#36), verified restore and explicit release approval remain mandatory. No stable tag or `main` change is authorized by documentation work.

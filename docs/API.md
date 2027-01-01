@@ -35,21 +35,87 @@ details. The browser **System** tab shows the snapshot and a refresh control.
 Full encrypted backup/restore, deployment secrets and MTA diagnostics remain
 operator-only.
 
+## Portal routes and authenticated WebSocket
+
+The interactive portal uses deep-linkable paths instead of query-string state:
+
+- `GET /` redirects a signed-in user to `/user`; old `/?view=admin&section=...` and `/?view=personal` bookmarks redirect to the appropriate canonical path.
+- `GET /user` shows the personal signature workspace.
+- `GET /admin` opens the administrator portal at **System**.
+- `GET /admin/{tab}` opens a particular section: `system`, `identity-providers`, `domains`, `signatures`, `signature-groups`, `rules`, `branding`, `backups` or `import-export`. Unknown names return 404; non-admin users receive 403. Old `imports`/`exports` aliases redirect to `import-export`; old `scheduling` redirects to `rules`.
+- Browser Back/Forward works without a page reload; direct access and reload preserve the selected section.
+
+Authenticated browser sessions use `WS /ws/portal`, with the same signed session cookie and a required same-origin `Origin` header. Normal users do not receive diagnostic payloads; administrator-only diagnostics and change events are role-gated. Machine management API keys are **not** accepted over WebSocket. The browser sends `subscribe-status`/`unsubscribe-status`, `refresh-status`, and `subscribe-backups`/`unsubscribe-backups` JSON messages. Server events include `ready`, `system-status`, `system-status-error`, `heartbeat`, and `resource-changed`. While subscribed to status, a heartbeat every 20 seconds confirms that an unchanged status snapshot was checked; heartbeats do not carry or change policy evidence.
+
+**Refresh Status** makes a one-time authenticated request to `/api/admin/system-status` and works while the WebSocket is disconnected. For the Mailcow policy row, the portal compares the desired policy revision and the reported revision from the same status snapshot. Synchronized requires a fresh host report, matching revisions and a successful sync timestamp. The row also distinguishes pending, out-of-sync, failed, stale and unavailable evidence. SMTP acceptance and final DKIM require separate mailflow tests.
+
+System diagnostics are sent as an initial snapshot, after relevant writes and monitor updates, or after a manual refresh. While subscribed, the backend samples dependencies every 20 seconds to detect external changes; it sends a status frame only when meaningful status changes (excluding `checked_at`), and sends a lightweight heartbeat when the status is unchanged. Backups follow the same change-only stream for run-state transitions. The portal marks displayed status data stale after 60 seconds without a status snapshot or confirming heartbeat; transport state is shown separately from policy synchronization evidence. **There is no browser-side status or backup polling and no periodic page reload.** Existing REST APIs remain available for CRUD and machine clients. **Refresh Status** remains a one-time authenticated HTTP read, independent of WebSocket availability.
+
+The current notification bus is in-process; with `UVICORN_WORKERS=1` (the default) all connected browser tabs receive immediate write notifications. On multi-worker deployments, backend snapshot sampling still detects status and backup changes, but list invalidations across different workers need a shared event broker before being considered cluster-wide realtime.
+
+Reverse proxies must pass the authenticated browser WebSocket through without changing its security context. Use HTTPS for the portal and WSS for `/ws/portal`; preserve the browser `Origin` and session `Cookie`; pass HTTP/1.1 `Upgrade` and `Connection` headers; and keep the upstream read timeout above the 20-second heartbeat interval. Direct requests require the browser Origin authority to match Host. A trusted proxy can preserve the public authority in `X-Forwarded-Host`: OpenSigWeave uses that header only when the immediate proxy peer is listed in `TRUSTED_PROXY_CIDRS`, then applies the normal `APP_ALLOWED_HOSTS` check to the resulting public Host. Forwarded `http`/`https` schemes are handled by Uvicorn only from the same trusted peers; HTTPS origins require a WSS connection. Keep the proxy CIDR narrow and restrict the application port with the host firewall.
+
+Caddy's ordinary `reverse_proxy` forwards WebSocket upgrades, cookies, Origin and `X-Forwarded-Host`. Caddy 2.11.9 rewrites Host to the HTTPS upstream authority by default; the trusted forwarded-host handling lets that deployment keep its normal configuration without a proxy-specific Host rewrite. The browser integration suite verifies authenticated status delivery through Caddy HTTPS-to-HTTPS with a trusted test CA, through a TLS-terminating HTTP upstream, and directly over HTTPS/WSS. For Nginx, define this `map` in the `http` block and set these headers in the portal's existing `location` block:
+
+The browser integration suite also checks that status data and transport indicators remain independent from policy synchronization evidence.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+location / {
+    proxy_pass http://opensigweave;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 75s;
+}
+```
+
+Nginx forwards `Origin` and `Cookie` by default; do not strip or rewrite those headers in other proxy rules. Include the immediate Nginx peer in `TRUSTED_PROXY_CIDRS`. Keep the existing secure-cookie and portal authorization settings.
+
 ## Authentication and authorization
 
 - `GET /login`: renders the local administrator form, LDAP email/password login and buttons for configured managed OIDC providers.
 - `POST /login`: authenticates the local administrator or the LDAP provider assigned to the submitted email domain; for a managed OIDC domain it starts that provider's Authorization Code flow. Requires the one-time login CSRF token.
-- `GET /login/oidc/{provider_id}`: starts managed OIDC login for the selected provider.
-- `GET /auth/{provider_id}`: managed OIDC callback. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
+- `GET /login/oidc/{slug}`: starts managed OIDC login for the provider with this web slug.
+- `GET /auth/{slug}`: managed OIDC callback, resolved by web slug only. UserInfo must include a subject, valid email, `email_verified: true` (JSON boolean) and a `groups` array; the email domain must still be assigned to that provider.
 - `POST /logout`: clears the session; managed OIDC sessions use the provider's HTTPS end-session endpoint when available, otherwise the user returns to `/login`.
 
-Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{provider_id}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
+Managed identity providers are configured in the administrator portal and assigned independently per email domain: LDAP uses LDAPS password authentication; Authentik/generic OIDC uses managed callbacks at `/auth/{slug}`. The local administrator is an independent emergency account and is assigned `signature-admins` and `signature-users`. All installations require `LOCAL_ADMIN_EMAIL`, a scrypt `LOCAL_ADMIN_PASSWORD_HASH` and explicit `APP_ALLOWED_HOSTS`. There is no global OIDC client or `/auth` callback.
 
 For Authentik, the default `profile` scope mapping provides group membership. The custom `opensigweave` scope mapping must provide `email_verified` as a JSON boolean and an `attributes` object. Authentik 2025.10 and newer no longer assert email verification by default; see the README for the required mapping and user attribute configuration.
 
-The application recognizes these group names:
+These are **internal portal group labels** (and the existing LDAP-role convention); external OIDC groups must first pass explicit provider-scoped role mapping and cannot grant roles merely by matching these names:
 - `signature-users`: normal portal access and personal signature endpoints.
 - `signature-admins`: administrator access.
+
+
+### Release 2 OIDC group mappings and browser sessions
+
+All of these endpoints require an authenticated administrator with a current server-validated session, or the separately configured management-machine credential where that API authentication is supported. Browser writes require `X-CSRF-Token`.
+
+- `GET|POST /api/admin/identity-providers` and `PUT|DELETE /api/admin/identity-providers/{id}` manage providers. On creation `id` is the requested slug; `configuration_section` (`web` or `provisioning`) selects the purpose in which it must be unique (otherwise HTTP 409, `OSW-IDP-013`). Responses contain the internal `id`, used in paths and references, and the public `slug`. See [Identity management](IDENTITY_MANAGEMENT.md#provider-ids-are-unique-per-purpose).
+- `GET /api/admin/oidc-redirect-default` returns `redirect_uri_template` with a `{slug}` placeholder, or an empty string without a valid public Engine URL. Requires provider-configuration permission.
+- `GET /api/admin/oidc-role-mappings?provider_id=<id>` lists provider-scoped mappings; the provider filter is optional.
+- `GET /api/admin/oidc-role-mappings/roles` lists assignable internal roles.
+- `POST /api/admin/oidc-role-mappings` creates a mapping with `provider_id`, `group_value`, `role` (`signature_user` or `administrator`) and `is_enabled`. Returns HTTP 201; a duplicate provider/group returns HTTP 409.
+- `PUT /api/admin/oidc-role-mappings/{mapping_id}` updates a mapping using the same body; `DELETE` removes it and returns HTTP 204.
+- `GET /api/admin/oidc-group-suggestions?provider_id=<id>` optionally retrieves suggestions from configured Authentik API access. Suggestions are never authorization evidence.
+- `GET /api/admin/browser-session-settings` (also `/api/admin/local-browser-session-settings`) returns the fixed local one-hour policy, with Remember me disabled. PUT on either endpoint is denied.
+- External Web Interface provider policies are edited through the provider API. Omit `remember_duration_seconds` when `offer_remember_me` is false; attempts to change the dormant value are rejected.
+- `GET /api/session/status` returns HTTP 204 for an authorized portal user, HTTP 401 for a revoked/expired session. It cannot confer a role.
+- `POST /logout` revokes the issuing browser's server-side session entry; other browsers keep their own independently registered sessions.
+
+An OIDC login is **denied unless a currently enabled, exact matching group claim-to-role mapping** exists for the configured provider and domain. Signed cookies alone never grant OIDC access after a mapping is disabled, changed or deleted. The database is the authority for registered, revocable new sessions. Current-session policy and OIDC role mapping checks also guard WebSocket access, subject to the WebSocket server's event-loop recheck interval. Changes made **at Authentik** to group memberships are not re-fetched until a new OIDC login: they are *not* instantaneously revoked by OpenSigWeave. Session expiry is absolute, can be shorter than the configured duration due to the provider token expiry and is not extended by refreshing the portal.
+
+Operational steps, upgrade compatibility and limitations: [OIDC groups and browser sessions](OIDC_GROUPS_AND_BROWSER_SESSIONS.md).
 
 ## Domain and personal override endpoints
 
@@ -159,7 +225,7 @@ Comparisons are case-insensitive. Negative attribute/claim comparisons match onl
 
 ## Adapter-neutral engine endpoint
 
-`GET /api/v1/engine/signatures/{email}` is the versioned, mail-server-neutral engine contract. It accepts the same authentication and selection headers as the Rspamd integration below and returns the same rendered signature and policy fields. New adapters MUST use this versioned path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments.
+`GET /api/v1/engine/signatures/{email}` is the existing **internally versioned** mail-server-neutral Engine endpoint. This is not a public stability promise or guaranteed third-party adapter SDK in Release 2. Current adapters use this path; the older `GET /api/signature/{email}` path remains as a backwards-compatible Rspamd alias for existing deployments. Typed internal version, trusted sender context, MIME capabilities and result states are described in [the internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md), without adding or changing HTTP response fields.
 
 The shared response shape is JSON:
 
@@ -251,4 +317,4 @@ Administrator-only endpoints:
 - `GET /api/admin/branding`
 - `PUT /api/admin/branding`
 
-Branding stores the application name, six-digit hex accent color, optional PNG logo and optional PNG/ICO favicon in PostgreSQL. Logo uploads are limited to 512 KiB and favicon uploads to 256 KiB; the JSON request has a separate bounded 2 MiB request budget to account for base64 overhead. File signatures are checked server-side. Public assets are served through `/branding/logo.png` and `/branding/favicon`. Clearing a custom asset falls back to the bundled OpenSigWeave logo.
+Branding stores the application name, six-digit hex accent color, optional PNG logo and optional PNG/ICO favicon in PostgreSQL. Logo uploads are limited to 512 KiB and favicon uploads to 256 KiB; the JSON request has a separate bounded 2 MiB request budget to account for base64 overhead. File signatures are checked server-side. Public assets are served through `/branding/logo.png` and `/branding/favicon`. Clearing a custom asset falls back to the bundled OpenSigWeave logo. The existing logo URLs (including `/branding/logo-dark.png` and `/branding/builtin/logo.png`) serve the bundled SVG as `image/svg+xml` when no custom PNG applies; callers must use the response Content-Type rather than the URL suffix. The built-in favicon is generated as PNG in Docker, with an SVG fallback in source-only runs. Custom uploads do not accept SVG.

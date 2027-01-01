@@ -248,6 +248,52 @@ class SignatureCatalogTests(unittest.TestCase):
         self.assertEqual(self.store.read("Renamed", uuid.UUID(hex=version.id), version.sha256), "<p>Signature</p>")
         self.assertTrue((Path(self.tempdir.name) / "signatur" / "Renamed" / "signature.html").exists())
 
+    def test_rename_restores_all_historical_assets_after_db_commit_failure(self):
+        signature, first = create_signature(
+            self.session, self.store, name="Original", domain_id=None,
+            html_content="<p>First</p>",
+        )
+        second = add_signature_version(
+            self.session, self.store, signature.id, "<p>Second</p>",
+        )
+        with patch.object(self.session, "commit", side_effect=RuntimeError("DB down")):
+            with self.assertRaisesRegex(RuntimeError, "DB down"):
+                update_signature(
+                    self.session, self.store, signature.id,
+                    name="Renamed", is_active=False,
+                )
+        self.assertTrue((Path(self.tempdir.name) / "signatur" / "Original").is_dir())
+        self.assertFalse((Path(self.tempdir.name) / "signatur" / "Renamed").exists())
+        self.assertEqual(self.session.get(SignatureDB, signature.id).name, "Original")
+        for version, html in ((first, "<p>First</p>"), (second, "<p>Second</p>")):
+            saved = self.session.get(SignatureVersionDB, version.id)
+            self.assertTrue(saved.relative_path.startswith("signatur/Original/"))
+            self.assertEqual(
+                self.store.read("Original", uuid.UUID(hex=version.id), saved.sha256),
+                html,
+            )
+
+    def test_rename_restores_assets_after_intermediate_metadata_error(self):
+        signature, version = create_signature(
+            self.session, self.store, name="Metadata-error", domain_id=None,
+            html_content="<p>Preserved</p>",
+        )
+        # The failure occurs after an atomic directory rename but before the
+        # DB commit. Previously this failure escaped the rollback/restore scope.
+        with patch.object(self.session, "query", side_effect=RuntimeError("SQL failed")):
+            with self.assertRaisesRegex(RuntimeError, "SQL failed"):
+                update_signature(
+                    self.session, self.store, signature.id,
+                    name="Different", is_active=True,
+                )
+        self.assertEqual(self.session.get(SignatureDB, signature.id).name, "Metadata-error")
+        self.assertTrue((Path(self.tempdir.name) / "signatur" / "Metadata-error").is_dir())
+        self.assertFalse((Path(self.tempdir.name) / "signatur" / "Different").exists())
+        self.assertEqual(
+            self.store.read("Metadata-error", uuid.UUID(hex=version.id), version.sha256),
+            "<p>Preserved</p>",
+        )
+
     def test_update_signature_rejects_unknown_domain(self):
         signature, _ = create_signature(
             self.session, self.store, name="Original", domain_id=None,

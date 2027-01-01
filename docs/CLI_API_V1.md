@@ -27,21 +27,28 @@ This assessment reflects the implementation on `dev`. The objective is *automati
 | Personal signature overrides | Yes | Yes (session-only) | No | Changes must remain tied to a real user's authenticated identity |
 | Administrative overrides | Yes | Yes | No | Existing admin REST endpoints support automation |
 | Selective component export/import | Yes | Yes | No | REST handles component migration; not full disaster recovery |
-| Full encrypted backup | No | No | `backup_cli.py create` | Requires Docker, age and local access: CLI is appropriate |
-| Full restore to fresh deployment | No | No | `backup_cli.py restore` | Deliberately local/destructive, not safe as a web mutation |
-| Archive packaging | No | No | `backup_cli.py package` | Low-level operator operation for prepared staging directories |
-| Archive integrity verification | No | No | `backup_cli.py verify` | Offline verification belongs with backup tooling |
-| Archive decryption | No | No | `backup_cli.py decrypt` | Sensitive filesystem task should not be remotely exposed |
-| Backup retention | No | No | `backup_cli.py prune` | Local retention with dry-run by default |
+| Application backup rule and history | Yes | Yes | `backup_cli preupdate` | Native container-managed backup, no host operator |
+| Pre-update snapshot and verification | Indirectly | Indirectly | `backup_cli create-application / verify-application` | Strict age-encrypted application profile |
+| Isolated recovery extraction | No | No | `backup_cli restore-staging` | Verifies archive into a new directory only, never live restore |
+| Archive integrity verification | No | No | `backup_cli verify` | Offline verified archive inspection |
+| Archive decryption | No | No | `backup_cli decrypt` | Trusted offline recovery operation |
+| Managed retention | Yes | Yes | No independent host CLI | Backup Rules retain conservatively; external full restore proof still required |
 | Local admin password hash generation | No | No | `scripts/hash_password.py` | One-time bootstrap utility, not app CRUD |
 | Rendered signature lookup | No | Yes (engine API) | No | Internal adapter contract; not administrator CRUD |
 | SMTP/MIME injection | No | Yes (adapter hook where supported) | No | Adapter-specific processing, no UI/CLI abstraction needed |
 
 `Yes` means the corresponding facility exists; individual controls and endpoints can have different validation and permissions. A feature's presence in the API does not imply that the web UI exposes every field.
 
-## Existing CLI commands and v1.0 decisions
+## Current CLI commands
 
-`backup_cli.py create`, `restore`, `package`, `verify`, `decrypt`, and `prune` remain supported. `scripts/hash_password.py` remains a bootstrap helper, not a second application management CLI. Scheduled backup automation is implemented by `scripts/backup_to_mounted_storage.sh` and systemd service/timer, which invoke existing backup operations. No obsolete user-facing CLI commands were found that justify removal.
+`python -m backup_cli` supports `preupdate`, `create-application`,
+`verify-application`, `restore-staging`, `verify` and `decrypt`.
+The historical host-side `create`, `restore`, `package` and `prune`
+commands, systemd host scheduler and privileged backup operator have been
+removed. Preserve old encrypted archives and private keys separately; the
+new staging extraction intentionally rejects their legacy full-backup format.
+`scripts/hash_password.py` remains a bootstrap helper, not a second
+application management CLI.
 
 Missing dedicated CLI commands for domains, signatures, groups, rules, schedules, branding and provider configuration are **intentional**. They already have API operations and adding CLI copies would not add meaningful capability. Use standard HTTP automation clients and service-specific secrets. Fine-grained management API scopes, token issuance/rotation UI, an OpenAPI public schema and any broad CLI wrapper are *out of scope for v1.0*; consider them only if concrete automation needs justify the additional maintenance and security surface.
 

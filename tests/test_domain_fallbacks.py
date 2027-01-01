@@ -201,6 +201,19 @@ class DomainFallbackDatabaseTests(unittest.TestCase):
             main.update_domain(created.id, main.DomainUpdate(**settings, fallback_values={}), None, self.db)
             self.assertEqual(self.db.get(DomainDB, created.id).fallback_values, {})
 
+    def test_domain_image_mode_default_and_update_preservation(self):
+        with patch.object(main, "is_admin_user", return_value=True):
+            row = main.create_domain(main.DomainCreate(domain_name="image.example.org"), None, self.db)
+            self.assertEqual(row.inline_image_mode, "cid")
+            settings = dict(is_active=True, allow_overrides=True, inject_on_replies=False,
+                            trim_whitespace=True, strip_device_signatures=False)
+            main.update_domain(row.id, main.DomainUpdate(**settings, inline_image_mode="external"), None, self.db)
+            self.assertEqual(row.inline_image_mode, "external")
+            main.update_domain(row.id, main.DomainUpdate(**settings), None, self.db)
+            self.assertEqual(row.inline_image_mode, "external")
+            with self.assertRaises(ValueError):
+                main.DomainUpdate(**settings, inline_image_mode="unsupported")
+
     def test_admin_api_rejects_reserved_email_fallback(self):
         with self.assertRaises(ValidationError):
             main.DomainCreate(domain_name="example.org", fallback_values={"email": "forged@example.org"})

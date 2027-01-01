@@ -1,5 +1,5 @@
 -- Verify CID images wrap an existing MIME tree without changing its leaves.
-package.path = 'rspamd/?.lua;' .. package.path
+package.path = 'adapters/mailcow/rspamd/?.lua;' .. package.path
 package.preload['rspamd_util'] = function()
   return {random_hex=function() return '0011223344556677' end}
 end
@@ -25,6 +25,9 @@ local asset = {
 local result, kind = cid.wrap(task,original,{asset})
 assert(result, kind)
 assert(kind:find('multipart/related',1,true))
+assert(kind:find('type="multipart/alternative"',1,true), 'related root must name original alternative')
+assert(result:find('Content-Type: multipart/related; type="multipart/alternative"',1,true))
+assert(kind:find('type="multipart/alternative"',1,true), 'root media type is mandatory')
 assert(result:find('X-Trace: intact',1,true))
 assert(result:find('--alt--\r\n',1,true))
 assert(result:find('Content-Disposition: inline',1,true))
@@ -54,7 +57,7 @@ assert(invalid_chunk == nil and invalid_reason == 'invalid outgoing MIME chunk',
 local invalid_boolean, invalid_boolean_reason = cid.wrap(task, {original, true}, {asset})
 assert(invalid_boolean == nil and invalid_boolean_reason == 'invalid outgoing MIME chunk')
 local too_large, too_large_reason = cid.wrap(task,
-  {fake_rspamd_text(string.rep('x', 20 * 1024 * 1024 + 1))}, {asset})
+  {fake_rspamd_text(string.rep('x', 50 * 1024 * 1024 + 1))}, {asset})
 assert(not too_large and too_large_reason == 'outgoing message exceeds MIME limit')
 local duplicate, reason=cid.wrap(task,original,{asset,asset})
 assert(not duplicate and reason=='duplicate content ID')
@@ -126,6 +129,8 @@ local html_only = table.concat({
 }, '\r\n')
 local html_result, html_type = cid.wrap(task, html_only, {asset})
 assert(html_result, html_type)
+assert(html_type:find('type="text/html"',1,true), 'related root must name original HTML')
+assert(html_type:find('type="text/html"',1,true), 'HTML-only root type must match')
 write_fixture(arg[1]..'.html', html_result)
 
 -- Keep pre-existing inline images and unrelated binary attachments intact,
@@ -175,4 +180,93 @@ local long_asset = {
 }
 local mixed_result, mixed_type = cid.wrap(mixed_task, mixed_original, {long_asset})
 assert(mixed_result, mixed_type)
+assert(mixed_type:find('type="multipart/mixed"',1,true), 'related root must name original mixed tree')
+assert(mixed_type:find('type="multipart/mixed"',1,true), 'mixed root type must match')
 write_fixture(arg[1]..'.mixed', mixed_result)
+
+-- Native Rspamd 4.2.3 task:set_message(table) accepts both strings and
+-- rspamd_text. The production CID wrapper must preserve unchanged userdata,
+-- never call tostring() on a multi-megabyte attachment, and support MIME
+-- header terminators split across arbitrary chunk boundaries.
+do
+  local original_chunks, original_type = cid.wrap_chunks(task, original, {asset})
+  assert(original_chunks and original_type == kind)
+  assert(table.concat(original_chunks) == result,
+    'new chunk writer must be wire-byte identical to the legacy writer')
+
+  local function fake_view(source, first, last)
+    first, last = first or 1, last or #source
+    local value = newproxy(true)
+    local mt = getmetatable(value)
+    local length = last - first + 1
+    mt.__len = function() return length end
+    mt.__tostring = function()
+      assert(length <= 256 * 1024, 'full userdata attachment materialized in Lua')
+      return source:sub(first, last)
+    end
+    mt.__index = {
+      len = function() return length end,
+      sub = function(_, a, b)
+        a = a or 1
+        b = b or length
+        assert(a >= 1 and b <= length and a <= b)
+        return fake_view(source, first + a - 1, first + b - 1)
+      end,
+    }
+    return value
+  end
+  local delimiter = assert(original:find('\r\n\r\n', 1, true))
+  local head = original:sub(1, delimiter - 1)
+  local existing_body = original:sub(delimiter + 4)
+  local preserved = fake_view(existing_body)
+  local inputs = {
+    head:sub(1, 13), head:sub(14),
+    fake_view('\r'), fake_view('\n\r'), fake_view('\n'), preserved,
+  }
+  local chunks, ctype = cid.wrap_chunks(task, inputs, {asset})
+  assert(chunks and ctype == kind, ctype)
+  local found_original = false
+  local assembled = {}
+  for _, piece in ipairs(chunks) do
+    if piece == preserved then found_original = true end
+    assembled[#assembled + 1] = tostring(piece)
+  end
+  assert(found_original, 'original MIME payload userdata must be forwarded by identity')
+  assert(table.concat(assembled) == result,
+    'fragmented header CRLFCRLF and userdata body must preserve exact MIME bytes')
+
+  local large_body = fake_view(string.rep('Z', 5 * 1024 * 1024) .. '\r\n')
+  local large_out, large_ct = cid.wrap_chunks(task,
+    {head, '\r\n', '\r\n', large_body}, {asset})
+  assert(large_out and large_ct == kind, large_ct)
+  local retained = false
+  for _, piece in ipairs(large_out) do
+    if piece == large_body then retained = true end
+  end
+  assert(retained, '5 MiB userdata must be reused, not stringified')
+  local typed_size = 0
+  for _, piece in ipairs(large_out) do
+    if type(piece) == 'string' then
+      typed_size = typed_size + #piece
+    else
+      typed_size = typed_size + piece:len()
+    end
+  end
+  assert(typed_size > 5 * 1024 * 1024)
+
+  local invalid, bad_reason = cid.wrap_chunks(task, {head, '\r\n\r\n', newproxy(false)}, {asset})
+  assert(not invalid and bad_reason == 'invalid outgoing MIME chunk',
+    'opaque non-rspamd userdata must fail closed')
+  local invalid_gap, gap_reason = cid.wrap_chunks(task,
+    {[1]=head, [3]=existing_body}, {asset})
+  assert(not invalid_gap and gap_reason == 'invalid outgoing MIME chunk',
+    'sparse chunk arrays must not silently truncate')
+  local oversized_header, header_reason = cid.wrap_chunks(task,
+    {'X-Test: ' .. string.rep('Z', 256 * 1024) .. '\r\n\r\n' .. existing_body}, {asset})
+  assert(not oversized_header and header_reason == 'outgoing MIME headers exceed limit',
+    'bounded scan must reject oversize headers without converting attachments')
+  local overflow, overflow_reason = cid.wrap_chunks(task,
+    {head, '\r\n\r\n', fake_view(string.rep('A', 50 * 1024 * 1024 + 1))}, {asset})
+  assert(not overflow and overflow_reason == 'outgoing message exceeds MIME limit',
+    'oversized opaque chunks must be rejected before attempting to stringify')
+end

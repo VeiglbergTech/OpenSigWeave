@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from core.group_selection_repository import get_group_preview_signature, select_and_record_group_signature
 from database import Base
 from models import (
-    DomainDB, GroupSelectionStateDB, SignatureDB, SignatureGroupDB,
+    DomainDB, GroupSelectionStateDB, SignatureDB, SignatureDomainDB, SignatureGroupDB,
     SignatureGroupDomainDB, SignatureGroupMemberDB,
 )
 
@@ -68,6 +68,61 @@ class GroupSelectionRepositoryTests(unittest.TestCase):
         selected = select_and_record_group_signature(self.session, "idp-a:user:99", self.group.id, self.domain.id)
         self.assertEqual(selected.id, self.two.id)
 
+
+    def test_removed_or_deactivated_member_is_never_reselected(self):
+        principal = "oidc:tenant:member-removal"
+        with patch("core.weighted_selector.secrets.randbelow", return_value=0):
+            first = select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            )
+            self.session.commit()
+            second = select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            )
+            self.assertNotEqual(first.id, second.id)
+            self.session.commit()
+            second.is_active = False
+            self.session.commit()
+            remaining = select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            )
+            self.assertEqual(remaining.id, first.id)
+            self.session.commit()
+            # With only one eligible member a repeat is explicitly allowed.
+            only = select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            )
+            self.assertEqual(only.id, first.id)
+
+    def test_one_group_shared_between_domains_never_leaks_foreign_signatures(self):
+        other = DomainDB(domain_name="another.example", is_active=True)
+        self.session.add(other)
+        self.session.flush()
+        self.session.add_all([
+            SignatureDomainDB(signature_id=self.one.id, domain_id=self.domain.id),
+            SignatureDomainDB(signature_id=self.two.id, domain_id=other.id),
+        ])
+        self.session.commit()
+        principal = "oidc:shared-immutable-identity"
+        with patch("core.weighted_selector.secrets.randbelow", return_value=0):
+            from_first = select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            )
+            self.assertEqual(from_first.id, self.one.id)
+            self.session.commit()
+            from_second = select_and_record_group_signature(
+                self.session, principal, self.group.id, other.id
+            )
+            self.assertEqual(from_second.id, self.two.id)
+            self.session.commit()
+            self.two.is_active = False
+            self.session.commit()
+            self.assertIsNone(select_and_record_group_signature(
+                self.session, principal, self.group.id, other.id
+            ))
+            self.assertEqual(select_and_record_group_signature(
+                self.session, principal, self.group.id, self.domain.id
+            ).id, self.one.id)
 
     def test_preview_is_deterministic_and_does_not_change_rotation_state(self):
         first = get_group_preview_signature(self.session, self.group.id, self.domain.id)

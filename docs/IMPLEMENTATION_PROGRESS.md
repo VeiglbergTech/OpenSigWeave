@@ -2,7 +2,7 @@
 
 **Project:** OpenSigWeave  
 **Status:** Beta/release-candidate application. Core features are implemented and covered by automated validation; external production acceptance remains.  
-**Branch policy:** `dev` is active development. `beta` is the deployment branch and is updated only from a fully green `dev` commit. `main` remains the release branch and is not automatically updated.
+**Branch policy:** `dev` is active development. `beta` advances **only through automatic non-forced promotion** of eligible green `dev` commits; `[no-beta-promotion]` deliberately opts out. `main` remains a manual approval-only release branch. See [the verified branch policy](BRANCH_STRATEGY.md).
 
 ## Implemented
 
@@ -43,6 +43,16 @@ The application workflow covers:
 Dedicated Postfix compatibility CI verifies PyMilter/libmilter behavior, real SMTP/Milter protocol exchange, SMTP AUTH identity propagation, Postfix sender-login enforcement and final local delivery through the actual adapter with a mock engine.
 
 A successful workflow is evidence for the tested commit. It is not a penetration test, live production-mail-flow certification or a substitute for the acceptance work below.
+
+## Release-2 architecture clarification
+
+The default Mailcow integration requires only its existing Postfix/Rspamd
+filter chain, OpenSigWeave Lua adapter and policy configuration/sync. A second
+host-side Submission Gate or proof Milter is not a Release-2 requirement.
+The current Rspamd injector is authenticated-submission-only: safe handling
+of eligible outbound system-generated emails remains missing/unverified.
+The adapter interface is **internal** for Release 2, not a promised public SDK.
+See [architecture decision matrix](RELEASE_2_ARCHITECTURE_DECISIONS.md).
 
 ## Release acceptance still open
 

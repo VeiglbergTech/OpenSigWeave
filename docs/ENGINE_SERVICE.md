@@ -1,14 +1,14 @@
 # Engine service boundary
 
 **Status:** Implemented; deployed beta candidates are promoted only from fully green `dev` commits  
-**Scope:** One framework-independent signature-selection and rendering service shared by every transport adapter.
+**Scope:** One framework-independent signature-selection and rendering service shared by every transport adapter. For Release 2 this interface is **internal**; no public adapter compatibility guarantee or SDK is provided. See [the private internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md).
 
 ## Current implementation
 
 The extraction is implemented in these components:
 
 - `core/engine_contract.py` defines immutable `SignatureEngineRequest` and `SignatureEngineResult` objects, the shared sender/request normalizer and the transport-neutral `SignatureEngineError`.
-- `core/engine_service.py` contains `SignatureEngineService.resolve()`. It owns domain and override policy, selector checksum validation, identity lookup, rule evaluation, group/variant selection, asset retrieval, sanitization and rendering.
+- `core/engine_service.py` contains `SignatureEngineService.resolve()`. It owns domain and override policy, selector checksum validation, identity lookup, rule evaluation, group selection, asset retrieval, sanitization and rendering.
 - `main.py` provides `resolve_signature_engine()`, which constructs the service with the application-owned identity resolver and signature file store. The SQLAlchemy session is passed per call.
 - The versioned HTTP endpoint and legacy Rspamd endpoint are thin wrappers around that same service.
 - The Stalwart DATA hook authenticates its own Bearer token and calls the shared service directly. It no longer fabricates a FastAPI `Response`, calls the HTTP handler or passes the internal `ENGINE_API_KEY`.
@@ -26,25 +26,25 @@ The result contract preserves the established response fields:
 - `trim_whitespace`
 - `strip_device_signatures`
 
-`SignatureEngineResult.to_payload()` is the single JSON serialization definition for those fields. No adapter may create a second selection or rendering implementation.
+`SignatureEngineResult.to_payload()` is the single JSON serialization definition for those fields. No adapter may create a second selection or rendering implementation. A zero-length `html` is the legacy **no-signature** result, not a transport failure. The [internal adapter contract](INTERNAL_ADAPTER_CONTRACT.md) distinguishes `SIGNATURE_SELECTED`, `NO_SIGNATURE`, `UNCHANGED`, `SIGNATURE_APPLIED` and `TECHNICAL_ERROR`. Only the adapter may claim final MIME mutation; the core cannot claim SMTP acceptance or DKIM success.
 
 ## Behavior and persistence invariants
 
 The extraction preserves the existing decision order and persistence boundaries:
 
 1. Reject inactive or unknown domains and administrator-disabled user overrides with an empty result.
-2. Validate explicit concrete-signature selectors using the four-character SHA-256 checksum before automatic policy; legacy mode selectors have no effect.
+2. Validate explicit concrete-signature selectors using the four-character SHA-256 checksum **and** the current signature/domain assignment before automatic policy. Missing, stale, malformed, ambiguous or foreign-domain selectors **fall back** to the ordinary schedule/rule policy instead of becoming an untrusted no-signature override. legacy mode selectors have no effect.
 3. Prefer an exact-domain signature-name match; use a global signature only when no exact-domain match exists, and reject ambiguous matches.
 4. When there is no explicit selector, apply the highest-priority active schedule for the domain. A schedule may target one signature or one group.
 5. Without an active schedule, apply a permitted personal override.
-6. Otherwise evaluate persisted rules for automatic selection, falling back to the domain default when none matches.
-7. Use the existing group and variant selection repositories; keep rotation state in the caller's database transaction.
+6. Otherwise evaluate persisted rules in deterministic precedence (active time-window rules first, then descending priority and stable rule ID). A rule targeting an inactive/deleted or foreign-domain signature/group cannot veto a lower-priority eligible rule. An explicit `NONE` rule remains final. When no eligible rule matches, **return no signature**: legacy domain master templates are stored for migration compatibility, **not** silently used as a fallback.
+7. Select eligible, enabled group members with positive weights. Exclude the previously selected signature when another eligible member exists; a one-member group may repeat. Keep selection state per provider-namespaced immutable principal and group in the caller's PostgreSQL transaction (`SELECT FOR UPDATE`), with preview reads deliberately nonmutating.
 8. Sanitize stored HTML and nested group fragments before rendering; keep profile values autoescaped.
 9. Keep rotation changes pending until rendering succeeds; an adapter may defer the commit until its final message mutation succeeds.
 
 The selection repositories flush rotation updates but never commit them. By default, the service commits only after the complete signature (including nested group fragments) has rendered successfully. Callers may pass `commit_selection=False` to keep rotation updates pending while an adapter performs its final message mutation. The Stalwart hook uses this mode and commits only when it returns a `replaceContents` modification; signed, malformed, already-injected or otherwise unchanged messages roll back the pending rotation. On an exception, the caller must roll back or close the session before reusing it. Direct service tests cover render-failure rollback and deferred commit ownership.
 
-Do not change selector/schedule precedence, sanitization, template behavior or the default commit policy as part of adapter work. Any future change to these invariants requires explicit regression tests.
+These safety refinements are covered by explicit selector-fallback and scoped-rule regression tests. Do not silently change selector/schedule precedence, sanitization, template behavior or the default commit policy as part of adapter work. Any future change to these invariants requires explicit regression tests.
 
 ## Reply signature placement
 

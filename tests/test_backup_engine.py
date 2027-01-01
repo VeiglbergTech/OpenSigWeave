@@ -49,6 +49,10 @@ class ContainerBackupTests(unittest.TestCase):
             output = Path(argv[argv.index("--file") + 1])
             output.write_bytes(b"PGDMP\x00test database")
             return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if argv[0] == "pg_restore":
+            self.assertEqual(argv[1], "--list")
+            self.assertTrue(Path(argv[2]).is_file())
+            return subprocess.CompletedProcess(argv, 0, b"restorable custom dump", b"")
         self.fail("Unexpected PostgreSQL command")
 
     def fake_encrypt(self, source, target, recipient):

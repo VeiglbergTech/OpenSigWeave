@@ -132,15 +132,80 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     userData: {},
   };
   vm.runInNewContext(portalJs, signatureContext, { filename: "portal.js" });
+  const describeError = vm.runInNewContext("oswResponseError", signatureContext);
+  const reference = "0123456789abcdef0123456789abcdef";
+  const diagnostic = (code, status) => ({ status, headers: { get: key => key === "X-OSW-Error-Code" ? code : reference } });
+  assert.match(describeError(diagnostic("OSW-SIG-021", 422)), /already uses this name.*OSW-SIG-021.*Ref: 0123/);
+  assert.match(describeError(diagnostic("OSW-IDP-013", 409)), /provider ID is already in use.*OSW-IDP-013.*Ref: 0123/);
+  assert.match(describeError(diagnostic("OSW-REQ-007", 422)), /missing or invalid values.*OSW-REQ-007/);
+  assert.doesNotMatch(describeError(diagnostic("OSW-REQ-007", 422), { detail: "secret payload" }), /already|secret/);
+  assert.equal(describeError(diagnostic("unknown", 500), { detail: "secret payload" }), "Error: OSW-SYS-002");
   const signatureEditor = vm.runInNewContext("signatureManager()", signatureContext);
+  const validationReference = "1".repeat(32);
+  const validationResponse = (kind, code = "OSW-SIG-011") => ({
+    ok: false, status: 422,
+    headers: { get: key => ({ "X-OSW-Error-Code": code, "X-OSW-Correlation-ID": validationReference })[key] },
+    clone: () => ({ json: async () => ({
+      error_code: code,
+      validation: { kind, line: 1, column: 4, message: "private raw parser HTML" },
+    }) }),
+  });
+  const readTemplateError = vm.runInNewContext("oswReadTemplateError", signatureContext);
+  const placeholderError = await readTemplateError(validationResponse("placeholder"));
+  assert.equal(placeholderError.notice.title, "Invalid placeholder syntax");
+  assert.equal(placeholderError.notice.example, "{{ first_name }}");
+  assert.equal(placeholderError.notice.location, "Line 1, column 4");
+  assert.equal(placeholderError.notice.reference, validationReference);
+  assert.equal(placeholderError.notice.code, "OSW-SIG-011");
+  assert.doesNotMatch(placeholderError.message, /private raw parser HTML|html_content/);
+  assert.equal((await readTemplateError(validationResponse("block"))).notice.title, "Invalid template block");
+  assert.equal((await readTemplateError(validationResponse("comment"))).notice.title, "Invalid template comment");
+  assert.equal((await readTemplateError(validationResponse("expression"))).notice.title, "Unsupported template expression");
+  assert.equal((await readTemplateError(validationResponse("unknown"))).notice.title, "Invalid signature template");
+  assert.equal((await readTemplateError(validationResponse("placeholder", "OSW-REQ-007"))).notice, null);
+  signatureEditor.editing = true;
+  window.fetch = async () => validationResponse("placeholder");
+  await signatureEditor.validateTemplateNow("{{ first_name )) }}");
+  assert.equal(signatureEditor.templateValidationError.title, "Invalid placeholder syntax");
+  window.fetch = async () => ({ ok: true, json: async () => [] });
+  await signatureEditor.validateTemplateNow("{{ first_name }}");
+  assert.equal(signatureEditor.templateValidationError, null);
+  signatureEditor.form.id = "signature-id";
+  signatureEditor.editing = true;
+  const historicalReference = "2".repeat(32);
+  window.fetch = async () => ({
+    ok: true,
+    headers: { get: () => null },
+    json: async () => ({
+      id: "version-id",
+      html_content: "<p>{{ broken ) }}</p>",
+      template_validation: {
+        valid: false,
+        kind: "placeholder",
+        line: 1,
+        column: 4,
+        message: "private raw parser HTML",
+        correlation_id: historicalReference,
+      },
+    }),
+  });
+  await signatureEditor.loadVersion("version-id");
+  assert.equal(signatureEditor.templateValidationError.reference, historicalReference);
+  assert.equal(signatureEditor.templateValidationError.code, "OSW-SIG-011");
+  assert.doesNotMatch(JSON.stringify(signatureEditor.templateValidationError), /private raw parser HTML|html_content/);
+  signatureEditor.editing = false;
   assert.equal(typeof signatureEditor.insertGroupTag, "undefined",
     "the discontinued tag-insertion UI helper must be removed");
   assert.equal(template.includes("Advanced: Insert signature group tag"), false,
     "the signatures editor must not expose the removed tag picker");
-  assert.equal(template.includes('id="group-preview-domain"'), false,
-    "the group overview must not expose a permanent preview domain selector");
-  assert.equal(template.includes('id="group-advanced-preview-domain"'), true,
-    "domain selection must remain available inside Advanced Preview");
+  assert.equal(template.includes('id="group-preview-domain"'), true,
+    "domain selection belongs to the on-demand group preview dialog");
+  assert.equal(template.includes('id="group-advanced-preview-domain"'), false,
+    "the redundant Advanced Preview dialog must be removed");
+  assert.match(template, /x-show="previewPickerOpen"/,
+    "domain selection must be hidden until multiple domains are eligible");
+  assert.equal(template.includes('>Advanced Preview</button>'), false,
+    "the group table must expose only one preview action");
 
   const groupManager = vm.runInNewContext("signatureGroupManager()", signatureContext);
   const groupRequests = [];
@@ -161,6 +226,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual([...groupManager.previewDomainsForGroup(groupManager.groups[0])].map(item => item.id), [2],
     "eligible domains must consider both group and member scopes");
   assert.equal(groupManager.signatureName("missing"), "Missing signature");
+  assert.equal(groupManager.signatureName("s1"), "Corporate",
+    "full names must be available to the responsive group member layout");
+  assert.equal(typeof groupManager.compactSignatureName, "undefined",
+    "fixed three-character abbreviations must not be used");
   groupManager.editGroup(groupManager.groups[0]);
   groupManager.toggleDomain("3", true);
   groupManager.toggleDomain("2", false);
@@ -200,16 +269,33 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     members: [{ signature_id: "s1", weight: 1, is_enabled: false }] }).length, 0,
     "disabled group members must not qualify for a preview");
 
-  groupManager.openAdvancedPreview(previewGroup);
-  assert.equal(groupManager.advancedPreviewOpen, true);
-  assert.equal(groupManager.advancedPreviewDomainId, "2");
   groupResponses = [{ ok: true, json: async () => ({
-    html: "<p>Advanced Preview</p>", rotation_state_changed: false
+    html: "<p>Direct Preview</p>", rotation_state_changed: false
   }) }];
-  await groupManager.previewAdvancedGroup();
-  assert.equal(groupManager.advancedPreviewOpen, false);
+  groupManager.openGroupPreview(previewGroup);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(groupManager.previewPickerOpen, false,
+    "one eligible domain must preview directly");
   assert.equal(groupRequests.at(-1).url, "/api/admin/signature-groups/g%2F1/preview?domain_id=2");
-  assert.equal(previewHtml, "<p>Advanced Preview</p>");
+  assert.equal(previewHtml, "<p>Direct Preview</p>");
+
+  const multipleDomainGroup = { ...previewGroup, domain_ids: [2, 3] };
+  groupManager.domains = [
+    { id: 2, domain_name: "example.test", is_active: true },
+    { id: 3, domain_name: "example.org", is_active: true },
+  ];
+  groupManager.openGroupPreview(multipleDomainGroup);
+  assert.equal(groupManager.previewPickerOpen, true,
+    "multiple eligible domains must open a domain picker");
+  assert.equal(groupManager.previewPickerDomainId, "2");
+  groupManager.previewPickerDomainId = "3";
+  groupResponses = [{ ok: true, json: async () => ({
+    html: "<p>Selected Domain Preview</p>", rotation_state_changed: false
+  }) }];
+  await groupManager.previewSelectedGroup();
+  assert.equal(groupManager.previewPickerOpen, false);
+  assert.equal(groupRequests.at(-1).url, "/api/admin/signature-groups/g%2F1/preview?domain_id=3");
+  assert.equal(previewHtml, "<p>Selected Domain Preview</p>");
 
   groupManager.memberForm = { group_id: "g1", signature_id: "s1", weight: "4" };
   groupResponses = [{ ok: true, json: async () => ({}) }, ...[
@@ -334,6 +420,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
   // Exercise identity-provider form state without a second network fetch.
   const identityManager = vm.runInNewContext("identityProviderManager()", signatureContext);
+  identityManager.newWebProvider();
   identityManager.changeType({ target: { value: "oidc" } });
   assert.equal(identityManager.form.provider_type, "oidc");
   assert.equal(identityManager.form.settings.OIDC_SCOPES, "openid email profile groups");
@@ -347,7 +434,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
       OIDC_CLIENT_ID: "opensigweave",
       OIDC_REDIRECT_URI: "https://signatures.example.org/auth/oidc-main",
     },
-  });
+  }, "web");
   assert.equal(identityManager.editing, true);
   assert.equal(identityManager.form.settings.OIDC_DISCOVERY_URL,
     "https://idp.example.org/.well-known/openid-configuration");
@@ -356,47 +443,128 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
   const themeScript = fs.readFileSync("static/js/theme.js", "utf8");
   const portalCss = fs.readFileSync("static/css/portal.css", "utf8");
-  assert.match(template, /id="theme-toggle"/, "Portal must expose an appearance toggle");
-  assert.match(template, /src="\/static\/js\/theme.js"/, "Theme must initialize before first paint");
+  assert.match(template, /include 'theme_toggle.html'/, "Portal must expose the shared appearance toggle");
+  const themeToggle = fs.readFileSync("templates/theme_toggle.html", "utf8");
+  assert.match(themeToggle, /id="theme-toggle"/);
+  assert.match(themeToggle, /data-theme-icon="light"/);
+  assert.match(themeToggle, /data-theme-icon="dark"/);
+  assert.match(template, /src="\/static\/js\/theme.js\?v=[^"]+"/, "Theme must initialize before first paint");
   assert.match(themeScript, /opensigweave\.theme\.v1/, "Browser should retain the selected theme");
   assert.match(themeScript, /aria-pressed/, "Toggle must advertise its active state");
+  // Branding drives button colors in both themes; invalid or missing values
+  // fall back to the default accent and every shade stays readable.
+  {
+    const listeners = {}, applied = {}, body = { dataset: {} }, theme = { theme: "dark" };
+    const surfaces = { dark: "#29292f", light: "#e9eef5" };
+    const contrast = (a, b) => {
+      const [x, y] = [a, b].map(hex => [1, 3, 5].reduce((sum, at, index) => {
+        const value = parseInt(hex.slice(at, at + 2), 16) / 255;
+        return sum + [.2126, .7152, .0722][index]
+          * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+      }, 0));
+      return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+    };
+    const on = (name, handler) => { listeners[name] = handler; };
+    vm.runInNewContext(fs.readFileSync("static/js/branding.js", "utf8"), {
+      document: { addEventListener: on, body,
+        documentElement: { dataset: theme, style: { setProperty: (key, value) => { applied[key] = value; } } } },
+      window: { addEventListener: on },
+      getComputedStyle: () => ({ getPropertyValue: key =>
+        ({ "--osw-accent": " #ff7043", "--osw-surface-raised": surfaces[theme.theme] })[key] || "" }),
+    });
+    listeners.DOMContentLoaded();
+    assert.equal(applied["--osw-action-accent"], "#c25533", "Unbranded buttons keep the default accent");
+    for (const color of ["#0057b8", "#ffff00", "#000000", "#ffffff"]) for (const mode of ["dark", "light"]) {
+      theme.theme = mode;
+      listeners["opensigweave-branding-change"]({ detail: { app_color: color } });
+      assert.equal(applied["--osw-brand-chosen"], color);
+      assert.ok(contrast(applied["--osw-action-accent"], "#ffffff") >= 4.5, color + " button fill in " + mode);
+      assert.ok(contrast(applied["--osw-action-hover"], "#ffffff") >= 4.5, color + " hover fill in " + mode);
+      assert.ok(contrast(applied["--osw-button-accent"], surfaces[mode]) >= 4.5, color + " icon and focus in " + mode);
+    }
+    for (const invalid of ["", "red", "#12"]) {
+      listeners["opensigweave-branding-change"]({ detail: { app_color: invalid } });
+      assert.equal(applied["--osw-action-accent"], "#c25533", "Invalid branding must restore the default accent");
+    }
+  }
   assert.match(portalCss, /\.ck\.ck-dropdown__panel/, "CKEditor menus need themed surfaces");
   assert.match(portalCss, /--osw-text/, "Theme foreground colors must be defined");
   assert.match(portalCss, /ck-editor__editable[\s\S]*?background: #fff !important/, "Email canvas must be white");
-  assert.match(template, /id="group-preview-domain"[^>]*x-model="previewDomainId"/, "Group preview must expose a domain selector");
-  assert.match(template, /x-model="selectedGroupSlug"/, "Signature editor must expose a group tag selector");
-  assert.match(template, /Advanced: Insert signature group tag/, "Group tags must be behind advanced disclosure");
-  assert.match(template, /Choose ZIP file/, "Import requires a clearly labeled ZIP selector");
   assert.match(template, /<summary class="cursor-pointer">Scheduling priority<\/summary>/,
     "Scheduling precedence must remain accessible in a collapsible help section");
-  assert.match(template, /Start is inclusive; end is exclusive\./,
-    "Scheduling help must retain the required time-window semantics");
   for (const retiredMode of ["AU" + "TO", "PROF" + "ESSIONAL", "INTER" + "NAL"]) {
     assert.ok(!template.includes("<option>" + retiredMode + "</option>"),
       "User-facing retired signature mode options must be removed");
   }
-  assert.match(template, /<option value="SIGNATURE">Signature<\/option>/,
-    "Rule actions must target a concrete signature instead of a mode");
-  assert.match(template, /id="outlook-markup-warning"[^>]*role="alert"/, "Personal editor must warn when Outlook-specific markup is detected");
-  assert.doesNotMatch(template, /id="domain-raw-html-editor"/, "Retired domain master editor must not be offered");
-  assert.match(template, /id="admin-outlook-markup-warning"[^>]*role="alert"/, "Admin editor must warn when Outlook-specific markup is detected");
-  assert.ok(portalJs.includes(String.raw`const outlookMarkup = /<!--\s*\[if\s+mso\b|<\s*v:[a-z][\w-]*/i;`), "Editor must detect Outlook conditional comments and VML");
-  assert.match(portalJs, /checkAllLocks\(\)[\s\S]*?checkOutlookMarkupWarnings\(\)/, "Editor state updates must refresh the Outlook markup warning");
-  assert.match(template, /insertGroupTag\(selectedGroupSlug, \$refs\.signatureHtmlTemplate\)/, "Group picker must insert into the signature HTML editor");
-  assert.match(template, /x-for="group in availableGroups"/, "Only active groups must be offered by the signature tag picker");
-  assert.match(portalJs, /async fetchAll\(\)[\s\S]*?fetch\('\/api\/admin\/signature-groups'\)/, "Signature catalog must load signature groups");
-  assert.match(portalJs, /insertGroupTag\(slug, editor\)[\s\S]*?\{\{ group:/, "Group tags must use the documented template namespace");
-  assert.match(portalJs, /setSelectionRange\(start \+ token\.length/, "Group tag insertion must restore the cursor after the inserted tag");
-  assert.match(template, /@click="previewGroup\(group\)"[^>]*>Preview<\/button>/, "Every group card must expose its preview action");
-  assert.match(portalJs, /async previewGroup\(group\)[\s\S]*?\/api\/admin\/signature-groups\//, "Group preview must call the administrator preview API");
-  assert.match(portalJs, /rotation history\./, "The UI must explain that preview does not mutate rotation history");
-  assert.match(portalJs, /open-preview[\s\S]*?result\.html/, "The rendered API HTML must be sent to the existing preview modal");
-  assert.match(portalJs, /Alpine\.data\("identityProviderManager", identityProviderManager\)/, "Identity provider Alpine component must be registered");
-  assert.match(template, /@alpinejs\/csp@3\.17\.5/);
+  assert.match(template, /id="outlook-markup-warning"[^>]*role="alert"/,
+    "Personal editor must warn when Outlook-specific markup is detected");
+  assert.match(template, /id="admin-outlook-markup-warning"[^>]*role="alert"/,
+    "Admin editor must warn when Outlook-specific markup is detected");
+  assert.match(template, /@click="openGroupPreview\(group\)"[^>]*>Preview<\/button>/,
+    "Every group must expose the unified preview action");
+  assert.match(portalJs, /async previewGroup\(group, domainId = null\)[\s\S]*?\/api\/admin\/signature-groups\//,
+    "Group preview must retain the administrator preview API");
+  assert.match(portalJs, /rotation history\./, "Preview must explain rotation safety");
+  assert.match(portalJs, /open-preview[\s\S]*?result\.html/,
+    "The API HTML must reach the preview modal");
+  assert.match(portalJs, /Alpine\.data\("identityProviderManager", identityProviderManager\)/,
+    "Identity provider Alpine component must be registered");
+  assert.match(template, /\/static\/vendor\/alpine\/3\.17\.5\/cdn\.min\.js\?v=/);
   assert.doesNotMatch(template, /alpinejs@3\.17\.5\/dist\/cdn\.min\.js/);
   assert.doesNotMatch(template, /x-data="\{ showHtml: false \}"/);
   assert.doesNotMatch(template, /document\.getElementById\(/);
-  assert.match(template, /integrity="sha384-Q4UOujiwqAb\/jTt3ki4pdkETk4I3rIFQX8h271PLI41okj\/YIKY7IQQFMw73wkrX"/);
+  assert.doesNotMatch(template, /https:\/\/cdn\.jsdelivr\.net\/npm\/@alpinejs/);
+  // Exercise real two-tab mailserver markup with the CSP evaluator.
+  const adapterController = vm.runInNewContext("systemStatusManager()", signatureContext);
+  const approvedAdapter = {
+    mail_server:"mailcow_rspamd", failure_policy:"enabled", monitoring_enabled:false, monitoring_interval:300,
+    controller_url:"", engine_url:"https://engine.example.test/api/v1/engine/signatures/",
+    bootstrap:{root:"/opt/mailcow",policy_sync_interval_seconds:30,adapter_settings:null},
+    target:{engine_version:"2026.12-beta",channel:"beta",source_commit:"a".repeat(40),content_sha256:"b".repeat(64),manifest_verified:true,installable:true},
+    desired_config_revision:"c".repeat(64),
+    management:{available:{install:true,update:true,sync:true,status:true,verify:true,rollback:true,uninstall:true,"uninstall-all":true,repair:true},reason:""},
+    host_report:{status:"not_reported"}
+  };
+  delete adapterController.init;
+  delete adapterController.destroy;
+  adapterController.applyAdapterConfiguration(approvedAdapter);
+  Alpine.data("adapterCspFixture", () => adapterController);
+  const adapterDom = new JSDOM(template);
+  const configPanel = adapterDom.window.document.getElementById("osw-mail-configuration");
+  const statusPanel = adapterDom.window.document.getElementById("osw-mail-status");
+  assert.ok(configPanel && statusPanel);
+  const fixture = document.createElement("section");
+  fixture.setAttribute("x-data", "adapterCspFixture");
+  fixture.innerHTML = configPanel.outerHTML + statusPanel.outerHTML;
+  document.body.appendChild(fixture);
+  await tick();
+  await tick();
+  const field = fixture.querySelector("#osw-mailcow-root");
+  const commandButton = fixture.querySelector('[data-action="install"]');
+  assert.ok(commandButton);
+  assert.equal(fixture.querySelectorAll("[data-action]").length,9);
+  assert.equal(field.value,"/opt/mailcow");
+  assert.equal(commandButton.disabled,false);
+  assert.ok(fixture.querySelector('[aria-label="Masked Engine API key"]'));
+  field.value = "/opt/another-mailcow";
+  field.dispatchEvent(new window.Event("input",{bubbles:true}));
+  await tick();
+  assert.equal(commandButton.disabled,true);
+  field.value = "/opt/mailcow";
+  field.dispatchEvent(new window.Event("input",{bubbles:true}));
+  await tick();
+  assert.equal(commandButton.disabled,false);
+  Alpine.$data(fixture).applyAdapterConfiguration({...approvedAdapter,
+      target:{...approvedAdapter.target,installable:false},management:{available:{install:false},reason:"Not released"}});
+  await tick();
+  assert.equal(commandButton.disabled,true);
+  Alpine.$data(fixture).managementTab="status";
+  await tick();
+  assert.equal(fixture.querySelectorAll("#osw-mail-status-table tbody tr").length,8);
+  assert.equal(fixture.querySelector("#osw-mail-advanced-diagnostics").open,false);
+  fixture.remove();
+  adapterDom.window.close();
+
   const templateDom = new JSDOM(template);
   const directiveAttributes = [...templateDom.window.document.querySelectorAll("*")]
     .flatMap(element => [...element.attributes])

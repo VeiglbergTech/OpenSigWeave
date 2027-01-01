@@ -1,5 +1,7 @@
 import {
     ClassicEditor,
+    SourceEditing,
+    ButtonView,
     Essentials,
     Paragraph,
     Heading,
@@ -33,6 +35,8 @@ import "ckeditor5/ckeditor5.css";
 
 window.CKEDITOR = {
     ClassicEditor,
+    SourceEditing,
+    ButtonView,
     Essentials,
     Paragraph,
     Heading,

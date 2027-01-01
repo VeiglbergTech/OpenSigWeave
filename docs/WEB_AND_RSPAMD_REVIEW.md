@@ -27,9 +27,9 @@
 - Security response headers include content-type/frame restrictions, HSTS and other hardening headers.
 - A global request-body limit rejects oversized/chunked requests; HTML fields and signature files have their own limits.
 - Database-backed rate limiting is shared across workers. The application fails closed if the limiter database is unavailable.
-- Forwarded client IP headers are ignored unless the immediate peer belongs to a CIDR in `TRUSTED_PROXY_CIDRS`.
+- Forwarded client IP, protocol and public Host headers are ignored unless the immediate peer belongs to a CIDR in `TRUSTED_PROXY_CIDRS`.
 
-Reverse proxies must preserve the canonical Host header. The supported deployment model assumes the reverse proxy and application may run on separate hosts: bind Compose port 8085 to the application host's private interface using `APP_BIND_ADDRESS`, then use the application host firewall to allow TCP/8085 only from the proxy's exact private source IP. Keep the port closed on public interfaces. Configure `TRUSTED_PROXY_CIDRS` with only the immediate proxy peer (`/32` or `/128`); this setting affects rate-limit client identification only and does not enforce network access. The application does not trust forwarding headers from an untrusted peer. If the proxy-to-application path is not already encrypted and authenticated, use TLS or a private authenticated tunnel.
+Reverse proxies must preserve the browser Origin and session cookie. When an HTTPS upstream rewrites Host, the application uses the public `X-Forwarded-Host` only from a peer in `TRUSTED_PROXY_CIDRS`; the normalized public host still passes `APP_ALLOWED_HOSTS`. The supported deployment model assumes the reverse proxy and application may run on separate hosts: bind the application port to the application host's private interface using `APP_BIND_ADDRESS`, then use the host firewall to allow that port only from the proxy's exact private source IP. Keep the port closed on public interfaces. This trust setting also controls forwarded scheme and rate-limit client identification; it does not enforce network access. The application ignores forwarding headers from untrusted peers. If the proxy-to-application path is not already encrypted and authenticated, use TLS or a private authenticated tunnel.
 
 ### HTML, templates and browser rendering
 

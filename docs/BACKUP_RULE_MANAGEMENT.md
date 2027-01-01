@@ -1,9 +1,14 @@
 # In-application Backup Locations, Rules, and Recovery
 
+> **Release-2 source/CI versus real evidence (Prompt 21, 2026-12-05):** [consolidated verified status and unresolved P1 gates](RELEASE_2_DOCUMENTATION_STATUS.md) · [numbered acceptance matrix](RELEASE_2_ACCEPTANCE_MATRIX.md). Historical alpha observations, unit tests and disposable Docker do **not** certify complete Release-2 Mailcow operation or production use.
+
+
 > **Status (dev):** Implemented as a container-native replacement for the
 > rule-managed host operator. Unit tests cover orchestration and destination
 > handling. A real NAS test and an isolated cross-host recovery drill are still
 > **UNTESTED**. Do not call this a fully accepted disaster-recovery solution.
+
+**TLS scope:** Backup Rules do not implicitly guarantee retention of the native-HTTPS `opensigweave-tls` volume; the server certificate and private key require a separately protected recovery procedure. No restore is declared production-certified without an independent cross-host drill.
 
 ## Operation
 
@@ -56,7 +61,7 @@ application-profile backup payload or printed to the console.
 
 ```bash
 mkdir -m 700 -p /media/offline/opensigweave-recovery
-./export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
+./scripts/export_backup_key.sh /media/offline/opensigweave-recovery/age-identity.txt
 ```
 
 This securely copies the file without displaying the private key, refuses
@@ -99,10 +104,20 @@ before retiring the legacy timer.
 
 Local files are stored at `/app/backups/<location-id>/` and published
 atomically with private permissions. SMB uploads use a temporary filename,
-readback hash/size verification and rename. Retention removes only
-database-owned archive names, never a foreign file; the newest successful
-backup remains protected. A previously verified ciphertext backup can be
-downloaded from History.
+readback hash/size verification and rename, followed by final-file
+readback. The PostgreSQL custom dump is checked with `pg_restore --list`
+before encrypted publication. These tests are not proof of a functioning
+independent deployment.
+
+**Release-2 retention safety:** Per-rule count/age options remain stored but
+automatic deletion is currently **deferred** until separate full-recovery
+evidence can be recorded for the application profile. Backup History
+distinguishes encrypted-archive verification from a tested full restore.
+The API returns `retention_state=deferred-until-independent-restore-proof`
+and `full_restore_tested=false`. The deferred cleanup requires sufficient
+storage monitoring; it is safer than deleting a sole known-good copy after
+a transfer-only success. The separate full-Compose CLI supports
+receipt-protected pruning. Archives can still be downloaded from History.
 
 ## Recovery and migration
 
@@ -111,7 +126,7 @@ archives support the following safe offline preparation command, run in a
 trusted environment with Python dependencies and `age` installed:
 
 ```bash
-python backup_cli.py restore-staging \
+python -m backup_cli restore-staging \
   /safe/offhost/opensigweave-<rule-id>-<run-id>.age \
   --identity /safe/offhost/age-identity.txt \
   --target-dir /safe/new-recovery-directory
@@ -129,18 +144,20 @@ images and sign-in before changing live routing. **Automated creation of a
 running Compose instance from application-profile archives is UNTESTED /
 NOT IMPLEMENTED.** The CLI intentionally does not claim to do that.
 
-Older host-created **full** `.age` archives retain their legacy
-`backup_cli.py restore` path for isolated fresh deployment. Do not delete
-these archives, age identities, legacy tooling or host service until the
-container-native workflow and a real restore have passed acceptance testing.
-The optional `compose.backup-control.yaml` is **not needed** by the new
-workflow. **Disable the legacy backup timer before enabling native scheduled
-backups**, to prevent overlapping snapshots. Do not delete the legacy backup
-service or any verified legacy archives yet. Remove the override from the
-Compose invocation, recreate the app, configure age recovery settings, run a
-manual test, inspect and download the ciphertext, and test a recovery on a
-different isolated host. After the new recovery has been accepted, stop and
-remove the obsolete host operator service and legacy systemd definitions.
+The former root-owned host operator, optional Compose overlay and
+host-side Docker image/Compose snapshot engine are **retired and removed from
+the source**. This does not automatically stop an operator that was already
+installed using systemd. Before upgrading an older installation, explicitly
+inspect/disable the historical operator and timer, remove any old backup
+overlay from the active Compose configuration, and rehearse a new encrypted
+application backup and isolated staging extraction.
+
+**Do not delete historical encrypted full archives or their age identities.**
+Those archives use a different profile and are not restorable with the
+current `restore-staging` command. Migration/recovery of old full backups
+requires a separately retained previous release in an isolated offline
+environment. See [BACKUP_RESTORE_DESIGN.md](BACKUP_RESTORE_DESIGN.md)
+and [CROSS_HOST_RESTORE_DRILL.md](CROSS_HOST_RESTORE_DRILL.md).
 
 ## Updates with optional pre-update backup
 
@@ -173,10 +190,11 @@ cross-host recovery procedure is not yet automated or acceptance-tested.
 ## Verification
 
 - `python -m unittest tests.test_backup_engine tests.test_backup_rules tests.test_backup_locations`
-- `python -m unittest tests.test_backup_encryption tests.test_backup_archive tests.test_backup_restore`
+- `python -m unittest tests.test_backup_encryption tests.test_backup_archive tests.test_release2_backup_recovery`
 - `python -m unittest tests.test_deployment_manager`
-- GitHub Actions `Tests` workflow includes old full-archive Docker integration.
-  **This is not a live SMB or cross-host recovery test of the new archive profile.**
+- GitHub Actions `Tests` exercises container-native age encryption, retained
+  backup verification and isolated staging recovery in disposable Docker.
+  **This is not a live SMB or cross-host cold recovery test.**
 
 **Known limits:** Long snapshot pauses, out-of-process data writers, SMB
 reconnect under real packet loss, cold recovery to fresh services, and

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="44 0 232 232" role="img" aria-labelledby="title">
+<title id="title">OpenSigWeave · Digitale E-Mail-Signatur</title>
+<g id="Mail-Oberflaeche">
+ <rect x="83" y="52" width="156" height="133" rx="14" fill="#282B31"/>
+ <path d="M83 82V66Q83 52 97 52H225Q239 52 239 66V83M239 105V171Q239 185 225 185H97Q83 185 83 171V152" fill="none" stroke="#6D717A" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <g id="Quadrate" fill="#DE6B19"><path d="M80 88h10v10h-10z M66 96h10v10h-10z M80 104h10v10h-10z M66 112h10v10h-10z M80 120h10v10h-10z M66 128h10v10h-10z M80 136h10v10h-10z"/></g>
+ <path id="At" d="M524 -200Q381 -200 278.5 -145.5Q176 -91 121.0 9.0Q66 109 66 246V270Q66 407 120.0 506.5Q174 606 274.0 660.0Q374 714 512 714H534Q660 714 754.0 661.5Q848 609 900.0 515.0Q952 421 952 296V222Q952 117 909.0 58.5Q866 0 780 0H722Q675 0 650.0 19.0Q625 38 625 70V72H607Q599 51 583.5 33.0Q568 15 544.0 4.5Q520 -6 483 -6Q420 -6 374.5 27.5Q329 61 304.5 117.0Q280 173 280 242V258Q280 328 303.5 384.0Q327 440 370.5 473.0Q414 506 473 506Q510 506 534.0 497.0Q558 488 573.0 473.0Q588 458 598 440H616V500H738V146Q738 129 745.0 120.5Q752 112 769 112H773Q802 112 815.0 139.5Q828 167 828 222V294Q828 389 795.5 457.5Q763 526 697.0 563.0Q631 600 530 600H516Q415 600 342.0 562.0Q269 524 229.5 449.5Q190 375 190 266V250Q190 141 230.5 66.0Q271 -9 347.5 -47.5Q424 -86 532 -86H740V-200ZM509 102Q558 102 587.0 140.0Q616 178 616 244V256Q616 322 587.0 360.0Q558 398 509 398Q460 398 432.0 360.0Q404 322 404 256V244Q404 178 432.0 140.0Q460 102 509 102Z" fill="#FF962E" transform="translate(99.83972911963883 91.37020316027088) scale(0.0327313769751693 -0.0327313769751693)"/>
+ <path d="M143 78h67M143 91h44" fill="none" stroke="#A0A2A8" stroke-width="4.5" stroke-linecap="round"/>
+ <path id="Trennlinie" d="M103 106h107" stroke="#6D717A" stroke-width="2" stroke-linecap="round"/>
+ <path id="Signatur" d="M104 149C118 134 134 118 148 119C159 120 135 141 131 149C127 156 146 146 162 135C176 126 186 122 182 131C179 139 175 147 187 144C192 142 201 137 207 138" fill="none" stroke="#FF5949" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+ <path id="Unterstreichung" d="M132 158H197" fill="none" stroke="#FF5949" stroke-width="2.7" stroke-linecap="round"/>
+ <g id="Eingabestift" transform="translate(207 138) rotate(-54)">
+  <path d="M0 0L15-6.7H71Q78-6.7 78 0Q78 6.7 71 6.7H15Z" fill="#282B31" stroke="#6D717A" stroke-width="2.8" stroke-linejoin="round"/>
+  <path d="M17-5.7V5.7" stroke="#FF962E" stroke-width="2"/>
+ </g>
+</g>
+</svg>

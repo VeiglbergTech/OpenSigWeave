@@ -50,7 +50,7 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
             environment = os.environ.copy()
             environment["DATABASE_URL"] = f"sqlite:///{database_path}"
             result = subprocess.run(
-                [sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"), "upgrade", "head"],
+                [sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"), "upgrade", "head"],
                 cwd=ROOT,
                 env=environment,
                 capture_output=True,
@@ -90,6 +90,12 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
             self.assertIn("identity_attribute_cache", tables)
             self.assertIn("signature_domains", tables)
             self.assertIn("identity_providers", tables)
+            self.assertIn("oidc_group_role_mappings", tables)
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM oidc_group_role_mappings").fetchone(),
+                (0,),
+                "Migration must never seed implicit OIDC permissions",
+            )
             self.assertIn("signature_groups", tables)
             self.assertIn("signature_group_domains", tables)
             self.assertIn("signature_group_members", tables)
@@ -121,7 +127,7 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
             environment["DATABASE_URL"] = f"sqlite:///{database_path}"
             upgrade = subprocess.run(
                 [
-                    sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"),
+                    sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"),
                     "upgrade", "0010_group_selection_state",
                 ],
                 cwd=ROOT,
@@ -164,7 +170,7 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
 
             migrated = subprocess.run(
                 [
-                    sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"),
+                    sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"),
                     "upgrade", "head",
                 ],
                 cwd=ROOT,
@@ -235,7 +241,7 @@ class LegacyMigrationCompatibilityTests(unittest.TestCase):
             def migrate(target):
                 result = subprocess.run(
                     [
-                        sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"),
+                        sys.executable, "-m", "alembic", "-c", str(ROOT / "deploy/alembic.ini"),
                         "upgrade", target,
                     ],
                     cwd=ROOT, env=environment, capture_output=True,
