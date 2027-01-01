@@ -7,12 +7,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import queue
 import re
 import shutil
 import socket
 import stat
 import subprocess
 import threading
+import sys
+import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
 
@@ -190,6 +193,156 @@ def run(*args: str, timeout: int = 300, cwd: Path | None = None) -> str:
     return completed.stdout.strip()
 
 
+def _compose_build_phase(line: str) -> str | None:
+    """Return only a safe phase label or a step count reported by BuildKit."""
+    clean = line.strip()
+    match = re.match(r"^#\d+\s+\[([^\]]+)\]\s*(.*)$", clean)
+    if match:
+        stage, detail = match.groups()
+        step = re.search(r"(?<!\d)(\d+)/(\d+)(?!\d)", stage)
+        if step:
+            current, total = map(int, step.groups())
+            if total > 0 and 0 <= current <= total:
+                return f"BuildKit step {current}/{total}"
+        description = f"{stage} {detail}".lower()
+        if any(value in description for value in (
+            "load build definition", "load .dockerignore", "load build context",
+        )):
+            return "Preparing build context"
+        if any(value in description for value in (
+            "load metadata", "resolve image config", "pulling from",
+        )):
+            return "Resolving base image"
+        if any(value in description for value in (
+            "importing cache", "load cache",
+        )):
+            return "Loading build cache"
+        if any(value in description for value in (
+            "exporting", "naming to", "unpacking to",
+        )):
+            return "Finalizing image"
+        return "Building image"
+    if re.match(r"^\[\+\]\s+Building\b", clean, re.IGNORECASE):
+        return "Building image"
+    if re.match(r"^#\d+\s+(?:DONE|CACHED)\b", clean, re.IGNORECASE):
+        return "Finalizing image"
+    return None
+
+
+def run_with_progress(*args: str, timeout: int = 300, cwd: Path | None = None) -> str:
+    """Drain build output privately while showing a compact, safe progress view."""
+    if cwd is None:
+        cwd = ROOT
+    command = args[0] if args else "command"
+    started = time.monotonic()
+    stream = sys.stdout
+    interactive = bool(getattr(stream, "isatty", lambda: False)())
+    phases: queue.Queue[str | None] = queue.Queue()
+    try:
+        process = subprocess.Popen(
+            list(args), cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+        )
+    except OSError as exc:
+        raise DeploymentError(f"Cannot run {command} (missing or timed out)", 3) from exc
+
+    def drain_output() -> None:
+        try:
+            if process.stdout is not None:
+                for output_line in process.stdout:
+                    # Build output can contain private values. Only parsed,
+                    # allow-listed phase labels are ever written to the CLI.
+                    phases.put(output_line)
+        finally:
+            phases.put(None)
+
+    reader = threading.Thread(target=drain_output, daemon=True)
+    reader.start()
+    phase = "Waiting for Docker/BuildKit"
+    spinner_chars = "|/-\\"
+    spinner_index = 0
+    last_render = started
+    last_text_update = started - 5.0
+    if not interactive:
+        print(f"Build progress: {phase}; elapsed 0s", file=stream, flush=True)
+
+    def render_interactive(now: float) -> None:
+        nonlocal spinner_index, last_render
+        elapsed = max(0, int(now - started))
+        marker = spinner_chars[spinner_index % len(spinner_chars)]
+        spinner_index += 1
+        stream.write(f"\rBuild {marker} {phase}; elapsed {elapsed}s")
+        stream.flush()
+        last_render = now
+
+    if interactive:
+        render_interactive(started)
+
+    try:
+        while True:
+            now = time.monotonic()
+            remaining = timeout - (now - started)
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            try:
+                line = phases.get(timeout=min(1.0, remaining))
+            except queue.Empty:
+                now = time.monotonic()
+                if interactive and now - last_render >= 1.0:
+                    render_interactive(now)
+                elif not interactive and now - last_text_update >= 15.0:
+                    elapsed = max(0, int(now - started))
+                    print(f"Build progress: {phase}; elapsed {elapsed}s", file=stream, flush=True)
+                    last_text_update = now
+                continue
+            if line is None:
+                break
+            next_phase = _compose_build_phase(line)
+            if next_phase and next_phase != phase:
+                phase = next_phase
+                now = time.monotonic()
+                if interactive:
+                    render_interactive(now)
+                elif now - last_text_update >= 5.0:
+                    elapsed = max(0, int(now - started))
+                    print(f"Build progress: {phase}; elapsed {elapsed}s", file=stream, flush=True)
+                    last_text_update = now
+            elif interactive and time.monotonic() - last_render >= 1.0:
+                render_interactive(time.monotonic())
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return_code = process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        process.wait()
+        reader.join()
+        raise DeploymentError(f"Cannot run {command} (missing or timed out)", 3) from exc
+    except BaseException:
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+        process.wait()
+        reader.join()
+        raise
+    finally:
+        reader.join()
+        if interactive:
+            stream.write("\r\033[K")
+            stream.flush()
+    if return_code:
+        raise DeploymentError(
+            f"{command} failed (exit {return_code}); check its service logs securely", 3
+        )
+    return ""
+
+
 def git(*args: str) -> str:
     return run("git", *args, timeout=120)
 
@@ -198,10 +351,10 @@ def docker(*args: str, timeout: int = 600) -> str:
     return run("docker", *args, timeout=timeout)
 
 
-def compose(*args: str, timeout: int = 600) -> str:
+def _compose_file_args() -> list[str]:
     # CI can supply an explicit complete Compose configuration.
     if os.environ.get("COMPOSE_FILE"):
-        return docker("compose", *args, timeout=timeout)
+        return []
     files = ["-f", "compose.yaml"]
     env_path = ROOT / ".env"
     if env_path.is_file() and not env_path.is_symlink():
@@ -211,6 +364,23 @@ def compose(*args: str, timeout: int = 600) -> str:
     # On dev/beta unreleased source is built only by an explicit overlay.
     if current_channel() in ("dev", "beta"):
         files.extend(["-f", "compose.build.yaml"])
+    return files
+
+
+def _compose_has_local_build(args: tuple[str, ...]) -> bool:
+    return bool(args) and (
+        args[0] == "build"
+        or (args[0] == "up" and "--build" in args and "--no-build" not in args)
+    )
+
+
+def compose(*args: str, timeout: int = 600) -> str:
+    files = _compose_file_args()
+    if _compose_has_local_build(args):
+        return run_with_progress(
+            "docker", "compose", "--progress=plain", "--ansi=never",
+            *files, *args, timeout=timeout,
+        )
     return docker("compose", *files, *args, timeout=timeout)
 
 
