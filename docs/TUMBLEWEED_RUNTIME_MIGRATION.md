@@ -60,7 +60,7 @@ Sources: [MIT krb5 1.22.4 release](https://www.mit.edu/~kerberos/krb5-latest/), 
 - [ ] Existing Debian-based published installation can update in-place, preserving volumes, keys, settings and backend data.
 - [ ] Old-backup/new-runtime and new-backup/new-runtime restore work; rollback uses compatible backup formats and known-good image.
 - [ ] Real integrations not available in disposable CI are listed as pending, not passed.
-- [ ] PR is reviewed and explicitly approved before Rebase and merge.
+- [ ] PR is reviewed and explicitly approved before Squash and merge into `dev`.
 
 ## Evaluation weights
 
