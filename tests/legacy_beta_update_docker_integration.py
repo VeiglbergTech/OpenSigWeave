@@ -738,7 +738,8 @@ def run() -> None:
         merge_index = next((i for i, line in enumerate(successful_trace)
                            if line.startswith("git merge ")), None)
         build_index = next((i for i, line in enumerate(successful_trace)
-                           if line == "docker compose build"), None)
+                           if line.startswith("docker compose ")
+                           and line.split()[-1] == "build"), None)
         _assert(tag_index is not None and merge_index is not None and build_index is not None
                 and tag_index < merge_index < build_index,
                 "Migration, source fast-forward and regular image build ran in an unsafe order")
