@@ -107,11 +107,14 @@ Only six previously reviewed, synthetic source lines in
 SHA-256 line fingerprints scoped to their corresponding paths. GitHub's
 **Rebase and merge** changes commit SHAs, so those IDs cannot be used to
 recognize the same historical lines during a subsequent `dev` push.
-The check therefore matches the complete normalized line (after trimming
-leading/trailing whitespace) and its specific file path, in both individual
-commit diffs and the cumulative diff. No file-wide, directory-wide, IP-range,
-commit-range or new-identifier exemptions are granted. A different line,
-changed address or different path still fails. `--text` and `--staged`
+The check uses the complete normalized line (after trimming leading/trailing
+whitespace) and its specific file path as the allowance key, in both individual
+commit diffs and the cumulative diff. It leaves that line in every scan and
+suppresses only the `ip-address` finding for its one known synthetic IP token.
+The private denylist and every other rule still evaluate the original content,
+including joined adjacent-line and decoded views. No file-wide, directory-wide,
+IP-range, commit-range or new-identifier exemptions are granted. A different
+line, changed address or different path still fails. `--text` and `--staged`
 never use these Git-history-only exceptions.
 
 These fixed, already-public examples are not approval to add real deployment
