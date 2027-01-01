@@ -120,10 +120,34 @@ def _report_finding(topic: str, message: str | None, emit) -> None:
         emit(message)
 
 
+def _local_admin_database_state() -> str:
+    """Return only whether the web-provisioned local administrator exists."""
+    probe = (
+        "from sqlalchemy import text; from database import engine; "
+        "connection = engine.connect(); "
+        "exists = connection.execute(text('SELECT EXISTS "
+        "(SELECT 1 FROM local_admin WHERE id = 1)')).scalar(); "
+        "connection.close(); print('present' if exists else 'absent')"
+    )
+    try:
+        output = compose(
+            "exec", "-T", "opensigweave", "python", "-c", probe, timeout=30
+        ).strip().lower()
+    except DeploymentError:
+        # Unavailable or inconclusive DB state must not be reported as disabled.
+        return "unknown"
+    return output if output in {"present", "absent"} else "unknown"
+
+
 def _local_admin_finding(env: dict[str, str]) -> str | None:
-    if env.get("LOCAL_ADMIN_PASSWORD_HASH"):
+    state = _local_admin_database_state()
+    if state == "present":
         return None
-    return "Local administrator login is disabled; ensure an external identity provider remains available"
+    if state == "absent":
+        if env.get("LOCAL_ADMIN_PASSWORD_HASH"):
+            return None
+        return "Local administrator login is disabled; ensure an external identity provider remains available"
+    return "Local administrator status is unknown; database account check could not be completed"
 
 
 def _health_finding(env: dict[str, str]) -> str:
