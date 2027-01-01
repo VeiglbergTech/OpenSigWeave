@@ -100,12 +100,12 @@ with status 1; input errors or unsafe denylist files exit 2. Diagnostics show
 only fixed rule names and counts, never matching text, paths or private values.
 No private denylist is supplied to untrusted CI code.
 
-### Rebased historical fixtures
+### Line-fingerprint allowances
 
 Only six previously reviewed, synthetic source lines in
 `tests/test_privacy_check.py` and `scripts/privacy_check.py` have exact
 SHA-256 line fingerprints scoped to their corresponding paths. GitHub's
-**Rebase and merge** changes commit SHAs, so those IDs cannot be used to
+**Squash and merge** creates a new commit SHA, so commit IDs cannot be used to
 recognize the same historical lines during a subsequent `dev` push.
 The check uses the complete normalized line (after trimming leading/trailing
 whitespace) and its specific file path as the allowance key, in both individual
