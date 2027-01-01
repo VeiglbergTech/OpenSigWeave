@@ -587,7 +587,7 @@ class InvocationFindingTests(unittest.TestCase):
     def test_local_admin_warning_is_reported_once_and_again_after_a_change(self):
         disabled = sample_env()
         enabled = {**disabled, "LOCAL_ADMIN_EMAIL": "admin@example.com", "LOCAL_ADMIN_PASSWORD_HASH": "hash"}
-        with patch.object(common, "compose", return_value="f"), \
+        with patch.object(common, "compose", return_value="absent"), \
              patch.object(common, "warn") as warn, \
              patch("auth_config.is_valid_password_hash", return_value=True):
             for _ in range(5):
@@ -600,7 +600,7 @@ class InvocationFindingTests(unittest.TestCase):
             common.validate_config({**disabled, "SECRET_KEY": ""})
 
     def test_web_provisioned_admin_overrides_empty_legacy_hash(self):
-        with patch.object(common, "compose", return_value="t"), \
+        with patch.object(common, "compose", return_value="present"), \
              patch.object(common, "warn") as warn:
             common.validate_config(sample_env())
         warn.assert_not_called()
@@ -611,14 +611,14 @@ class InvocationFindingTests(unittest.TestCase):
             "LOCAL_ADMIN_EMAIL": "admin@example.test",
             "LOCAL_ADMIN_PASSWORD_HASH": "synthetic-hash",
         }
-        with patch.object(common, "compose", return_value="f"), \
+        with patch.object(common, "compose", return_value="absent"), \
              patch("auth_config.is_valid_password_hash", return_value=True), \
              patch.object(common, "warn") as warn:
             common.validate_config(legacy)
         warn.assert_not_called()
 
     def test_disabled_warning_requires_verified_database_absence(self):
-        with patch.object(common, "compose", return_value="f"), \
+        with patch.object(common, "compose", return_value="absent"), \
              patch.object(common, "warn") as warn:
             common.validate_config(sample_env())
         warn.assert_called_once_with(
@@ -637,7 +637,7 @@ class InvocationFindingTests(unittest.TestCase):
         self.assertNotIn("synthetic database failure detail", message)
 
     def test_local_admin_database_probe_reads_only_account_existence(self):
-        with patch.object(common, "compose", return_value="t") as compose:
+        with patch.object(common, "compose", return_value="present") as compose:
             self.assertEqual(common._local_admin_database_state(), "present")
         command = compose.call_args.args[-1].lower()
         self.assertIn("select exists", command)
@@ -661,7 +661,7 @@ class InvocationFindingTests(unittest.TestCase):
 
     def test_child_manager_does_not_repeat_the_parent_warning(self):
         script = ("import deploy_common as c, json, sys; "
-                  "c.compose = lambda *args, **kwargs: 'f'; "
+                  "c.compose = lambda *args, **kwargs: 'absent'; "
                   "c.validate_config(json.loads(sys.argv[1]))")
         def child():
             return subprocess.run(
@@ -669,7 +669,7 @@ class InvocationFindingTests(unittest.TestCase):
                 check=True, env={**os.environ, "PYTHONPATH": f"{ROOT / 'scripts'}:{ROOT}:{ROOT / 'src'}"},
             ).stdout
         self.assertIn("Local administrator login is disabled", child())
-        with patch.object(common, "compose", return_value="f"), patch.object(common, "warn"):
+        with patch.object(common, "compose", return_value="absent"), patch.object(common, "warn"):
             common.validate_config(sample_env())
         self.assertEqual(child(), "")
         self.assertNotIn(sample_env()["SECRET_KEY"], os.environ[common._REPORTED_FINDINGS_ENV])
