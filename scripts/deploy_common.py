@@ -123,11 +123,12 @@ def _report_finding(topic: str, message: str | None, emit) -> None:
 def _local_admin_database_state() -> str:
     """Return only whether the web-provisioned local administrator exists."""
     probe = (
-        "from sqlalchemy import text; from database import engine; "
-        "connection = engine.connect(); "
-        "exists = connection.execute(text('SELECT EXISTS "
-        "(SELECT 1 FROM local_admin WHERE id = 1)')).scalar(); "
-        "connection.close(); print('present' if exists else 'absent')"
+        "from sqlalchemy import text\n"
+        "from database import engine\n"
+        "with engine.connect() as connection:\n"
+        "    exists = connection.execute(text('SELECT EXISTS "
+        "(SELECT 1 FROM local_admin WHERE id = 1)')).scalar()\n"
+        "print('present' if exists else 'absent')"
     )
     try:
         output = compose(
