@@ -587,7 +587,8 @@ class InvocationFindingTests(unittest.TestCase):
     def test_local_admin_warning_is_reported_once_and_again_after_a_change(self):
         disabled = sample_env()
         enabled = {**disabled, "LOCAL_ADMIN_EMAIL": "admin@example.com", "LOCAL_ADMIN_PASSWORD_HASH": "hash"}
-        with patch.object(common, "warn") as warn, \
+        with patch.object(common, "compose", return_value="f"), \
+             patch.object(common, "warn") as warn, \
              patch("auth_config.is_valid_password_hash", return_value=True):
             for _ in range(5):
                 common.validate_config(disabled)
@@ -597,6 +598,51 @@ class InvocationFindingTests(unittest.TestCase):
             self.assertEqual(warn.call_count, 2)
         with self.assertRaises(common.DeploymentError):
             common.validate_config({**disabled, "SECRET_KEY": ""})
+
+    def test_web_provisioned_admin_overrides_empty_legacy_hash(self):
+        with patch.object(common, "compose", return_value="t"), \
+             patch.object(common, "warn") as warn:
+            common.validate_config(sample_env())
+        warn.assert_not_called()
+
+    def test_legacy_admin_is_effective_when_database_account_is_absent(self):
+        legacy = {
+            **sample_env(),
+            "LOCAL_ADMIN_EMAIL": "admin@example.test",
+            "LOCAL_ADMIN_PASSWORD_HASH": "synthetic-hash",
+        }
+        with patch.object(common, "compose", return_value="f"), \
+             patch("auth_config.is_valid_password_hash", return_value=True), \
+             patch.object(common, "warn") as warn:
+            common.validate_config(legacy)
+        warn.assert_not_called()
+
+    def test_disabled_warning_requires_verified_database_absence(self):
+        with patch.object(common, "compose", return_value="f"), \
+             patch.object(common, "warn") as warn:
+            common.validate_config(sample_env())
+        warn.assert_called_once_with(
+            "Local administrator login is disabled; ensure an external identity provider remains available"
+        )
+
+    def test_unavailable_database_is_unknown_not_disabled(self):
+        with patch.object(common, "compose",
+                          side_effect=common.DeploymentError("synthetic database failure detail")), \
+             patch.object(common, "warn") as warn:
+            common.validate_config(sample_env())
+        self.assertEqual(warn.call_count, 1)
+        message = warn.call_args.args[0]
+        self.assertIn("unknown", message.lower())
+        self.assertNotIn("disabled", message.lower())
+        self.assertNotIn("synthetic database failure detail", message)
+
+    def test_local_admin_database_probe_reads_only_account_existence(self):
+        with patch.object(common, "compose", return_value="t") as compose:
+            self.assertEqual(common._local_admin_database_state(), "present")
+        command = compose.call_args.args[-1].lower()
+        self.assertIn("select exists", command)
+        self.assertNotIn("password_hash", command)
+        self.assertNotIn("email", command)
 
     def test_health_checks_run_every_time_and_recovery_is_reported(self):
         with patch.object(common, "_verify_health") as verify, patch.object(common, "ok") as ok:
@@ -615,6 +661,7 @@ class InvocationFindingTests(unittest.TestCase):
 
     def test_child_manager_does_not_repeat_the_parent_warning(self):
         script = ("import deploy_common as c, json, sys; "
+                  "c.compose = lambda *args, **kwargs: 'f'; "
                   "c.validate_config(json.loads(sys.argv[1]))")
         def child():
             return subprocess.run(
@@ -622,7 +669,7 @@ class InvocationFindingTests(unittest.TestCase):
                 check=True, env={**os.environ, "PYTHONPATH": f"{ROOT / 'scripts'}:{ROOT}:{ROOT / 'src'}"},
             ).stdout
         self.assertIn("Local administrator login is disabled", child())
-        with patch.object(common, "warn"):
+        with patch.object(common, "compose", return_value="f"), patch.object(common, "warn"):
             common.validate_config(sample_env())
         self.assertEqual(child(), "")
         self.assertNotIn(sample_env()["SECRET_KEY"], os.environ[common._REPORTED_FINDINGS_ENV])
