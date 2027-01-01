@@ -353,9 +353,19 @@ def _make_wrappers(tool_dir: Path) -> tuple[str, str]:
           fi
           exit 0
         fi
-        if [ "$1" = compose ] && [ "$2" = build ]; then
-          "$OSW_IT_PYTHON" "$OSW_IT_PREPARE_DOCKERFILE" "$PWD" || exit 99
-          printf 'docker compose build\\n' >> "$OSW_IT_TRACE"
+        if [ "$1" = compose ]; then
+          shift
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              --progress=*|--ansi=*|-f=*|--file=*) shift ;;
+              --progress|--ansi|-f|--file) shift 2 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$1" = build ]; then
+            "$OSW_IT_PYTHON" "$OSW_IT_PREPARE_DOCKERFILE" "$PWD" || exit 99
+            printf 'docker compose build\\n' >> "$OSW_IT_TRACE"
+          fi
         fi
         exec "$real" "$@"
     """)
